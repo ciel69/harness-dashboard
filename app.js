@@ -233,6 +233,7 @@ const I18N = {
     'money.heroReason': '{reason}: {n} row(s)',
     'money.reason.no-pricing-period': 'no rate for the date',
     'money.reason.no-date': 'no date',
+    'money.reason.no-credits': 'no credits',
     'money.detailSummary': 'Details',
     'money.detailRate': 'Rate {usd} USD/credit (from {tierDate}) \u00d7 FX {fx} RUB/USD (from {fxDate}) \u00b7 {credits} cr \u2192 {rub}',
     'money.detailUnpriced': 'Without a rate: {credits} cr in {n} row(s)',
@@ -759,6 +760,7 @@ const I18N = {
     'money.heroReason': '{reason}: {n} строк',
     'money.reason.no-pricing-period': 'нет тарифа на дату',
     'money.reason.no-date': 'нет даты',
+    'money.reason.no-credits': 'кредитов нет',
     'money.detailSummary': 'Подробнее',
     'money.detailRate': 'Ставка {usd} USD/кредит (с {tierDate}) \u00d7 курс {fx} RUB/USD (с {fxDate}) \u00b7 {credits} кр. \u2192 {rub}',
     'money.detailUnpriced': 'Без тарифа: {credits} кр. в {n} строках',
@@ -1350,11 +1352,43 @@ function init() {
       renderTaskTable();
       return;
     }
+    const priceCell = event.target.closest('td.price-cell');
+    if (priceCell) return; // price cell opens tip, not panel
     const row = event.target.closest('tr[data-key]');
     if (row) openTask(row.dataset.key);
   });
+  $('task-table-wrap').addEventListener('mouseenter', (event) => {
+    const priceCell = event.target.closest('td.price-cell');
+    if (!priceCell) return;
+    const key = priceCell.dataset.key;
+    const row = state.data.ledger.find((r) => r.key === key);
+    if (!row) return;
+    openChartTip(priceTipCard(row), event.clientX, event.clientY);
+  }, true);
+  $('task-table-wrap').addEventListener('mouseleave', (event) => {
+    const priceCell = event.target.closest('td.price-cell');
+    if (priceCell) scheduleChartTipClose();
+  }, true);
+  $('task-table-wrap').addEventListener('focusin', (event) => {
+    const priceCell = event.target.closest('td.price-cell');
+    if (!priceCell) return;
+    const key = priceCell.dataset.key;
+    const row = state.data.ledger.find((r) => r.key === key);
+    if (!row) return;
+    const rect = priceCell.getBoundingClientRect();
+    openChartTip(priceTipCard(row), rect.left + rect.width / 2, rect.top + rect.height);
+  });
+  $('task-table-wrap').addEventListener('focusout', (event) => {
+    const priceCell = event.target.closest('td.price-cell');
+    if (priceCell) scheduleChartTipClose();
+  });
   $('task-table-wrap').addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
+    const priceCell = event.target.closest('td.price-cell');
+    if (priceCell) {
+      event.preventDefault();
+      return; // price cell doesn't open panel on Enter/Space
+    }
     const row = event.target.closest('tr[data-key]');
     if (!row) return;
     event.preventDefault();
@@ -1372,7 +1406,10 @@ function init() {
 
   $('scrim').addEventListener('click', closeTask);
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeTask();
+    if (event.key === 'Escape') {
+      closeChartTip();
+      closeTask();
+    }
   });
   document.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-copy]');
@@ -2736,6 +2773,56 @@ function tipCard(title, value, sub, rows) {
     </dl>` : ''}`;
 }
 
+/* Price cell tooltip: breaks down the combined ≈ total into OpenCode exact and
+   Kiro estimate with rate ref, or shows the reason when one or both are missing. */
+function priceTipCard(row) {
+  const costRub = row.costRub || 0;
+  const creditsRub = (row.creditsEstimate && row.creditsEstimate.rub) || 0;
+  const total = costRub + creditsRub;
+  const hasEstimate = row.creditsEstimate && row.creditsEstimate.rub !== null;
+  const hasCost = row.isPriced;
+  const hasReason = row.creditsEstimate && row.creditsEstimate.reason;
+  
+  const rows = [];
+  
+  if (hasCost && hasEstimate) {
+    // Both exist: show total, then breakdown
+    rows.push(['', `≈ ${moneyCell(total)} ${t('unit.rub')}`]);
+    rows.push(['OpenCode, точно', `${moneyCell(costRub)} ${t('unit.rub')}`]);
+    const credits = row.credits || 0;
+    const ref = row.creditsEstimate.rateRef || '';
+    rows.push(['Kiro, оценка', `${moneyCell(creditsRub)} ${t('unit.rub')}`]);
+    rows.push(['', `${num(credits, 2)} ${t('unit.credits')}, ${ref}`]);
+  } else if (hasCost && !hasEstimate) {
+    // Only cost: show it and explain estimate is missing
+    rows.push(['OpenCode, точно', `${moneyCell(costRub)} ${t('unit.rub')}`]);
+    if (hasReason) {
+      const reasonKey = `money.reason.${row.creditsEstimate.reason}`;
+      rows.push(['Kiro, оценка', t(reasonKey)]);
+    } else {
+      rows.push(['Kiro, оценка', 'нет оценки']);
+    }
+  } else if (!hasCost && hasEstimate) {
+    // Only estimate: say OpenCode is zero, show estimate
+    rows.push(['OpenCode, точно', 'кредитов нет']);
+    const credits = row.credits || 0;
+    const ref = row.creditsEstimate.rateRef || '';
+    rows.push(['Kiro, оценка', `${moneyCell(creditsRub)} ${t('unit.rub')}`]);
+    rows.push(['', `${num(credits, 2)} ${t('unit.credits')}, ${ref}`]);
+  } else {
+    // Neither: show reason or fallback
+    if (hasReason) {
+      const reasonKey = `money.reason.${row.creditsEstimate.reason}`;
+      rows.push(['', t(reasonKey)]);
+    } else {
+      rows.push(['', t('value.notPriced')]);
+    }
+  }
+  
+  return tipCard('', null, null, rows);
+}
+
+
 /* A column that carries a tip: the whole slice is the target, not the bar. The
    tip is pinned next to the pointer once, so it never chases the hand. */
 function chartBand(svg, box, html) {
@@ -3461,7 +3548,6 @@ const TASK_COLUMNS = [
       const hasEstimate = row.creditsEstimate && row.creditsEstimate.rub !== null;
       const hasReason = row.creditsEstimate && row.creditsEstimate.reason;
       
-      let title = '';
       let displayed = DASH;
       let cls = 'num dim';
       
@@ -3469,33 +3555,17 @@ const TASK_COLUMNS = [
         // Both known: show combined with ≈
         displayed = `≈ ${moneyCell(total)}`;
         cls = 'num';
-        title = t('col.priceTitleBoth', {
-          exact: money(costRub), est: money(creditsRub),
-          credits: num(row.credits || 0, 2), ref: row.creditsEstimate.rateRef || '',
-        });
       } else if (row.isPriced && !hasEstimate) {
         // Only measured known
         displayed = moneyCell(costRub);
         cls = 'num';
-        if (hasReason) {
-          title = row.creditsEstimate.reason;
-        } else {
-          title = rubTitle(row);
-        }
       } else if (!row.isPriced && hasEstimate) {
         // Only estimate known
         displayed = `≈ ${moneyCell(creditsRub)}`;
         cls = 'num estimate';
-        title = t('col.priceTitleEstimateOnly', {
-          est: money(creditsRub), credits: num(row.credits || 0, 2),
-          ref: row.creditsEstimate.rateRef || '',
-        });
-      } else {
-        // Nothing known
-        title = t('value.notPriced');
       }
       
-      return `<td class="${cellClass(cls)}" title="${esc(title)}">${displayed}</td>`;
+      return `<td class="${cellClass(cls)} price-cell" data-key="${esc(row.key)}" tabindex="0">${displayed}</td>`;
     } },
   { key: 'costWorkRub', label: 'col.costWork', type: 'num',
     cell: (row) => rubCell(row, row.costWorkRub) },
