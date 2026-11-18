@@ -763,15 +763,15 @@ def credit_rows(ledger, overhead_rows):
     """The rows the estimate covers: ledger `credits` and overhead `kind=kiro`.
 
     Only the `credits` field is read, never `creditsWork + creditsGate` (its
-    parts), and a row without credits never enters the estimate.
+    parts). A creditless ledger row stays in the list so `rowEstimates` can say
+    `no-credits` for it; the aggregate skips it exactly as before.
     """
     rows = []
     for row in ledger:
-        credits = as_num(row.get("credits"))
-        if not credits:
-            continue
         stamp = parse_ts(row.get("createdAt"))
-        rows.append({"source": str(row.get("key") or ""), "credits": credits,
+        key = str(row.get("key") or "")
+        rows.append({"source": key, "key": key, "ledger": True,
+                     "credits": as_num(row.get("credits")) or 0.0,
                      "date": stamp.date().isoformat() if stamp else None})
     for row in overhead_rows or ():
         if row.get("kind") != "kiro":
@@ -780,9 +780,48 @@ def credit_rows(ledger, overhead_rows):
         if not credits:
             continue
         day = pricing_day(row.get("at"))
-        rows.append({"source": str(row.get("key") or ""), "credits": credits,
-                     "date": day})
+        key = str(row.get("key") or "")
+        # Overhead rows are the aggregate's own set: they never appear in
+        # `rowEstimates`, which exists to be joined onto ledger rows by `key`.
+        rows.append({"source": key, "key": key, "ledger": False,
+                     "credits": credits, "date": day})
     return rows
+
+
+def row_estimates(rows, pricing):
+    """One estimate per ledger row, joined onto `/api/state` rows by `key`.
+
+    It reads the very same `rate_at` and the same UTC day as the aggregate, so
+    the per-row figure cannot pick a different period than `estimatedRub`. A row
+    without credits, without a period, or without a date carries `rub = null`
+    and the reason instead of a made-up zero. A duplicate `key` keeps the last
+    row, as every other source does.
+    """
+    out = {}
+    for row in rows:
+        if row.get("ledger") is False:
+            continue
+        key = str(row.get("key") or row.get("source") or "")
+        credits = row.get("credits") or 0.0
+        day = row.get("date")
+        entry = {"key": key, "date": day, "credits": round4(credits),
+                 "rub": None, "rateRef": None,
+                 "estimateConfidence": "estimate", "reason": None}
+        if not credits:
+            entry["reason"] = "no-credits"
+        elif not day:
+            entry["reason"] = "no-date"
+        else:
+            rate, ref = rate_at(pricing, day)
+            if rate is None:
+                entry["reason"] = "no-pricing-period"
+            else:
+                entry["rub"] = round2(credits * rate)
+                entry["rateRef"] = ref
+        # Re-insert so the winner of a duplicate key is also in its row's place.
+        out.pop(key, None)
+        out[key] = entry
+    return list(out.values())
 
 
 def build_valuation(rows, pricing):
@@ -798,9 +837,13 @@ def build_valuation(rows, pricing):
         return None
     total = estimated = rub = 0.0
     estimated_rows = 0
+    credited_rows = 0
     refs, unpriced, days = {}, [], []
     for row in rows:
-        credits = row["credits"]
+        credits = row.get("credits") or 0.0
+        if not credits:
+            continue
+        credited_rows += 1
         total += credits
         day = row.get("date")
         if not day:
@@ -828,7 +871,7 @@ def build_valuation(rows, pricing):
         bucket["rub"] += credits * rate
 
     warnings = []
-    if not rows:
+    if not credited_rows:
         warnings.append("no-credit-rows")
     elif total and not estimated:
         # A price file that starts after the first credits prices nothing; the
@@ -844,9 +887,13 @@ def build_valuation(rows, pricing):
         "credits": round4(total),
         "estimatedCredits": round4(estimated),
         "estimatedRows": estimated_rows,
-        "rows": len(rows),
+        "rows": credited_rows,
         "coveragePct": round2(100.0 * estimated / total) if total else None,
         "rateRefs": rate_refs,
+        # The same estimate cut into ledger rows, joined by `key` onto
+        # `/api/state`; the aggregate above is still summed from its own
+        # unrounded products.
+        "rowEstimates": row_estimates(rows, pricing),
         "unpricedCredits": round4(sum(item["credits"] for item in unpriced)),
         "unpriced": unpriced,
         "estimateConfidence": "estimate",
@@ -861,6 +908,29 @@ def build_valuation(rows, pricing):
 # --------------------------------------------------------------------------- #
 # summary
 # --------------------------------------------------------------------------- #
+
+def attach_credit_estimates(ledger, valuation):
+    """Join `valuation.rowEstimates` onto the raw ledger rows by `key`.
+
+    The estimate never becomes part of `costRub`: the row keeps its measured
+    rubles and gains a labelled block beside them. Without a valuation (missing
+    or invalid price file) a row still says why it has no ruble figure, so the
+    field is never absent on a row that carries credits.
+    """
+    estimates = {}
+    for entry in (valuation or {}).get("rowEstimates") or ():
+        estimates[entry["key"]] = {"rub": entry["rub"], "rateRef": entry["rateRef"],
+                                   "estimateConfidence": entry["estimateConfidence"],
+                                   "reason": entry["reason"]}
+    for row in ledger:
+        estimate = estimates.get(str(row.get("key") or ""))
+        if estimate is None:
+            estimate = {"rub": None, "rateRef": None, "estimateConfidence": "estimate",
+                        "reason": "no-credits" if not (as_num(row.get("credits")) or 0)
+                        else "no-pricing-period"}
+        row["creditsEstimate"] = dict(estimate)
+    return ledger
+
 
 def add_bucket_tokens(bucket, row):
     """Tokens are recorded independently of the price; a stored zero in input or
@@ -2265,6 +2335,9 @@ def build_state(paths, cache=None):
     # Sits next to the numbers it qualifies: every figure below was computed from
     # the snapshot, and the block says whether that snapshot is still current.
     summary["freshness"] = build_freshness(cache, paths)
+    # The row keeps its measured rubles; the estimate arrives as a labelled
+    # sibling joined by `key`, never folded into `costRub`.
+    attach_credit_estimates(ledger, (summary.get("credits") or {}).get("valuation"))
     return {
         "generatedAt": summary["generatedAt"],
         # The page can offer a run button only when the server was started
@@ -2548,7 +2621,7 @@ def selftest_pricing(paths):
     rate_ref_keys = {"rateRef", "credits", "rub", "estimateConfidence",
                      "usdPerCredit", "rubPerUsd", "tierValidFrom", "fxValidFrom"}
     expected_keys = {"estimatedRub", "credits", "estimatedCredits", "estimatedRows", "rows",
-                     "coveragePct", "rateRefs", "unpricedCredits", "unpriced",
+                     "coveragePct", "rateRefs", "rowEstimates", "unpricedCredits", "unpriced",
                      "estimateConfidence", "periodStart", "periodEnd", "warnings"}
     refs_ok = all(entry["estimateConfidence"] == "estimate"
                   and set(entry) == rate_ref_keys
@@ -2562,6 +2635,64 @@ def selftest_pricing(paths):
            and valuation["periodEnd"] == "2026-11-05",
            "contract", "%d keys, every rateRef and the block are 'estimate', period %s..%s" % (
                len(valuation), valuation["periodStart"], valuation["periodEnd"]))
+
+    # Property 6: the per-row estimate is the aggregate cut into ledger rows -
+    # the same rate_at, the same UTC day, and a sum that cannot drift beyond one
+    # rounding step per row.
+    row_keys = {"key", "date", "credits", "rub", "rateRef", "estimateConfidence",
+                "reason"}
+    by_key = {item["key"]: item for item in valuation["rowEstimates"]}
+    estimate_count = len(valuation["rowEstimates"])
+    summed = round2(sum(item["rub"] for item in valuation["rowEstimates"]
+                        if item["rub"] is not None))
+    drift = abs(summed - (valuation["estimatedRub"] or 0.0))
+    between_rate = rate_at(sample, "2026-10-05")[0]
+    after_rate = rate_at(sample, "2026-10-20")[0]
+    report(set(by_key) == {row["source"] for row in rows}
+           and estimate_count == len(rows)
+           and all(set(item) == row_keys and item["estimateConfidence"] == "estimate"
+                   for item in valuation["rowEstimates"])
+           and by_key["synthetic/between-fx"]["rub"] == round2(1000.0 * between_rate)
+           and by_key["synthetic/after-fx"]["rub"] == round2(500.0 * after_rate)
+           and by_key["synthetic/after-fx"]["rateRef"] == expected_ref
+           and by_key["synthetic/before-period"]["reason"] == "no-pricing-period"
+           and by_key["synthetic/before-period"]["rub"] is None
+           and by_key["synthetic/no-date"]["reason"] == "no-date"
+           and by_key["synthetic/no-date"]["rub"] is None
+           and drift <= 0.005 * estimate_count,
+           "per-row", "%d row estimate(s) sum to %s RUB against estimatedRub %s RUB "
+           "(drift %.4f <= %.4f); before-period -> no-pricing-period, no date -> "
+           "no-date, both null" % (
+               estimate_count, summed, valuation["estimatedRub"], drift,
+               0.005 * estimate_count))
+
+    # Property 7: the join onto `/api/state` is by `key`, the last duplicate row
+    # wins, and a creditless row says `no-credits` instead of a fake zero.
+    join_ledger = [
+        {"key": "fixture/t1", "costRub": 5.0, "credits": 4.0,
+         "createdAt": "2026-11-17T10:00:00Z"},
+        {"key": "fixture/t2", "costRub": 1.0, "credits": None, "createdAt": None},
+        {"key": "fixture/t1", "costRub": 5.0, "credits": 6.0,
+         "createdAt": "2026-11-17T11:00:00Z"},
+    ]
+    joined_valuation = build_valuation(credit_rows(join_ledger, []), sample)
+    joined_rows = attach_credit_estimates([dict(row) for row in join_ledger],
+                                          joined_valuation)
+    winner = {item["key"]: item for item in joined_valuation["rowEstimates"]}["fixture/t1"]
+    estimate_keys = {"rub", "rateRef", "estimateConfidence", "reason"}
+    report(len(joined_valuation["rowEstimates"]) == 2
+           and all(set(row["creditsEstimate"]) == estimate_keys for row in joined_rows)
+           and joined_rows[0]["creditsEstimate"]["rub"] == round2(6.0 * after_rate)
+           and joined_rows[2]["creditsEstimate"] == joined_rows[0]["creditsEstimate"]
+           and joined_rows[0]["creditsEstimate"] == {
+               "rub": winner["rub"], "rateRef": winner["rateRef"],
+               "estimateConfidence": "estimate", "reason": None}
+           and joined_rows[1]["creditsEstimate"]["reason"] == "no-credits"
+           and joined_rows[1]["creditsEstimate"]["rub"] is None
+           and [row["costRub"] for row in joined_rows] == [5.0, 1.0, 5.0],
+           "row-join", "ledger rows carry {rub, rateRef, estimateConfidence, reason}; "
+           "duplicate key keeps the last row (%s RUB), creditless row -> no-credits, "
+           "costRub untouched" % joined_rows[0]["creditsEstimate"]["rub"])
 
     # Property 5: the tooltip numbers come from the very entries the rubles were
     # computed from, never from the text of `rateRef`. Expected groups are rebuilt
@@ -2663,6 +2794,26 @@ def selftest_pricing(paths):
            "property-1", "cost %s RUB and overhead %s RUB identical with and without a price "
            "file; valuationStatus missing -> ok, estimatedRub stays outside cost" % (
                priced["cost"]["totalRub"], priced["overhead"]["totalRub"]))
+
+    # The aggregate is ledger + overhead, while `rowEstimates` is the ledger half
+    # only: summing it lands on the ledger part, never on the total, so an
+    # overhead session can never be counted twice nor lost.
+    valuation_rows = priced["credits"]["valuation"]
+    split = credit_rows(ledger, overhead_rows)
+    ledger_part = round2(sum(row["credits"] * (rate_at(sample, row["date"])[0] or 0.0)
+                             for row in split if row["ledger"] and row["date"]))
+    row_sum = round2(sum(item["rub"] for item in valuation_rows["rowEstimates"]
+                         if item["rub"] is not None))
+    overhead_part = round2((valuation_rows["estimatedRub"] or 0.0) - ledger_part)
+    report({item["key"] for item in valuation_rows["rowEstimates"]}
+           == {row["key"] for row in ledger}
+           and len(valuation_rows["rowEstimates"]) == len(ledger)
+           and abs(row_sum - ledger_part) <= 0.005 * len(valuation_rows["rowEstimates"])
+           and overhead_part > 0
+           and round2(ledger_part + overhead_part) == valuation_rows["estimatedRub"],
+           "overhead-split", "rowEstimates sums to %s RUB (ledger part), aggregate %s RUB "
+           "adds %s RUB of kind=kiro overhead rows that are not duplicated" % (
+               row_sum, valuation_rows["estimatedRub"], overhead_part))
 
     if failures:
         print("SELFTEST-CREDITS-PRICING failed: %d propert(ies)" % failures, file=sys.stderr)
