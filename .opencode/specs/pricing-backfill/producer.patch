@@ -1,0 +1,316 @@
+diff --git a/harness-before.ps1 b/harness-after.ps1
+index 792874a..56749e9 100644
+--- a/harness-before.ps1
++++ b/harness-after.ps1
+@@ -21,6 +21,8 @@
+               status = running | exited | crashed | timeout (see "wait semantics")
+     read      -Task t [-Dispatch id] [-Limit n]
+     budget    -Task t                        OpenCode sessions cost for the task worktree
++    reprice   [-Task t]                      recover a dispatch model from its OpenCode session and price it once
++                                             (all tasks when -Task is omitted; priced dispatches are never touched)
+     gate      -Task t -Kind routine|deep [-Scope <text|@file>] [-Runtime r] [-Agent a] [-Model m] [-Effort lvl]
+               exit 0 only when a verdict was parsed; otherwise exit 1 with status timeout|crashed|no-verdict
+     close     -Task t [-Merge] [-Base b] [-Verdict APPROVED] [-Force] [-Spec f -TaskNum n]
+@@ -301,6 +303,17 @@ function ConvertTo-UtcDate($Value) {
+   try { return ([DateTime]::Parse($s, [System.Globalization.CultureInfo]::InvariantCulture, $style)).ToUniversalTime() } catch { return $null }
+ }
+ 
++function ConvertFrom-EpochMs($Value) {
++  # OpenCode sessions carry time.created as Unix milliseconds. ConvertTo-UtcDate cannot read a
++  # bare epoch, and a window that silently fails to parse loses the model, so this is separate.
++  if ($null -eq $Value -or "$Value" -eq '') { return $null }
++  $ms = 0
++  try { $ms = [int64]$Value } catch { return (ConvertTo-UtcDate $Value) }
++  if ($ms -le 0) { return $null }
++  if ($ms -lt 100000000000) { $ms = $ms * 1000 }   # seconds, just in case
++  return ([DateTimeOffset]::FromUnixTimeMilliseconds($ms)).UtcDateTime
++}
++
+ function Remove-Ansi([string]$Text) {
+   if (-not $Text) { return '' }
+   $e = [string][char]27
+@@ -541,11 +554,18 @@ function Get-Sessions { return @(Invoke-OpenCodeApi '/api/session?limit=200') }
+ # requests created inside its own start..finish window; that is the only reliable
+ # attribution available, and it is exact while tasks run one at a time.
+ 
+-function Get-PlusVibeUsage([string]$FromIso, [string]$ToIso) {
+-  if (-not $FromIso -or -not $ToIso) { return $null }
++function Get-PlusVibeKey {
++  # The key is checked separately from the usage query so `reprice` can prove the provider is
++  # reachable *before* it writes anything.
+   $keyFile = Join-Path $env:USERPROFILE '.config\opencode\secrets\plusvibe.key'
+-  if (-not (Test-Path -LiteralPath $keyFile)) { return $null }
++  if (-not (Test-Path -LiteralPath $keyFile)) { return '' }
+   $key = ([IO.File]::ReadAllText($keyFile, [Text.Encoding]::UTF8)).Trim()
++  return $key
++}
++
++function Get-PlusVibeUsage([string]$FromIso, [string]$ToIso) {
++  if (-not $FromIso -or -not $ToIso) { return $null }
++  $key = Get-PlusVibeKey
+   if (-not $key) { return $null }
+   $uri = 'https://plusvibeapi.ru/v1/usage?from=' + [uri]::EscapeDataString($FromIso) +
+     '&to=' + [uri]::EscapeDataString($ToIso) + '&limit=1000'
+@@ -639,6 +659,201 @@ function Get-TaskBudget($Rec, $Sessions) {
+   }
+ }
+ 
++# ---------------------------------------------------------------- reprice
++# A dispatch started without -Model cannot be priced: the provider window is filtered by the
++# model, so Get-DispatchPrice needs one and returns nothing without it. The model is still
++# recoverable from the OpenCode session of the same worktree - that is what `reprice` is for.
++
++function Resolve-DispatchModel($Rec, $Dispatch, $Sessions) {
++  # -> @{ model; source = record|session; reason = no-window|no-session|ambiguous-model; windowEnd }
++  # windowEnd names what closed the dispatch window: finishedAt, closedAt (a worker that hung)
++  # or now - it is returned so the report can say why a null costRub happened.
++  $from = ConvertTo-UtcDate (Get-Field $Dispatch 'startedAt' $null)
++  # A worker that hung never reported a finish (ra-2, ra-3 sat "running" until the task was
++  # closed), so its recorded window has no end. It ends when the task was closed, otherwise
++  # now - without that the model could never be restored for exactly the dispatches this
++  # command exists for. A worktree reused by a later dispatch then matches several sessions,
++  # and that is reported as ambiguous-model instead of being guessed.
++  $to = ConvertTo-UtcDate (Get-Field $Dispatch 'finishedAt' $null)
++  $windowEnd = 'finishedAt'
++  if (-not $to) { $to = ConvertTo-UtcDate (Get-Field $Rec 'closedAt' $null); $windowEnd = 'closedAt' }
++  if (-not $to) { $to = [DateTime]::UtcNow; $windowEnd = 'now' }
++  $have = [string](Get-Field $Dispatch 'model' '')
++  if ($have) { return [pscustomobject]@{ model = $have; source = 'record'; reason = $null; windowEnd = $windowEnd } }
++  if (-not $from) { return [pscustomobject]@{ model = ''; source = ''; reason = 'no-window'; windowEnd = '' } }
++  $lo = $from.AddSeconds(-60)
++  $hi = $to.AddSeconds(60)
++  $dir = Normalize-Path (Get-Field $Rec 'path' '')
++  $models = @()
++  foreach ($s in @($Sessions)) {
++    if (-not $s) { continue }
++    if ((Normalize-Path (Get-Field $s.location 'directory' '')) -ne $dir) { continue }
++    $created = ConvertFrom-EpochMs (Get-Field $s.time 'created' $null)
++    if (-not $created) { continue }
++    if ($created -lt $lo -or $created -gt $hi) { continue }
++    $providerId = [string](Get-Field $s.model 'providerID' '')
++    $modelId = [string](Get-Field $s.model 'id' '')
++    if (-not $providerId -or -not $modelId) { continue }
++    $tag = "$providerId/$modelId"
++    if ($models -notcontains $tag) { $models += $tag }
++  }
++  if ($models.Count -eq 1) { return [pscustomobject]@{ model = $models[0]; source = 'session'; reason = $null; windowEnd = $windowEnd } }
++  if ($models.Count -eq 0) { return [pscustomobject]@{ model = ''; source = ''; reason = 'no-session'; windowEnd = $windowEnd } }
++  return [pscustomobject]@{ model = ''; source = ''; reason = 'ambiguous-model'; windowEnd = $windowEnd }
++}
++
++function Reprice-Task($Rec, $Sessions) {
++  # Prices only dispatches with runtime=opencode and costRub=null, then rebuilds the budget
++  # snapshot from the stored costRub values. Returns a report; never throws for a missing
++  # session or an empty provider window.
++  $rows = @()
++  $todo = @()
++  foreach ($d in @(Get-Dispatches $Rec)) {
++    if (-not $d) { continue }
++    $cost = Get-Field $d 'costRub' $null
++    $row = [ordered]@{
++      id           = [string]$d.id
++      role         = [string]$d.role
++      runtime      = [string]$d.runtime
++      model        = [string](Get-Field $d 'model' '')
++      modelSource  = [string](Get-Field $d 'modelSource' '')
++      action       = 'kept'
++      reason       = $null
++      window       = ''
++      costBefore   = $cost
++      costAfter    = $cost
++      filtered     = Get-Field $d 'costFiltered' $null
++    }
++    $rows += $row
++    if ($null -eq $cost -and [string]$d.runtime -eq 'opencode') {
++      $todo += [pscustomobject]@{ Dispatch = $d; Row = $row }
++    }
++  }
++  $costBefore = 0.0
++  foreach ($r in $rows) { if ($null -ne $r.costAfter) { $costBefore += [double]$r.costAfter } }
++  $costBefore = [math]::Round($costBefore, 4)
++  $report = [ordered]@{
++    task           = [string]$Rec.key
++    path           = [string](Get-Field $Rec 'path' '')
++    skipped        = $null
++    restored       = (New-Object System.Collections.ArrayList)
++    priced         = (New-Object System.Collections.ArrayList)
++    processed      = (New-Object System.Collections.ArrayList)
++    costBefore     = $costBefore
++    costAfter      = $costBefore
++    budgetChanged  = $false
++    budget         = $null
++  }
++  if ($todo.Count -eq 0) {
++    $report['skipped'] = 'all-priced'
++    return [pscustomobject]$report
++  }
++  $restoredModels = @()
++  foreach ($t in $todo) {
++    $d = $t.Dispatch
++    $row = $t.Row
++    $m = Resolve-DispatchModel $Rec $d $Sessions
++    $row['window'] = $m.windowEnd
++    if (-not $m.model) {
++      $row['action'] = 'unpriced'
++      $row['reason'] = $m.reason
++      [void]$report['processed'].Add($row)
++      continue
++    }
++    $row['model'] = $m.model
++    if ($m.source -eq 'session') {
++      # The model itself is a repair, not a price: record it even when the provider window
++      # has nothing left to charge. A model already in the record is left exactly as it is.
++      Update-DispatchRecord ([string]$Rec.key) ([string]$d.id) @{ model = $m.model; modelSource = 'session' }
++      if ($restoredModels -notcontains $m.model) { $restoredModels += $m.model }
++      [void]$report['restored'].Add($m.model)
++    } elseif (-not [string]$row['modelSource']) {
++      # Requirement 1.5: a model that came from the record is labelled `record`, once.
++      Update-DispatchRecord ([string]$Rec.key) ([string]$d.id) @{ modelSource = 'record' }
++    }
++    $row['modelSource'] = $m.source
++    if ($m.model -notmatch '^plusvibe/') {
++      # Get-DispatchPrice only prices plusvibe models; say so instead of blaming an empty window.
++      $row['action'] = 'unpriced'
++      $row['reason'] = 'no-plusvibe-model'
++      [void]$report['processed'].Add($row)
++      continue
++    }
++    # The existing pricer reads $D.model, so it gets a clone carrying the recovered model
++    # rather than a second window query with its own filter logic.
++    $clone = $d | Select-Object -Property *
++    $clone.model = $m.model
++    $p = Get-DispatchPrice $clone
++    if (-not $p) {
++      $row['action'] = 'unpriced'
++      $row['reason'] = 'no-requests-in-window'
++      [void]$report['processed'].Add($row)
++      continue
++    }
++    Update-DispatchRecord ([string]$Rec.key) ([string]$d.id) @{
++      costRub = $p.costRub; pricedRequests = $p.requests; costForeign = $p.foreign
++      costModels = $p.models; costFiltered = $p.filtered; costSource = 'plusvibe-window'
++    }
++    $row['action'] = 'priced'
++    $row['costAfter'] = $p.costRub
++    $row['filtered'] = $p.filtered
++    [void]$report['priced'].Add([ordered]@{
++        id = [string]$d.id; model = $m.model; modelSource = $m.source
++        costRub = $p.costRub; requests = $p.requests; foreign = $p.foreign; models = $p.models
++      })
++    [void]$report['processed'].Add($row)
++  }
++
++  # Money and coverage come from the values already stored on the dispatches - no second
++  # provider query - so a dispatch priced earlier cannot move. Sessions, tokens and credits
++  # are measurements of their own: they are carried over from the stored snapshot. The
++  # snapshot is written only when a number really changed (the timestamp alone is not a change),
++  # which is what makes a second run write nothing at all.
++  $sum = 0.0; $reported = 0; $unknown = 0; $unfiltered = 0
++  foreach ($r in $rows) {
++    if ($null -ne $r['costAfter']) {
++      $sum += [double]$r['costAfter']
++      $reported++
++      if ($r['filtered'] -eq $false) { $unfiltered++ }
++    } elseif ($r['runtime'] -eq 'opencode') { $unknown++ }
++  }
++  $sum = [math]::Round($sum, 4)
++  $old = Get-Field $Rec 'budget' $null
++  $snap = [ordered]@{}
++  if ($old) {
++    foreach ($p in $old.PSObject.Properties) { $snap[$p.Name] = $p.Value }
++  } else {
++    $live = Get-TaskBudget $Rec $Sessions
++    $snap['sessions'] = $live.sessions
++    $snap['sessionCostRub'] = $live.cost_rub
++    $snap['sessionCostReported'] = $live.cost_reported
++    $snap['tokensIn'] = $live.input
++    $snap['tokensOut'] = $live.output
++    $snap['cacheRead'] = $live.cache_read
++    $snap['credits'] = $live.credits
++  }
++  $snap['costRub'] = $sum
++  $snap['costReported'] = $reported
++  $snap['costUnknown'] = $unknown
++  $snap['costUnfiltered'] = $unfiltered
++  $snap['pricingSource'] = 'plusvibe-window'
++  $changed = $false
++  if (-not $old) { $changed = $true }
++  else {
++    foreach ($k in @('costRub', 'costReported', 'costUnknown', 'costUnfiltered', 'pricingSource')) {
++      if ([string](Get-Field $old $k '') -ne [string]$snap[$k]) { $changed = $true; break }
++    }
++  }
++  if ($changed) {
++    $snap['at'] = Get-NowIso
++    Update-Record ([string]$Rec.key) @{ budget = [pscustomobject]$snap }
++    $report['budgetChanged'] = $true
++  }
++  $report['budget'] = $snap
++  $report['costAfter'] = $sum
++  return [pscustomobject]$report
++}
++
+ function Read-Terminal([string]$Handle, [int]$Lines) {
+   # Returns text (ANSI stripped), status running|exited|gone.
+   try {
+@@ -2361,6 +2576,42 @@ function Invoke-Spec {
+ 
+ # ---------------------------------------------------------------- dispatcher
+ 
++function Invoke-Reprice {
++  # Both sources are proven before the first write, so a failure cannot leave the record
++  # half-updated: Get-Sessions throws opencode-api, the key check throws plusvibe-key, and
++  # neither has touched the state.
++  $sessions = Get-Sessions
++  if (-not (Get-PlusVibeKey)) {
++    Fail 'plusvibe-key' 'the PlusVibe key is missing, so no dispatch price can be read' 'put the key into ~/.config/opencode/secrets/plusvibe.key'
++  }
++  $state = Get-State
++  $targets = @()
++  if ($Task) {
++    $targets = @(Find-Task $state $Task $Repo)
++  } else {
++    foreach ($p in $state.tasks.PSObject.Properties) { $targets += $p.Value }
++  }
++  $reports = @()
++  $restored = 0; $priced = 0; $unpriced = 0; $budgets = 0
++  foreach ($rec in $targets) {
++    $r = Reprice-Task $rec $sessions
++    $reports += $r
++    $restored += @($r.restored).Count
++    $priced += @($r.priced).Count
++    if ($r.budgetChanged) { $budgets++ }
++    foreach ($row in @($r.processed)) { if ($row['action'] -eq 'unpriced') { $unpriced++ } }
++  }
++  Write-Json ([ordered]@{
++      ok                = $true
++      tasks             = $reports.Count
++      restoredModels    = $restored
++      pricedDispatches  = $priced
++      unpricedDispatches = $unpriced
++      budgetsWritten    = $budgets
++      reports           = $reports
++    }) 8
++}
++
+ try {
+   switch ($Command) {
+ 
+@@ -2404,6 +2655,8 @@ try {
+ 
+     'gate' { Invoke-Gate }
+ 
++    'reprice' { Invoke-Reprice }
++
+     'close' { Invoke-Close }
+ 
+     'evict' {
+@@ -2447,7 +2700,7 @@ try {
+     }
+ 
+     default {
+-      Fail 'unknown-command' ("unknown or missing command '$Command'") 'commands: status | list | tree | new-task | start | wait | read | budget | gate | close | evict | tasks | mark | rollup | spec'
++      Fail 'unknown-command' ("unknown or missing command '$Command'") 'commands: status | list | tree | new-task | start | wait | read | budget | reprice | gate | close | evict | tasks | mark | rollup | spec'
+     }
+   }
+ } catch {
