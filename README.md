@@ -11,6 +11,10 @@ panel, on the Money tab and in the efficiency block on the Overview. Money is su
 only and always travels with its coverage: a row whose billing could not be priced is unknown, never
 free.
 
+Kiro credits are a third unit with no ruble price of their own, so they are valued **separately**, as a
+dated estimate read from an owner-authored price file, and shown next to the measured bill - never added
+to it (see *The money block* and *Kiro credit valuation*).
+
 No frameworks, no npm, no CDN. Python 3 standard library server + vanilla HTML/CSS/JS, hand-built
 inline SVG charts. Works fully offline.
 
@@ -22,12 +26,26 @@ py -3 serve.py                       # http://127.0.0.1:8787
 py -3 serve.py --port 9000 --host 127.0.0.1
 py -3 serve.py --state-dir C:\Users\me\.config\opencode\state
 py -3 serve.py --evals E:\my-projects\harness-lab\evals.jsonl
+py -3 serve.py --credits-pricing .\tests\fixtures\credits\credits.pricing.sample.json
 py -3 serve.py --selftest            # parse every source, print counts, exit 1 on a problem
 ```
 
-`--selftest` prints one line per source (ledger, rules, reviews, evals, overhead) and fails on a
-malformed line, a missing required field or a missing ledger/rules file. A missing `evals.jsonl` or
-`harness-overhead.jsonl` is not a failure: both views are documented to start empty.
+`--credits-pricing <path>` points the valuation at another price file than the default one in the state
+directory. That is how a run is checked against the sample fixture without the owner's live file.
+
+`--selftest` prints one line per source (ledger, rules, reviews, evals, overhead, credits-pricing) and
+fails on a malformed line, a missing required field or a missing ledger/rules file. A missing
+`evals.jsonl`, `harness-overhead.jsonl` or `harness-credits-pricing.json` is not a failure: all three
+views are documented to start empty.
+
+The `credits-pricing` line is a contract check, not a count. It reports the live file (`ok` with its
+tier and FX counts, `not found - empty state allowed`, or a failure when the live file is invalid), then
+checks the fixtures: three packages on one date with two FX dates in the sample, the expected refusal
+`credits-pricing-invalid:fx.validFrom` from the broken one, synthetic rows before the first period and
+without a date, the coverage arithmetic, the key list of `summary.credits.valuation`, both rate groups
+carrying their own tier and FX numbers, and a tier appended at a later date leaving earlier rows
+unchanged to the kopeck. It also compares a snapshot of `summary.cost` and `summary.overhead.totalRub`
+with and without a price file: the estimate may not move measured money.
 
 Default sources:
 
@@ -38,6 +56,7 @@ Default sources:
 | Reviews | `%USERPROFILE%\.config\opencode\state\harness-reviews\harness-review-*.json` | yes (may be zero files) |
 | Eval runs | `E:\my-projects\harness-lab\evals.jsonl` | no |
 | Overhead | `%USERPROFILE%\.config\opencode\state\harness-overhead.jsonl` | if present - a missing file is an empty state, not an error |
+| Kiro price file | `%USERPROFILE%\.config\opencode\state\harness-credits-pricing.json` (override: `--credits-pricing <path>`) | no - read-only, absent means `valuationStatus = "missing"`, which is an empty state |
 
 Endpoints: `GET /`, `/index.html`, `/app.js`, `/styles.css`, `/README.md`, `/api/state`, `/health`.
 `/api/state` caches each file by `(mtime_ns, size)`, so pressing **Refresh** re-parses only what moved.
@@ -52,10 +71,10 @@ text instead of running it. Deleting or editing data stays a human action in the
 
 ## Views
 
-**Overview** - five KPI cards (merged tasks, work p90 against 30 min, fix-round share against 10%,
-violations against a target of 0, rubles spent) plus, when the overhead source carries data, a sixth
-card **Not linked to tasks** (Не привязано к задачам) with the same share and coverage, all with a red/yellow/green
-border and a chip that only appears when something needs attention, a verdict line with the colour
+**Overview** - the money block first: one hero card **Total spent (measured)** that spans the row (see
+*The money block*), then five KPI cards (merged tasks, work p90 against 30 min, fix-round share against
+10%, violations against a target of 0, rubles spent per merged task), all with a red/yellow/green border
+and a chip that only appears when something needs attention, a verdict line with the colour
 legend, an **efficiency trend** (harness efficiency in percent per day, its median as a dashed
 reference, teal above the median and amber below; hovering a day opens a tip with its facts and a
 copyable brief), the median / last-day / rework / cost-per-merge / priced-coverage stats under it, a
@@ -73,21 +92,63 @@ and Kiro credits in their own group. Nulls are marked "missing", an unpriced row
 and red marks stay on `workMinutesMax > 30`, `continuations > 0`, `minutesToFirstGate > 90`.
 Deep link: `#tasks/<repo>/<task>`.
 
-**Money** - the bill on its own screen, bucketed by day (toggle to weekly): total spent with worker
-time / routine gates / deep gates as four KPIs and a fifth card **Not linked to tasks** (Не привязано к задачам) for the overhead bucket, the spend-per-bucket chart with the rubles-per-merge line when two
-buckets carry a price, rubles per merged task in the panel head, the ten most expensive tasks (click
-a row to open it in Tasks), and **cost per spec** — tasks, merges, priced tasks, rubles spent,
-rubles per merge and tokens for every spec in the ledger, with the average per priced spec in the
-header. A spec is identified by its directory name, so the three ways the ledger spells the same
-path collapse into one row; a spec without a priced task shows a dash. With no priced row the whole
-view is one empty state that says so. Kiro credits and the count of tasks whose role split is
-approximate appear on one line above the chart, never added to rubles.
+**Money** - the bill on its own screen, bucketed by day (toggle to weekly): the money block first (one
+hero card, see below), the task bill split into three role cards - worker time / routine gates / deep
+gates - under a caption that names the same `cost.totalRub` and its row coverage, so none of the three
+is a total of its own, the spend-per-bucket chart with the rubles-per-merge line when two buckets carry
+a price, rubles per merged task in the panel head, the ten most expensive tasks (click a row to open it
+in Tasks), and **cost per spec** - tasks, merges, priced tasks, rubles spent, rubles per merge and
+tokens for every spec in the ledger, with the average per priced spec in the header. A spec is
+identified by its directory name, so the three ways the ledger spells the same path collapse into one
+row; a spec without a priced task shows a dash. With no priced row the whole view is one empty state
+that says so. Kiro credits and the count of tasks whose role split is approximate appear on the caption
+line under the KPI grid, never added to rubles.
 
-The overhead card shows `summary.overhead.totalRub`. Its sub line is «{share} счёта · покрытие …» /
-"{share} of the bill · coverage …", i.e. the share of the bill, the session coverage
-`pricedSessions` of `sessions - coveredSessions`, and the task coverage `taskPricedRows` of
-`taskRows`. The prefix «не менее» / "at least" appears only when every dispatch in the period is
-priced. Under it, three blocks:
+### The money block
+
+One hero card, the same component on Money and Overview: «Всего потрачено (измерено)» / *Total spent
+(measured)*. Its value is
+
+```
+summary.cost.totalRub + summary.overhead.totalRub
+```
+
+the task bill plus the spend that no task record owns. Only measured parts are added: a part that is
+`null` does not become a `0`, it is named in a «Нет данных: …» / "No data: …" line under the value, and
+with both parts unknown the card prints a dash.
+
+Under the value the two parts are separate lines, each with its coverage:
+
+* the task bill - «задачи {cost.totalRub} · цена у {overhead.taskPricedRows} из {overhead.taskRows}
+  строк» / "tasks … · priced … of … rows";
+* the spend no task record owns - «не привязано к задачам {overhead.totalRub} · {share} общего счёта ·
+  сессии {overhead.pricedSessions}/{overhead.sessions − overhead.coveredSessions}» / "not linked to
+  tasks … · … of the whole bill · sessions …". The share is computed in the UI from the two numbers
+  printed beside it and is a dash when the hero value is not positive, so the line can never contradict
+  the number above it. The server's `summary.cost.shareOfBillPct` stays in the API for callers but is
+  not used here: it is measured over the dispatch window, while the hero is summed over the ledger.
+
+The **Kiro estimate** is a third line, apart and labelled, and it is drawn whenever the price file is
+`ok` with credits to value or when it is `missing`/`invalid`: «Kiro ≈ {estimatedRub} · оценка ·
+{estimatedCredits}/{credits} кредитов · {estimatedRows}/{rows} строк» / "Kiro ≈ … · estimate · …
+credits · … rows", followed by a short scope note ("dispatches + Kiro outside tasks; hand-opened
+sessions in a worktree are not counted", see *Known gap*). Hovering the line shows the USD per credit
+with its tier date and the RUB per USD with its FX date, taken from `valuation.rateRefs[]` and never
+recomputed in the client. When no rate covers the dates the line reads «Kiro: оценки нет · кредиты есть
+({credits}), но ни один тариф не покрывает их даты» / "no estimate …". This line is **never** part of
+the hero value: `hero.value != hero.value + credits.valuation.estimatedRub` holds by construction.
+
+A `<details>` block under the card carries the rest: what the bucket without a task record is, the full
+estimate scope, one line per rate group with the rate, both dates and the rubles that group produced,
+and the credits left unpriced with their reasons ("no rate for the date", "no date"). Its open/closed
+state survives a re-render.
+
+When the price file is absent the third line names the path from `sources.pricing` («Файл тарифов не
+найден: {path}» / "Pricing file not found: …"); when it is invalid the line names the path and the field
+out of `credits-pricing-invalid:<field>`. Neither case prints `0 ₽`, and no default rate is ever
+substituted.
+
+The overhead panels below the card are unchanged - the two tables keep their own rows:
 
 * **Топ сессий overhead** / *Top overhead sessions* - the ten most expensive sessions: date, agent,
   model, repo, title, ₽, tokens in / out / cache and the row's share of the bucket. A session at
@@ -97,15 +158,16 @@ priced. Under it, three blocks:
 * **Разрывы: провайдер vs задачи** / *Gaps: provider vs tasks* - every day whose provider total was
   measured: date, provider, task bill, residual. A negative residual is printed as it is and marked
   red.
-* **The balance line** above the chart - «Баланс {balance} на {date} · провайдер за окно {total}» /
-  *Balance … on … · provider total … for the window*, plus «остаток измерен за {n} сут.» for the
-  number of priced days.
+
+The balance line moved into the caption under the KPI grid: «Баланс {balance} на {date} · провайдер за
+окно {total}» / *Balance … on … · provider total … for the window*, plus «остаток измерен за {n} сут.»
+/ *Residual measured for n day(s)* for the number of priced days.
 
 The spend chart stacks the overhead series on the task bars, adds an `overhead` legend swatch and a
 separate tooltip row, and leaves `rubles per merge` untouched. With no overhead file both panels stay
-hidden and no overhead card is drawn: the Money view is exactly the task bill. A panel with nothing
-to show prints «Продюсер overhead не собирал» / *The producer did not collect overhead* and the
-producer command under it.
+hidden while the hero still renders - it is then exactly the task bill, and the missing part is named in
+the "No data" line instead of being drawn as `0 ₽`. A panel with nothing to show prints «Продюсер
+overhead не собирал» / *The producer did not collect overhead* and the producer command under it.
 
 **Projects** - an index of repositories (one card each: spent, rubles per merged task, priced count,
 spec count, tokens) and a **separate page per project** at `#projects/<repo>`: four KPIs for that
@@ -248,10 +310,77 @@ Null rules:
 * `residual.costRub: null` - `paged-out`, `provider-unavailable` or `before-provider-history`: the
   day is present, its money is unknown.
 
+### `harness-credits-pricing.json` - the Kiro price file
+
+Owner-authored, **read-only**, optional: the server opens it with `open(..., "r")` like every other
+source and never writes it. It lives next to the ledger in the state directory (or wherever
+`--credits-pricing` points), and it holds the two things a Kiro credit cannot know about itself: what a
+credit costs in USD and what a USD costs in rubles.
+
+```json
+{
+  "currency": "USD",
+  "tiers": [
+    { "id": "sub-1000", "credits": 1000, "usd": 20,  "validFrom": "2026-10-01" },
+    { "id": "sub-2000", "credits": 2000, "usd": 40,  "validFrom": "2026-10-01" },
+    { "id": "sub-5000", "credits": 5000, "usd": 100, "validFrom": "2026-10-01" }
+  ],
+  "overage": null,
+  "fx": [ { "rubPerUsd": 92.5, "validFrom": "2026-10-01" } ]
+}
+```
+
+`harness-credits-pricing.example.json` in this repository is a copyable template; the live file is the
+owner's, with the owner's numbers.
+
+Shape:
+
+* `tiers[]` - `id`, `credits`, `usd`, `validFrom`. The rate is `usdPerCredit = usd / credits`.
+* `fx[]` - `rubPerUsd`, `validFrom`.
+* `overage` - reserved. It is accepted by validation and carried through, but nothing reads it: the
+  owner has no overage package today.
+* `currency` - informational, kept as written.
+* `validFrom` is a `YYYY-MM-DD` **date**, never an instant.
+
+Validation rules. The whole file is refused (`valuationStatus = "invalid"`) if **any** rule breaks:
+a wrong rate would silently turn an estimate into a number that reads as measured, so there is no
+partial read and no "good enough" fallback. The error names the field:
+`credits-pricing-invalid:<field>`.
+
+| Rule | Refusal |
+|---|---|
+| `tiers` and `fx` are required and must be lists | `credits-pricing-invalid:tiers` / `:fx` |
+| a tier carries `id`, a positive `credits`, a positive `usd` | `tiers.id`, `tiers.credits`, `tiers.usd` |
+| a missing or malformed `validFrom` is an **error** - there is no "no date means always" | `tiers.validFrom` / `fx.validFrom` |
+| `usdPerCredit` inside a tier is an **error**: two sources of truth for one rate would disagree | `tiers.usdPerCredit` |
+| several tiers may share one `validFrom`, but only with an equal `usd / credits` | `tiers.validFrom` |
+| a duplicate `validFrom` in `fx` is always an **error** | `fx.validFrom` |
+| `rubPerUsd` must be positive | `fx.rubPerUsd` |
+| the file is not valid JSON | `credits-pricing-invalid:json` |
+
+Two rules are easy to get wrong:
+
+* **Equal rates may share a date.** The owner's three packages (1000/$20, 2000/$40, 5000/$100) are all
+  $0.02 per credit, so they sit on one date and are legal. Two *different* rates on one date are a
+  refusal, because then `rateRef` - and the estimate - would be a lie. `rateRef` names the
+  lexicographically first `id` among the tiers of that date, so the label never depends on the order of
+  the file.
+* **`validFrom` must not be later than the earliest credit row.** The estimate picks the last entry
+  whose `validFrom` is not after the row's day; a file that starts after the history prices nothing and
+  the coverage reads 0%, with the warning `credits-pricing-zero-coverage`. The template says so in its
+  `_readme` block, and `--selftest` prints the live file's tier and FX counts so a zero-coverage file is
+  visible before the UI is opened.
+
+A missing file is not a refusal: `valuationStatus = "missing"`, `valuation = null`, the warning
+`credits-pricing-missing`, and the card shows the path to create. Both states are covered by
+`--selftest`, which stays green for a missing live file and exits 1 for an invalid one.
+
 ### `/api/state`
 
 `{generatedAt, sources, ledger[], rules[], reviews[], evals[], overhead[], summary{}, warnings[]}`.
-`sources` carries every resolved path plus `evalsPresent` and `overheadPresent`.
+`sources` carries every resolved path - including `pricing` - plus `evalsPresent`, `overheadPresent` and
+`pricingPresent`. The price file path is read from `sources.pricing`, never from a client-side constant,
+which is what lets `--credits-pricing` redirect the whole valuation.
 
 `summary` is computed server-side from the ledger, not copied from the review file:
 
@@ -262,7 +391,8 @@ Null rules:
 * `violations` - `total` (sum over computable kinds), `byKind` (count, computable, registered,
   owning rule ids) and `byRule`;
 * `weeks` (12 ISO weeks) and `days` (14 days) - `merged`, `fix` and `total` per bucket;
-* `credits` - work/gate/total sums over non-null values and how many tasks report them;
+* `credits` - work/gate/total sums over non-null values, how many tasks report them,
+  `valuationStatus` and `valuation` (see *Kiro credit valuation* below);
 * `evals` - runs, rows, tasks, last run and its pass rate;
 * `limits`, `warnings`.
 
@@ -292,6 +422,97 @@ Counting rules:
   falls inside it, so the share and the gaps compare like with like.
 * `topSessions` is the ten most expensive sessions, `hot` set at `costRub >= 10`; `gaps` is every
   day whose provider total is measured.
+
+## Kiro credit valuation
+
+Credits are already in the data: `ledger[].credits` and the `kind = "kiro"` overhead rows. The price
+file turns them into rubles as a **dated estimate computed at read time**. Nothing is written: the
+ledger keeps credits, the response carries the estimate, and a new tariff re-values the rows on the
+next request - the history is never rewritten.
+
+Source rows are `ledger[].credits` - only that field, never `creditsWork + creditsGate` - and overhead
+rows with `kind = "kiro"`. A row without credits never enters the estimate. The row's day is the UTC
+day of `createdAt` / `at`.
+
+### The dated rate rule
+
+For a row dated D, take the **last tier with `validFrom <= D`** and, **independently**, the **last FX
+entry with `validFrom <= D`**. The two are chosen separately on purpose: a row that falls between two
+FX dates keeps the older tier and takes the newer rate, and `rateRef` spells out exactly which pair was
+used.
+
+```
+rubPerCredit = usdPerCredit(tier) × rubPerUsd(fx)
+rubEstimate  = credits × rubPerCredit
+rateRef      = "tier:<id>@<tierValidFrom>/fx@<fxValidFrom>"
+```
+
+so `tier:sub-1000@2026-10-01/fx@2026-10-15` means the tier dated 2026-10-01 priced with the FX rate
+dated 2026-10-15. Adding a tariff with `validFrom = D′` changes only rows dated D′ or later; every
+earlier row keeps its old `rateRef` and its rubles **to the kopeck**, because the sums accumulate
+unrounded and are rounded once on the way out.
+
+`summary.credits.valuation`:
+
+| Field | Meaning |
+|---|---|
+| `estimatedRub` | the estimate in rubles, `null` **iff** `estimatedCredits == 0` |
+| `credits` | all credits the estimate looked at |
+| `estimatedCredits` | credits that got a rate |
+| `estimatedRows` / `rows` | how many of those rows were priced |
+| `coveragePct` | `100 × estimatedCredits / credits`, `null` when `credits == 0` |
+| `rateRefs[]` | one group per `rateRef`: `{rateRef, credits, rub, estimateConfidence, usdPerCredit, rubPerUsd, tierValidFrom, fxValidFrom}` - the numbers the rubles came from, not a reading of the label |
+| `unpricedCredits` | credits left out of the sum |
+| `unpriced[]` | `{date, source, credits, unpricedReason}` for every row that stayed out |
+| `estimateConfidence` | always `"estimate"` |
+| `periodStart` / `periodEnd` | bounds of **all** accounted rows, priced or not, so a late price file cannot shrink the period |
+| `warnings` | `no-credit-rows` when nothing is worth valuing, `credits-pricing-zero-coverage` when rows exist but no period covers them |
+
+`summary.credits.valuationStatus` is `ok`, `missing` or `invalid`. For `missing`/`invalid`,
+`valuation = null` and the reason travels in the top-level `warnings` as `credits-pricing-missing` or
+`credits-pricing-invalid:<field>`, so the status and the code can never disagree.
+
+Null rules:
+
+* `estimatedRub` is `null` **exactly** when `estimatedCredits` is 0 - "nothing was priced" is not "₽0
+  was priced", and the UI says that in words instead of printing a number.
+* `unpricedReason: "no-pricing-period"` - no entry at or before the row's day, i.e. the price file
+  starts too late. That is the failure the `validFrom` warning exists to prevent.
+* `unpricedReason: "no-date"` - the row carries no parsable `createdAt` / `at`, so no day can be chosen.
+* `coveragePct` is `null` when there are no credits at all; a row with `credits == 0` enters neither
+  `credits` nor the coverage.
+* `estimateConfidence` is `"estimate"` on the block and on every `rateRefs[]` entry. No estimate field
+  is called `costRub` or `totalRub`, and `estimatedRub` never appears inside `summary.cost`.
+
+### The estimate never enters the measured bill
+
+The two numbers live side by side and never merge. `estimatedRub` does not touch `costRub`, `totalRub`,
+`billTotalRub`, `shareOfBillPct`, `tasks[].costRub` or `rubles per merge`: the measured money is
+computed from dispatches (and the provider residual), the estimate from credits. That is also why
+adding, editing or deleting the price file leaves `summary.cost` and `summary.overhead.totalRub`
+identical - the `--selftest` property check compares that snapshot with and without a price file.
+
+The UI keeps the separation visible: the measured total is the hero value, and the estimate is its own
+line, styled muted and labelled «оценка» / *estimate* with its credit and row coverage. There is no
+"measured + estimate" number anywhere on the page.
+
+### Order of magnitude
+
+Credits are large and one credit is worth cents, so the estimate and the measured bill differ by an
+order of magnitude. **Example measured on 2026-11-18**: 16 066 credits × $0.02 per credit = $321.32,
+about **29 700 ₽** at 92.5 ₽/$, against **4 449 ₽** measured for the same ledger. That gap is the
+reason for the two-number rule, not a defect in it: Kiro is a subscription plus credits, its sessions
+never pass through OpenCode billing, and folding the two together would move the headline by an order
+of magnitude in either direction. The figures are an example snapshot, not a contract - re-read the
+live `summary.credits.valuation.estimatedRub` and `summary.cost.totalRub` for today's numbers.
+
+### Known gap
+
+A Kiro session opened **by hand inside a task worktree** is counted nowhere: the producer does not
+write it as `kind = "kiro"` overhead (the worktree belongs to a task) and it is not a dispatch, so it
+reaches neither `overhead.credits` nor `ledger[].credits`. The estimate therefore undercounts
+hand-run work. The card says so on its scope line and in full in the details block, instead of
+implying complete coverage.
 
 ## Metric definitions and the chip rule
 
@@ -323,7 +544,8 @@ a session, which cannot be a real value for a dispatched task, so the UI renders
 `tokensIn`/`tokensOut` as "not recorded" and keeps a `0` cache read as a real zero.
 
 `credits` is a third unit: **Kiro credits**, not rubles. It is shown in its own column, its own panel
-group and one line on the Money view, and is never added to any ruble total.
+group and as its own labelled line inside the money block, next to its dated estimate (see *Kiro credit
+valuation*); it is never added to any ruble total.
 
 `summary.cost` (`totalRub`, `workRub`, `gateRoutineRub`, `gateDeepRub`, `pricedTasks`, `rows`,
 `unpricedTasks`, `tasksWithCostField`, `coveragePct`, `deepSharePct`, `foreignRequests`,
@@ -348,7 +570,8 @@ The bucket carries the same coverage rule as every other sum: rubles over priced
 of priced sessions out of `sessions - coveredSessions`, and the task side as `taskPricedRows` of
 `taskRows`. `summary.cost.perMergedRub` and `totalRub` are untouched by the overhead file — the
 `billTotalRub`, `shareOfBillPct`, `taskPricedRows` and `taskRows` in `summary.cost` are copies for
-the share line, which is why the same ledger reports the same task bill with or without it.
+the share line, which is why the same ledger reports the same task bill with or without it. The hero
+value on Money and Overview is this bucket plus `summary.cost.totalRub`, and nothing else.
 
 ## Efficiency index
 
