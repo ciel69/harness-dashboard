@@ -80,10 +80,11 @@ path collapse into one row; a spec without a priced task shows a dash. With no p
 view is one empty state that says so. Kiro credits and the count of tasks whose role split is
 approximate appear on one line above the chart, never added to rubles.
 
-**Projects** - the same numbers cut by repository: four KPIs (spent in total, rubles per merged task,
-tasks, how many carry a price) and a two-level table where each project row (tinted, clickable into its
-task list) sits above the specs that make it up. A spec with nothing priced shows a dash; the project
-total counts only what the billing could price.
+**Projects** - an index of repositories (one card each: spent, rubles per merged task, priced count,
+spec count, tokens) and a **separate page per project** at `#projects/<repo>`: four KPIs for that
+project, its specs as a table, and a daily chart of merged tasks where the tooltip carries that day's
+spend. Unknown repository falls back to the index with a line saying so. The split exists so a project
+can grow its own charts later without touching the index.
 
 **Rules** - the registry with status, metric, before -> after from the newest review's `decide`
 block, a verdict badge (keep / revert / gathering / unmeasured / awaiting-probe) with the reviewer's

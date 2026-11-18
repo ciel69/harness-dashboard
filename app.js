@@ -203,12 +203,11 @@ const I18N = {
     'money.colGate': 'Gates \u20bd',
     'money.colTokens': 'Tok in',
     'money.perMergeStat': '{value} per merge',
-    'projects.title': 'Projects',
-    'projects.caption': 'Totals per project, with every spec inside it. Rubles come from priced rows only; a project with nothing priced shows a dash, never 0. Click a project to open its tasks.',
-    'projects.count': '{projects} project(s) \u00b7 {tasks} task(s)',
+    'projects.caption': 'One card per project. Rubles come from priced rows only; a project with nothing priced shows a dash, never 0. Open a project for its own page with its specs and daily chart.',
     'projects.empty': 'No project in the ledger yet.',
     'projects.total': 'Spent in total',
-    'projects.totalSub': 'over {projects} project(s)',
+    'projects.totalSubOne': 'the whole project \u00b7 {specs} spec(s)',
+    'projects.missing': 'No project named {repo} in the ledger. Showing all projects.',
     'projects.perMerge': '\u20bd per merged task',
     'projects.perMergeSub': 'over {n} priced merge(s)',
     'projects.tasksKpi': 'Tasks',
@@ -216,7 +215,15 @@ const I18N = {
     'projects.pricedKpi': 'Price known',
     'projects.pricedSub': '{priced} of {tasks} task(s)',
     'projects.specsCount': 'specs: {n}',
-    'projects.colGroup': 'Project / spec',
+    'projects.back': 'All projects',
+    'projects.meta': '{tasks} task(s) \u00b7 {merged} merged \u00b7 {specs} spec(s)',
+    'projects.specsHead': 'Specs in this project',
+    'projects.chartHead': 'Merged tasks per day',
+    'projects.chartEmpty': 'No dated task in this project.',
+    'projects.chartAria': 'Merged tasks per day in {repo}',
+    'projects.chartNote': '{n} day(s)',
+    'projects.chartCaption': '{merged} of {tasks} tasks in this project are merged. Bars are merges per day; the tooltip carries that day\'s spend.',
+    'projects.barTip': '{day}: merged {merged} of {total} \u00b7 spent {cost}',
     'money.specsTitle': 'Cost per spec',
     'money.specsCaption': 'A spec is a group of tasks from one spec file. Price is known for {priced} of {specs} spec(s); the average per priced spec is {avg}. A spec with no priced task shows a dash, never 0.',
     'money.specsCount': '{tasks} task(s) in {specs} spec(s)',
@@ -605,12 +612,11 @@ const I18N = {
     'money.colGate': 'Гейты \u20bd',
     'money.colTokens': 'Ток. вход',
     'money.perMergeStat': '{value} за слияние',
-    'projects.title': 'Проекты',
-    'projects.caption': 'Итоги по проекту и каждая спека внутри. Рубли — только по оценённым задачам; где цены нет, стоит прочерк, а не ноль. Клик по проекту открывает его задачи.',
-    'projects.count': 'проектов {projects} \u00b7 задач {tasks}',
+    'projects.caption': 'Одна карточка — один проект. Рубли — только по оценённым задачам; где цены нет, стоит прочерк, а не ноль. Откройте проект — у него своя страница со спеками и графиком по дням.',
     'projects.empty': 'Проектов в ledger пока нет.',
     'projects.total': 'Потрачено всего',
-    'projects.totalSub': 'по {projects} проектам',
+    'projects.totalSubOne': 'весь проект \u00b7 спек {specs}',
+    'projects.missing': 'Проекта {repo} в ledger нет. Показаны все проекты.',
     'projects.perMerge': '\u20bd за слитую задачу',
     'projects.perMergeSub': 'по {n} слитым с ценой',
     'projects.tasksKpi': 'Задачи',
@@ -618,7 +624,15 @@ const I18N = {
     'projects.pricedKpi': 'Цена известна',
     'projects.pricedSub': '{priced} из {tasks} задач',
     'projects.specsCount': 'спек: {n}',
-    'projects.colGroup': 'Проект / спека',
+    'projects.back': 'Все проекты',
+    'projects.meta': 'задач {tasks} \u00b7 слито {merged} \u00b7 спек {specs}',
+    'projects.specsHead': 'Спеки проекта',
+    'projects.chartHead': 'Слито задач по дням',
+    'projects.chartEmpty': 'В этом проекте нет задач с датой.',
+    'projects.chartAria': 'Слито задач по дням в {repo}',
+    'projects.chartNote': 'дней {n}',
+    'projects.chartCaption': 'Слито {merged} из {tasks} задач проекта. Столбики — слияния по дням; траты дня в подсказке.',
+    'projects.barTip': '{day}: слито {merged} из {total} \u00b7 потрачено {cost}',
     'money.specsTitle': 'Стоимость по спекам',
     'money.specsCaption': 'Спека — это группа задач из одного файла спеки. Цена известна у {priced} из {specs} спек; в среднем на спеку с ценой — {avg}. У спеки без оценённых задач стоит прочерк, а не ноль.',
     'money.specsCount': 'задач {tasks} в {specs} спеках',
@@ -1075,22 +1089,6 @@ function init() {
     tip.addEventListener('mouseleave', closeChartTip);
   }
 
-  $('projects-table').addEventListener('click', (event) => {
-    const row = event.target.closest('tr.project-row');
-    if (!row) return;
-    state.filters = { q: '', repo: row.dataset.repo, outcome: '', mode: '', runtime: '', spec: '', minMax: '', maxMax: '' };
-    setView('tasks');
-    renderTasks();
-  });
-  $('projects-table').addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    const row = event.target.closest('tr.project-row');
-    if (!row) return;
-    event.preventDefault();
-    state.filters = { q: '', repo: row.dataset.repo, outcome: '', mode: '', runtime: '', spec: '', minMax: '', maxMax: '' };
-    setView('tasks');
-    renderTasks();
-  });
   document.addEventListener('click', (event) => {
     if (!tip || tip.hidden) return;
     if (tip.contains(event.target)) return;
@@ -1178,12 +1176,17 @@ function init() {
   if (initialView === 'tasks' && rest.length) {
     state.pendingTask = decodeURIComponent(rest.join('/'));
   }
+  state.project = initialView === 'projects' && rest.length ? decodeURIComponent(rest.join('/')) : null;
   setView(VIEWS.includes(initialView) ? initialView : 'overview', false);
   /* A hash edited by hand (or a link pasted into the same tab) still switches
-     the view instead of silently doing nothing. */
+     the view instead of silently doing nothing. `#projects/<repo>` opens that
+     project's page. */
   window.addEventListener('hashchange', () => {
-    const view = (location.hash || '').replace('#', '').split('/')[0];
-    if (VIEWS.includes(view)) setView(view, false);
+    const raw = (location.hash || '').replace('#', '');
+    const [view, ...parts] = raw.split('/');
+    if (!VIEWS.includes(view)) return;
+    state.project = view === 'projects' && parts.length ? decodeURIComponent(parts.join('/')) : null;
+    setView(view, false);
   });
   loadData();
 }
@@ -2231,98 +2234,184 @@ function renderEfficiency() {
 }
 
 
-/* Projects: the same numbers as the Money view, cut by repository and then by
-   spec inside it. A project row is a button into its task list. */
+/* Projects: an index of repositories and a page per repository. The route is
+   #projects/<repo>, so a project can grow its own charts without touching the
+   index. Money follows the same rules as everywhere: priced rows only, a dash
+   where nothing was priced. */
+function projectSpecs(repo) {
+  return (state.data.summary.specs || []).filter((spec) => spec.repo === repo);
+}
+
+function projectRows(repo) {
+  return state.data.ledger.filter((row) => row.repo === repo);
+}
+
+function projectTotals(project) {
+  const spend = project.costRub;
+  return [
+    [t('projects.total'), moneyCell(spend), t('unit.rub'), t('projects.totalSubOne', { specs: project.specs })],
+    [t('projects.perMerge'), moneyCell(project.perMergedRub), t('unit.rub'), t('projects.perMergeSub', { n: project.pricedMerged })],
+    [t('projects.tasksKpi'), int(project.tasks), '', t('projects.tasksSub', { merged: project.merged, specs: project.specs })],
+    [t('projects.pricedKpi'), int(project.priced), '', t('projects.pricedSub', { priced: project.priced, tasks: project.tasks })],
+  ].map(([label, value, unit, sub]) => kpiCard({
+    label, value, unit: unit || undefined, status: 'neutral', sub,
+  })).join('');
+}
+
 function renderProjects() {
   if (!state.data) return;
   const projects = state.data.summary.projects || [];
-  const kpis = $('projects-kpis');
-  const table = $('projects-table');
-  const count = $('projects-count');
+  const index = $('projects-index');
+  const detail = $('projects-detail');
+  const grid = $('projects-grid');
 
   if (!projects.length) {
-    kpis.innerHTML = '';
-    count.textContent = '';
-    table.innerHTML = `<p class="empty-cell">${esc(t('projects.empty'))}</p>`;
+    index.hidden = false;
+    detail.hidden = true;
+    grid.innerHTML = `<p class="empty-cell">${esc(t('projects.empty'))}</p>`;
     return;
   }
 
-  const tasks = projects.reduce((sum, p) => sum + p.tasks, 0);
-  const merged = projects.reduce((sum, p) => sum + p.merged, 0);
-  const priced = projects.reduce((sum, p) => sum + p.priced, 0);
-  const specs = projects.reduce((sum, p) => sum + p.specs, 0);
-  const spend = projects.reduce((sum, p) => sum + (p.costRub || 0), 0);
-  const pricedMerged = projects.reduce((sum, p) => sum + p.pricedMerged, 0);
-  const perMerge = pricedMerged ? spend / pricedMerged : null;
+  const repo = state.project;
+  const project = repo ? projects.find((item) => item.repo === repo) : null;
 
-  kpis.innerHTML = [
-    kpiCard({
-      label: t('projects.total'),
-      value: moneyCell(spend || (priced ? 0 : null)),
-      unit: t('unit.rub'),
-      status: 'neutral',
-      sub: t('projects.totalSub', { projects: projects.length }),
-    }),
-    kpiCard({
-      label: t('projects.perMerge'),
-      value: moneyCell(perMerge),
-      unit: t('unit.rub'),
-      status: 'neutral',
-      sub: t('projects.perMergeSub', { n: pricedMerged }),
-    }),
-    kpiCard({
-      label: t('projects.tasksKpi'),
-      value: int(tasks),
-      status: 'neutral',
-      sub: t('projects.tasksSub', { merged, specs }),
-    }),
-    kpiCard({
-      label: t('projects.pricedKpi'),
-      value: int(priced),
-      status: 'neutral',
-      sub: t('projects.pricedSub', { priced, tasks }),
-    }),
-  ].join('');
+  if (!project) {
+    index.hidden = false;
+    detail.hidden = true;
+    const missing = repo
+      ? `<p class="caption">${esc(t('projects.missing', { repo }))}</p>`
+      : '';
+    grid.innerHTML = missing + projects.map((item) => {
+      const spend = item.costRub === null ? DASH : `${moneyCell(item.costRub)} ${t('unit.rub')}`;
+      const per = item.perMergedRub === null ? DASH : `${moneyCell(item.perMergedRub)} ${t('unit.rub')}`;
+      return `<a class="project-card" href="#projects/${encodeURIComponent(item.repo)}">
+        <div class="pc-head">
+          <span class="pc-name">${esc(item.repo)}</span>
+          <span class="pc-go" aria-hidden="true">→</span>
+        </div>
+        <div class="pc-spend">${spend}</div>
+        <div class="pc-row"><span>${esc(t('projects.tasksKpi'))}</span><span class="mono">${int(item.tasks)}</span></div>
+        <div class="pc-row"><span>${esc(t('projects.perMerge'))}</span><span class="mono">${per}</span></div>
+        <div class="pc-row"><span>${esc(t('projects.pricedKpi'))}</span><span class="mono">${int(item.priced)} / ${int(item.tasks)}</span></div>
+        <div class="pc-row dim"><span>${esc(t('projects.specsCount', { n: item.specs }))}</span><span class="mono">${item.tokens === null ? DASH : compactNum(item.tokens)}</span></div>
+      </a>`;
+    }).join('');
+    return;
+  }
 
-  count.textContent = t('projects.count', { projects: projects.length, tasks });
+  index.hidden = true;
+  detail.hidden = false;
+  $('project-title').textContent = project.repo;
+  $('project-meta').textContent = t('projects.meta', {
+    tasks: project.tasks, merged: project.merged, specs: project.specs,
+  });
+  $('project-kpis').innerHTML = projectTotals(project);
 
-  const cells = (row, extraClass) => {
-    const money = row.costRub === null ? `<span class="dim">${DASH}</span>` : moneyCell(row.costRub);
-    const per = row.perMergedRub === null ? `<span class="dim">${DASH}</span>` : moneyCell(row.perMergedRub);
-    return `<td class="num">${int(row.tasks)}</td>
-      <td class="num">${int(row.merged)}</td>
-      <td class="num ${row.priced ? '' : 'dim'}">${int(row.priced)}</td>
-      <td class="num ${extraClass}">${money}</td>
-      <td class="num ${extraClass}">${per}</td>
-      <td class="num dim">${row.tokens === null ? DASH : compactNum(row.tokens)}</td>`;
-  };
+  const specs = projectSpecs(project.repo);
+  $('project-specs-count').textContent = t('projects.specsCount', { n: specs.length });
+  $('project-specs').innerHTML = specs.length
+    ? `<table><thead><tr>
+        <th>${esc(t('money.colSpec'))}</th>
+        <th class="num">${esc(t('money.colTasks'))}</th>
+        <th class="num">${esc(t('money.colMerged'))}</th>
+        <th class="num">${esc(t('money.colPricedShort'))}</th>
+        <th class="num">${esc(t('money.colSpent'))}</th>
+        <th class="num">${esc(t('money.colPerMergeShort'))}</th>
+        <th class="num">${esc(t('money.colTokensShort'))}</th>
+      </tr></thead><tbody>
+      ${specs.map((spec) => `<tr>
+        <td class="strong">${esc(spec.name || t('money.noSpec'))}</td>
+        <td class="num">${int(spec.tasks)}</td>
+        <td class="num">${int(spec.merged)}</td>
+        <td class="num ${spec.priced ? '' : 'dim'}">${int(spec.priced)}</td>
+        <td class="num ${spec.costRub === null ? 'dim' : ''}">${spec.costRub === null ? DASH : moneyCell(spec.costRub)}</td>
+        <td class="num ${spec.perMergedRub === null ? 'dim' : ''}">${spec.perMergedRub === null ? DASH : moneyCell(spec.perMergedRub)}</td>
+        <td class="num dim">${spec.tokens === null ? DASH : compactNum(spec.tokens)}</td>
+      </tr>`).join('')}
+      </tbody></table>`
+    : `<p class="empty-cell">${esc(t('money.specsEmpty'))}</p>`;
 
-  const body = projects.map((project) => {
-    const rows = [`<tr class="project-row" data-repo="${esc(project.repo)}" tabindex="0" title="${esc(t('projects.caption'))}">
-        <td class="strong">${esc(project.repo || DASH)}
-          <span class="dim" style="margin-left:8px;font-size:11px">${esc(t('projects.specsCount', { n: project.specs }))}</span>
-        </td>
-        ${cells(project, '')}
-      </tr>`];
+  renderProjectChart(project);
+}
 
-    (project.specList || []).forEach((spec) => {
-      rows.push(`<tr class="spec-row">
-          <td class="spec-name">${esc(spec.name || t('money.noSpec'))}</td>
-          ${cells(spec, 'dim')}
-        </tr>`);
+/* One chart per project page, computed from that project's own rows: merged
+   tasks per day with the priced rubles of that day in the tooltip. */
+function renderProjectChart(project) {
+  const host = $('project-chart');
+  const caption = $('project-chart-caption');
+  const note = $('project-chart-note');
+  if (!host) return;
+  host.innerHTML = '';
+
+  const rows = projectRows(project.repo);
+  const byDay = new Map();
+  rows.forEach((row) => {
+    const day = (row.createdAtParsed || '').slice(0, 10);
+    if (!day) return;
+    const bucket = byDay.get(day) || { day, merged: 0, total: 0, cost: 0, priced: 0 };
+    bucket.total += 1;
+    if (row.outcome === 'merged') bucket.merged += 1;
+    if (row.isPriced) {
+      bucket.cost += row.costRub || 0;
+      bucket.priced += 1;
+    }
+    byDay.set(day, bucket);
+  });
+
+  const days = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)).slice(-14);
+  if (!days.length) {
+    host.innerHTML = `<p class="chart-empty">${esc(t('projects.chartEmpty'))}</p>`;
+    if (caption) caption.textContent = '';
+    if (note) note.textContent = '';
+    return;
+  }
+
+  const W = Math.max(320, host.clientWidth || 640);
+  const H = 180;
+  const M = { l: 36, r: 12, t: 12, b: 24 };
+  const iw = W - M.l - M.r;
+  const ih = H - M.t - M.b;
+  const max = Math.max(1, ...days.map((day) => day.merged));
+  const step = niceStep(max, 1);
+  const top = step * Math.ceil(max / step);
+  const y = (value) => M.t + ih - (value / top) * ih;
+
+  const svg = svgEl('svg', {
+    width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: 'svg', role: 'img',
+    'aria-label': t('projects.chartAria', { repo: project.repo }),
+  });
+
+  for (let tick = 0; tick <= top + 1e-9; tick += step) {
+    const yy = y(tick);
+    svg.appendChild(svgEl('line', { class: 'grid-line', x1: M.l, x2: W - M.r, y1: yy, y2: yy }));
+    svg.appendChild(svgEl('text', { x: M.l - 8, y: yy, 'text-anchor': 'end', 'dominant-baseline': 'central', class: 'label' }, String(Math.round(tick))));
+  }
+
+  const groupWidth = iw / days.length;
+  const barWidth = Math.min(26, Math.max(4, groupWidth * 0.5));
+  days.forEach((day, index) => {
+    const center = M.l + index * groupWidth + groupWidth / 2;
+    const height = Math.max(day.merged > 0 ? 2 : 0, (day.merged / top) * ih);
+    const rect = svgEl('rect', {
+      class: 'bar-merged', x: center - barWidth / 2, y: M.t + ih - height,
+      width: barWidth, height, rx: 2,
     });
-    return rows.join('');
-  }).join('');
+    rect.appendChild(svgEl('title', {}, t('projects.barTip', {
+      day: day.day, merged: day.merged, total: day.total,
+      cost: day.priced ? money(day.cost) : t('value.notPriced'),
+    })));
+    svg.appendChild(rect);
+    svg.appendChild(svgEl('text', { x: center, y: H - 8, 'text-anchor': 'middle', class: 'label' }, day.day.slice(8)));
+  });
 
-  table.innerHTML = `<table class="projects-table"><thead><tr>
-      <th>${esc(t('projects.colGroup'))}</th>
-      <th class="num">${esc(t('money.colTasks'))}</th>
-      <th class="num">${esc(t('money.colMerged'))}</th>
-      <th class="num">${esc(t('money.colPricedShort'))}</th>
-      <th class="num">${esc(t('money.colSpent'))}</th>
-      <th class="num">${esc(t('money.colPerMergeShort'))}</th>
-      <th class="num">${esc(t('money.colTokensShort'))}</th>
-    </tr></thead><tbody>${body}</tbody></table>`;
+  host.appendChild(svg);
+
+  if (note) note.textContent = t('projects.chartNote', { n: days.length });
+  if (caption) {
+    caption.textContent = t('projects.chartCaption', {
+      merged: project.merged, tasks: project.tasks,
+    });
+  }
 }
 
 function renderMoney() {

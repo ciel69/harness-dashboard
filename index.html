@@ -145,15 +145,35 @@
   </section>
 
   <section class="view" id="view-projects" role="tabpanel" aria-labelledby="tab-projects" hidden>
-    <div class="kpi-grid kpi-grid-4" id="projects-kpis"></div>
+    <div id="projects-index">
+      <p class="caption" data-i18n="projects.caption">Totals per project, with every spec inside it. Rubles come from priced rows only; a project with nothing priced shows a dash, never 0. Open a project for its own page.</p>
+      <div class="projects-grid" id="projects-grid"></div>
+    </div>
 
-    <div class="panel">
-      <div class="panel-head">
-        <h2 data-i18n="projects.title">Projects</h2>
-        <span class="muted" id="projects-count"></span>
+    <div id="projects-detail" hidden>
+      <div class="project-head">
+        <a class="back-link" href="#projects" data-i18n="projects.back">All projects</a>
+        <span class="muted" id="project-meta"></span>
       </div>
-      <p class="caption" data-i18n="projects.caption">Totals per project, with every spec inside it. Rubles come from priced rows only; a project with nothing priced shows a dash, never 0.</p>
-      <div class="table-wrap" id="projects-table"></div>
+      <h2 class="project-title" id="project-title"></h2>
+      <div class="kpi-grid kpi-grid-4" id="project-kpis"></div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 data-i18n="projects.specsHead">Specs in this project</h2>
+          <span class="muted" id="project-specs-count"></span>
+        </div>
+        <div class="table-wrap" id="project-specs"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 data-i18n="projects.chartHead">Merged tasks per day</h2>
+          <span class="muted mono" id="project-chart-note"></span>
+        </div>
+        <div class="chart" id="project-chart"></div>
+        <p class="caption" id="project-chart-caption"></p>
+      </div>
     </div>
   </section>
 
