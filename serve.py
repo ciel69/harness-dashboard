@@ -1397,9 +1397,40 @@ def build_specs(rows):
     return specs
 
 
-def build_projects(rows, specs):
+OVERHEAD_PROJECT_FIELDS = (
+    ("overheadRub", "costRub"),
+    ("overheadCredits", "credits"),
+    ("overheadSessions", "sessions"),
+    ("overheadPricedSessions", "pricedSessions"),
+)
+
+
+def overhead_by_repo(overhead):
+    """`summary.overhead.perRepo` indexed by repository name.
+
+    The residual is account-level: it carries no repository and stays out of
+    this lookup. A repo missing from the index has no overhead rows at all,
+    which is not the same as zero, so callers get `None` and never 0.
+    """
+    per_repo = (overhead or {}).get("perRepo") or []
+    return {item.get("repo"): item for item in per_repo if isinstance(item, dict)}
+
+
+def build_projects(rows, specs, overhead=None):
     """Per-repo totals plus the specs that make them up. Same rules as the spec
-    table: rubles only from priced rows, coverage next to the sum."""
+    table: rubles only from priced rows, coverage next to the sum.
+
+    `overhead` is read for its `perRepo` block only: a project gains the cost
+    of the sessions outside its tasks as four separate `overhead*` fields,
+    while `costRub`, `perMergedRub`, `tasks`, `merged`, `priced`, `specs` and
+    `tokens` keep the values the task bill gives them.
+
+    A repo shows up here when it has a ledger row or an overhead session: a
+    project page that hides its sessions outside tasks is exactly the blind spot
+    this block exists to close. Such a repo has no task row, so `tasks`,
+    `merged`, `priced`, `specs` and `tokens` stay 0 and `costRub` stays null,
+    and property 2 closes over the live payload.
+    """
     projects = {}
     for row in rows:
         repo = row.get("repo") or ""
@@ -1441,6 +1472,25 @@ def build_projects(rows, specs):
         by_repo.setdefault(spec["repo"], []).append(spec)
         projects[spec["repo"]]["specs"] = projects[spec["repo"]].get("specs", 0)
 
+    repo_overhead = overhead_by_repo(overhead)
+    for name in repo_overhead:
+        if name in projects:
+            continue
+        projects[name] = {
+            "repo": name,
+            "tasks": 0,
+            "merged": 0,
+            "priced": 0,
+            "unpriced": 0,
+            "pricedMerged": 0,
+            "costRub": 0.0,
+            "workRub": 0.0,
+            "gateRub": 0.0,
+            "tokens": 0,
+            "tasksWithTokens": 0,
+            "specs": 0,
+        }
+
     out = []
     for repo, bucket in projects.items():
         bucket["specs"] = len(by_repo.get(repo, []))
@@ -1451,6 +1501,9 @@ def build_projects(rows, specs):
         bucket["perMergedRub"] = (
             round4(bucket["costRub"] / bucket["pricedMerged"])
             if bucket["costRub"] is not None and bucket["pricedMerged"] else None)
+        entry = repo_overhead.get(repo) or {}
+        for field, source in OVERHEAD_PROJECT_FIELDS:
+            bucket[field] = entry.get(source)
         bucket["specList"] = by_repo.get(repo, [])
         out.append(bucket)
 
@@ -2149,7 +2202,7 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "window": window,
         "specs": build_specs(rows),
-        "projects": build_projects(rows, build_specs(rows)),
+        "projects": build_projects(rows, build_specs(rows), overhead),
         "specsOnDisk": build_specs_on_disk(spec_items or [], rows, spec_problems),
         "counts": counts,
         "workP90": {
@@ -3073,6 +3126,21 @@ def selftest(paths):
                        "n/a" if overhead["credits"] is None else "%.2f" % overhead["credits"]))
             for warning in overhead["warnings"]:
                 print("       warning: %s" % warning)
+            # Property 2 of design.md, on the live payload: what the project
+            # pages show adds up to the account-level session sum, to a kopeck.
+            # The residual has no repository dimension and is outside both sides.
+            built = build_state(paths, cache)
+            projects = built["summary"]["projects"]
+            summed = _sum_known([item.get("overheadRub") for item in projects])
+            session_rub = built["summary"]["overhead"]["sessionRub"]
+            same = (summed is None and session_rub is None) or (
+                summed is not None and session_rub is not None
+                and abs(summed - session_rub) <= 0.01)
+            report(same, "overhead-sum",
+                   "sum(projects[].overheadRub) %s == overhead.sessionRub %s over %d project(s)" % (
+                       "n/a" if summed is None else "%.4f" % summed,
+                       "n/a" if session_rub is None else "%.4f" % session_rub,
+                       len(projects)))
         else:
             report(True, "overhead", "not found - empty state allowed (%s)" % paths["overhead"])
     except DataError as exc:
@@ -3267,6 +3335,39 @@ def selftest_overhead(path):
                    for key in duplicate_keys)
            and len(set(keys)) < len(rows), "duplicate-key",
            "%d repeated key(s) kept the last row and are reported" % len(duplicate_keys))
+
+    # Requirement 2.1/2.3/2.4: per-project overhead comes from perRepo, a repo
+    # absent from it gets null and never 0, credits stay their own unit, and the
+    # account residual is not spread over repos. The sum identity is checked on
+    # the live payload in selftest(); here the arithmetic is pinned to a fixture.
+    repo_projects = build_projects(ledger, [], priced)
+    by_name = {item["repo"]: item for item in repo_projects}
+    with_sessions = by_name.get("cinderhold") or {}
+    orbital = by_name.get("orbital") or {}
+    ledger_only = by_name.get("fixture") or {}
+    summed = _sum_known([item["overheadRub"] for item in repo_projects])
+    identity_ok = (summed is None and priced["sessionRub"] is None) or (
+        summed is not None and priced["sessionRub"] is not None
+        and abs(summed - priced["sessionRub"]) <= 0.01)
+    no_rows = build_projects(
+        [{"repo": "no-sessions-at-all", "outcome": "merged", "costReported": 1,
+          "costRub": 1.0}], [], priced)[0]
+    report(with_sessions.get("overheadRub") == 16.75
+           and with_sessions.get("overheadSessions") == 3
+           and with_sessions.get("overheadPricedSessions") == 2
+           and with_sessions.get("overheadCredits") is None
+           and orbital.get("overheadCredits") == 1.2
+           and orbital.get("overheadRub") is None
+           and orbital.get("overheadSessions") == 1
+           and ledger_only.get("costRub") == 7.5
+           and all(ledger_only.get(field) is None for field, _ in OVERHEAD_PROJECT_FIELDS)
+           and identity_ok
+           and all(no_rows.get(field) is None for field, _ in OVERHEAD_PROJECT_FIELDS),
+           "property-2.1", "cinderhold %s RUB / %s sessions, orbital %s cr; "
+           "sum overheadRub %s == sessionRub %s; a repo without overhead rows gets null, not 0" % (
+               with_sessions.get("overheadRub"), with_sessions.get("overheadSessions"),
+               orbital.get("overheadCredits"),
+               summed, priced["sessionRub"]))
 
     if failures:
         print("SELFTEST-OVERHEAD failed: %d propert(ies)" % failures, file=sys.stderr)
