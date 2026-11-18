@@ -181,7 +181,7 @@ const I18N = {
     'money.empty': 'No prices collected yet',
     'money.emptyBody': 'Every row has costReported = 0, so the bill is unknown rather than zero. As soon as the ledger producer records billing, this view fills itself.',
     'money.chartTitle': 'Spend per period',
-    'money.heroLabel': 'Total spent',
+    'money.heroLabel': 'Total spent (measured)',
     'money.heroTitle': 'Measured provider bill: the task bill plus spend that no task record owns. The Kiro estimate is not part of this number.',
     'money.heroPartTasks': 'tasks',
     'money.unlinked': 'not linked to tasks',
@@ -216,6 +216,8 @@ const I18N = {
     'money.detailSummary': 'Details',
     'money.detailRate': 'Rate {usd} USD/credit (from {tierDate}) \u00d7 FX {fx} RUB/USD (from {fxDate}) \u00b7 {credits} cr \u2192 {rub}',
     'money.detailUnpriced': 'Without a rate: {credits} cr in {n} row(s)',
+    'money.valuationScopeShort': 'dispatches + Kiro outside tasks; hand-opened sessions in a worktree are not counted',
+    'money.tipRate': '{usd} USD/credit from {tierDate} \u00b7 FX {fx} RUB/USD from {fxDate}',
     'money.valuationScope': 'Estimate scope: dispatches and Kiro sessions outside tasks. A Kiro session opened by hand inside a task worktree is not counted.',
     'money.valuationMissing': 'Pricing file not found: {path}',
     'money.valuationInvalid': 'Kiro: invalid pricing file {path}, field: {field}',
@@ -680,7 +682,7 @@ const I18N = {
     'money.empty': 'Цены ещё не собраны',
     'money.emptyBody': 'У всех строк costReported = 0, то есть счёт неизвестен, а не равен нулю. Как только ledger начнёт записывать биллинг, экран заполнится сам.',
     'money.chartTitle': 'Затраты по интервалам',
-    'money.heroLabel': 'Всего потрачено',
+    'money.heroLabel': 'Всего потрачено (измерено)',
     'money.heroTitle': 'Измеренный счёт провайдера: счёт задач плюс траты без привязки к задачам. Оценка Kiro в это число не входит.',
     'money.heroPartTasks': 'задачи',
     'money.unlinked': 'не привязано к задачам',
@@ -715,7 +717,9 @@ const I18N = {
     'money.detailSummary': 'Подробнее',
     'money.detailRate': 'Ставка {usd} USD/кредит (с {tierDate}) \u00d7 курс {fx} RUB/USD (с {fxDate}) \u00b7 {credits} кр. \u2192 {rub}',
     'money.detailUnpriced': 'Без тарифа: {credits} кр. в {n} строках',
-    'money.valuationScope': 'Область оценки: диспатчи и Kiro-сессии вне задач. Kiro-сессия, открытая вручную внутри task worktree, не учитывается.',
+    'money.valuationScopeShort': 'диспатчи + Kiro вне задач; сессии, открытые вручную в worktree, не входят',
+    'money.tipRate': '{usd} USD/кредит с {tierDate} \u00b7 курс {fx} ₽/$ с {fxDate}',
+'money.valuationScope': 'Область оценки: диспатчи и Kiro-сессии вне задач. Kiro-сессия, открытая вручную внутри task worktree, не учитывается.',
     'money.valuationMissing': 'Файл тарифов не найден: {path}',
     'money.valuationInvalid': 'Kiro: невалидный файл тарифов {path}, поле: {field}',
     'money.valuationInvalidNoField': 'Kiro: невалидный файл тарифов {path}, поле не указано',
@@ -1629,7 +1633,8 @@ function unpricedReasonList(valuation) {
    argument: the credits block and the top-level warnings.
    Returns { line, kind, details }: `kind` is 'estimate' or 'problem' (or null
    when there is nothing to say), `details` goes into the expandable part. */
-function valuationView(credits, warnings) {
+function valuationView(credits, warnings, pricingPath) {
+  const path = pricingPath || PRICING_FILE_HINT;
   const status = (credits && credits.valuationStatus) || 'missing';
   const valuation = credits && credits.valuation;
   const view = { line: null, kind: null, details: [] };
@@ -1638,26 +1643,28 @@ function valuationView(credits, warnings) {
     const problem = pricingInvalidWarning(warnings);
     view.kind = 'problem';
     view.line = problem && problem.field
-      ? t('money.valuationInvalid', { path: PRICING_FILE_HINT, field: problem.field })
-      : t('money.valuationInvalidNoField', { path: PRICING_FILE_HINT });
+      ? t('money.valuationInvalid', { path, field: problem.field })
+      : t('money.valuationInvalidNoField', { path });
     return view;
   }
   if (status !== 'ok') {
     // A missing price file is an empty state, not a fault, but the line must still
     // name the file the owner has to create.
     view.kind = 'estimate';
-    view.line = t('money.valuationMissing', { path: PRICING_FILE_HINT });
+    view.line = t('money.valuationMissing', { path });
     return view;
   }
   if (!valuation || !(valuation.credits > 0)) return view;
 
   view.kind = 'estimate';
   view.details.push(t('money.valuationScope'));
+  const scope = t('money.valuationScopeShort');
   const reasons = unpricedReasonList(valuation);
 
   if (!Number.isFinite(valuation.estimatedRub)) {
-    view.line = t('money.heroEstimateNone', { credits: num(valuation.credits, 0) })
-      + (reasons.length ? ` \u00b7 ${reasons.join(', ')}` : '');
+    view.line = t('money.heroEstimateNone', {
+      credits: num(valuation.credits, 1), rows: int(valuation.rows),
+    }) + ` \u00b7 ${scope}` + (reasons.length ? ` \u00b7 ${reasons.join(', ')}` : '');
     return view;
   }
 
@@ -1667,8 +1674,9 @@ function valuationView(credits, warnings) {
     credits: num(valuation.credits, 1),
     estRows: int(valuation.estimatedRows),
     rows: int(valuation.rows),
-  });
+  }) + ` \u00b7 ${scope}`;
   // Rates are shown only when the server sent them; nothing is reconstructed.
+  const tooltip = [];
   (valuation.rateRefs || []).forEach((ref) => {
     if (!ref || !Number.isFinite(ref.usdPerCredit) || !Number.isFinite(ref.rubPerUsd)
       || !ref.tierValidFrom || !ref.fxValidFrom) return;
@@ -1680,7 +1688,12 @@ function valuationView(credits, warnings) {
       credits: num(ref.credits, 0),
       rub: money(ref.rub),
     }));
+    tooltip.push(`${ref.rateRef} \u00b7 ${t('money.tipRate', {
+      usd: String(ref.usdPerCredit), tierDate: ref.tierValidFrom,
+      fx: String(ref.rubPerUsd), fxDate: ref.fxValidFrom,
+    })}`);
   });
+  if (tooltip.length) view.title = tooltip.join(' | ');
   if (valuation.unpricedCredits > 0) {
     view.details.push(t('money.detailUnpriced', {
       credits: num(valuation.unpricedCredits, 0), n: (valuation.unpriced || []).length,
@@ -1711,7 +1724,13 @@ function totalSpentCard(summary, warnings) {
     : (taskRub || 0) + (unlinkedRub || 0);
   const measured = overhead.sessions - overhead.coveredSessions;
   const sessions = measured > 0 ? `${overhead.pricedSessions}/${measured}` : DASH;
-  const view = valuationView(summary.credits, warnings);
+  const pricingPath = (state.data && state.data.sources && state.data.sources.pricing) || PRICING_FILE_HINT;
+  const view = valuationView(summary.credits, warnings, pricingPath);
+  // The share is computed from the two numbers printed beside it, so the line
+  // cannot contradict the hero it sits in.
+  const sharePct = (total && total > 0 && unlinkedRub !== null)
+    ? `${num((100 * unlinkedRub) / total, 1)}%`
+    : DASH;
 
   const missing = [];
   if (taskRub === null) missing.push(t('money.heroPartTasks'));
@@ -1724,11 +1743,11 @@ function totalSpentCard(summary, warnings) {
     })],
     ['', t('money.heroOverhead', {
       label: t('money.unlinked'), value: money(unlinkedRub), sessions,
-      share: Number.isFinite(overhead.shareOfBillPct) ? `${num(overhead.shareOfBillPct, 1)}%` : DASH,
+      share: sharePct,
     })],
   ];
   if (missing.length) lines.push(['is-missing', t('money.heroMissing', { parts: missing.join(', ') })]);
-  if (view.line) lines.push([view.kind === 'problem' ? 'is-problem' : 'is-estimate', view.line]);
+  if (view.line) lines.push([view.kind === 'problem' ? 'is-problem' : 'is-estimate', view.line, view.title || null]);
 
   const details = (unlinkedRub === null ? [] : [t('money.overheadTitle')]).concat(view.details);
 
@@ -1738,7 +1757,7 @@ function totalSpentCard(summary, warnings) {
     </div>
     <div class="kpi-hero-body">
       <div class="kpi-value">${total === null ? DASH : `${moneyCell(total)}<small>${esc(t('unit.rub'))}</small>`}</div>
-      <ul class="kpi-lines">${lines.map(([cls, text]) => `<li${cls ? ` class="${cls}"` : ''}>${esc(text)}</li>`).join('')}</ul>
+      <ul class="kpi-lines">${lines.map(([cls, text, tip]) => `<li${cls ? ` class="${cls}"` : ''}${tip ? ` title="${esc(tip)}"` : ''}>${esc(text)}</li>`).join('')}</ul>
     </div>
     ${details.length ? `<details class="kpi-detail"${heroDetailsOpen ? ' open' : ''}>
       <summary>${esc(t('money.detailSummary'))}</summary>
