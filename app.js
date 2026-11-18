@@ -121,7 +121,7 @@ const I18N = {
     'overview.violations': 'Rule breaks',
     'overview.violTitle': 'A task that broke a harness rule: ran too long, continued without a fresh brief, or waited too long for review',
     'overview.cost': 'Task bill',
-    'overview.costSub': '{avg} per merged task \u00b7 priced {n} of {rows} \u00b7 orchestration excluded',
+    'overview.costSub': '{avg} per merged task \u00b7 priced {n} of {rows} \u00b7 spend without task attribution excluded',
     'overview.costTitle': 'Rubles attributed to tasks: the provider bill for their tokens and their worktree sessions. Spend that no task record owns and Kiro credits are not included.',
     'overview.period': 'Data covers {range}: {days} day(s), {rows} task(s). Every number above is for that whole window, not for today.',
     'overview.periodEmpty': 'No data yet: the ledger has no task with a date.',
@@ -1498,7 +1498,7 @@ function hideBanner(id) {
 }
 
 /* ------------------------------------------------------------------ */
-/* render orchestration                                                */
+/* render the overhead bucket (spend no task record owns)              */
 /* ------------------------------------------------------------------ */
 
 function renderAll() {
