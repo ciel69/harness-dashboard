@@ -141,10 +141,12 @@ Scope: пересчёт Kiro-кредитов в рубли как **оценк�
 #### Acceptance Criteria
 
 1. WHEN сервер собирает `summary.projects` THE запись SHALL содержать `costRub` (измеренные задачи), `overheadRub` (траты вне задач), `creditsRub` (оценка кредитов задач и трат вне задач этого проекта) и `totalRub` (сумма трёх, «≈» в UI).
-2. WHEN сервер собирает `summary.specs` THE запись SHALL содержать `creditsRub` и `totalRub` по тем же правилам.
+2. WHEN сервер собирает `summary.specs` THE запись SHALL содержать `creditsRub` (кредиты **только задач этой спеки**) и `totalRub = costRub + creditsRub`: траты вне задач учитываются на уровне репозитория, а не спеки.
 3. WHEN сервер собирает `summary.cost` THE он SHALL содержать `creditsRub` и `totalWithCreditsRub` за тот же период, не меняя `totalRub`.
 4. WHEN кредитов у проекта или спеки нет THE `creditsRub` SHALL быть `null`, а `totalRub` — сумма известных частей с пометкой неполноты.
 5. WHEN UI показывает любой итог THE он SHALL показывать `totalRub` с «≈», а в подсказке — разбивку «OpenCode {costRub} · вне задач {overheadRub} · Kiro ≈ {creditsRub}».
 6. WHEN кредиты Kiro для трат вне задач конвертируются THE ставка SHALL браться тем же `rate_at` по дате строки, что и у задач.
 7. WHEN `valuationStatus != ok` THE кредитная часть SHALL быть `null`, а итог SHALL показывать только измеренное, без «≈».
-8. WHEN считается `perMergeRub` THE он SHALL включать кредитную часть и помечаться «≈».
+8. WHEN считается `perMergedRub` THE он SHALL включать кредитную часть и помечаться «≈» на всех трёх уровнях: `summary.cost.perMergedRub` (по задачам периода), `projects[].perMergedRub` и `specs[].perMergedRub`.
+
+Примечание к контракту: поля `totalRub`, `creditsRub` в `projects` и `specs` — **новые**; существующие `projects[].costRub`, `specs[].costRub` и `summary.cost.totalRub` остаются как были и означают измеренное.

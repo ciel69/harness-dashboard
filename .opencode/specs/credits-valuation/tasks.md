@@ -54,7 +54,7 @@ _Tests: mvp_
 
 - [ ] 5. Кредиты в итогах проектов и спек
   - Файлы: `serve.py`.
-  - `build_overhead.perRepo` получает `creditsRub` (оценка по датам строк); `build_projects` — `creditsRub` и `totalRub`; `build_specs` — то же; `summary.cost` — `creditsRub` и `totalWithCreditsRub`; `totalRub` не меняется.
+  - `build_overhead.perRepo` получает `creditsRub` (оценка по датам строк); `build_projects` — новые `creditsRub` и `totalRub` (= costRub + overheadRub + creditsRub) плюс `perMergedRub` с кредитами; `build_specs` — новые `creditsRub` (только задачи спеки) и `totalRub` (= costRub + creditsRub); `summary.cost` — `creditsRub`, `totalWithCreditsRub` и `perMergedRub` с кредитами; существующие измеренные поля не меняются.
   - Приёмка: на живых данных kanji-flow показывает `creditsRub ≈ 12 000 ₽` (7 415.97 кредитов), cinderhold ≈ 13 700 ₽; `py -3 serve.py --selftest` зелёный; свойство «`totalRub` проекта = `costRub` + `overheadRub` + `creditsRub`»; при отсутствии кредитов — `null`, не 0.
   - _Requirements: 9.1-9.8_
 
