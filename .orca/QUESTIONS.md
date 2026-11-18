@@ -1,45 +1,56 @@
 # Questions for the coordinator
 
-Task: add a language switch and per-task money/token display to the harness dashboard, or simplify
-the interface if that data is already there.
-
-Delivered: RU/EN switch, money (₽) per task in the table, panel and KPI, a compact task table and a
-readable detail panel. One item is blocked by a data gap, not by the UI.
+Task: add money and tokens to the harness dashboard, and show on the main page whether the harness got
+more efficient relative to what it spends.
 
 ---
 
-## 1. Where do per-task tokens come from?
+## 1. RESOLVED — where do per-task tokens and rubles come from?
 
-**Blocks:** the "show how many tokens a task ate" part of the request.
+The ledger now carries `tokensIn`, `tokensOut`, `cacheRead`, `costRub`, `costReported`,
+`costWorkRub`, `costGateRoutineRub`, `costGateDeepRub`, `costPriced`, `costUnpriced`, `costForeign`.
+The dashboard reads them straight from `harness-ledger.jsonl`, sums rubles over `costReported > 0`
+only, and never derives rubles from tokens. Reference numbers verified against the brief:
 
-**Why it blocks.** There is no token data anywhere downstream of the ledger:
+| Task | total | work | routine | deep | priced / unpriced |
+|---|---|---|---|---|---|
+| dd-2-1 | 36.5391 | 6.7183 | 1.9528 | 27.868 | 8 / 1 |
+| t3_contract | 0.2807 | 0.1763 | 0.1044 | 0 | 2 / 0 |
+| t2_behaviour | 0.7434 | 0.7434 | 0 | 0 | 1 / 0 (foreign 3) |
+| dd-6-1 | unknown (`costReported = 0`) | — | — | — | 0 / 2 |
 
-- `%USERPROFILE%\.config\opencode\state\harness-ledger.jsonl` — 161 rows, 35 keys, none of them
-  token-shaped (checked for `token`, `cost`, `price`, `rub`, `usd`, `spend`); the only cost field is
-  `credits` in rubles.
-- `orca-orch.json` — task and dispatch records carry `credits`, `creditsSource`,
-  `creditsConfidence`, `maxCredits`; no token counters. The only "token" strings in the file are
-  Russian brief text mentioning tokens.
-- Kiro and OpenCode report *different* currencies, so there is no single token number that could be
-  summed across the current rows anyway. OpenCode sessions do hold per-session token usage, but the
-  dashboard does not read OpenCode's store.
+---
 
-The dashboard's own rule is "null means unknown, never zero", so I did not print a synthetic token
-column. Instead the detail panel states *tokens: not recorded — the ledger has no token field*, and
-the cost KPI tooltip says the same. Nothing in the UI claims a token count.
+## 2. How should a stored `0` in `tokensIn` / `tokensOut` be read?
 
-**Recommendation.** Decide the source of truth in this order:
+**Blocks:** nothing: the UI ships with an assumption that is reversible in one line.
 
-1. **Extend the ledger producer** (`~\.config\opencode\scripts\harness-ledger.ps1`) to write
-   `inputTokens`, `outputTokens` and `cacheReadTokens` per task, filled from the OpenCode session
-   store for OpenCode rows and left `null` for Kiro rows (Kiro bills in credits only). This keeps one
-   read-only contract and needs no new source in the dashboard. The UI column then costs one line per
-   field plus `LEDGER_NUMERIC` entries.
-2. **Read OpenCode's session store at request time** in `serve.py`, keyed by worktree path, and expose
-   `summary.tokens` without touching the ledger. More moving parts, and it can disagree with the
-   ledger's own totals.
+**The ambiguity.** Some rows store `tokensIn: 0` together with a non-zero `cacheRead` and a real
+dispatch history (for example `cinderhold/dd-12`: `tokensIn 0`, `cacheRead 0`, credits 2.198). A task
+that ran a worker cannot have consumed zero input tokens, so a stored zero looks like the producer's
+"could not map sessions" rather than a measurement.
 
-Recommendation: option 1, with an explicit note in the README that Kiro tasks will stay `null`.
-Option 2 only if the ledger producer cannot be changed.
+**What I shipped.** `tokensIn` and `tokensOut` equal to `0` are rendered as "not recorded" (a dash
+with a tooltip); `cacheRead` equal to `0` stays a real zero, because a run without a cache hit is
+plausible. The aggregates on the server still add the stored values as they are, so a summary total
+can include those zeros.
 
-Interim behaviour shipped: an honest "not recorded" row, no column, no number.
+**Recommendation.** Have the ledger producer write `null` instead of `0` when sessions cannot be
+mapped, which removes the ambiguity at the source. If that is not possible, tell me to switch the UI
+to "show the stored value as it is" and I will drop the special case; the change is two lines
+(`tokenCell` and the `TOKEN_KEYS` branch in `fieldValue`).
+
+---
+
+## 3. Price coverage is 5% of the ledger, so the efficiency line is a data point, not a trend
+
+**Blocks:** nothing, but it limits what the main-page chart can honestly say.
+
+Today `costReported > 0` on 10 rows of 188 (37 rows carry the billing field at all), and all ten sit
+in one ISO week (W47). The efficiency block therefore draws one bar, suppresses the rubles-per-merge
+line (a line needs two buckets), and states the sample size in the caption. As more weeks are priced
+the line appears by itself; no code change is needed.
+
+**Recommendation.** Keep the producer pricing every dispatch, and revisit the chart after a second
+priced week. If pricing stays partial, the honest fallback is the tokens-per-merge series, which
+covers 37 rows today.

@@ -58,6 +58,11 @@ LEDGER_NUMERIC = (
     "fixRounds", "deepGates", "minutesToFirstGate", "minutesTotal",
     "workMinutesSum", "workMinutesMax", "credits", "creditsWork",
     "creditsGate", "creditCap",
+    # Rubles and tokens travel separately from Kiro credits: they are a
+    # different unit and are never added together.
+    "tokensIn", "tokensOut", "cacheRead",
+    "costRub", "costReported", "costWorkRub", "costGateRoutineRub",
+    "costGateDeepRub", "costPriced", "costUnpriced", "costForeign",
 )
 LEDGER_BOOL = ("tzUnknown", "overCap")
 OUTCOMES = ("merged", "closed", "active", "open")
@@ -127,6 +132,10 @@ def as_bool(value):
 
 def round2(value):
     return None if value is None else round(value, 2)
+
+
+def round4(value):
+    return None if value is None else round(value, 4)
 
 
 def percentile(values, q):
@@ -458,6 +467,24 @@ def iso_week_start(moment):
     return day - dt.timedelta(days=day.weekday())
 
 
+def row_is_priced(row):
+    """costReported counts the dispatches the billing could price. Zero means
+    unknown, and an unknown price is not zero rubles."""
+    return (row.get("costReported") or 0) > 0
+
+
+def add_bucket_cost(bucket, row):
+    """Rubles only, and only from rows whose price is known."""
+    if not row_is_priced(row):
+        return
+    bucket["priced"] += 1
+    bucket["cost"] += row.get("costRub") or 0.0
+    bucket["costWork"] += row.get("costWorkRub") or 0.0
+    bucket["costGate"] += (row.get("costGateRoutineRub") or 0.0) + (row.get("costGateDeepRub") or 0.0)
+    if row.get("outcome") == "merged":
+        bucket["pricedMerged"] += 1
+
+
 def build_summary(rows, rules, reviews, evals, warnings):
     merged = [row for row in rows if row.get("outcome") == "merged"]
     work_values = [row.get("workMinutesMax") for row in rows if row.get("workMinutesMax") is not None]
@@ -514,6 +541,7 @@ def build_summary(rows, rules, reviews, evals, warnings):
             "start": start.isoformat(),
             "end": (start + dt.timedelta(days=6)).isoformat(),
             "merged": 0, "fix": 0, "total": 0,
+            "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0,
         })
     week_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in weeks}
     for row in rows:
@@ -529,11 +557,13 @@ def build_summary(rows, rules, reviews, evals, warnings):
             bucket["merged"] += 1
         if (row.get("fixRounds") or 0) > 0:
             bucket["fix"] += 1
+        add_bucket_cost(bucket, row)
 
     days = []
     for offset in reversed(range(14)):
         day = reference - dt.timedelta(days=offset)
-        days.append({"key": day.strftime("%d"), "start": day.isoformat(), "merged": 0, "fix": 0, "total": 0})
+        days.append({"key": day.strftime("%d"), "start": day.isoformat(), "merged": 0, "fix": 0, "total": 0,
+                     "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0})
     day_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in days}
     for row in rows:
         stamp = row.get("createdAtParsed")
@@ -548,10 +578,46 @@ def build_summary(rows, rules, reviews, evals, warnings):
             bucket["merged"] += 1
         if (row.get("fixRounds") or 0) > 0:
             bucket["fix"] += 1
+        add_bucket_cost(bucket, row)
+
+    for bucket in weeks + days:
+        for name in ("cost", "costWork", "costGate"):
+            bucket[name] = round4(bucket[name])
 
     credits_work = [row.get("creditsWork") for row in rows if row.get("creditsWork") is not None]
     credits_gate = [row.get("creditsGate") for row in rows if row.get("creditsGate") is not None]
     credits_all = [row.get("credits") for row in rows if row.get("credits") is not None]
+
+    # Money. Sums cover priced rows only; the coverage number is reported next
+    # to them so a partial total never reads as the whole bill.
+    priced = [row for row in rows if row_is_priced(row)]
+    cost_rows = [row for row in rows if row.get("costReported") is not None]
+
+    def cost_sum(field):
+        values = [row.get(field) for row in priced if row.get(field) is not None]
+        return sum(values) if values else None
+
+    cost_total = cost_sum("costRub")
+    cost_work = cost_sum("costWorkRub")
+    cost_routine = cost_sum("costGateRoutineRub")
+    cost_deep = cost_sum("costGateDeepRub")
+    foreign_values = [row.get("costForeign") for row in priced if row.get("costForeign") is not None]
+    priced_merged = [row for row in priced if row.get("outcome") == "merged"]
+
+    # Tokens are recorded independently of the price: an unpriced row can still
+    # carry exact token counts.
+    def token_sum(field):
+        values = [row.get(field) for row in rows if row.get(field) is not None]
+        return sum(values) if values else None
+
+    token_rows = [row for row in rows if row.get("tokensIn") is not None or row.get("tokensOut") is not None]
+    tokens_in = token_sum("tokensIn")
+    tokens_out = token_sum("tokensOut")
+    tokens_cache = token_sum("cacheRead")
+    tokens_total = None
+    if tokens_in is not None or tokens_out is not None:
+        tokens_total = (tokens_in or 0) + (tokens_out or 0) + (tokens_cache or 0)
+    token_merged = [row for row in token_rows if row.get("outcome") == "merged"]
 
     run_names = sorted({row.get("run") for row in evals if row.get("run")})
     last_run = None
@@ -606,6 +672,36 @@ def build_summary(rows, rules, reviews, evals, warnings):
             "tasksWithCredits": len(credits_all),
             "tasksWithWork": len(credits_work),
             "tasksWithGate": len(credits_gate),
+        },
+        # Kiro credits and rubles never meet: different unit, different bill.
+        "cost": {
+            "totalRub": round4(cost_total),
+            "workRub": round4(cost_work),
+            "gateRoutineRub": round4(cost_routine),
+            "gateDeepRub": round4(cost_deep),
+            "pricedTasks": len(priced),
+            "rows": len(rows),
+            "unpricedTasks": sum(
+                1 for row in rows
+                if row.get("costReported") is not None and not row_is_priced(row)),
+            "tasksWithCostField": len(cost_rows),
+            "coveragePct": round2(100.0 * len(priced) / len(cost_rows)) if cost_rows else None,
+            "deepSharePct": round2(100.0 * (cost_deep or 0) / cost_total) if cost_total else None,
+            "foreignRequests": int(sum(foreign_values)) if foreign_values else None,
+            "pricedMergedTasks": len(priced_merged),
+            "perMergedRub": round4(cost_total / len(priced_merged))
+            if cost_total is not None and priced_merged else None,
+        },
+        "tokens": {
+            "in": tokens_in,
+            "out": tokens_out,
+            "cache": tokens_cache,
+            "total": tokens_total,
+            "tasksWithTokens": len(token_rows),
+            "tasksWithTokensMerged": len(token_merged),
+            "coveragePct": round2(100.0 * len(token_rows) / len(rows)) if rows else None,
+            "perMerged": round(tokens_total / len(token_merged))
+            if tokens_total is not None and token_merged else None,
         },
         "evals": {
             "runs": len(run_names),
@@ -807,6 +903,33 @@ def selftest(paths):
             print("       warning: %s" % warning)
     except DataError as exc:
         report(False, "summary", str(exc), sys.stderr)
+
+    try:
+        summary = build_state(paths, cache)["summary"]
+        cost = summary["cost"]
+        tokens = summary["tokens"]
+
+        def rub(value):
+            return "n/a" if value is None else "%.4f" % value
+
+        share = "n/a" if cost["deepSharePct"] is None else "%.1f%%" % cost["deepSharePct"]
+        coverage = "n/a" if cost["coveragePct"] is None else "%.1f%%" % cost["coveragePct"]
+        report(True, "cost",
+               "%d priced row(s), %s RUB (work %s, routine %s, deep %s = %s of the bill); "
+               "coverage %s of %d row(s); %s foreign request(s)" % (
+                   cost["pricedTasks"], rub(cost["totalRub"]), rub(cost["workRub"]),
+                   rub(cost["gateRoutineRub"]), rub(cost["gateDeepRub"]), share,
+                   coverage, cost["tasksWithCostField"],
+                   "n/a" if cost["foreignRequests"] is None else cost["foreignRequests"]))
+        report(True, "tokens",
+               "%s in / %s out / %s cache over %d row(s) (coverage %s)" % (
+                   "n/a" if tokens["in"] is None else int(tokens["in"]),
+                   "n/a" if tokens["out"] is None else int(tokens["out"]),
+                   "n/a" if tokens["cache"] is None else int(tokens["cache"]),
+                   tokens["tasksWithTokens"],
+                   "n/a" if tokens["coveragePct"] is None else "%.1f%%" % tokens["coveragePct"]))
+    except DataError as exc:
+        report(False, "cost", str(exc), sys.stderr)
 
     if failures:
         print("SELFTEST failed: %d source(s) with problems" % failures, file=sys.stderr)

@@ -6,8 +6,10 @@ files and the eval runs, then renders an overview, a task table, the rule regist
 and the latest review.
 
 The interface speaks **Russian or English** (switch in the header, remembered per browser), and every
-task shows what it **cost in rubles** — in the table, in the detail panel and as a KPI. The ledger has
-no token field, so tokens are reported as not recorded rather than invented.
+task shows what it **cost in rubles** and how many **tokens** it burned — in the table, in the detail
+panel, on the Money tab and in the efficiency block on the Overview. Money is summed over priced rows
+only and always travels with its coverage: a row whose billing could not be priced is unknown, never
+free.
 
 No frameworks, no npm, no CDN. Python 3 standard library server + vanilla HTML/CSS/JS, hand-built
 inline SVG charts. Works fully offline.
@@ -50,18 +52,29 @@ text instead of running it. Deleting or editing data stays a human action in the
 ## Views
 
 **Overview** - five KPI cards (merged tasks, work p90 against 30 min, fix-round share against 10%,
-violations against a target of 0, cost in rubles) with a red/yellow/green border and a chip that only
-appears when something needs attention, a verdict line with the colour legend, a weekly SVG bar chart
-of tasks merged vs tasks with a fix round (toggle to daily), and a violation bar list by rule.
+violations against a target of 0, rubles spent) with a red/yellow/green border and a chip that only
+appears when something needs attention, a verdict line with the colour legend, an **efficiency
+block** (rubles per bucket as stacked bars of work vs gates, with the rubles-per-merged-task line
+once two buckets carry a price, plus rubles per merge, tokens per merge, priced coverage and the deep
+gate share), a weekly SVG bar chart of tasks merged vs tasks with a fix round (toggle to daily), and
+a violation bar list by rule.
 
 **Tasks** - every ledger row in a sortable table (click a header). The default *Compact* view is nine
-columns: task, repo, outcome, cost in rubles, work max, time to first gate, fix rounds, verdict and
-creation date. **All fields** adds mode, runtime, attempts, continuations, gate rounds and total
-minutes. Filters cover repo, outcome, mode, runtime, work-minutes range and free text; a filter with
-no values in the ledger is not rendered. Clicking a row opens a side panel with every field, labelled
-in plain language with the raw key as a tooltip, money formatted in rubles, nulls marked "missing"
-instead of zero, and red marks on `workMinutesMax > 30`, `continuations > 0`,
-`minutesToFirstGate > 90`. Deep link: `#tasks/<repo>/<task>`.
+columns: task, repo, outcome, rubles, work max, time to first gate, fix rounds, verdict and creation
+date. **All fields** adds mode, runtime, attempts, continuations, gate rounds, work/gate rubles, Kiro
+credits, input/output/cached tokens and total minutes. Filters cover repo, outcome, mode, runtime,
+work-minutes range and free text; a filter with no values in the ledger is not rendered. Clicking a
+row opens a side panel with every field, labelled in plain language with the raw key as a tooltip:
+money split into worker time, routine gates and deep gates with a dispatch-coverage row, exact tokens,
+and Kiro credits in their own group. Nulls are marked "missing", an unpriced row says "not priced",
+and red marks stay on `workMinutesMax > 30`, `continuations > 0`, `minutesToFirstGate > 90`.
+Deep link: `#tasks/<repo>/<task>`.
+
+**Money** - the bill on its own screen: total spent with worker time / routine gates / deep gates as
+four KPIs, the spend-per-bucket chart with the rubles-per-merge line, rubles per merged task in the
+panel head, and the ten most expensive tasks (click a row to open it in Tasks). With no priced row the
+whole view is one empty state that says so. Kiro credits appear on one line above the chart, never
+added to rubles.
 
 **Rules** - the registry with status, metric, before -> after from the newest review's `decide`
 block, a verdict badge (keep / revert / gathering / unmeasured / awaiting-probe) with the reviewer's
@@ -89,12 +102,16 @@ Required: `key`, `repo`, `task`, `outcome`, `createdAt`.
 
 Numeric fields (null allowed): `attempts`, `continuations`, `workFailed`, `workWithExit`,
 `gateRounds`, `fixRounds`, `deepGates`, `minutesToFirstGate`, `minutesTotal`, `workMinutesSum`,
-`workMinutesMax`, `credits`, `creditsWork`, `creditsGate`, `creditCap`.
+`workMinutesMax`, `credits`, `creditsWork`, `creditsGate`, `creditCap`, `tokensIn`, `tokensOut`,
+`cacheRead`, `costRub`, `costReported`, `costWorkRub`, `costGateRoutineRub`, `costGateDeepRub`,
+`costPriced`, `costUnpriced`, `costForeign`. Older rows may carry none of the money or token fields;
+that is a missing value, not a failure.
 Booleans: `tzUnknown`, `overCap`. Text: `taskNum`, `spec`, `base`, `baseCommit`, `mergeHead`,
 `runId`, `mode`, `parent`, `finalVerdict`, `runtime`, `model`, `agent`, `effort`.
 
 Added by the server per row: `createdAtParsed` (UTC ISO or null) and `violationKinds` (array of the
-rule kinds this row breaks).
+rule kinds this row breaks). Added by the client per row: `isPriced` (`costReported > 0`) and
+`costGateRub` (`costGateRoutineRub + costGateDeepRub`, null when unpriced).
 
 ### `harness-rules.jsonl` - one JSON object per rule
 
@@ -151,13 +168,24 @@ kind with no owning rule is red for the same reason.
 
 ## Money and tokens
 
-`credits` is the money the ledger records, and it is denominated in **rubles**. The dashboard sums it
-for the KPI, shows it per task in the table (three decimals under 1 ₽), and splits total / work / gate
-in the detail panel.
+Rubles live in `costRub` and its split (`costWorkRub`, `costGateRoutineRub`, `costGateDeepRub`);
+`costReported` counts the dispatches the billing could price, and **`costReported === 0` means the
+price is unknown — never 0 ₽**. Every total is computed over priced rows only and every caption states
+the coverage (`pricedTasks` of `tasksWithCostField`).
 
-The ledger has **no token field** and neither does orca-orch state, so the dashboard never prints a
-token number: the detail panel says tokens are not recorded. Showing them would require the ledger
-producer to write `inputTokens` / `outputTokens` / `cacheRead` per task (see `.orca/QUESTIONS.md`).
+Tokens live in `tokensIn`, `tokensOut` and `cacheRead`. The producer stores `0` where it could not map
+a session, which cannot be a real value for a dispatched task, so the UI renders a stored `0` in
+`tokensIn`/`tokensOut` as "not recorded" and keeps a `0` cache read as a real zero.
+
+`credits` is a third unit: **Kiro credits**, not rubles. It is shown in its own column, its own panel
+group and one line on the Money view, and is never added to any ruble total.
+
+`summary.cost` (`totalRub`, `workRub`, `gateRoutineRub`, `gateDeepRub`, `pricedTasks`, `rows`,
+`unpricedTasks`, `tasksWithCostField`, `coveragePct`, `deepSharePct`, `foreignRequests`,
+`pricedMergedTasks`, `perMergedRub`) and `summary.tokens` (`in`, `out`, `cache`, `total`,
+`tasksWithTokens`, `tasksWithTokensMerged`, `coveragePct`, `perMerged`) are computed server-side from
+the ledger. Weekly and daily buckets carry `cost`, `costWork`, `costGate`, `priced` and `pricedMerged`
+so the chart uses the same denominator as the KPI: one merged task that actually has a price.
 
 ## Language
 
@@ -171,8 +199,8 @@ the vocabulary the tooling uses. The column density of the task table is remembe
 
 ```
 serve.py     server, parsing, validation, summary, --selftest
-index.html   five view sections (#view-overview, #view-tasks, #view-rules, #view-evals, #view-review)
-app.js       fetch + render; SVG helpers; table, matrix and panel builders
+index.html   six view sections (#view-overview, #view-tasks, #view-money, #view-rules, #view-evals, #view-review)
+app.js       fetch + render; i18n table; SVG helpers; table, matrix and panel builders
 styles.css   dark compact theme, monospace numbers, tabular figures
 README.md    this file
 ```

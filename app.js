@@ -30,6 +30,7 @@ const state = {
   data: null,
   view: 'overview',
   grain: 'week',
+  costGrain: 'week',
   lang: initialLang(),
   density: readStored(DENSITY_KEY, ['compact', 'full']) || 'compact',
   filters: { q: '', repo: '', outcome: '', mode: '', runtime: '', minMax: '', maxMax: '' },
@@ -72,6 +73,7 @@ const I18N = {
 
     'tab.overview': 'Overview',
     'tab.tasks': 'Tasks',
+    'tab.money': 'Money',
     'tab.rules': 'Rules',
     'tab.evals': 'Evals',
     'tab.review': 'Review',
@@ -104,8 +106,53 @@ const I18N = {
     'overview.violations': 'Violations',
     'overview.violTitle': 'Sum of the rule kinds the ledger can compute',
     'overview.cost': 'Cost',
-    'overview.costSub': '{n} tasks priced \u00b7 avg {avg} per merged',
-    'overview.costTitle': 'Sum of credits in rubles. The ledger records no tokens, so none are shown.',
+    'overview.costSub': '{n} tasks priced \u00b7 {avg} per priced merge',
+    'overview.costTitle': 'Rubles from priced billing. Kiro credits are a separate unit and are not added here.',
+
+    'eff.title': 'Efficiency and spend',
+    'eff.perMerged': '\u20bd per merged task',
+    'eff.perMergedNote': 'over {n} priced merge(s)',
+    'eff.tokensPerMerged': 'tokens per merged task',
+    'eff.tokensPerMergedNote': 'in + out + cache, over {n} task(s)',
+    'eff.coverage': 'priced',
+    'eff.coverageNote': '{priced} of {rows} rows carry a price',
+    'eff.deepShare': 'deep gates',
+    'eff.deepShareNote': '{rub} of the bill',
+    'eff.legendWork': 'work',
+    'eff.legendGate': 'gates',
+    'eff.legendLine': '\u20bd per merged task',
+    'eff.caption': '{grain} \u00b7 bars are rubles spent, the line is what one merged task cost in that bucket \u00b7 {coverage}',
+    'eff.captionBars': '{grain} \u00b7 bars are rubles spent in the bucket \u00b7 {coverage}',
+    'eff.thin': 'thin sample: {tasks} priced task(s) in {buckets} bucket(s) \u2014 read it as a first data point, not a trend',
+    'eff.noCost': 'No priced task yet: costReported is 0 everywhere, so there is nothing to plot.',
+    'eff.aria': 'Spend in rubles and rubles per merged task, per {grain}',
+
+    'money.empty': 'No prices collected yet',
+    'money.emptyBody': 'Every row has costReported = 0, so the bill is unknown rather than zero. As soon as the ledger producer records billing, this view fills itself.',
+    'money.chartTitle': 'Spend per period',
+    'money.total': 'Total spend',
+    'money.totalSub': '{priced} of {rows} priced rows \u00b7 {unpriced} unpriced',
+    'money.totalTitle': 'Rubles from priced billing only. Rows with costReported = 0 are unknown, not free.',
+    'money.creditsNote': 'Kiro credits: {value} \u2014 a separate unit, never added to rubles.',
+    'money.work': 'Worker time',
+    'money.gateRoutine': 'Routine gates',
+    'money.gateDeep': 'Deep gates',
+    'money.deepSub': '{pct} of the bill',
+    'money.foreignNone': 'no foreign requests dropped',
+    'money.foreign': '{n} foreign request(s) dropped from dispatch windows',
+    'money.top': 'Most expensive tasks',
+    'money.topCaption': 'Top 10 by rubles. A task without a price is not listed, never shown as 0.',
+    'money.topCount': '{n} priced task(s)',
+    'money.colTask': 'Task',
+    'money.colRepo': 'Repo',
+    'money.colOutcome': 'Outcome',
+    'money.colTotal': 'Total \u20bd',
+    'money.colWork': 'Work \u20bd',
+    'money.colGate': 'Gates \u20bd',
+    'money.colTokens': 'Tok in',
+    'money.perMergeStat': '{value} per merge',
+
+    'value.notPriced': 'not priced',
 
     'chart.tasksTitle': 'Tasks merged vs tasks with a fix round',
     'chart.grain': 'Bucket size',
@@ -163,6 +210,12 @@ const I18N = {
     'col.gateRounds': 'Gates',
     'col.fixRounds': 'Fixes',
     'col.cost': 'Cost, \u20bd',
+    'col.costWork': 'Work \u20bd',
+    'col.costGate': 'Gates \u20bd',
+    'col.credits': 'Kiro cr',
+    'col.tokensIn': 'Tok in',
+    'col.tokensOut': 'Tok out',
+    'col.cache': 'Cache',
     'col.workMax': 'Work max',
     'col.toGate': '\u2192Gate',
     'col.total': 'Total',
@@ -181,6 +234,8 @@ const I18N = {
     'group.rounds': 'Rounds',
     'group.time': 'Time, min',
     'group.cost': 'Money, \u20bd',
+    'group.tokens': 'Tokens',
+    'group.credits': 'Kiro credits',
     'group.runtime': 'Run',
 
     'field.key': 'key',
@@ -213,10 +268,21 @@ const I18N = {
     'field.creditsGate': 'gate',
     'field.creditCap': 'cap',
     'field.overCap': 'over cap',
-    'field.creditsTitle': 'credits in rubles, as the ledger stores them',
-    'field.tokens': 'tokens',
-    'field.tokensNotRecorded': 'not recorded \u2014 the ledger has no token field',
-    'field.tokensNote': 'the ledger records money, not tokens',
+    'field.creditsTitle': 'a separate unit: Kiro credits, never rubles',
+    'field.costRub': 'total',
+    'field.costWorkRub': 'worker time',
+    'field.costGateRoutineRub': 'routine gates',
+    'field.costGateDeepRub': 'deep gates',
+    'field.costReported': 'dispatches reported',
+    'field.costPriced': 'priced dispatches',
+    'field.costUnpriced': 'unpriced dispatches',
+    'field.costForeign': 'foreign requests dropped',
+    'field.costCoverage': 'coverage',
+    'field.costCoverageValue': '{priced} of {total} dispatches',
+    'field.tokensMissing': 'not recorded',
+    'field.tokensIn': 'input',
+    'field.tokensOut': 'output',
+    'field.cacheRead': 'cache read',
     'field.missing': 'missing (null) - not zero',
     'field.runtime': 'runtime',
     'field.model': 'model',
@@ -306,6 +372,7 @@ const I18N = {
 
     'unit.min': 'min',
     'unit.rub': '\u20bd',
+    'unit.credits': 'cr',
     'bool.yes': 'yes',
     'bool.no': 'no',
   },
@@ -333,6 +400,7 @@ const I18N = {
 
     'tab.overview': 'Обзор',
     'tab.tasks': 'Задачи',
+    'tab.money': 'Деньги',
     'tab.rules': 'Правила',
     'tab.evals': 'Прогоны',
     'tab.review': 'Отчёт',
@@ -365,8 +433,53 @@ const I18N = {
     'overview.violations': 'Нарушения',
     'overview.violTitle': 'Сумма нарушений, которые ledger умеет считать',
     'overview.cost': 'Стоимость',
-    'overview.costSub': 'задач с ценой {n} \u00b7 в среднем {avg} на слитую',
-    'overview.costTitle': 'Сумма credits в рублях. Токены ledger не записывает, поэтому их здесь нет.',
+    'overview.costSub': 'задач с ценой {n} \u00b7 {avg} за слитую с ценой',
+    'overview.costTitle': 'Рубли по оценённому биллингу. Кредиты Kiro — другая единица, они сюда не складываются.',
+
+    'eff.title': 'Эффективность и затраты',
+    'eff.perMerged': '\u20bd за слитую задачу',
+    'eff.perMergedNote': 'по {n} слитым с ценой',
+    'eff.tokensPerMerged': 'токенов на слитую задачу',
+    'eff.tokensPerMergedNote': 'вход + выход + кэш, по {n} задачам',
+    'eff.coverage': 'покрытие ценой',
+    'eff.coverageNote': 'цена есть у {priced} из {rows} строк',
+    'eff.deepShare': 'глубокие гейты',
+    'eff.deepShareNote': '{rub} от счёта',
+    'eff.legendWork': 'работа',
+    'eff.legendGate': 'гейты',
+    'eff.legendLine': '\u20bd за слитую задачу',
+    'eff.caption': '{grain} \u00b7 столбики — потраченные рубли, линия — сколько стоила одна слитая задача в этом интервале \u00b7 {coverage}',
+    'eff.captionBars': '{grain} \u00b7 столбики — потраченные рубли за интервал \u00b7 {coverage}',
+    'eff.thin': 'мало данных: задач с ценой {tasks} в интервалах {buckets} — это первая точка, а не тренд',
+    'eff.noCost': 'Задач с ценой пока нет: costReported везде 0, рисовать нечего.',
+    'eff.aria': 'Затраты в рублях и рубли на слитую задачу по интервалам: {grain}',
+
+    'money.empty': 'Цены ещё не собраны',
+    'money.emptyBody': 'У всех строк costReported = 0, то есть счёт неизвестен, а не равен нулю. Как только ledger начнёт записывать биллинг, экран заполнится сам.',
+    'money.chartTitle': 'Затраты по интервалам',
+    'money.total': 'Всего потрачено',
+    'money.totalSub': 'оценено {priced} из {rows} строк с биллингом \u00b7 без цены {unpriced}',
+    'money.totalTitle': 'Только по оценённому биллингу. Строки с costReported = 0 неизвестны, а не бесплатны.',
+    'money.creditsNote': 'Кредиты Kiro: {value} \u2014 отдельная единица, с рублями не складываются.',
+    'money.work': 'Работа воркеров',
+    'money.gateRoutine': 'Рутинные гейты',
+    'money.gateDeep': 'Глубокие гейты',
+    'money.deepSub': '{pct} от счёта',
+    'money.foreignNone': 'чужих запросов не отбрасывалось',
+    'money.foreign': 'отброшено чужих запросов: {n}',
+    'money.top': 'Самые дорогие задачи',
+    'money.topCaption': 'Топ-10 по рублям. Задача без цены сюда не попадает и уж точно не показывается как 0.',
+    'money.topCount': 'задач с ценой {n}',
+    'money.colTask': 'Задача',
+    'money.colRepo': 'Репо',
+    'money.colOutcome': 'Итог',
+    'money.colTotal': 'Итого \u20bd',
+    'money.colWork': 'Работа \u20bd',
+    'money.colGate': 'Гейты \u20bd',
+    'money.colTokens': 'Ток. вход',
+    'money.perMergeStat': '{value} за слияние',
+
+    'value.notPriced': 'не оценено',
 
     'chart.tasksTitle': 'Слито задач против задач с переделкой',
     'chart.grain': 'Шаг графика',
@@ -424,6 +537,12 @@ const I18N = {
     'col.gateRounds': 'Ревью',
     'col.fixRounds': 'Переделки',
     'col.cost': 'Цена, \u20bd',
+    'col.costWork': 'Работа \u20bd',
+    'col.costGate': 'Гейты \u20bd',
+    'col.credits': 'Кр. Kiro',
+    'col.tokensIn': 'Ток. вход',
+    'col.tokensOut': 'Ток. выход',
+    'col.cache': 'Кэш',
     'col.workMax': 'Работа макс',
     'col.toGate': '\u2192Ревью',
     'col.total': 'Всего',
@@ -442,6 +561,8 @@ const I18N = {
     'group.rounds': 'Раунды',
     'group.time': 'Время, мин',
     'group.cost': 'Деньги, \u20bd',
+    'group.tokens': 'Токены',
+    'group.credits': 'Кредиты Kiro',
     'group.runtime': 'Запуск',
 
     'field.key': 'ключ',
@@ -474,10 +595,21 @@ const I18N = {
     'field.creditsGate': 'ревью',
     'field.creditCap': 'потолок',
     'field.overCap': 'выше потолка',
-    'field.creditsTitle': 'credits в рублях, как их хранит ledger',
-    'field.tokens': 'токены',
-    'field.tokensNotRecorded': 'не записываются \u2014 в ledger нет поля токенов',
-    'field.tokensNote': 'ledger хранит деньги, а не токены',
+    'field.creditsTitle': 'отдельная единица: кредиты Kiro, а не рубли',
+    'field.costRub': 'итого',
+    'field.costWorkRub': 'работа воркеров',
+    'field.costGateRoutineRub': 'рутинные гейты',
+    'field.costGateDeepRub': 'глубокие гейты',
+    'field.costReported': 'оценённых диспатчей',
+    'field.costPriced': 'с ценой',
+    'field.costUnpriced': 'без цены',
+    'field.costForeign': 'отброшено чужих запросов',
+    'field.costCoverage': 'покрытие',
+    'field.costCoverageValue': '{priced} из {total} диспатчей',
+    'field.tokensMissing': 'не записано',
+    'field.tokensIn': 'вход',
+    'field.tokensOut': 'выход',
+    'field.cacheRead': 'чтение кэша',
     'field.missing': 'не записано (null), а не ноль',
     'field.runtime': 'среда',
     'field.model': 'модель',
@@ -567,6 +699,7 @@ const I18N = {
 
     'unit.min': 'мин',
     'unit.rub': '\u20bd',
+    'unit.credits': 'кр.',
     'bool.yes': 'да',
     'bool.no': 'нет',
   },
@@ -645,6 +778,32 @@ function moneyCell(value) {
   return n.toFixed(Math.abs(n) < 1 && n !== 0 ? 3 : 2);
 }
 
+/* Exact rubles for the detail panel: billing keeps four decimals, and the
+   difference between 0.4 and 0.44 is a real one. */
+function moneyExact(value) {
+  if (value === null || value === undefined) return DASH;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DASH;
+  return `${n.toFixed(4)} ${t('unit.rub')}`;
+}
+
+/* Tokens are read in millions; the exact figure lives in the task panel. */
+function compactNum(value) {
+  if (value === null || value === undefined) return DASH;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DASH;
+  if (Math.abs(n) >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (Math.abs(n) >= 1e4) return `${(n / 1e3).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
+function exactNum(value) {
+  if (value === null || value === undefined) return DASH;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DASH;
+  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u2009');
+}
+
 function cellClass(...parts) {
   return parts.filter(Boolean).join(' ');
 }
@@ -708,6 +867,28 @@ function init() {
       item.classList.toggle('on', item.dataset.grain === state.grain);
     });
     if (state.data) renderChart();
+  });
+
+  ['cost-grain', 'money-grain'].forEach((id) => {
+    const host = $(id);
+    if (!host) return;
+    host.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-grain]');
+      if (!button) return;
+      state.costGrain = button.dataset.grain;
+      syncCostGrain();
+      if (state.data) {
+        renderEfficiency();
+        renderMoney();
+      }
+    });
+  });
+
+  $('money-top-table').addEventListener('click', (event) => {
+    const row = event.target.closest('tr[data-key]');
+    if (!row) return;
+    setView('tasks');
+    openTask(row.dataset.key);
   });
 
   $('task-density').addEventListener('click', (event) => {
@@ -776,6 +957,7 @@ function init() {
   });
 
   syncDensityButtons();
+  syncCostGrain();
   $('generated').textContent = t('app.loading');
 
   const initial = (location.hash || '').replace('#', '');
@@ -783,8 +965,19 @@ function init() {
   if (initialView === 'tasks' && rest.length) {
     state.pendingTask = decodeURIComponent(rest.join('/'));
   }
-  setView(['overview', 'tasks', 'rules', 'evals', 'review'].includes(initialView) ? initialView : 'overview', false);
+  setView(['overview', 'tasks', 'money', 'rules', 'evals', 'review'].includes(initialView) ? initialView : 'overview', false);
   loadData();
+}
+
+function syncCostGrain() {
+  ['cost-grain', 'money-grain'].forEach((id) => {
+    const host = $(id);
+    if (!host) return;
+    host.querySelectorAll('button[data-grain]').forEach((button) => {
+      button.classList.toggle('on', button.dataset.grain === state.costGrain);
+      button.setAttribute('aria-pressed', String(button.dataset.grain === state.costGrain));
+    });
+  });
 }
 
 function setLang(lang) {
@@ -829,10 +1022,13 @@ function setView(view, push = true) {
   });
   if (view !== 'tasks') hidePanel();
   if (push) history.replaceState(null, '', `#${view}`);
-  if (view === 'overview' && state.data) {
+  if (!state.data) return;
+  if (view === 'overview') {
     renderChart();
     renderViolationChart();
+    renderEfficiency();
   }
+  if (view === 'money') renderMoney();
 }
 
 async function loadData() {
@@ -844,6 +1040,7 @@ async function loadData() {
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
     state.data = body;
+    decorateRows(body.ledger || []);
     hideBanner('error-banner');
     setStatusDot('ok');
     renderAll();
@@ -855,8 +1052,19 @@ async function loadData() {
   }
 }
 
-function setStatusDot(status) {
-  const dot = $('status-dot');
+/* Old ledger rows carry no cost fields at all; a row without a priced billing
+   is unknown, not free. Everything money-related hangs off this one flag. */
+function decorateRows(rows) {
+  rows.forEach((row) => {
+    const priced = (row.costReported || 0) > 0;
+    row.isPriced = priced;
+    row.costGateRub = priced
+      ? (row.costGateRoutineRub || 0) + (row.costGateDeepRub || 0)
+      : null;
+  });
+}
+
+function setStatusDot(status) {  const dot = $('status-dot');
   dot.dataset.status = status;
   dot.title = t(`app.dot.${status}`) || status;
 }
@@ -901,6 +1109,7 @@ function renderAll() {
   renderRules();
   renderEvals();
   renderReview();
+  renderMoney();
 
   if (state.pendingTask) {
     const key = state.pendingTask;
@@ -934,7 +1143,7 @@ function renderOverview() {
   const work = s.workP90;
   const fix = s.fixShare;
   const violations = s.violations;
-  const credits = s.credits;
+  const cost = s.cost;
 
   const kinds = violations.byKind
     .filter((entry) => entry.count > 0)
@@ -942,8 +1151,6 @@ function renderOverview() {
   const violationSub = kinds.length
     ? kinds.map((entry) => `${esc(entry.kind)} <span class="mono">${entry.count}</span>`).join(' \u00b7 ')
     : t('viol.none');
-
-  const averageCost = counts.merged && credits.total !== null ? credits.total / counts.merged : null;
 
   const cards = [
     kpiCard({
@@ -979,10 +1186,10 @@ function renderOverview() {
     }),
     kpiCard({
       label: t('overview.cost'),
-      value: num(credits.total, 2),
+      value: moneyCell(cost.totalRub),
       unit: t('unit.rub'),
       status: 'neutral',
-      sub: t('overview.costSub', { n: credits.tasksWithCredits, avg: money(averageCost) }),
+      sub: t('overview.costSub', { n: cost.pricedTasks, avg: money(cost.perMergedRub) }),
       title: t('overview.costTitle'),
     }),
   ];
@@ -993,6 +1200,8 @@ function renderOverview() {
   $('verdict-line').innerHTML = chip(worst, t(`verdict.${worst}`));
   $('chip-legend').innerHTML = ['red', 'yellow', 'green'].map((status) =>
     `<span class="legend-item"><i class="swatch swatch-${status}"></i>${esc(t(`legend.${status}`))}</span>`).join('');
+
+  renderEfficiency();
 
   renderChart();
   renderViolationChart();
@@ -1011,12 +1220,12 @@ function svgEl(name, attrs, text) {
   return node;
 }
 
-function niceStep(max) {
-  const raw = Math.max(1, max) / 4;
+function niceStep(max, floor = 1) {
+  const raw = Math.max(floor, max) / 4;
   const power = Math.pow(10, Math.floor(Math.log10(raw)));
   const scaled = raw / power;
   const mult = scaled <= 1 ? 1 : scaled <= 2 ? 2 : scaled <= 5 ? 5 : 10;
-  return Math.max(1, mult * power);
+  return Math.max(floor, mult * power);
 }
 
 function hostWidth(host, fallback) {
@@ -1213,19 +1422,316 @@ function renderViolationChart() {
   host.appendChild(svg);
 }
 
+const MIN_COST_SAMPLE = 8;
+
+/* ------------------------------------------------------------------ */
+/* money: spend chart, efficiency block, Money view                    */
+/* ------------------------------------------------------------------ */
+
+/* Bars are rubles spent per bucket (work + gates stacked); the line is what a
+   single merged task cost in that bucket. Money only ever comes from rows whose
+   billing was priced, so the coverage travels with every caption. */
+function renderCostChart(opts) {
+  const host = $(opts.host);
+  if (!host) return false;
+  host.innerHTML = '';
+  const all = state.costGrain === 'week' ? state.data.summary.weeks : state.data.summary.days;
+  const windowed = visibleBuckets(all);
+  const buckets = windowed.buckets;
+  const grainLabel = state.costGrain === 'week' ? t('chart.weekly') : t('chart.daily');
+  const legend = $(opts.legend);
+  const caption = $(opts.caption);
+
+  const pricedBuckets = buckets.filter((bucket) => (bucket.cost || 0) > 0);
+  if (!pricedBuckets.length) {
+    host.innerHTML = `<p class="chart-empty">${esc(t('eff.noCost'))}</p>`;
+    if (legend) legend.innerHTML = '';
+    if (caption) caption.textContent = '';
+    return false;
+  }
+
+  const W = hostWidth(host, 720);
+  const H = opts.height || 210;
+  const M = { l: 48, r: 54, t: 10, b: 26 };
+  const iw = W - M.l - M.r;
+  const ih = H - M.t - M.b;
+
+  const maxCost = Math.max(...buckets.map((bucket) => bucket.cost || 0));
+  const costStep = niceStep(maxCost, 1);
+  const costMax = costStep * Math.max(1, Math.ceil(maxCost / costStep));
+
+  const perMerge = buckets.map((bucket) => (
+    bucket.pricedMerged > 0 ? bucket.cost / bucket.pricedMerged : null));
+  const perValues = perMerge.filter((value) => value !== null);
+  const maxPer = perValues.length ? Math.max(...perValues) : 0;
+  const perStep = niceStep(Math.max(maxPer, 0.0001), 0.01);
+  const perMax = perStep * Math.max(1, Math.ceil(maxPer / perStep));
+
+  const yCost = (value) => M.t + ih - (value / costMax) * ih;
+  const yPer = (value) => M.t + ih - (value / perMax) * ih;
+
+  const svg = svgEl('svg', {
+    viewBox: `0 0 ${W} ${H}`, width: W, height: H,
+    preserveAspectRatio: 'xMidYMid meet', role: 'img',
+    'aria-label': t('eff.aria', { grain: grainLabel }),
+  });
+
+  for (let value = 0; value <= costMax + 1e-9; value += costStep) {
+    const yy = yCost(value);
+    svg.appendChild(svgEl('line', {
+      class: value === 0 ? 'axis-line' : 'grid-line',
+      x1: M.l, x2: W - M.r, y1: yy, y2: yy,
+    }));
+    svg.appendChild(svgEl('text', { x: M.l - 6, y: yy + 3.5, 'text-anchor': 'end' }, String(Math.round(value))));
+  }
+
+  const groupWidth = iw / buckets.length;
+  const barWidth = Math.max(4, Math.min(26, groupWidth * 0.45));
+  const baseY = M.t + ih;
+
+  buckets.forEach((bucket, index) => {
+    const center = M.l + index * groupWidth + groupWidth / 2;
+    const work = bucket.costWork || 0;
+    const gate = bucket.costGate || 0;
+
+    if (work > 0) {
+      const height = Math.max(1, (work / costMax) * ih);
+      const rect = svgEl('rect', {
+        class: 'bar-merged', x: center - barWidth / 2, y: baseY - height,
+        width: barWidth, height, rx: 1,
+      });
+      rect.appendChild(svgEl('title', {}, `${bucket.key}: ${t('eff.legendWork')} ${num(work, 2)} ${t('unit.rub')}`));
+      svg.appendChild(rect);
+    }
+    if (gate > 0) {
+      const height = Math.max(1, (gate / costMax) * ih);
+      const rect = svgEl('rect', {
+        class: 'bar-fix', x: center - barWidth / 2, y: baseY - (work / costMax) * ih - height,
+        width: barWidth, height, rx: 1,
+      });
+      rect.appendChild(svgEl('title', {}, `${bucket.key}: ${t('eff.legendGate')} ${num(gate, 2)} ${t('unit.rub')}`));
+      svg.appendChild(rect);
+    }
+
+    svg.appendChild(svgEl('text', {
+      x: center, y: H - 8, 'text-anchor': 'middle', class: 'label',
+    }, bucket.key));
+  });
+
+  const points = buckets
+    .map((bucket, index) => ({ x: M.l + index * groupWidth + groupWidth / 2, value: perMerge[index] }))
+    .filter((point) => point.value !== null);
+  /* A single priced bucket is a number, not a trend: no line, no right axis. */
+  const showLine = points.length > 1;
+
+  if (showLine) {
+    for (let value = 0; value <= perMax + 1e-9; value += perStep) {
+      const yy = yPer(value);
+      const label = value >= 10 ? String(Math.round(value)) : value.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+      svg.appendChild(svgEl('text', {
+        x: W - M.r + 6, y: yy + 3.5, 'text-anchor': 'start', class: 'value dim',
+      }, label));
+    }
+    svg.appendChild(svgEl('polyline', {
+      class: 'cost-line',
+      points: points.map((point) => `${point.x},${yPer(point.value)}`).join(' '),
+    }));
+    points.forEach((point, index) => {
+      const bucket = buckets.filter((item, i) => perMerge[i] !== null)[index];
+      const dot = svgEl('circle', { class: 'cost-dot', cx: point.x, cy: yPer(point.value), r: 2.6 });
+      dot.appendChild(svgEl('title', {}, `${bucket.key}: ${num(point.value, 2)} ${t('unit.rub')} \u00b7 ${bucket.pricedMerged}/${bucket.merged}`));
+      svg.appendChild(dot);
+    });
+  }
+
+  host.appendChild(svg);
+
+  if (legend) {
+    legend.innerHTML =
+      `<span><i class="swatch swatch-merged"></i>${esc(t('eff.legendWork'))}</span>` +
+      `<span><i class="swatch swatch-fix"></i>${esc(t('eff.legendGate'))}</span>` +
+      (showLine ? `<span><i class="swatch swatch-line"></i>${esc(t('eff.legendLine'))}</span>` : '');
+  }
+
+  const cost = state.data.summary.cost;
+  const coverage = t('eff.coverageNote', { priced: cost.pricedTasks, rows: cost.tasksWithCostField });
+  const thin = cost.pricedTasks < MIN_COST_SAMPLE || pricedBuckets.length < 2
+    ? ` \u00b7 ${t('eff.thin', { tasks: cost.pricedTasks, buckets: pricedBuckets.length })}`
+    : '';
+  if (caption) {
+    const base = t(showLine ? 'eff.caption' : 'eff.captionBars', { grain: grainLabel, coverage });
+    caption.innerHTML = esc(base) + esc(thin);
+  }
+  return true;
+}
+
+function renderEfficiency() {
+  if (!state.data) return;
+  const cost = state.data.summary.cost;
+  const tokens = state.data.summary.tokens;
+
+  const covered = cost.coveragePct === null ? DASH : `${num(cost.coveragePct, 0)}%`;
+  const deep = cost.deepSharePct === null ? DASH : `${num(cost.deepSharePct, 0)}%`;
+
+  const stats = [
+    ['eff.perMerged', money(cost.perMergedRub), t('eff.perMergedNote', { n: cost.pricedMergedTasks })],
+    ['eff.tokensPerMerged', compactNum(tokens.perMerged), t('eff.tokensPerMergedNote', { n: tokens.tasksWithTokensMerged })],
+    ['eff.coverage', covered, t('eff.coverageNote', { priced: cost.pricedTasks, rows: cost.tasksWithCostField })],
+    ['eff.deepShare', deep, t('eff.deepShareNote', { rub: money(cost.gateDeepRub) })],
+  ];
+
+  $('eff-stats').innerHTML = stats.map(([label, value, note]) => `
+    <div class="eff-stat">
+      <div class="k">${esc(t(label))}</div>
+      <div class="v">${value}</div>
+      <div class="n">${esc(note)}</div>
+    </div>`).join('');
+
+  renderCostChart({ host: 'chart-cost', legend: 'cost-legend', caption: 'cost-caption', height: 210 });
+}
+
+function renderMoney() {
+  if (!state.data) return;
+  const cost = state.data.summary.cost;
+  const credits = state.data.summary.credits;
+  const kpis = $('money-kpis');
+  const note = $('money-note');
+
+  if (!cost.pricedTasks) {
+    kpis.innerHTML = `<div class="empty-state" style="grid-column:1/-1">
+      <h3>${esc(t('money.empty'))}</h3>
+      <p>${esc(t('money.emptyBody'))}</p>
+    </div>`;
+    $('money-chart').innerHTML = '';
+    $('money-legend').innerHTML = '';
+    $('money-caption').textContent = '';
+    $('money-top-count').textContent = '';
+    $('money-top-table').innerHTML = `<p class="empty-cell">${esc(t('money.empty'))}</p>`;
+    note.textContent = '';
+    return;
+  }
+
+  const pct = (value, total) => (total ? `${num((100 * value) / total, 0)}%` : DASH);
+  const total = cost.totalRub;
+
+  kpis.innerHTML = [
+    kpiCard({
+      label: t('money.total'),
+      value: moneyCell(total),
+      unit: t('unit.rub'),
+      status: 'neutral',
+      sub: t('money.totalSub', {
+        priced: cost.pricedTasks,
+        rows: cost.tasksWithCostField,
+        unpriced: cost.unpricedTasks,
+      }),
+      title: t('money.totalTitle'),
+    }),
+    kpiCard({
+      label: t('money.work'),
+      value: moneyCell(cost.workRub),
+      unit: t('unit.rub'),
+      status: 'neutral',
+      sub: `${pct(cost.workRub || 0, total)} \u00b7 ${t('eff.legendWork')}`,
+    }),
+    kpiCard({
+      label: t('money.gateRoutine'),
+      value: moneyCell(cost.gateRoutineRub),
+      unit: t('unit.rub'),
+      status: 'neutral',
+      sub: `${pct(cost.gateRoutineRub || 0, total)} \u00b7 ${t('eff.legendGate')}`,
+    }),
+    kpiCard({
+      label: t('money.gateDeep'),
+      value: moneyCell(cost.gateDeepRub),
+      unit: t('unit.rub'),
+      status: 'neutral',
+      sub: t('money.deepSub', { pct: cost.deepSharePct === null ? DASH : `${num(cost.deepSharePct, 0)}%` }),
+    }),
+  ].join('');
+
+  note.textContent = credits.tasksWithCredits
+    ? t('money.creditsNote', { value: `${num(credits.total, 2)} ${t('unit.credits')}` })
+    : '';
+
+  $('money-permerge').textContent = cost.perMergedRub === null
+    ? ''
+    : t('money.perMergeStat', { value: money(cost.perMergedRub) });
+
+  renderCostChart({
+    host: 'money-chart', legend: 'money-legend', caption: 'money-caption', height: 240,
+  });
+
+  const rows = state.data.ledger
+    .filter((row) => row.isPriced)
+    .sort((a, b) => (b.costRub || 0) - (a.costRub || 0))
+    .slice(0, 10);
+
+  $('money-top-count').textContent = t('money.topCount', { n: cost.pricedTasks });
+  $('money-top-table').innerHTML = `<table><thead><tr>
+      <th>${esc(t('money.colTask'))}</th><th>${esc(t('money.colRepo'))}</th><th>${esc(t('money.colOutcome'))}</th>
+      <th class="num">${esc(t('money.colTotal'))}</th><th class="num">${esc(t('money.colWork'))}</th>
+      <th class="num">${esc(t('money.colGate'))}</th><th class="num">${esc(t('money.colTokens'))}</th>
+    </tr></thead><tbody>
+    ${rows.map((row) => `<tr data-key="${esc(row.key)}" tabindex="0">
+      <td class="strong">${esc(row.task)}</td>
+      <td class="dim">${esc(row.repo)}</td>
+      <td>${outcomeBadge(row.outcome)}</td>
+      <td class="num" title="${esc(moneyExact(row.costRub))}">${moneyCell(row.costRub)}</td>
+      <td class="num dim">${moneyCell(row.costWorkRub)}</td>
+      <td class="num dim">${moneyCell(row.costGateRub)}</td>
+      <td class="num dim">${compactNum(row.tokensIn)}</td>
+    </tr>`).join('')}
+    </tbody></table>`;
+
+  $('money-caption').innerHTML += ` \u00b7 ${esc(cost.foreignRequests
+    ? t('money.foreign', { n: cost.foreignRequests })
+    : t('money.foreignNone'))}`;
+}
+
 /* ------------------------------------------------------------------ */
 /* tasks                                                               */
 /* ------------------------------------------------------------------ */
 
-function costTitle(row) {
+function rubTitle(row) {
+  if (!row.isPriced) return t('value.notPriced');
+  const parts = [];
+  if (row.costWorkRub !== null && row.costWorkRub !== undefined) {
+    parts.push(`${fieldLabel('costWorkRub')} ${money(row.costWorkRub)}`);
+  }
+  if (row.costGateRub !== null && row.costGateRub !== undefined) {
+    parts.push(`${fieldLabel('costGateRoutineRub')} + ${fieldLabel('costGateDeepRub')} ${money(row.costGateRub)}`);
+  }
+  return parts.length ? parts.join(' \u00b7 ') : t('value.notPriced');
+}
+
+function creditsTitle(row) {
   const parts = [];
   if (row.creditsWork !== null && row.creditsWork !== undefined) {
-    parts.push(`${fieldLabel('creditsWork')} ${money(row.creditsWork)}`);
+    parts.push(`${fieldLabel('creditsWork')} ${num(row.creditsWork, 3)} ${t('unit.credits')}`);
   }
   if (row.creditsGate !== null && row.creditsGate !== undefined) {
-    parts.push(`${fieldLabel('creditsGate')} ${money(row.creditsGate)}`);
+    parts.push(`${fieldLabel('creditsGate')} ${num(row.creditsGate, 3)} ${t('unit.credits')}`);
   }
   return parts.length ? parts.join(' \u00b7 ') : t('field.creditsTitle');
+}
+
+function unpricedTitle(row) {
+  return row.isPriced ? '' : ` title="${esc(t('value.notPriced'))}"`;
+}
+
+function rubCell(row, value) {
+  const shown = row.isPriced ? moneyCell(value) : DASH;
+  return `<td class="${cellClass('num', row.isPriced ? '' : 'dim')}"${unpricedTitle(row)}>${shown}</td>`;
+}
+
+/* A dispatched task cannot have consumed zero input or output tokens: a stored
+   zero there is the producer's "not collected", so it is shown as unknown. A
+   zero cache read is real, and stays a zero. */
+function tokenCell(row, key) {
+  const value = row[key];
+  const missing = value === null || value === undefined || (value === 0 && key !== 'cacheRead');
+  return `<td class="${cellClass('num', missing ? 'dim' : '')}"${missing ? ` title="${esc(t('field.tokensMissing'))}"` : ''}>${missing ? DASH : compactNum(value)}</td>`;
 }
 
 /* Compact is the default: nine columns a human can scan. The rest of the
@@ -1249,8 +1755,22 @@ const TASK_COLUMNS = [
     cell: (row) => `<td class="${cellClass('num', (row.continuations || 0) > 0 ? 'viol' : '')}">${int(row.continuations)}</td>` },
   { key: 'gateRounds', label: 'col.gateRounds', type: 'num',
     cell: (row) => `<td class="num">${int(row.gateRounds)}</td>` },
-  { key: 'credits', label: 'col.cost', type: 'num', compact: true,
-    cell: (row) => `<td class="${cellClass('num', row.credits === null ? 'dim' : '')}" title="${esc(costTitle(row))}">${moneyCell(row.credits)}</td>` },
+  /* Rubles first: this is the bill. Kiro credits are a different unit and get
+     their own column, never a ruble sign. */
+  { key: 'costRub', label: 'col.cost', type: 'num', compact: true,
+    cell: (row) => `<td class="${cellClass('num', row.isPriced ? '' : 'dim')}" title="${esc(rubTitle(row))}">${row.isPriced ? moneyCell(row.costRub) : DASH}</td>` },
+  { key: 'costWorkRub', label: 'col.costWork', type: 'num',
+    cell: (row) => rubCell(row, row.costWorkRub) },
+  { key: 'costGateRub', label: 'col.costGate', type: 'num',
+    cell: (row) => rubCell(row, row.costGateRub) },
+  { key: 'credits', label: 'col.credits', type: 'num',
+    cell: (row) => `<td class="${cellClass('num', row.credits === null ? 'dim' : '')}" title="${esc(creditsTitle(row))}">${row.credits === null ? DASH : num(row.credits, 2)}</td>` },
+  { key: 'tokensIn', label: 'col.tokensIn', type: 'num',
+    cell: (row) => tokenCell(row, 'tokensIn') },
+  { key: 'tokensOut', label: 'col.tokensOut', type: 'num',
+    cell: (row) => tokenCell(row, 'tokensOut') },
+  { key: 'cacheRead', label: 'col.cache', type: 'num',
+    cell: (row) => tokenCell(row, 'cacheRead') },
   { key: 'workMinutesMax', label: 'col.workMax', type: 'num', compact: true,
     cell: (row) => `<td class="${cellClass('num', (row.workMinutesMax || 0) > 30 ? 'viol' : '')}">${num(row.workMinutesMax, 1)}</td>` },
   { key: 'minutesToFirstGate', label: 'col.toGate', type: 'num', compact: true,
@@ -1404,31 +1924,54 @@ const PANEL_GROUPS = [
   ['group.identity', ['key', 'repo', 'task', 'taskNum', 'spec', 'base', 'baseCommit', 'mergeHead', 'runId', 'parent', 'outcome', 'mode']],
   ['group.rounds', ['attempts', 'continuations', 'workFailed', 'workWithExit', 'gateRounds', 'fixRounds', 'deepGates', 'finalVerdict']],
   ['group.time', ['minutesToFirstGate', 'minutesTotal', 'workMinutesSum', 'workMinutesMax', 'tzUnknown']],
-  ['group.cost', ['credits', 'creditsWork', 'creditsGate', 'creditCap', 'overCap', 'tokens']],
+  ['group.cost', ['costRub', 'costWorkRub', 'costGateRoutineRub', 'costGateDeepRub', 'costCoverage', 'costForeign']],
+  ['group.tokens', ['tokensIn', 'tokensOut', 'cacheRead']],
+  ['group.credits', ['credits', 'creditsWork', 'creditsGate', 'creditCap', 'overCap']],
   ['group.runtime', ['runtime', 'model', 'agent', 'effort', 'createdAt']],
 ];
 
 const MINUTE_KEYS = new Set(['minutesToFirstGate', 'minutesTotal', 'workMinutesSum', 'workMinutesMax']);
+const RUB_KEYS = new Set(['costRub', 'costWorkRub', 'costGateRoutineRub', 'costGateDeepRub']);
 const CREDIT_KEYS = new Set(['credits', 'creditsWork', 'creditsGate', 'creditCap']);
+const TOKEN_KEYS = new Set(['tokensIn', 'tokensOut', 'cacheRead']);
 
 function fieldViolation(key, row) {
   if (key === 'workMinutesMax') return (row.workMinutesMax || 0) > 30;
   if (key === 'continuations') return (row.continuations || 0) > 0;
   if (key === 'minutesToFirstGate') return (row.minutesToFirstGate || 0) > 90;
+  if (key === 'costRub') return row.costReported !== null && !row.isPriced;
   return false;
 }
 
-function fieldValue(key, row) {
-  if (key === 'tokens') {
-    return { html: `<span class="dim">${esc(t('field.tokensNotRecorded'))}</span>`, missing: true, title: t('field.tokensNote') };
+function coverageText(row) {
+  const priced = row.costPriced;
+  const unpriced = row.costUnpriced;
+  if (priced === null && unpriced === null) {
+    return { html: DASH, missing: true, title: t('value.notPriced') };
   }
+  const known = (priced || 0) + (unpriced || 0);
+  const html = t('field.costCoverageValue', { priced: int(priced || 0), total: int(known) });
+  return { html, title: t('value.notPriced') };
+}
+
+function fieldValue(key, row) {
+  if (key === 'costCoverage') return coverageText(row);
   const value = row[key];
   if (value === null || value === undefined || value === '') {
-    return { html: DASH, missing: true, title: t('field.missing') };
+    const missingTitle = RUB_KEYS.has(key) || TOKEN_KEYS.has(key) ? t('value.notPriced') : t('field.missing');
+    return { html: DASH, missing: true, title: missingTitle };
   }
   if (typeof value === 'boolean') return { html: value ? t('bool.yes') : t('bool.no') };
   if (MINUTE_KEYS.has(key)) return { html: `${num(value, 1)} ${t('unit.min')}` };
-  if (CREDIT_KEYS.has(key)) return { html: money(value), title: t('field.creditsTitle') };
+  if (RUB_KEYS.has(key)) return { html: moneyExact(value), title: t('field.creditsTitle') };
+  /* Kiro credits are not rubles and never borrow the ruble sign. */
+  if (CREDIT_KEYS.has(key)) return { html: `${num(value, 3)} ${t('unit.credits')}` };
+  if (TOKEN_KEYS.has(key)) {
+    if (value === 0 && key !== 'cacheRead') {
+      return { html: DASH, missing: true, title: t('field.tokensMissing') };
+    }
+    return { html: exactNum(value) };
+  }
   if (key === 'createdAt' || key === 'createdAtParsed') return { html: shortTime(value) };
   if (key === 'outcome') return { html: outcomeBadge(value) };
   if (key === 'finalVerdict') return { html: verdictText(value) };
