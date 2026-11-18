@@ -1,0 +1,455 @@
+diff --git a/.orca/overhead/harness-ledger.before.ps1 b/.orca/overhead/harness-ledger.after.ps1
+index 73ed69c..2ae8ee8 100644
+--- a/.orca/overhead/harness-ledger.before.ps1
++++ b/.orca/overhead/harness-ledger.after.ps1
+@@ -20,6 +20,7 @@
+ #   powershell -File harness-ledger.ps1 -Summary        # rebuild and print the aggregate table
+ #   powershell -File harness-ledger.ps1 -Repo cinderhold -Since 2026-11-10
+ #   powershell -File harness-ledger.ps1 -OutFile x.jsonl -Summary
++#   powershell -File harness-ledger.ps1 -NoOverhead   # ledger only; skip the account-bill step
+ #
+ # Exit codes: 0 ok, 1 bad state file.
+ 
+@@ -39,7 +40,10 @@ param(
+   [string]$Propose = '',
+   [switch]$Soft,
+   # Machine-readable output for the review step and the dashboard.
+-  [switch]$Json
++  [switch]$Json,
++  # Overhead step: money spent outside task worktrees (see .opencode/specs/orchestrator-overhead).
++  [string]$OverheadFile = '',
++  [switch]$NoOverhead
+ )
+ 
+ $ErrorActionPreference = 'Stop'
+@@ -85,6 +89,393 @@ function Get-Percentile($Values, [double]$Q) {
+   return [math]::Round($v[$lo] + ($v[$hi] - $v[$lo]) * ($pos - $lo), 1)
+ }
+ 
++# ---------------------------------------------------------------- overhead
++# Money spent outside task worktrees: orchestrator and owner sessions, plus the part of the
++# provider bill that no dispatch claims. It is a residual, not an attribution - every ruble
++# of the account lands either in a task or here, and a unit that cannot be measured is
++# written as unpriced with a reason, never as zero.
++$ProviderHistoryStart = [datetime]::SpecifyKind([datetime]'2026-11-17', [DateTimeKind]::Utc)
++$ProviderBase = 'https://plusvibeapi.ru'
++$ProviderRowCap = 200
++$ProviderTimeoutSec = 60
++$PlusVibeProvider = 'plusvibe'
++$script:OverheadWarnings = New-Object System.Collections.ArrayList
++
++function Add-Warning([string]$Text) {
++  [void]$script:OverheadWarnings.Add($Text)
++  [Console]::Error.WriteLine("warning: $Text")
++}
++
++function Get-Field($Obj, [string]$Name, $Default = $null) {
++  if ($null -ne $Obj -and $Obj.PSObject.Properties.Name -contains $Name) {
++    $v = $Obj.$Name
++    if ($null -ne $v) { return $v }
++  }
++  return $Default
++}
++
++function Get-List($Value) {
++  # Array without $null elements (ConvertFrom-Json gives $null for a missing list).
++  $out = @()
++  foreach ($v in @($Value)) { if ($null -ne $v) { $out += $v } }
++  return $out
++}
++
++function Get-Dispatches($Rec) { return (Get-List (Get-Field $Rec 'dispatches' @())) }
++
++function Normalize-Path([string]$P) {
++  if (-not $P) { return '' }
++  return (($P -replace '/', '\').TrimEnd('\')).ToLowerInvariant()
++}
++
++function ConvertTo-UtcDate($Value) {
++  if ($null -eq $Value -or "$Value" -eq '') { return $null }
++  if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
++  $s = [string]$Value
++  $style = [System.Globalization.DateTimeStyles]::AssumeLocal
++  if ($s -match 'Z$' -or $s -match '[+-]\d\d:\d\d$') { $style = [System.Globalization.DateTimeStyles]::AdjustToUniversal }
++  try { return ([DateTime]::Parse($s, [System.Globalization.CultureInfo]::InvariantCulture, $style)).ToUniversalTime() } catch { return $null }
++}
++
++function Get-RepoFromPath([string]$Path) {
++  if (-not $Path) { return '(account)' }
++  $m = [regex]::Match((Normalize-Path $Path), '\\orca\\workspaces\\([^\\]+)\\')
++  if ($m.Success) { return $m.Groups[1].Value }
++  $leaf = [string](Split-Path -Leaf ($Path -replace '/', '\'))
++  if ($leaf) { return $leaf }
++  return '(account)'
++}
++
++function Get-ProviderKey {
++  $p = Join-Path $env:USERPROFILE '.config\opencode\secrets\plusvibe.key'
++  if (-not (Test-Path -LiteralPath $p)) { return '' }
++  try { return ([IO.File]::ReadAllText($p, [Text.Encoding]::UTF8)).Trim() } catch { return '' }
++}
++
++function Invoke-ProviderGet([string]$Path) {
++  $key = Get-ProviderKey
++  if (-not $key) { return [pscustomobject]@{ ok = $false; json = $null; error = 'plusvibe key not found' } }
++  try {
++    $r = Invoke-WebRequest -Uri ($ProviderBase + $Path) -Headers @{ Authorization = "Bearer $key" } `
++      -UseBasicParsing -TimeoutSec $ProviderTimeoutSec
++    return [pscustomobject]@{ ok = $true; json = ($r.Content | ConvertFrom-Json); error = '' }
++  } catch {
++    return [pscustomobject]@{ ok = $false; json = $null; error = $_.Exception.Message }
++  }
++}
++
++function Get-ProviderSlice([datetime]$From, [datetime]$To) {
++  # One request. `summary` is the server-side aggregate; when it is missing only the rows are
++  # usable and they are capped at $ProviderRowCap, so the window is split until a slice fits.
++  $q = '/v1/usage?from={0}&to={1}&limit=1' -f `
++    $From.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $To.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
++  $r = Invoke-ProviderGet $q
++  if (-not $r.ok) { return [pscustomobject]@{ ok = $false; price = $null; count = $null; error = $r.error } }
++  $sum = Get-Field $r.json 'summary' $null
++  if ($null -ne $sum) {
++    $total = [double](Get-Field $sum 'totalPriceRub' 0)
++    $count = [int](Get-Field $sum 'count' 0)
++    return [pscustomobject]@{ ok = $true; price = $total; count = $count; error = '' }
++  }
++  $data = @(Get-List (Get-Field $r.json 'data' @()))
++  if ($data.Count -lt $ProviderRowCap) {
++    $price = 0.0
++    foreach ($row in $data) { $price += [double](Get-Field $row 'priceRub' 0) }
++    return [pscustomobject]@{ ok = $true; price = $price; count = $data.Count; error = '' }
++  }
++  $span = ($To - $From).TotalMinutes
++  if ($span -lt 2) { return [pscustomobject]@{ ok = $false; price = $null; count = $null; error = 'paged-out' } }
++  $mid = $From.AddMinutes([math]::Floor($span / 2))
++  $a = Get-ProviderSlice $From $mid
++  if (-not $a.ok) { return $a }
++  $b = Get-ProviderSlice $mid $To
++  if (-not $b.ok) { return $b }
++  return [pscustomobject]@{ ok = $true; price = ($a.price + $b.price); count = ($a.count + $b.count); error = '' }
++}
++
++function Get-ProviderDayResidual([datetime]$Day) {
++  $d = $Day.ToUniversalTime().Date
++  if ($d -lt $ProviderHistoryStart.Date) {
++    return [pscustomobject]@{ priced = $false; providerTotalRub = $null; requests = $null; unpricedReason = 'before-provider-history' }
++  }
++  $r = Get-ProviderSlice $d $d.AddDays(1)
++  if (-not $r.ok) {
++    if ($r.error -eq 'paged-out') {
++      Add-Warning ("overhead-paged-out: {0}" -f $d.ToString('yyyy-MM-dd'))
++      return [pscustomobject]@{ priced = $false; providerTotalRub = $null; requests = $null; unpricedReason = 'paged-out' }
++    }
++    Add-Warning ("provider-unavailable: {0} ({1})" -f $d.ToString('yyyy-MM-dd'), $r.error)
++    return [pscustomobject]@{ priced = $false; providerTotalRub = $null; requests = $null; unpricedReason = ("provider-unavailable: {0}" -f $r.error) }
++  }
++  return [pscustomobject]@{ priced = $true; providerTotalRub = [math]::Round($r.price, 4); requests = [int]$r.count; unpricedReason = $null }
++}
++
++function Get-WorktreeSet($Records) {
++  $set = New-Object 'System.Collections.Generic.HashSet[string]'
++  foreach ($rec in $Records) {
++    $p = Normalize-Path ([string](Get-Field $rec 'path' ''))
++    if ($p) { [void]$set.Add($p) }
++  }
++  return , $set
++}
++
++function Invoke-OpencodeApiText([string]$Path) {
++  $exe = Get-Command opencode -ErrorAction SilentlyContinue
++  if (-not $exe) { return $null }
++  $global:LASTEXITCODE = 0
++  $text = (& $exe.Source 'api' 'get' $Path 2>$null) -join "`n"
++  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($text)) { return $null }
++  return $text
++}
++
++function Get-OpenCodeSessions {
++  # limit=1000 + cursor.next is the only way older sessions survive: a single page drops
++  # everything past the first thousand, silently.
++  $all = New-Object System.Collections.Generic.List[object]
++  $seen = New-Object 'System.Collections.Generic.HashSet[string]'
++  $cursor = ''
++  $pages = 0
++  $partial = $false
++  while ($true) {
++    $path = '/api/session?limit=1000'
++    if ($cursor) { $path = $path + '&cursor=' + [uri]::EscapeDataString($cursor) }
++    $text = Invoke-OpencodeApiText $path
++    $obj = $null
++    if ($text) { try { $obj = $text | ConvertFrom-Json } catch { $obj = $null } }
++    if ($null -eq $obj) { $partial = ($pages -gt 0); break }
++    $page = @(Get-List (Get-Field $obj 'data' @()))
++    foreach ($s in $page) {
++      $id = [string](Get-Field $s 'id' '')
++      if ($id -and $seen.Add($id)) { $all.Add($s) }
++    }
++    $pages++
++    $next = [string](Get-Field (Get-Field $obj 'cursor' $null) 'next' '')
++    if (-not $next -or $next -eq $cursor) { break }
++    if ($pages -ge 200) { $partial = $true; break }
++    $cursor = $next
++  }
++  if ($pages -eq 0) { Add-Warning 'sessions-unavailable: /api/session returned nothing' }
++  elseif ($partial) { Add-Warning 'sessions-partial: pagination stopped before the last page' }
++  return , $all
++}
++
++function Get-KiroSessionRecords {
++  $root = Join-Path $env:USERPROFILE '.kiro\sessions'
++  $list = New-Object System.Collections.Generic.List[object]
++  if (-not (Test-Path -LiteralPath $root)) { return , $list }
++  $files = @(Get-ChildItem -LiteralPath $root -Recurse -Filter 'session.json' -File -ErrorAction SilentlyContinue)
++  foreach ($f in $files) {
++    $j = $null
++    try { $j = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { continue }
++    $paths = @()
++    foreach ($p in (Get-List (Get-Field $j 'workspacePaths' @()))) { $paths += [string]$p }
++    foreach ($p in (Get-List (Get-Field $j 'rootPaths' @()))) { $paths += [string]$p }
++    $paths = @($paths | Where-Object { $_ } | Sort-Object -Unique)
++    $created = ConvertTo-UtcDate ([string](Get-Field $j 'createdAt' ''))
++    if (-not $created) { $created = ConvertTo-UtcDate ([string](Get-Field $j 'lastModifiedAt' '')) }
++    $kiroMeta = Get-Field $j '_meta' $null
++    $automation = [bool](Get-Field (Get-Field $kiroMeta 'kiro' $null) 'nonInteractive' $false)
++    $first = ''
++    if ($paths.Count -gt 0) { $first = $paths[0] }
++    $list.Add([pscustomobject]@{
++        id         = [string](Get-Field $j 'id' '')
++        createdAt  = $created
++        paths      = $paths
++        dir        = $first
++        automation = $automation
++        messages   = (Join-Path $f.DirectoryName 'messages.jsonl')
++      })
++  }
++  return , $list
++}
++
++function Get-KiroCredits([string]$MessagesPath) {
++  $credits = 0.0
++  $turns = 0
++  if (-not (Test-Path -LiteralPath $MessagesPath)) { return [pscustomobject]@{ credits = $null; turns = 0 } }
++  try {
++    foreach ($line in [IO.File]::ReadLines($MessagesPath)) {
++      if ($line.IndexOf('usage_summary', [StringComparison]::Ordinal) -lt 0) { continue }
++      $m = $null
++      try { $m = $line | ConvertFrom-Json } catch { continue }
++      $payload = Get-Field $m 'payload' $null
++      if ([string](Get-Field $payload 'type' '') -ne 'usage_summary') { continue }
++      $turns++
++      foreach ($t in (Get-List (Get-Field $payload 'promptTurnSummaries' @()))) {
++        $u = Get-Field $t 'usage' $null
++        if ($null -ne $u) { $credits += [double]$u }
++      }
++    }
++  } catch { return [pscustomobject]@{ credits = $null; turns = $turns } }
++  return [pscustomobject]@{ credits = [math]::Round($credits, 3); turns = $turns }
++}
++
++function Get-OverheadRows($Records, $Sessions, $KiroSessions) {
++  $worktrees = Get-WorktreeSet $Records
++  $out = New-Object System.Collections.Generic.List[object]
++  $earliest = $null
++
++  foreach ($s in $Sessions) {
++    $dir = [string](Get-Field (Get-Field $s 'location' $null) 'directory' '')
++    $norm = Normalize-Path $dir
++    if ($norm -and $worktrees.Contains($norm)) { continue }
++    $ms = Get-Field (Get-Field $s 'time' $null) 'created' $null
++    $created = $null
++    if ($null -ne $ms) { try { $created = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$ms).UtcDateTime } catch { $created = $null } }
++    if (-not $created) { continue }
++    if ($null -eq $earliest -or $created -lt $earliest) { $earliest = $created }
++
++    $provider = [string](Get-Field (Get-Field $s 'model' $null) 'providerID' '')
++    $modelId = [string](Get-Field (Get-Field $s 'model' $null) 'id' '')
++    $modelLabel = ''
++    if ($provider -and $modelId) { $modelLabel = $provider + '/' + $modelId }
++    elseif ($modelId) { $modelLabel = $modelId }
++    elseif ($provider) { $modelLabel = $provider }
++    $cost = Get-Field $s 'cost' $null
++    $tokens = Get-Field $s 'tokens' $null
++    $cache = Get-Field $tokens 'cache' $null
++
++    $priced = $false
++    $costRub = $null
++    $reason = $null
++    if ($provider -eq $PlusVibeProvider) { $reason = 'covered-by-residual' }
++    elseif ($null -eq $cost -or [double]$cost -le 0) { $reason = 'session-cost-missing' }
++    else { $priced = $true; $costRub = [math]::Round([double]$cost, 4) }
++
++    $out.Add([pscustomobject][ordered]@{
++        key            = ('session:' + [string](Get-Field $s 'id' ''))
++        kind           = 'session'
++        at             = $created.ToString('yyyy-MM-dd')
++        repo           = (Get-RepoFromPath $dir)
++        dir            = $dir
++        agent          = [string](Get-Field $s 'agent' '')
++        model          = $modelLabel
++        provider       = $provider
++        startedAt      = $created.ToString('yyyy-MM-ddTHH:mm:ssZ')
++        title          = [string](Get-Field $s 'title' '')
++        costRub        = $costRub
++        priced         = $priced
++        tokensIn       = (Get-Field $tokens 'input' $null)
++        tokensOut      = (Get-Field $tokens 'output' $null)
++        cacheRead      = (Get-Field $cache 'read' $null)
++        unpricedReason = $reason
++      })
++  }
++
++  foreach ($k in $KiroSessions) {
++    $owned = $false
++    foreach ($p in $k.paths) { if ($worktrees.Contains((Normalize-Path $p))) { $owned = $true; break } }
++    if ($owned) { continue }
++    if (-not $k.createdAt) { continue }
++    if ($null -eq $earliest -or $k.createdAt -lt $earliest) { $earliest = $k.createdAt }
++    $sum = Get-KiroCredits $k.messages
++    $credits = $null
++    if ($null -ne $sum.credits -and $sum.credits -gt 0) { $credits = $sum.credits }
++    $out.Add([pscustomobject][ordered]@{
++        key            = ('kiro:' + $k.id)
++        kind           = 'kiro'
++        at             = $k.createdAt.ToString('yyyy-MM-dd')
++        repo           = (Get-RepoFromPath $k.dir)
++        dir            = $k.dir
++        credits        = $credits
++        turns          = $sum.turns
++        automation     = [bool]$k.automation
++        costRub        = $null
++        priced         = $false
++        unpricedReason = 'credits-are-not-rubles'
++      })
++  }
++
++  # dispatchesRub: only plusvibe-window dispatches, only by the UTC day of startedAt, and a
++  # dispatch is never split between days. Direct-provider rubles are not in the PlusVibe
++  # aggregate, so subtracting them would inflate the residual.
++  $dispatchDays = @{}
++  foreach ($rec in $Records) {
++    foreach ($d in (Get-Dispatches $rec)) {
++      $st = ConvertTo-UtcDate ([string](Get-Field $d 'startedAt' ''))
++      if (-not $st) { continue }
++      if ($null -eq $earliest -or $st -lt $earliest) { $earliest = $st }
++      if ([string](Get-Field $d 'costSource' '') -ne 'plusvibe-window') { continue }
++      $cr = Get-Field $d 'costRub' $null
++      if ($null -eq $cr) { continue }
++      $dayKey = $st.ToString('yyyy-MM-dd')
++      if (-not $dispatchDays.ContainsKey($dayKey)) { $dispatchDays[$dayKey] = 0.0 }
++      $dispatchDays[$dayKey] += [double]$cr
++    }
++  }
++
++  $today = [DateTime]::UtcNow.Date
++  $yesterday = $today.AddDays(-1)
++  if ($null -eq $earliest) { $earliest = $yesterday }
++  # Days before PROVIDER_HISTORY_START are written too: a missing day would look like a day
++  # with no bill, while "before-provider-history" says the number simply does not exist.
++  $day = $earliest.Date
++  while ($day -le $yesterday) {
++    $dayKey = $day.ToString('yyyy-MM-dd')
++    $disp = 0.0
++    if ($dispatchDays.ContainsKey($dayKey)) { $disp = [math]::Round($dispatchDays[$dayKey], 4) }
++    $p = Get-ProviderDayResidual $day
++    $cost = $null
++    if ($p.priced) {
++      $cost = [math]::Round($p.providerTotalRub - $disp, 4)
++      if ($cost -lt 0) { Add-Warning ("overhead-negative-residual: {0} {1}" -f $dayKey, $cost) }
++    }
++    $out.Add([pscustomobject][ordered]@{
++        key               = ('residual:' + $dayKey)
++        kind              = 'residual'
++        at                = $dayKey
++        repo              = '(account)'
++        costRub           = $cost
++        priced            = [bool]$p.priced
++        providerTotalRub  = $p.providerTotalRub
++        dispatchesRub     = $disp
++        requests          = $p.requests
++        unpricedReason    = $p.unpricedReason
++      })
++    $day = $day.AddDays(1)
++  }
++
++  # Account row: fixed key, overwritten by every run, never a second row.
++  $balance = $null
++  $b = Invoke-ProviderGet '/v1/balance'
++  if ($b.ok) { $balance = Get-Field $b.json 'balance_rub' $null }
++  else { Add-Warning ("provider-unavailable: balance ({0})" -f $b.error) }
++  $window = Get-ProviderSlice $ProviderHistoryStart ([DateTime]::UtcNow)
++  $accountTotal = $null
++  if ($window.ok) { $accountTotal = [math]::Round($window.price, 4) }
++  $out.Add([pscustomobject][ordered]@{
++      key              = 'account'
++      kind             = 'account'
++      at               = $today.ToString('yyyy-MM-dd')
++      repo             = '(account)'
++      balanceRub       = $balance
++      providerTotalRub = $accountTotal
++      windowFrom       = $ProviderHistoryStart.ToString('yyyy-MM-dd')
++      ranAt            = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
++      costRub          = $null
++      priced           = $false
++      unpricedReason   = 'informational'
++    })
++
++  return , $out
++}
++
++function Write-OverheadFile([string]$Path, $Rows) {
++  $byKey = [ordered]@{}
++  foreach ($r in $Rows) {
++    $k = [string]$r.key
++    if ($byKey.Contains($k)) { Add-Warning ("overhead-duplicate-key: {0}" -f $k) }
++    $byKey[$k] = $r
++  }
++  $ordered = @($byKey.Values | Sort-Object -Property @{ Expression = { [string]$_.at } }, @{ Expression = { [string]$_.key } })
++  $dir = Split-Path -Parent $Path
++  if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
++  $lines = foreach ($r in $ordered) { $r | ConvertTo-Json -Depth 4 -Compress }
++  $tmp = $Path + '.tmp'
++  [IO.File]::WriteAllText($tmp, (($lines -join "`r`n") + "`r`n"), $Utf8NoBom)
++  Move-Item -LiteralPath $tmp -Destination $Path -Force
++}
++
+ # ---------------------------------------------------------------- collect
+ $raw = [IO.File]::ReadAllText($StatePath, [Text.Encoding]::UTF8)
+ try { $state = $raw | ConvertFrom-Json } catch { Write-Host "state is not valid JSON: $StatePath"; exit 1 }
+@@ -282,6 +673,36 @@ if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory
+ $lines = foreach ($r in $sorted) { $r | ConvertTo-Json -Depth 4 -Compress }
+ [IO.File]::WriteAllText($OutFile, (($lines -join "`r`n") + "`r`n"), $Utf8NoBom)
+ 
++# ---------------------------------------------------------------- overhead step
++# Runs after the ledger file is written and always covers the whole account: -Repo filters
++# task rows only. Filtering here would subtract one repository's dispatches from the whole
++# provider total and inflate the residual with other people's money.
++if (-not $NoOverhead) {
++  if (-not $OverheadFile) { $OverheadFile = Join-Path (Split-Path -Parent $OutFile) 'harness-overhead.jsonl' }
++  try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
++
++  $sessions = Get-OpenCodeSessions
++  $kiroSessions = Get-KiroSessionRecords
++  $overheadRows = Get-OverheadRows $records $sessions $kiroSessions
++  Write-OverheadFile $OverheadFile $overheadRows
++
++  if ($Summary) {
++    Write-Host ''
++    Write-Host ("overhead rows: {0}   -> {1}" -f $overheadRows.Count, $OverheadFile)
++    foreach ($g in ($overheadRows | Group-Object kind | Sort-Object Name)) {
++      Write-Host ("  {0,-9} {1,4}" -f $g.Name, $g.Count)
++    }
++    $pricedResidual = @($overheadRows | Where-Object { $_.kind -eq 'residual' -and $_.priced })
++    if ($pricedResidual.Count -gt 0) {
++      Write-Host ("  residual sum: {0}   days priced: {1}" -f `
++          [math]::Round((($pricedResidual | Measure-Object -Property costRub -Sum).Sum), 4), $pricedResidual.Count)
++    }
++    if ($script:OverheadWarnings.Count -gt 0) {
++      foreach ($w in $script:OverheadWarnings) { Write-Host ("  warning: {0}" -f $w) }
++    }
++  }
++}
++
+ # ---------------------------------------------------------------- summary
+ if ($Summary) {
+   $all = $sorted
