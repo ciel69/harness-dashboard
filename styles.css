@@ -64,6 +64,7 @@ a { color: var(--blue); }
 .mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
 .dim { color: var(--dim); }
+.estimate { color: var(--dim); opacity: 0.85; }
 .caption { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
 .hint { color: var(--muted); font-size: 12px; }
 

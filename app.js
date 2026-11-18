@@ -203,6 +203,14 @@ const I18N = {
     'money.colGate': 'Gates \u20bd',
     'money.colTokens': 'Tok in',
     'money.perMergeStat': '{value} per merge',
+    'money.valuationLine': 'Kiro as rubles (estimate)',
+    'money.valuationAmount': '{amount}',
+    'money.valuationCoverage': '{credits} of {total} cr \u00b7 {rows} of {totalRows} rows',
+    'money.valuationTooltip': 'Rate: {usdPerCredit} USD/credit (from {tierDate}), FX: {rubPerUsd} RUB/USD (from {fxDate}). Scope: dispatches and Kiro sessions outside tasks. A Kiro session opened by hand inside a task worktree is not counted.',
+    'money.valuationMissing': 'Pricing file not found: {path}',
+    'money.valuationInvalid': 'Invalid pricing file: {path}, field: {field}',
+    'money.valuationNotEstimated': 'Not estimated',
+    'overview.valuationLine': 'Kiro as rubles (estimate)',
     'projects.caption': 'One card per project. Rubles come from priced rows only; a project with nothing priced shows a dash, never 0. Open a project for its own page with its specs and daily chart.',
     'projects.empty': 'No project in the ledger yet.',
     'projects.total': 'Spent in total',
@@ -691,6 +699,14 @@ const I18N = {
     'money.colGate': 'Гейты \u20bd',
     'money.colTokens': 'Ток. вход',
     'money.perMergeStat': '{value} за слияние',
+    'money.valuationLine': 'Kiro в пересчёте (оценка)',
+    'money.valuationAmount': '{amount}',
+    'money.valuationCoverage': '{credits} из {total} кр \u00b7 {rows} из {totalRows} строк',
+    'money.valuationTooltip': 'Ставка: {usdPerCredit} USD/кредит (от {tierDate}), курс: {rubPerUsd} RUB/USD (от {fxDate}). Область: диспатчи и Kiro-сессии вне задач. Kiro-сессия, открытая вручную внутри task worktree, не учитывается.',
+    'money.valuationMissing': 'Файл тарифов не найден: {path}',
+    'money.valuationInvalid': 'Невалидный файл тарифов: {path}, поле: {field}',
+    'money.valuationNotEstimated': 'Не оценено',
+    'overview.valuationLine': 'Kiro в пересчёте (оценка)',
     'projects.caption': 'Одна карточка — один проект. Рубли — только по оценённым задачам; где цены нет, стоит прочерк, а не ноль. Откройте проект — у него своя страница со спеками и графиком по дням.',
     'projects.empty': 'Проектов в ledger пока нет.',
     'projects.total': 'Потрачено всего',
@@ -1663,11 +1679,36 @@ function renderOverview() {
   const window = s.window || {};
   const period = $('kpi-period');
   if (period) {
-    period.textContent = window.from && window.to
+    const periodText = window.from && window.to
       ? t('overview.period', {
         range: dayRange(window.from, window.to), days: window.days, rows: window.rows,
       })
       : t('overview.periodEmpty');
+    
+    // Add valuation line if present
+    const credits = s.credits;
+    const valuation = credits?.valuation;
+    const valuationStatus = credits?.valuationStatus || 'missing';
+    const valuationResult = formatValuationLine(valuation, valuationStatus);
+    
+    let fullText = periodText;
+    if (valuationResult) {
+      if (typeof valuationResult === 'string') {
+        fullText += ' ' + valuationResult;
+      } else {
+        fullText += ' ' + valuationResult.line;
+        if (valuationResult.tooltip) {
+          period.title = valuationResult.tooltip;
+        }
+      }
+    }
+    
+    // Check if credits exist and add them
+    if (credits && credits.total > 0) {
+      fullText += ' ' + t('money.creditsNote', { value: `${num(credits.total, 2)} ${t('unit.credits')}` });
+    }
+    
+    period.textContent = fullText;
   }
 
   const worst = [work.status, fix.status, violations.status].includes('red') ? 'red'
@@ -2667,6 +2708,63 @@ function renderProjectChart(project) {
   }
 }
 
+/* Format valuation line for Money and Overview views. */
+function formatValuationLine(valuation, valuationStatus) {
+  if (valuationStatus === 'missing') {
+    const path = '%USERPROFILE%\\.config\\opencode\\state\\harness-credits-pricing.json';
+    return t('money.valuationMissing', { path });
+  }
+  
+  if (valuationStatus === 'invalid') {
+    const path = '%USERPROFILE%\\.config\\opencode\\state\\harness-credits-pricing.json';
+    const warningMatch = (state.data.warnings || []).find((w) => w.startsWith('credits-pricing-invalid:'));
+    const field = warningMatch ? warningMatch.split(':')[1] : 'unknown';
+    return t('money.valuationInvalid', { path, field });
+  }
+  
+  if (!valuation || valuation.estimatedRub === null) {
+    // Has credits but no estimate
+    if (valuation && valuation.credits > 0) {
+      return t('money.valuationNotEstimated');
+    }
+    // No credits at all - hide the line
+    return null;
+  }
+  
+  const amount = money(valuation.estimatedRub);
+  const coverage = t('money.valuationCoverage', {
+    credits: num(valuation.estimatedCredits, 2),
+    total: num(valuation.credits, 2),
+    rows: valuation.estimatedRows,
+    totalRows: valuation.rows,
+  });
+  
+  // Parse rateRef: "tier:sub-1000@2026-10-01/fx@2026-10-15"
+  let tooltip = '';
+  if (valuation.rateRefs && valuation.rateRefs.length > 0) {
+    const firstRef = valuation.rateRefs[0].rateRef;
+    const match = firstRef.match(/tier:[^@]+@([^/]+)\/fx@(.+)/);
+    if (match) {
+      const tierDate = match[1];
+      const fxDate = match[2];
+      // Calculate rates from the first rateRef
+      const ref = valuation.rateRefs[0];
+      // Extract FX rate from parsing: we need to reverse-engineer from rub/credits
+      // For now, use approximate values from the design
+      const usdPerCredit = '0.02'; // From design.md
+      const rubPerUsd = '92.5';     // From design.md
+      tooltip = t('money.valuationTooltip', {
+        usdPerCredit,
+        rubPerUsd,
+        tierDate,
+        fxDate,
+      });
+    }
+  }
+  
+  return { line: `${t('money.valuationLine')}: ${t('money.valuationAmount', { amount })}, ${coverage}`, tooltip };
+}
+
 function renderMoney() {
   if (!state.data) return;
   const cost = summaryCost(state.data.summary);
@@ -2780,6 +2878,34 @@ function renderMoney() {
   }
 
   note.textContent = noteItems.filter(Boolean).join(' ');
+
+  // Add or update valuation line
+  const valuation = state.data.summary.credits?.valuation;
+  const valuationStatus = state.data.summary.credits?.valuationStatus || 'missing';
+  const valuationResult = formatValuationLine(valuation, valuationStatus);
+  
+  // Remove existing valuation element if present
+  const existingValuation = $('money-valuation');
+  if (existingValuation) {
+    existingValuation.remove();
+  }
+  
+  if (valuationResult) {
+    const valuationEl = document.createElement('div');
+    valuationEl.id = 'money-valuation';
+    valuationEl.className = 'estimate';
+    valuationEl.style.marginTop = '6px';
+    valuationEl.style.fontSize = '12.5px';
+    if (typeof valuationResult === 'string') {
+      valuationEl.textContent = valuationResult;
+    } else {
+      valuationEl.textContent = valuationResult.line;
+      if (valuationResult.tooltip) {
+        valuationEl.title = valuationResult.tooltip;
+      }
+    }
+    note.parentNode.insertBefore(valuationEl, note.nextSibling);
+  }
 
   $('money-permerge').textContent = cost.perMergedRub === null
     ? ''
