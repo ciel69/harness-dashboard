@@ -11,11 +11,11 @@ _Tests: mvp_
 ## Tasks
 
 - [ ] 1. `reprice` в `orca-orch.ps1`
-  - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git) + артефакты `.orca/reprice/harness-before.ps1`, `.orca/reprice/harness-after.ps1` и `.opencode/specs/pricing-backfill/producer.patch` в worktree задачи.
+  - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git) + артефакты `.orca/reprice/harness-before.ps1`, `.orca/reprice/harness-after.ps1`, `.opencode/specs/pricing-backfill/producer.patch` в worktree задачи и `README.md` (строка `reprice` в таблице команд).
   - `Resolve-DispatchModel` и `Reprice-Task` по интерфейсам `design.md`; регистрация команды `reprice [-Task]` в диспетчере команд и в справке.
   - Только `runtime='opencode'` и `costRub = null`; модель из сессий worktree в окне диспатча; неоднозначность — не оценено и причина в отчёте.
-  - После диспатчей — пересчёт `budget` (сумма оценённых, `costReported`, покрытие) и сохранение снимка.
-  - Приёмка: `reprice -Task cinderhold/ra-2` оценивает диспатч и пишет `modelSource='session'`; `reprice -Task cinderhold/ra-3` тоже; повторный прогон обеих задач не меняет ни одного поля; `reprice` по всем задачам не меняет уже оценённые (сверка до/после по `dd-2-1`, `dd-5-1`); после `harness-ledger.ps1` строки `ra-*` несут `costRub != null` и `costReported > 0`.
+  - После диспатчей — пересчёт `budget` из **сохранённых** `costRub` (без новых запросов к провайдеру), `costReported` и покрытие; снимок пишется только при изменении чисел.
+  - Приёмка (условная по провайдеру): `reprice -Task cinderhold/ra-2` и `-Task cinderhold/ra-3` восстанавливают модель с `modelSource='session'`; если окно провайдера ещё доступно — диспатч получает `costRub != null`, иначе остаётся `costRub = null` с причиной `no-requests-in-window` при восстановленной модели; повторный прогон не меняет ни одного поля; `reprice` по всем задачам не меняет уже оценённые (сверка до/после по `dd-2-1`, `dd-5-1`); после `harness-ledger.ps1` строки `ra-*` несут либо цену, либо явную причину отсутствия.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 3.1, 3.2, 3.3, 3.4_
 
 ## Task Dependency Graph

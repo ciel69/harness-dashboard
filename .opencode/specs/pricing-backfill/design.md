@@ -33,7 +33,7 @@ command 'reprice' [-Task <name>]
 - пропускает задачу, если у всех диспатчей `costRub != null`;
 - для каждого диспатча с `runtime='opencode'` и `costRub = null`: модель из `Resolve-DispatchModel`, затем `Get-DispatchPrice` с временным клоном диспатча, в котором `model` подставлен (существующая функция читает `$D.model`);
 - `Update-DispatchRecord` пишет `model`, `modelSource`, `costRub`, `pricedRequests`, `costForeign`, `costModels`, `costFiltered`, `costSource`;
-- после диспатчей: `Get-TaskBudget` + `Price-Dispatches` пересчитывает итог, снимок пишется в `budget` через `Update-Record`, чтобы ledger-пересборка увидела новые числа.
+- после диспатчей: `budget.costRub` = сумма уже сохранённых `costRub` диспатчей задачи, `costReported` = число непустых, покрытие — по тем же полям; **никаких повторных запросов к провайдеру на этом шаге**, поэтому оценённые ранее диспатчи не могут измениться. Снимок пишется только если числа отличаются от прежних.
 
 ## Data Models
 
@@ -80,7 +80,8 @@ command 'reprice' [-Task <name>]
 | Несколько моделей | `ambiguous-model`, диспатч не оценён |
 | Окно без запросов | `no-requests-in-window`, `costRub` остаётся `null` |
 | Ключ PlusVibe отсутствует | ошибка `plusvibe-key`, состояние не тронуто |
-| Задача без бюджетного снимка | снимок создаётся заново из диспатчей |
+| Задача без бюджетного снимка | снимок создаётся из сохранённых `costRub` диспатчей |
+| Ключ PlusVibe отсутствует | ошибка `plusvibe-key` до первой записи, состояние не тронуто |
 
 ## Testing Strategy
 
