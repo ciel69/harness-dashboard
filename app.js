@@ -122,7 +122,7 @@ const I18N = {
     'eff.medianLine': 'median {value}%',
     'eff.hoverHint': 'hover a day for its facts',
     'eff.vsMedian': 'vs the median',
-    'eff.scale': 'Efficiency = 100% minus the average of three frictions: share of merges that needed rework, share of tasks over the 30 min box, share with a continuation after a gate - each counts double up to 50%. Money and tokens stay out of the index; they are in the tooltip and the day card.',
+    'eff.scale': 'Efficiency = 100% minus a weighted sum of five frictions, each scored against the level where it costs the whole day: rework share (x0.40), mean work minutes per task (x0.25, 60 min is the zero point), continuations after a gate (x0.15), rule violations (x0.10) and gate latency over 90 min (x0.10). Money and tokens stay out of the index - their coverage is partial - and live in the tip.',
     'eff.aria': 'Harness efficiency in percent per day',
     'eff.pointAria': '{date}: efficiency {value}%',
     'eff.notEnough': 'Fewer than two days carry enough data for an efficiency series.',
@@ -137,11 +137,20 @@ const I18N = {
     'eff.statCoverage': 'priced',
     'eff.coverageNote': '{priced} of {rows} rows carry a price',
     'eff.points': 'p.',
+    'eff.factorRework': 'rework',
+    'eff.factorTime': 'work time',
+    'eff.factorCont': 'continuations',
+    'eff.factorViol': 'violations',
+    'eff.factorGate': 'gate latency',
+    'eff.factorTimeValue': '{n} min',
+    'eff.factorsHead': 'what drags the day',
     'eff.detailMerged': 'merged / all rows',
     'eff.detailRework': 'rework',
-    'eff.detailOver30': 'work over 30 min',
+    'eff.detailUnder30': 'mean work per task',
     'eff.detailCont': 'continuation after a gate',
+    'eff.detailViol': 'rule violations',
     'eff.detailCost': 'cost',
+    'eff.detailTokens': 'tokens',
     'eff.detailTokens': 'tokens',
     'eff.brief': 'Day {date}: efficiency {value}% (median {median}%). Merged {merged} of {total} rows, rework {fix}, work over 30 min {over30}, continuations after a gate {cont}. Cost {cost}, tokens {tokens}. Compare with the median day and name the friction that moved.',
     'eff.legendWork': 'work',
@@ -474,7 +483,7 @@ const I18N = {
     'eff.medianLine': 'медиана {value}%',
     'eff.hoverHint': 'наведите на день — появятся факты',
     'eff.vsMedian': 'к медиане',
-    'eff.scale': 'Эффективность = 100% минус среднее из трёх трений: доля слияний с переделкой, доля задач дольше 30 минут, доля задач с продолжением после гейта — каждое считается вдвое до 50%. Деньги и токены в индекс не входят: они в тултипе и в карточке дня.',
+    'eff.scale': 'Эффективность = 100% минус взвешенная сумма пяти трений, каждое считается от уровня, на котором теряется весь день: доля переделок (×0,40), средняя работа на задачу (×0,25, ноль на 60 мин), продолжения после гейта (×0,15), нарушения правил (×0,10) и ожидание гейта дольше 90 мин (×0,10). Деньги и токены в индекс не входят: покрытие частичное, они в тултипе.',
     'eff.aria': 'Эффективность харнесса в процентах по дням',
     'eff.pointAria': '{date}: эффективность {value}%',
     'eff.notEnough': 'Меньше двух дней несут достаточно данных для кривой эффективности.',
@@ -489,11 +498,20 @@ const I18N = {
     'eff.statCoverage': 'покрытие ценой',
     'eff.coverageNote': 'цена есть у {priced} из {rows} строк',
     'eff.points': 'п.',
+    'eff.factorRework': 'переделки',
+    'eff.factorTime': 'работа',
+    'eff.factorCont': 'продолжения',
+    'eff.factorViol': 'нарушения',
+    'eff.factorGate': 'до гейта',
+    'eff.factorTimeValue': '{n} мин',
+    'eff.factorsHead': 'что тянет день',
     'eff.detailMerged': 'слито / всего строк',
     'eff.detailRework': 'переделки',
-    'eff.detailOver30': 'работа дольше 30 мин',
+    'eff.detailUnder30': 'средняя работа на задачу',
     'eff.detailCont': 'продолжение после гейта',
+    'eff.detailViol': 'нарушения правил',
     'eff.detailCost': 'цена',
+    'eff.detailTokens': 'токены',
     'eff.detailTokens': 'токены',
     'eff.brief': 'День {date}: эффективность {value}% (медиана {median}%). Слито {merged} из {total} строк, переделок {fix}, работа дольше 30 мин {over30}, продолжений после гейта {cont}. Цена {cost}, токены {tokens}. Сравни с медианным днём и назови трение, из-за которого день выбился.',
     'eff.legendWork': 'работа',
@@ -1026,7 +1044,7 @@ function init() {
   window.addEventListener('resize', () => {
     if (!state.data) return;
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { renderChart(); renderViolationChart(); }, 120);
+    resizeTimer = setTimeout(() => { renderChart(); renderViolationChart(); renderEfficiency(); }, 120);
   });
 
   syncDensityButtons();
@@ -1823,15 +1841,31 @@ function renderEfficiencyTrend() {
   if (scale) scale.innerHTML = esc(t('eff.scale'));
 }
 
+const FACTOR_LABEL = {
+  rework: 'eff.factorRework',
+  time: 'eff.factorTime',
+  cont: 'eff.factorCont',
+  viol: 'eff.factorViol',
+  gate: 'eff.factorGate',
+};
+
+function factorValue(key, raw) {
+  if (key === 'time') return t('eff.factorTimeValue', { n: num(raw, 0) });
+  return `${Math.round(raw * 100)}%`;
+}
+
 /* Hover tip: the day's facts in one card, plus the sentence for an agent brief. */
 function dayTipHtml(bucket, median) {
   const delta = median === null ? null : bucket.eff - median;
   const share = (part, whole) => (whole ? `${Math.round((100 * part) / whole)}%` : DASH);
+  const factors = Object.entries(bucket.effFactors || {})
+    .sort((a, b) => b[1].penalty - a[1].penalty);
   const facts = [
     [t('eff.detailMerged'), `${int(bucket.merged)} / ${int(bucket.total)}`],
-    [t('eff.detailRework'), `${int(bucket.fix)} \u00b7 ${share(bucket.fix, bucket.merged)}`],
-    [t('eff.detailOver30'), `${int(bucket.over30)} \u00b7 ${share(bucket.over30, bucket.total)}`],
+    [t('eff.detailRework'), `${int(bucket.fix)} \u00b7 ${share(bucket.fix, bucket.total)}`],
+    [t('eff.detailUnder30'), bucket.workCount >= 5 ? t('eff.factorTimeValue', { n: num(bucket.workSum / bucket.workCount, 0) }) : DASH],
     [t('eff.detailCont'), `${int(bucket.contTasks)} \u00b7 ${share(bucket.contTasks, bucket.total)}`],
+    [t('eff.detailViol'), `${int(bucket.violationRows)} \u00b7 ${share(bucket.violationRows, bucket.total)}`],
     [t('eff.detailCost'), bucket.pricedMerged > 0 ? money(bucket.cost) : DASH],
     [t('eff.detailTokens'), bucket.tokensMerged > 0 ? compactNum(bucket.tokens) : DASH],
   ];
@@ -1842,17 +1876,27 @@ function dayTipHtml(bucket, median) {
     merged: int(bucket.merged),
     total: int(bucket.total),
     fix: int(bucket.fix),
-    over30: int(bucket.over30),
+    over30: int(bucket.workCount >= 5 ? Math.round(bucket.workSum / bucket.workCount) : 0),
     cont: int(bucket.contTasks),
+    viol: int(bucket.violationRows),
     cost: bucket.pricedMerged > 0 ? money(bucket.cost) : DASH,
     tokens: bucket.tokensMerged > 0 ? compactNum(bucket.tokens) : DASH,
   });
+
+  const bars = factors.map(([key, factor]) => `
+    <div class="tip-factor">
+      <span class="tf-label">${esc(t(FACTOR_LABEL[key] || key))}</span>
+      <span class="tf-val mono">${esc(factorValue(key, factor.raw))}</span>
+      <span class="tf-bar"><i style="width:${Math.round(factor.penalty * 100)}%"></i></span>
+    </div>`).join('');
 
   return `<div class="tip-head">
       <span class="tip-date mono">${esc(bucket.start)}</span>
       <span class="tip-score mono">${num(bucket.eff, 1)}<small>%</small></span>
     </div>
     ${delta === null ? '' : `<div class="tip-delta ${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '\u25b2' : '\u25bc'} ${num(Math.abs(delta), 1)} ${esc(t('eff.points'))} ${esc(t('eff.vsMedian'))}</div>`}
+    <div class="tip-factors-head">${esc(t('eff.factorsHead'))}</div>
+    <div class="tip-factors">${bars}</div>
     <dl class="tip-facts">
       ${facts.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd class="mono">${value}</dd></div>`).join('')}
     </dl>

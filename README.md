@@ -195,20 +195,30 @@ view repeats the count. `costPriced` / `costUnpriced` drive the coverage row ("8
 
 ## Efficiency index
 
-`days[].eff` and `weeks[].eff` are computed server-side (`bucket_efficiency`): **100% minus the average
-of three frictions**, each saturating at half the bucket — the share of merges that needed rework, the
-share of tasks over the 30 minute box, and the share of tasks with a continuation after a gate. A
-friction at or above 50% of the bucket scores full penalty, so a day with garbage everywhere lands at 0.
+`days[].eff` and `weeks[].eff` are computed server-side (`bucket_efficiency`): **100% minus a weighted
+sum of five frictions**, each measured against the level where it costs the whole bucket:
 
-Money and tokens are deliberately **not** in the index: their coverage is partial, so a day with a
-priced bill would score lower than an identical day whose bill was never collected. They are shown in
-the point tooltip and in the day card instead, next to the three frictions that produced the score.
+| Friction | Measured | Zero point | Weight |
+|---|---|---|---|
+| Rework | share of rows that needed rework | 50% | 0.40 |
+| Work time | mean work minutes per task | 60 min | 0.25 |
+| Continuations | share of rows continued after a gate | 50% | 0.15 |
+| Violations | share of rows that broke a rule | 50% | 0.10 |
+| Gate latency | share of rows waiting over 90 min | 50% | 0.10 |
+
+Rework leads because one rework costs a whole extra dispatch. The work-time friction needs at least
+five measured rows in the bucket; below that it is skipped, the weights are renormalised over the
+remaining frictions, and `effFactors` on the bucket says what counted (`penalty`, `raw`, `weight`).
+
+Money and tokens are deliberately **not** in the index: their coverage is 5–20%, so a day with a priced
+bill would score lower than an identical day whose bill was never collected. They are shown in the
+hover tip instead, next to the friction bars that produced the score.
 
 The chart plots the index per day and draws the period median as a dashed line. Hovering a day (the
-whole column is the target, not the four-pixel dot) opens a tip with that day's numbers — merged/total,
-rework, work over 30 min, continuations, cost, tokens — its delta to the median, and the same sentence
-your agent brief needs, one copy button away. Keyboard focus on a point opens the same tip; on touch a
-tap opens and closes it.
+whole column is the target, not the four-pixel dot) opens a tip with the five frictions as bars, the
+day's raw numbers — merged/total, rework, work over 30 min, continuations, violations, cost, tokens —
+its delta to the median, and the same sentence your agent brief needs, one copy button away. Keyboard
+focus on a point opens the same tip; on touch a tap opens and closes it.
 
 ## Language
 

@@ -477,24 +477,66 @@ def add_bucket_tokens(bucket, row):
         bucket["tokensMerged"] += 1
 
 
-def bucket_efficiency(bucket):
-    """Harness efficiency for one bucket, 0..100.
+MIN_WORK_SAMPLE = 5
 
-    Three equally weighted frictions, each saturating at half the bucket:
-    rework (merged tasks that came back), work over the 30 minute box, and a
-    continuation after a gate. Money and tokens stay out of the index: their
-    coverage is partial, so including them would move the score for a reason
-    that has nothing to do with the harness. They live in the tooltip.
+# How much each friction weighs. Rework leads because one rework costs a whole
+# extra dispatch; time is the hours the task ate; the rest are per-row frictions.
+EFF_WEIGHTS = {
+    "rework": 0.40,
+    "time": 0.25,
+    "cont": 0.15,
+    "viol": 0.10,
+    "gate": 0.10,
+}
+
+
+def bucket_efficiency(bucket):
+    """Harness efficiency for one bucket, 0..100, over five frictions.
+
+    Each friction is a measured value divided by the level at which the bucket
+    scores zero on it, clamped to 1, then combined with EFF_WEIGHTS:
+
+        rework        share of rows that needed rework     / 50%   (x0.40)
+        time          mean work minutes per task           / 60 min (x0.25)
+        continuations share of rows continued after a gate / 50%   (x0.15)
+        violations    share of rows that broke a rule      / 50%   (x0.10)
+        gate latency  share of rows waiting > 90 min       / 50%   (x0.10)
+
+    Money and tokens stay out: their coverage is partial, so including them
+    would move the score for a reason that has nothing to do with the harness.
+    A bucket without a given measurement skips that friction, the weights are
+    renormalised over what is left, and the factor list says what counted.
     """
-    parts = []
-    if bucket["merged"]:
-        parts.append(min(1.0, (bucket["fix"] / bucket["merged"]) / 0.5))
+    ratios = {}
+
     if bucket["total"]:
-        parts.append(min(1.0, (bucket["over30"] / bucket["total"]) / 0.5))
-        parts.append(min(1.0, (bucket["contTasks"] / bucket["total"]) / 0.5))
-    if not parts:
-        return None
-    return round(100.0 * (1.0 - sum(parts) / len(parts)), 1)
+        ratios["rework"] = ((bucket["fix"] / bucket["total"]) / 0.5, bucket["fix"] / bucket["total"])
+    # Work minutes need a sample: a day with two measured rows out of thirty is
+    # not a measurement of how long that day took.
+    if bucket["workCount"] >= MIN_WORK_SAMPLE:
+        mean_minutes = bucket["workSum"] / bucket["workCount"]
+        ratios["time"] = (mean_minutes / 60.0, mean_minutes)
+    if bucket["total"]:
+        ratios["cont"] = ((bucket["contTasks"] / bucket["total"]) / 0.5, bucket["contTasks"] / bucket["total"])
+        ratios["viol"] = ((bucket["violationRows"] / bucket["total"]) / 0.5, bucket["violationRows"] / bucket["total"])
+        ratios["gate"] = ((bucket["slowGate"] / bucket["total"]) / 0.5, bucket["slowGate"] / bucket["total"])
+
+    if not ratios:
+        return None, {}
+
+    weight = sum(EFF_WEIGHTS[key] for key in ratios)
+    penalty = sum(min(1.0, raw_penalty) * EFF_WEIGHTS[key]
+                  for key, (raw_penalty, _value) in ratios.items()) / weight
+    score = round(100.0 * (1.0 - penalty), 1)
+
+    factors = {}
+    for key, (raw_penalty, value) in ratios.items():
+        factors[key] = {
+            "penalty": round(min(1.0, raw_penalty), 3),
+            "raw": round(value, 3),
+            "weight": EFF_WEIGHTS[key],
+        }
+    return score, factors
 
 
 def iso_week_start(moment):
@@ -578,6 +620,7 @@ def build_summary(rows, rules, reviews, evals, warnings):
             "merged": 0, "fix": 0, "total": 0,
             "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0,
             "tokens": 0, "tokensMerged": 0, "over30": 0, "contTasks": 0,
+            "violationRows": 0, "workSum": 0.0, "workCount": 0, "slowGate": 0,
         })
     week_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in weeks}
     for row in rows:
@@ -597,6 +640,13 @@ def build_summary(rows, rules, reviews, evals, warnings):
             bucket["over30"] += 1
         if (row.get("continuations") or 0) > 0:
             bucket["contTasks"] += 1
+        if row.get("violationKinds"):
+            bucket["violationRows"] += 1
+        if row.get("workMinutesMax") is not None:
+            bucket["workSum"] += row["workMinutesMax"]
+            bucket["workCount"] += 1
+        if (row.get("minutesToFirstGate") or 0) > FIRST_GATE_LIMIT_MINUTES:
+            bucket["slowGate"] += 1
         add_bucket_cost(bucket, row)
         add_bucket_tokens(bucket, row)
 
@@ -605,7 +655,8 @@ def build_summary(rows, rules, reviews, evals, warnings):
         day = reference - dt.timedelta(days=offset)
         days.append({"key": day.strftime("%d"), "start": day.isoformat(), "merged": 0, "fix": 0, "total": 0,
                      "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0,
-                     "tokens": 0, "tokensMerged": 0, "over30": 0, "contTasks": 0})
+                     "tokens": 0, "tokensMerged": 0, "over30": 0, "contTasks": 0,
+                     "violationRows": 0, "workSum": 0.0, "workCount": 0, "slowGate": 0})
     day_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in days}
     for row in rows:
         stamp = row.get("createdAtParsed")
@@ -624,13 +675,22 @@ def build_summary(rows, rules, reviews, evals, warnings):
             bucket["over30"] += 1
         if (row.get("continuations") or 0) > 0:
             bucket["contTasks"] += 1
+        if row.get("violationKinds"):
+            bucket["violationRows"] += 1
+        if row.get("workMinutesMax") is not None:
+            bucket["workSum"] += row["workMinutesMax"]
+            bucket["workCount"] += 1
+        if (row.get("minutesToFirstGate") or 0) > FIRST_GATE_LIMIT_MINUTES:
+            bucket["slowGate"] += 1
         add_bucket_cost(bucket, row)
         add_bucket_tokens(bucket, row)
 
     for bucket in weeks + days:
         for name in ("cost", "costWork", "costGate"):
             bucket[name] = round4(bucket[name])
-        bucket["eff"] = bucket_efficiency(bucket)
+        score, factors = bucket_efficiency(bucket)
+        bucket["eff"] = score
+        bucket["effFactors"] = factors
 
     credits_work = [row.get("creditsWork") for row in rows if row.get("creditsWork") is not None]
     credits_gate = [row.get("creditsGate") for row in rows if row.get("creditsGate") is not None]

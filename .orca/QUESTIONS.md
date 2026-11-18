@@ -20,23 +20,30 @@ tokens, and shows Kiro credits as their own unit. Verified: dd-2-1 = 36.5391 (wo
 **Blocks:** nothing — the chart works; this is a product decision I took because the brief asked for a
 percentage rather than raw numbers.
 
-**What ships.** `days[].eff` = `100 − mean(penalty)` over three frictions, each saturating at half the
-bucket:
+**What ships.** `days[].eff` = `100 − weighted sum of five frictions`, each measured against the level
+where it costs the whole bucket:
 
-* share of merges that needed rework (`fix / merged`);
-* share of rows whose work minutes exceed the 30 min box (`over30 / total`);
-* share of rows with a continuation after a gate (`contTasks / total`).
+| Friction | Measured | Zero point | Weight |
+|---|---|---|---|
+| rework | share of rows with rework | 50% | 0.40 |
+| work time | mean work minutes per task | 60 min | 0.25 |
+| continuations | share of rows continued after a gate | 50% | 0.15 |
+| violations | share of rows that broke a rule | 50% | 0.10 |
+| gate latency | share of rows waiting > 90 min | 50% | 0.10 |
 
-Money and tokens are excluded on purpose: their coverage is 5–20%, so a priced day would score lower
-than an identical day whose bill was never collected. They sit in the tooltip and the day card.
+The work-time friction needs five measured rows, otherwise the day is scored on the rest.
 
-For the current ledger the index reads 74.0, 63.8, 45.3, 57.5, 62.2, 66.7 over 13–18 Nov (median 63).
+**Open point.** The ledger has no diff size, so "a long task" is measured in minutes, not minutes per
+100 lines of change. If the producer can write `diffLines` (or similar), the time friction can become
+minutes per 100 lines, which is the metric you described.
 
-**What to check.** The three frictions are equally weighted and the 50% saturation is my choice, not a
-rule from AGENTS.md. If the harness should weight rework higher (it is the one that costs a whole
-re-dispatch) or should include violations, that is a one-line change in `bucket_efficiency` plus a
-sentence in the README. Recommendation: keep the current three for a week, then compare the index with
-the weekly review's verdict — if the two disagree, the weights are wrong.
+For the current ledger the index reads 67.9, 64.3, 46.9, 51.4, 31.6, 46.7 over 13–18 Nov (median 49%);
+the 17th is the worst day, and its tip shows why: rework 53%, violations 27%, gate latency 20%.
+
+**What to check.** The weights and the zero points are my choice, not a rule from AGENTS.md. If rework
+should sink a day harder, that is `EFF_WEIGHTS["rework"]` and one table row in the README.
+Recommendation: keep them for a week, compare with the weekly review's verdict, and adjust only if the
+two disagree.
 
 ---
 

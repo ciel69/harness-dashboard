@@ -595,3 +595,17 @@ tbody tr:nth-child(even):hover td:first-child { background: #18222d; }
 /* Hover feedback on the band is colour only: a card that follows the cursor
    must not race an entrance animation. */
 .chart .eff-band { transition: fill 120ms var(--ease-out); }
+
+.chart-tip .tip-factors-head {
+  color: var(--muted);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  margin: 10px 0 5px;
+}
+.chart-tip .tip-factors { display: grid; gap: 4px; margin-bottom: 10px; }
+.chart-tip .tip-factor { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; }
+.chart-tip .tf-label { color: var(--muted); font-size: 11.5px; }
+.chart-tip .tf-val { color: var(--text); font-size: 11.5px; }
+.chart-tip .tf-bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: #1d2733; overflow: hidden; }
+.chart-tip .tf-bar i { display: block; height: 100%; background: var(--amber); }
