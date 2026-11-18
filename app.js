@@ -286,6 +286,9 @@ const I18N = {
     'money.colModel': 'Model',
     'money.colTitle': 'Title',
     'money.colShare': 'Share',
+    'money.heroTitleBoth': 'measured provider bill {measured} plus the Kiro estimate {estimated}',
+    'unit.hour': 'h',
+    'col.toGateTitle': 'time from the task start to the first gate',
     'col.priceTitleBoth': 'exact OpenCode price {exact} \u00b7 Kiro \u2248 {est} ({credits} credits, {ref})',
     'col.priceTitleEstimateOnly': 'only the Kiro estimate is known: \u2248 {est} ({credits} credits, {ref})',
     'money.colShareTitle': 'Share of the overhead sessions; the provider residual is not part of it',
@@ -809,6 +812,9 @@ const I18N = {
     'money.colModel': 'Модель',
     'money.colTitle': 'Название',
     'money.colShare': 'Доля',
+    'money.heroTitleBoth': 'измеренный счёт провайдера {measured} плюс оценка Kiro {estimated}',
+    'unit.hour': 'ч',
+    'col.toGateTitle': 'время от старта задачи до первого гейта',
     'col.priceTitleBoth': 'точная цена OpenCode {exact} \u00b7 Kiro \u2248 {est} ({credits} кр., {ref})',
     'col.priceTitleEstimateOnly': 'известна только оценка Kiro: \u2248 {est} ({credits} кр., {ref})',
     'money.colShareTitle': 'Доля от overhead-сессий; остаток провайдера в неё не входит',
@@ -1897,7 +1903,9 @@ function totalSpentCard(summary, warnings) {
   
   let heroTitle = t('money.heroTitle');
   if (hasEstimate && measuredTotal !== null) {
-    heroTitle = `Измеренный счёт провайдера ${money(measuredTotal)} плюс оценка Kiro ${money(estimatedRub)}`;
+    heroTitle = t('money.heroTitleBoth', {
+      measured: money(measuredTotal), estimated: money(estimatedRub),
+    });
   }
 
   return `<div class="kpi kpi-hero" data-status="neutral">
@@ -3505,15 +3513,15 @@ const TASK_COLUMNS = [
     cell: (row) => {
       const value = row.workMinutesMax;
       if (value === null || value === undefined) return `<td class="num dim">${DASH}</td>`;
-      const hours = value >= 60 ? ` (${num(value / 60, 1)} ч)` : '';
-      return `<td class="${cellClass('num', value > 30 ? 'viol' : '')}">${num(value, 1)} мин${hours}</td>`;
+      const hours = value >= 60 ? ` (${num(value / 60, 1)} ${t('unit.hour')})` : '';
+      return `<td class="${cellClass('num', value > 30 ? 'viol' : '')}">${num(value, 1)} ${t('unit.min')}${hours}</td>`;
     } },
   { key: 'minutesToFirstGate', label: 'col.toGate', type: 'num', compact: true,
     cell: (row) => {
       const value = row.minutesToFirstGate;
       if (value === null || value === undefined) return `<td class="num dim">${DASH}</td>`;
-      const hours = value >= 60 ? ` (${num(value / 60, 1)} ч)` : '';
-      return `<td class="${cellClass('num', value > 90 ? 'viol' : '')}" title="Время от создания задачи до первого гейта">${num(value, 1)} мин${hours}</td>`;
+      const hours = value >= 60 ? ` (${num(value / 60, 1)} ${t('unit.hour')})` : '';
+      return `<td class="${cellClass('num', value > 90 ? 'viol' : '')}" title="Время от создания задачи до первого гейта">${num(value, 1)} ${t('unit.min')}${hours}</td>`;
     } },
   { key: 'fixRounds', label: 'col.fixRounds', type: 'num', compact: true,
     cell: (row) => `<td class="num">${int(row.fixRounds)}</td>` },
@@ -3521,8 +3529,8 @@ const TASK_COLUMNS = [
     cell: (row) => {
       const value = row.minutesTotal;
       if (value === null || value === undefined) return `<td class="num dim">${DASH}</td>`;
-      const hours = value >= 60 ? ` (${num(value / 60, 1)} ч)` : '';
-      return `<td class="num">${num(value, 1)} мин${hours}</td>`;
+      const hours = value >= 60 ? ` (${num(value / 60, 1)} ${t('unit.hour')})` : '';
+      return `<td class="num">${num(value, 1)} ${t('unit.min')}${hours}</td>`;
     } },
   { key: 'finalVerdict', label: 'col.verdict', type: 'text', compact: true,
     cell: (row) => `<td>${verdictText(row.finalVerdict)}</td>` },
