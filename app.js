@@ -1399,11 +1399,11 @@ function renderOverview() {
   ];
   const flagged = checks.filter((check) => check.status !== 'green');
   const detail = flagged.length
-    ? flagged.map((check) => esc(check.text)).join(' \u00b7 ')
-    : esc(t('verdict.allOk'));
+    ? flagged.map((check) => check.text).join(' \u00b7 ')
+    : t('verdict.allOk');
 
-  $('verdict-line').innerHTML = chip(worst, t(`verdict.${worst}`)) +
-    `<span class="verdict-detail">${detail}</span>`;
+  $('verdict-line').innerHTML = chip(worst, t(`verdict.${worst}`));
+  $('verdict-detail').textContent = detail;
   $('verdict-limits').textContent = t('verdict.limitsNote', {
     work: num(work.limit, 0), fix: num(fix.limit, 0),
   });

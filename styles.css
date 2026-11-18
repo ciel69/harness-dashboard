@@ -612,12 +612,15 @@ tbody tr:nth-child(even):hover td:first-child { background: #18222d; }
 .chart .eff-point:focus-visible { outline: none; }
 .chart .eff-point:focus-visible circle.eff-dot { stroke: var(--blue); stroke-width: 2.5; }
 
+/* The status chip sits at the panel edge; the sentence that explains it goes
+   on its own line, so the badge is never pushed into the middle. */
 .verdict-detail {
-  color: var(--muted);
-  font-size: 12px;
-  margin-left: 10px;
-  line-height: 1.45;
+  color: var(--text);
+  font-size: 12.5px;
+  margin: 0 0 10px;
+  line-height: 1.5;
 }
+.panel-verdict .panel-head { margin-bottom: 6px; }
 #verdict-limits { margin-top: 6px; }
 
 #kpi-period { margin: -4px 0 14px; color: var(--muted); }
