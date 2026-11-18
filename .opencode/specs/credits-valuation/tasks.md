@@ -10,7 +10,7 @@ _Tests: mvp_
 
 ## Tasks
 
-- [ ] 1. Сервер: файл цен, датированная оценка, selftest
+- [x] 1. Сервер: файл цен, датированная оценка, selftest
   - Файлы: `serve.py`, новый `harness-credits-pricing.example.json`, новые `tests/fixtures/credits/credits.pricing.sample.json` и `tests/fixtures/credits/credits.pricing.invalid.json`.
   - `load_pricing` + `rate_at` + `build_valuation`, `summary.credits.valuation` и `summary.credits.valuationStatus` по контракту `design.md`; `--credits-pricing <path>` для прогона по фикстуре; selftest-строка `credits-pricing`.
   - Ставка и курс — последняя запись с `validFrom <= дата строки`, отдельно; дата строки нормализуется в UTC-день; нет даты → `no-date`; нет периода → `no-pricing-period`.
@@ -20,14 +20,20 @@ _Tests: mvp_
   - Приёмка: `py -3 serve.py --selftest` зелёный с живым файлом и без него; невалидная фикстура даёт ожидаемый отказ с именем поля; свойства 1–5 на фикстуре: строки с датой раньше `validFrom` добавленного **более позднего** тарифа сохраняют `rateRef` и `rubEstimate` до копейки (и ожидаемое изменение строк после его даты), дубль `validFrom` в `fx` даёт ожидаемый отказ, снимок `summary.cost` до/после совпадает.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 4.1, 4.2, 4.3, 4.4, 4.5, 5.1, 5.3_
 
-- [ ] 2. UI: строка «Kiro в пересчёте (оценка)»
+- [~] 2. UI: строка «Kiro в пересчёте (оценка)»
   - Файлы: `app.js`, `index.html`, `styles.css`.
   - Строка на Money (`#money-note`) и на Overview: сумма, покрытие кредитов и строк, `rateRef` в подсказке; приглушённый стиль `.estimate`.
   - Подсказка показывает ставку (USD за кредит) и курс с датами и называет область оценки (диспатчи + Kiro-сессии вне задач).
   - Два числа: измеренное и оценка; «измерено + оценка» только с пометкой «оценка» и без утверждений о покрытии объединённой суммы.
   - `valuationStatus = "missing"` → путь к файлу; `"invalid"` → путь и поле из кода ошибки; никогда `0 ₽`.
   - i18n RU/EN.
-  - Приёмка: `node --check app.js`; на живом `/api/state` строка показывает сумму, покрытие и подсказку; измеренный KPI не изменился.
+  - Приёмка: `node --check app.js`; на живом `/api/state` проверяется каждое из: `hero.value == cost.totalRub + overhead.totalRub` и
+  `hero.value != hero.value + credits.valuation.estimatedRub`; строка задач равна `cost.totalRub`;
+  доля равна `100*overhead.totalRub/hero.value` с точностью до 0.1; покрытие сессий равно
+  `pricedSessions/(sessions-coveredSessions)`; строка оценки содержит `estimatedCredits/credits` и
+  `estimatedRows/rows`; `valuationStatus`, `credits-pricing-invalid:<field>` и `sources.pricing` наблюдаемы
+  на живом ответе, а отсутствие файла и невалидный файл проверены прогоном с `--credits-pricing` (фикстура
+  и битая фикстура).
   - _Requirements: 2.2, 2.3, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 4.6_
 
 - [ ] 3. README: контракт файла цен и правило двух чисел
