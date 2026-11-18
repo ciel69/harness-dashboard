@@ -372,7 +372,8 @@ Two rules are easy to get wrong:
   visible before the UI is opened.
 
 A missing file is not a refusal: `valuationStatus = "missing"`, `valuation = null`, the warning
-`credits-pricing-missing`, and the card shows the path to create. Both states are covered by
+and the card shows the path to create: a missing file is a state, not a warning, so nothing lands in the
+top-level `warnings` for it. Both states are covered by
 `--selftest`, which stays green for a missing live file and exits 1 for an invalid one.
 
 ### `/api/state`
@@ -469,7 +470,7 @@ unrounded and are rounded once on the way out.
 | `warnings` | `no-credit-rows` when nothing is worth valuing, `credits-pricing-zero-coverage` when rows exist but no period covers them |
 
 `summary.credits.valuationStatus` is `ok`, `missing` or `invalid`. For `missing`/`invalid`,
-`valuation = null` and the reason travels in the top-level `warnings` as `credits-pricing-missing` or
+`valuation = null`; an invalid file's reason travels in the top-level `warnings` as
 `credits-pricing-invalid:<field>`, so the status and the code can never disagree.
 
 Null rules:
