@@ -24,6 +24,7 @@
   --blue: var(--accent);
   --teal: #3cc4b5;
   --amber: var(--warn);
+  --overhead: #9b87f5;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
   --radius: 10px;
   --radius-sm: 6px;
@@ -265,7 +266,7 @@ a { color: var(--blue); }
 .chart .grid-line { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 5; }
 .chart .bar-merged { fill: var(--accent); }
 .chart .bar-fix { fill: var(--warn); }
-.chart .bar-overhead { fill: #9b87f5; }
+.chart .bar-overhead { fill: var(--overhead); }
 .chart .bar-empty { fill: var(--line); }
 .chart .bar-merged:hover, .chart .bar-fix:hover, .chart .bar-overhead:hover { filter: brightness(1.2); }
 .chart .bar-track { fill: var(--panel-2); }
@@ -280,7 +281,7 @@ a { color: var(--blue); }
 .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 .swatch-merged { background: var(--accent); }
 .swatch-fix { background: var(--warn); }
-.swatch-overhead { background: #9b87f5; }
+.swatch-overhead { background: var(--overhead); }
 .swatch-red { background: var(--red); }
 .swatch-yellow { background: var(--yellow); }
 .swatch-green { background: var(--green); }
