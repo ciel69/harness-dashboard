@@ -698,13 +698,17 @@ def load_pricing(cache, path, strict=False):
     return pricing, problems
 
 
-def rate_at(pricing, day):
-    """(rubPerCredit, rateRef) for a UTC day, or (None, None) before the first period.
+def rate_selection(pricing, day):
+    """(tier, fx_entry) chosen for a UTC day, or (None, None) before the first period.
 
     The credit rate and the FX rate are chosen independently: each takes the last
     entry whose `validFrom` is not after the day. A row between two FX dates but
     inside one tier period therefore keeps the tier of the older period while
     taking the newer rate - which is what `rateRef` spells out.
+
+    The two source entries are returned, not just their product: the tooltip has
+    to show the rate in USD per credit and the FX rate with their dates, and it
+    must show the very entries the rubles were computed from.
     """
     if not pricing or not day:
         return None, None
@@ -717,9 +721,25 @@ def rate_at(pricing, day):
     # smallest id, so the label never depends on the order of the file.
     tier = min((item for item in tiers if item["validFrom"] == tier_day),
                key=lambda item: item["id"])
-    fx_entry = max(fx, key=lambda item: item["validFrom"])
-    rate = tier["usdPerCredit"] * fx_entry["rubPerUsd"]
-    return rate, "tier:%s@%s/fx@%s" % (tier["id"], tier_day, fx_entry["validFrom"])
+    return tier, max(fx, key=lambda item: item["validFrom"])
+
+
+def rate_ref(tier, fx_entry):
+    """The label of one (tier, fx) pair: `tier:<id>@<validFrom>/fx@<validFrom>`."""
+    return "tier:%s@%s/fx@%s" % (tier["id"], tier["validFrom"], fx_entry["validFrom"])
+
+
+def rate_of(tier, fx_entry):
+    """RUB per credit: the one formula the estimate and the tooltip both use."""
+    return tier["usdPerCredit"] * fx_entry["rubPerUsd"]
+
+
+def rate_at(pricing, day):
+    """(rubPerCredit, rateRef) for a UTC day, or (None, None) before the first period."""
+    tier, fx_entry = rate_selection(pricing, day)
+    if tier is None:
+        return None, None
+    return rate_of(tier, fx_entry), rate_ref(tier, fx_entry)
 
 
 def credit_rows(ledger, overhead_rows):
@@ -752,7 +772,10 @@ def build_valuation(rows, pricing):
     """`summary.credits.valuation`: a dated estimate that never claims to be a bill.
 
     Rubles accumulate unrounded and are rounded once on the way out, so a rate
-    change cannot move an unrelated row by a rounding step.
+    change cannot move an unrelated row by a rounding step. Each rate group also
+    carries the tier price and the FX rate it was priced with, unrounded and with
+    their own dates, so the tooltip can show the numbers instead of guessing them
+    from `rateRef`.
     """
     if not pricing:
         return None
@@ -768,16 +791,22 @@ def build_valuation(rows, pricing):
                              "unpricedReason": "no-date"})
             continue
         days.append(day)
-        rate, ref = rate_at(pricing, day)
-        if rate is None:
+        tier, fx_entry = rate_selection(pricing, day)
+        if tier is None:
             unpriced.append({"date": day, "source": row["source"], "credits": credits,
                              "unpricedReason": "no-pricing-period"})
             continue
+        rate = rate_of(tier, fx_entry)
+        ref = rate_ref(tier, fx_entry)
         estimated += credits
         estimated_rows += 1
         rub += credits * rate
         bucket = refs.setdefault(ref, {"rateRef": ref, "credits": 0.0, "rub": 0.0,
-                                       "estimateConfidence": "estimate"})
+                                       "estimateConfidence": "estimate",
+                                       "usdPerCredit": tier["usdPerCredit"],
+                                       "rubPerUsd": fx_entry["rubPerUsd"],
+                                       "tierValidFrom": tier["validFrom"],
+                                       "fxValidFrom": fx_entry["validFrom"]})
         bucket["credits"] += credits
         bucket["rub"] += credits * rate
 
@@ -2155,11 +2184,13 @@ def selftest_pricing(paths):
 
     # Property 4: the estimate is labelled everywhere it appears, and the block
     # has exactly the documented keys - no `costRub` alias, no stray field.
+    rate_ref_keys = {"rateRef", "credits", "rub", "estimateConfidence",
+                     "usdPerCredit", "rubPerUsd", "tierValidFrom", "fxValidFrom"}
     expected_keys = {"estimatedRub", "credits", "estimatedCredits", "estimatedRows", "rows",
                      "coveragePct", "rateRefs", "unpricedCredits", "unpriced",
                      "estimateConfidence", "periodStart", "periodEnd", "warnings"}
     refs_ok = all(entry["estimateConfidence"] == "estimate"
-                  and set(entry) == {"rateRef", "credits", "rub", "estimateConfidence"}
+                  and set(entry) == rate_ref_keys
                   for entry in valuation["rateRefs"])
     unpriced_ok = all(set(item) == {"date", "source", "credits", "unpricedReason"}
                       for item in valuation["unpriced"])
@@ -2170,6 +2201,33 @@ def selftest_pricing(paths):
            and valuation["periodEnd"] == "2026-11-05",
            "contract", "%d keys, every rateRef and the block are 'estimate', period %s..%s" % (
                len(valuation), valuation["periodStart"], valuation["periodEnd"]))
+
+    # Property 5: the tooltip numbers come from the very entries the rubles were
+    # computed from, never from the text of `rateRef`. Expected groups are rebuilt
+    # from the selections, then compared field by field.
+    expected_groups = {}
+    for row in rows:
+        if not row["date"]:
+            continue
+        tier, fx_entry = rate_selection(sample, row["date"])
+        if tier is None:
+            continue
+        expected_groups.setdefault(rate_ref(tier, fx_entry), {
+            "usdPerCredit": tier["usdPerCredit"], "rubPerUsd": fx_entry["rubPerUsd"],
+            "tierValidFrom": tier["validFrom"], "fxValidFrom": fx_entry["validFrom"]})
+    numbers_ok = bool(expected_groups) and \
+        set(expected_groups) == {entry["rateRef"] for entry in valuation["rateRefs"]} and \
+        all(entry[name] == expected_groups[entry["rateRef"]][name]
+            for entry in valuation["rateRefs"]
+            for name in ("usdPerCredit", "rubPerUsd", "tierValidFrom", "fxValidFrom"))
+    report(numbers_ok, "rates", "%d rate group(s) carry the tier price and the FX rate "
+           "they were priced with, not a reading of rateRef" % len(valuation["rateRefs"]))
+    for entry in valuation["rateRefs"]:
+        print("       %s: usdPerCredit=%g, rubPerUsd=%g, tierValidFrom=%s, "
+              "fxValidFrom=%s -> %g RUB/credit" % (
+                  entry["rateRef"], entry["usdPerCredit"], entry["rubPerUsd"],
+                  entry["tierValidFrom"], entry["fxValidFrom"],
+                  entry["usdPerCredit"] * entry["rubPerUsd"]))
 
     # Property 2, the other half: a later tier moves only rows at or after it.
     grown_raw = json.loads(json.dumps(cache.read_json(sample_path)))
