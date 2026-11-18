@@ -1389,7 +1389,13 @@ function init() {
   if (initialView === 'tasks' && rest.length) {
     state.pendingTask = decodeURIComponent(rest.join('/'));
   }
-  state.project = initialView === 'projects' && rest.length ? decodeURIComponent(rest.join('/')) : null;
+  // Same rule as the hashchange handler: `#projects/<repo>/spec/<name>` opens the
+  // project, and a reload of that URL must not fall back to the index.
+  if (initialView === 'projects' && rest.length >= 3 && rest[rest.length - 2] === 'spec') {
+    state.project = decodeURIComponent(rest.slice(0, -2).join('/'));
+  } else {
+    state.project = initialView === 'projects' && rest.length ? decodeURIComponent(rest.join('/')) : null;
+  }
   setView(VIEWS.includes(initialView) ? initialView : 'overview', false);
   /* A hash edited by hand (or a link pasted into the same tab) still switches
      the view instead of silently doing nothing. `#projects/<repo>` opens that
