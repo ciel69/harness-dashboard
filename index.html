@@ -1,46 +1,58 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Harness dashboard</title>
+<title data-i18n="app.title">Harness dashboard</title>
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
     <span class="status-dot" id="status-dot" data-status="unknown" title="server status"></span>
-    <h1>Harness dashboard</h1>
-    <span class="muted" id="generated">loading&hellip;</span>
+    <h1 data-i18n="app.title">Harness dashboard</h1>
+    <span class="muted" id="generated" data-i18n="app.loading">loading&hellip;</span>
   </div>
   <div class="top-actions">
     <span class="hint" id="source-hint"></span>
-    <button type="button" class="btn" id="refresh">Refresh</button>
+    <div class="lang" id="lang-switch" role="group" data-i18n-aria="app.lang" aria-label="Language">
+      <button type="button" data-lang="ru" lang="ru" aria-pressed="true">RU</button>
+      <button type="button" data-lang="en" lang="en" aria-pressed="false">EN</button>
+    </div>
+    <button type="button" class="btn" id="refresh" data-i18n="app.refresh">Refresh</button>
   </div>
 </header>
 
 <div class="banner banner-error" id="error-banner" hidden></div>
 <div class="banner banner-warn" id="warn-banner" hidden></div>
 
-<nav class="tabs" role="tablist" aria-label="Views">
-  <button type="button" role="tab" id="tab-overview" data-view="overview" aria-controls="view-overview" aria-selected="true">Overview</button>
-  <button type="button" role="tab" id="tab-tasks" data-view="tasks" aria-controls="view-tasks" aria-selected="false">Tasks</button>
-  <button type="button" role="tab" id="tab-rules" data-view="rules" aria-controls="view-rules" aria-selected="false">Rules</button>
-  <button type="button" role="tab" id="tab-evals" data-view="evals" aria-controls="view-evals" aria-selected="false">Evals</button>
-  <button type="button" role="tab" id="tab-review" data-view="review" aria-controls="view-review" aria-selected="false">Review</button>
+<nav class="tabs" role="tablist" data-i18n-aria="app.views" aria-label="Views">
+  <button type="button" role="tab" id="tab-overview" data-view="overview" aria-controls="view-overview" aria-selected="true" data-i18n="tab.overview">Overview</button>
+  <button type="button" role="tab" id="tab-tasks" data-view="tasks" aria-controls="view-tasks" aria-selected="false" data-i18n="tab.tasks">Tasks</button>
+  <button type="button" role="tab" id="tab-rules" data-view="rules" aria-controls="view-rules" aria-selected="false" data-i18n="tab.rules">Rules</button>
+  <button type="button" role="tab" id="tab-evals" data-view="evals" aria-controls="view-evals" aria-selected="false" data-i18n="tab.evals">Evals</button>
+  <button type="button" role="tab" id="tab-review" data-view="review" aria-controls="view-review" aria-selected="false" data-i18n="tab.review">Review</button>
 </nav>
 
 <main id="main">
   <section class="view" id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
     <div class="kpi-grid" id="kpis"></div>
 
+    <div class="panel panel-verdict">
+      <div class="panel-head">
+        <h2 data-i18n="overview.verdict">Verdict</h2>
+        <span id="verdict-line"></span>
+      </div>
+      <div class="chip-legend" id="chip-legend"></div>
+    </div>
+
     <div class="panel-grid">
       <div class="panel">
         <div class="panel-head">
-          <h2>Tasks merged vs tasks with a fix round</h2>
-          <div class="seg" id="chart-grain" role="group" aria-label="Bucket size">
-            <button type="button" data-grain="week" class="on">Weekly</button>
-            <button type="button" data-grain="day">Daily</button>
+          <h2 data-i18n="chart.tasksTitle">Tasks merged vs tasks with a fix round</h2>
+          <div class="seg" id="chart-grain" role="group" data-i18n-aria="chart.grain" aria-label="Bucket size">
+            <button type="button" data-grain="week" class="on" data-i18n="chart.weekly">Weekly</button>
+            <button type="button" data-grain="day" data-i18n="chart.daily">Daily</button>
           </div>
         </div>
         <div class="chart" id="chart-tasks"></div>
@@ -50,42 +62,40 @@
 
       <div class="panel">
         <div class="panel-head">
-          <h2>Violations by rule</h2>
+          <h2 data-i18n="viol.title">Violations by rule</h2>
           <span class="muted mono" id="viol-total"></span>
         </div>
         <div class="chart" id="chart-violations"></div>
-        <p class="caption">A violation is a task that broke a rule the registry knows. Counts come from the ledger, not from the review file.</p>
+        <p class="caption" data-i18n="viol.caption">Counts come from the ledger, not from the review file.</p>
       </div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <h2>How to read the chips</h2>
-        <span class="muted" id="verdict-line"></span>
-      </div>
-      <div id="health-table"></div>
     </div>
   </section>
 
   <section class="view" id="view-tasks" role="tabpanel" aria-labelledby="tab-tasks" hidden>
     <div class="panel">
       <div class="panel-head">
-        <h2>Tasks</h2>
-        <span class="muted" id="task-count"></span>
+        <h2 data-i18n="tasks.title">Tasks</h2>
+        <div class="head-right">
+          <span class="muted" id="task-count"></span>
+          <div class="seg" id="task-density" role="group" data-i18n-aria="tasks.columns" aria-label="Columns">
+            <button type="button" data-density="compact" class="on" data-i18n="tasks.compact">Compact</button>
+            <button type="button" data-density="full" data-i18n="tasks.full">All fields</button>
+          </div>
+        </div>
       </div>
       <div class="filters" id="task-filters"></div>
-      <p class="caption" id="task-hint">Click a row for every field. Null means unknown timezone or no data recorded, never zero. A work-minutes bound drops rows with no value.</p>
       <div class="table-wrap" id="task-table-wrap"></div>
+      <p class="caption" data-i18n="tasks.caption">Click a row for every field. A dash means nothing was recorded, never zero.</p>
     </div>
   </section>
 
   <section class="view" id="view-rules" role="tabpanel" aria-labelledby="tab-rules" hidden>
     <div class="panel">
       <div class="panel-head">
-        <h2>Rule registry</h2>
+        <h2 data-i18n="rules.title">Rule registry</h2>
         <span class="muted" id="rules-count"></span>
       </div>
-      <p class="caption">Before &rarr; after values come from the latest review's <span class="mono">decide</span> block. The dashboard never changes a rule.</p>
+      <p class="caption" data-i18n="rules.caption">Before &rarr; after comes from the latest review. The dashboard never changes a rule.</p>
       <div class="table-wrap" id="rules-body"></div>
     </div>
   </section>
@@ -93,10 +103,10 @@
   <section class="view" id="view-evals" role="tabpanel" aria-labelledby="tab-evals" hidden>
     <div class="panel">
       <div class="panel-head">
-        <h2>Eval matrix</h2>
+        <h2 data-i18n="evals.title">Eval matrix</h2>
         <span class="muted" id="evals-meta"></span>
       </div>
-      <p class="caption">Rows are tasks, columns are runs in chronological order. A pass followed by a fail is a regression.</p>
+      <p class="caption" data-i18n="evals.caption">Rows are tasks, columns are runs in chronological order. A pass followed by a fail is a regression.</p>
       <div id="evals-body"></div>
     </div>
   </section>

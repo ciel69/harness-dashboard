@@ -5,6 +5,10 @@ healthy, and what is degrading?* It reads the harness ledger, the rule registry,
 files and the eval runs, then renders an overview, a task table, the rule registry, an eval matrix
 and the latest review.
 
+The interface speaks **Russian or English** (switch in the header, remembered per browser), and every
+task shows what it **cost in rubles** — in the table, in the detail panel and as a KPI. The ledger has
+no token field, so tokens are reported as not recorded rather than invented.
+
 No frameworks, no npm, no CDN. Python 3 standard library server + vanilla HTML/CSS/JS, hand-built
 inline SVG charts. Works fully offline.
 
@@ -46,18 +50,22 @@ text instead of running it. Deleting or editing data stays a human action in the
 ## Views
 
 **Overview** - five KPI cards (merged tasks, work p90 against 30 min, fix-round share against 10%,
-violations total, credits work/gate) with a red/yellow/green chip per limit, a weekly SVG bar chart
-of tasks merged vs tasks with a fix round (toggle to daily), a violation bar list by rule, and a
-"how to read the chips" table. A verdict chip summarises the worst limit in one line.
+violations against a target of 0, cost in rubles) with a red/yellow/green border and a chip that only
+appears when something needs attention, a verdict line with the colour legend, a weekly SVG bar chart
+of tasks merged vs tasks with a fix round (toggle to daily), and a violation bar list by rule.
 
-**Tasks** - every ledger row in a sortable table (click a header) with filters for repo, outcome,
-mode, runtime, work-minutes range and free text. Clicking a row opens a side panel with every field
-as stored, nulls marked "missing" instead of zero, and red marks on `workMinutesMax > 30`,
-`continuations > 0`, `minutesToFirstGate > 90`. Deep link: `#tasks/<repo>/<task>`.
+**Tasks** - every ledger row in a sortable table (click a header). The default *Compact* view is nine
+columns: task, repo, outcome, cost in rubles, work max, time to first gate, fix rounds, verdict and
+creation date. **All fields** adds mode, runtime, attempts, continuations, gate rounds and total
+minutes. Filters cover repo, outcome, mode, runtime, work-minutes range and free text; a filter with
+no values in the ledger is not rendered. Clicking a row opens a side panel with every field, labelled
+in plain language with the raw key as a tooltip, money formatted in rubles, nulls marked "missing"
+instead of zero, and red marks on `workMinutesMax > 30`, `continuations > 0`,
+`minutesToFirstGate > 90`. Deep link: `#tasks/<repo>/<task>`.
 
 **Rules** - the registry with status, metric, before -> after from the newest review's `decide`
 block, a verdict badge (keep / revert / gathering / unmeasured / awaiting-probe) with the reviewer's
-reason, cost per task and thresholds. A row whose verdict is `revert` is red and carries
+reason, cost per task in rubles and thresholds. A row whose verdict is `revert` is red and carries
 `harness-review.ps1 -Revoke <id> -Apply` as selectable text with a copy button. The UI never writes.
 
 **Evals** - a matrix of tasks (rows) against runs (columns, chronological), each cell pass/fail plus
@@ -138,8 +146,26 @@ Required: `run`, `task`, `result`, `at`. `result` is `pass | fail`. Optional num
 
 Chip status: **red** above the limit, **yellow** at 80% of the limit or when fewer than five samples
 support the number, **green** otherwise, **unknown** with no data. Credits carry no limit and are
-shown neutral. A violation kind with no owning rule turns the violations chip red, because nobody
-has written the rule that would fix it.
+shown neutral. The violations target is zero, so any computable violation count is red; a violation
+kind with no owning rule is red for the same reason.
+
+## Money and tokens
+
+`credits` is the money the ledger records, and it is denominated in **rubles**. The dashboard sums it
+for the KPI, shows it per task in the table (three decimals under 1 ₽), and splits total / work / gate
+in the detail panel.
+
+The ledger has **no token field** and neither does orca-orch state, so the dashboard never prints a
+token number: the detail panel says tokens are not recorded. Showing them would require the ledger
+producer to write `inputTokens` / `outputTokens` / `cacheRead` per task (see `.orca/QUESTIONS.md`).
+
+## Language
+
+The header carries an RU / EN switch. The choice lives in `localStorage` under `harness.lang` and
+falls back to the browser language (`ru*` -> Russian). All chrome, captions and field labels are
+translated; ledger values, rule ids, agent names and commands stay exactly as stored, because they are
+the vocabulary the tooling uses. The column density of the task table is remembered the same way
+(`harness.density`).
 
 ## Layout
 

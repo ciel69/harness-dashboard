@@ -16,6 +16,7 @@
   --amber: #d9a441;
   --mono: ui-monospace, "Cascadia Mono", "Segoe UI Mono", Consolas, monospace;
   --radius: 6px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 * { box-sizing: border-box; }
@@ -56,7 +57,8 @@ a { color: var(--blue); }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 10px 16px;
   padding: 14px 0 10px;
   border-bottom: 1px solid var(--line);
 }
@@ -74,7 +76,7 @@ a { color: var(--blue); }
 .status-dot[data-status="error"] { background: var(--red); box-shadow: 0 0 6px rgba(227, 91, 95, .55); }
 .status-dot[data-status="loading"] { background: var(--yellow); }
 
-.top-actions { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.top-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; min-width: 0; }
 .top-actions .hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46vw; }
 
 .btn {
@@ -155,9 +157,19 @@ a { color: var(--blue); }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   margin-bottom: 10px;
 }
+
+.head-right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+.head-right > .muted { font-size: 11px; }
+
+/* ---------- verdict strip ---------- */
+
+.panel-verdict .panel-head { margin-bottom: 8px; }
+.chip-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--dim); font-size: 11.5px; }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
 
 /* ---------- KPI cards ---------- */
 
@@ -192,9 +204,10 @@ a { color: var(--blue); }
   line-height: 1.15;
   margin: 6px 0 2px;
   letter-spacing: -.02em;
+  white-space: nowrap;
 }
 .kpi-value small { font-size: 12px; color: var(--muted); margin-left: 3px; letter-spacing: 0; }
-.kpi-sub { color: var(--dim); font-size: 11px; min-height: 15px; }
+.kpi-sub { color: var(--dim); font-size: 11px; min-height: 15px; overflow-wrap: anywhere; }
 .kpi-sub .mono { color: var(--muted); }
 
 /* ---------- chips ---------- */
@@ -240,6 +253,9 @@ a { color: var(--blue); }
 .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 .swatch-merged { background: var(--teal); }
 .swatch-fix { background: var(--amber); }
+.swatch-red { background: var(--red); }
+.swatch-yellow { background: var(--yellow); }
+.swatch-green { background: var(--green); }
 
 /* ---------- segmented control ---------- */
 
@@ -252,10 +268,17 @@ a { color: var(--blue); }
   font-size: 11px;
   padding: 3px 9px;
   cursor: pointer;
+  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
 }
 .seg button + button { border-left: 1px solid var(--line); }
-.seg button.on { background: #1d2a37; color: var(--text); }
-.seg button:hover { color: var(--text); }
+.seg button.on, .seg button[aria-pressed="true"] { background: #1d2a37; color: var(--text); }
+.seg button:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+  .seg button:hover { color: var(--text); }
+}
+
+/* Language switch: same control, slightly more air, and it never moves. */
+.lang button { padding: 4px 10px; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
 
 /* ---------- tables ---------- */
 
@@ -422,3 +445,16 @@ td.cell-regression .eval-pill { background: #2a1417; box-shadow: inset 0 0 0 1px
 .matrix th.run { text-align: center; }
 .matrix .run-date { display: block; color: var(--dim); font-size: 9.5px; font-weight: 400; text-transform: none; letter-spacing: 0; }
 .matrix td .mins { display: block; color: var(--dim); font-size: 10px; }
+
+/* ---------- narrow screens ---------- */
+
+@media (max-width: 760px) {
+  body { padding: 0 12px 40px; }
+  .top-actions { width: 100%; justify-content: space-between; }
+  .top-actions .hint { order: 3; flex: 1 1 100%; max-width: none; }
+  .brand h1 { font-size: 14px; }
+  .kpi-grid { gap: 8px; }
+  .kpi-value { font-size: 21px; }
+  .filters .reset { margin-left: 0; }
+  .chip-legend { flex-direction: column; gap: 4px; }
+}

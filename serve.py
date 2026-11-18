@@ -593,9 +593,9 @@ def build_summary(rows, rules, reviews, evals, warnings):
             "total": total_violations,
             "byKind": list(kinds.values()),
             "byRule": by_rule,
-            "status": "green" if total_violations == 0 else (
-                "red" if any(entry["count"] > 0 and not entry["registered"] for entry in kinds.values())
-                else "yellow"),
+            # The registry targets zero violations, so any computable count is
+            # above the limit; an unowned kind is red for the same reason.
+            "status": "green" if total_violations == 0 else "red",
         },
         "weeks": weeks,
         "days": days,
