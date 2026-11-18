@@ -1505,6 +1505,9 @@ async function loadData() {
   hideBanner('error-banner');
   setStatusDot('ok');
   renderAll();
+  /* The first setView ran before the payload existed and returned early, so the
+     active view (a deep-linked project page, for instance) renders now. */
+  setView(state.view, false);
   state.loading = false;
 }
 
