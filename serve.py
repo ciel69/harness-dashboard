@@ -111,6 +111,11 @@ PRICING_FILE = "harness-credits-pricing.json"
 # only through `summary.credits.valuationStatus`. Only a broken file warns.
 PRICING_INVALID = "credits-pricing-invalid:"
 PRICING_REQUIRED = ("tiers", "fx")
+# `summary.cost` fields the credit valuation adds (Requirements 9.3 and 9.8):
+# `totalRub` and `perMergedRub` must keep their measured values exactly. They stay
+# out of that comparison and are covered by their own property instead.
+CREDIT_COST_FIELDS = ("creditsRub", "creditsTasksRub", "creditsOverheadRub",
+                      "totalWithCreditsRub", "perMergedWithCreditsRub")
 # The field the invalid fixture breaks; the selftest expects exactly this one.
 PRICING_INVALID_FIELD = "fx.validFrom"
 PRICING_FIXTURES = os.path.join(BASE_DIR, "tests", "fixtures", "credits")
@@ -759,18 +764,25 @@ def rate_at(pricing, day):
     return rate_of(tier, fx_entry), rate_ref(tier, fx_entry)
 
 
-def credit_rows(ledger, overhead_rows):
+def credit_rows(ledger, overhead_rows, repo_of=None):
     """The rows the estimate covers: ledger `credits` and overhead `kind=kiro`.
 
     Only the `credits` field is read, never `creditsWork + creditsGate` (its
     parts). A creditless ledger row stays in the list so `rowEstimates` can say
     `no-credits` for it; the aggregate skips it exactly as before.
+
+    `repo_of` is the repository lookup (`credit_repo_index`) that lets every row
+    carry a `repo`, so the same list can be cut per project and per spec. It is
+    handed in because the ledger rows here may be the raw rows or copies of
+    them; neither keeps a lookup table of its own.
     """
+    lookup = repo_of or {}
     rows = []
     for row in ledger:
         stamp = parse_ts(row.get("createdAt"))
         key = str(row.get("key") or "")
         rows.append({"source": key, "key": key, "ledger": True,
+                     "repo": lookup.get(key, row.get("repo") or ""),
                      "credits": as_num(row.get("credits")) or 0.0,
                      "date": stamp.date().isoformat() if stamp else None})
     for row in overhead_rows or ():
@@ -784,8 +796,92 @@ def credit_rows(ledger, overhead_rows):
         # Overhead rows are the aggregate's own set: they never appear in
         # `rowEstimates`, which exists to be joined onto ledger rows by `key`.
         rows.append({"source": key, "key": key, "ledger": False,
+                     "repo": row.get("repo") or "",
                      "credits": credits, "date": day})
     return rows
+
+
+def credit_repo_index(ledger):
+    """`key -> repo` for the credit rows, last row winning as everywhere else.
+
+    A ledger row can arrive with `repo` cleared (the summary copies rows), so the
+    credits are joined to their repository by `key` instead of reading the field.
+    """
+    index = {}
+    for row in ledger:
+        index[str(row.get("key") or "")] = row.get("repo") or ""
+    return index
+
+
+def row_credit_day(row):
+    """The UTC day of a credit line, whichever shape it arrives in.
+
+    `credit_rows` has already turned the ledger `createdAt` into `date`; the raw
+    ledger rows that `build_specs` groups keep only the stamp, so both are read
+    here, and an overhead row falls back to its own `at`. No date, no estimate.
+    """
+    day = row.get("date")
+    if day:
+        return day
+    stamp = parse_ts(row.get("createdAt"))
+    return stamp.date().isoformat() if stamp else pricing_day(row.get("at"))
+
+
+def credit_split(rows, pricing):
+    """(creditRub, ledgerRub, overheadRub) priced with `rate_at` on each row's date.
+
+    This is the cut behind Requirement 9 and the one place that decides what a
+    project's, a spec's and the account's credit part are worth:
+
+    * `creditRub` - the project's tasks **plus** its overhead `kind=kiro` rows;
+    * `ledgerRub` - its tasks only, which is what `summary.specs[]` carries;
+    * `overheadRub` - its overhead rows only.
+
+    A line of the split is `None` when the pricing has no period covering it, so
+    the returned triple is `(None, None, None)` when nothing could be priced.
+    Crediting a row is decided by `build_valuation` with the same `rate_at`: a row
+    with no date, no credits or no period contributes nothing here either.
+    """
+    ledger_rub = overhead_rub = 0.0
+    priced_ledger = priced_overhead = False
+    for row in rows:
+        credits = row.get("credits") or 0.0
+        day = row_credit_day(row)
+        if not credits or not day:
+            continue
+        rate, _ = rate_at(pricing, day)
+        if rate is None:
+            continue
+        # `credit_rows` marks its overview rows `ledger: False`, and an overhead
+        # row is recognisable by its `kind` as well: `build_specs` hands raw
+        # ledger rows here, which carry `task`/`spec` or a bare `createdAt`.
+        if row.get("ledger") is False or row.get("kind") == "kiro":
+            priced_overhead = True
+            overhead_rub += credits * rate
+        else:
+            priced_ledger = True
+            ledger_rub += credits * rate
+    total = (ledger_rub + overhead_rub) if (priced_ledger or priced_overhead) else None
+    return (total, ledger_rub if priced_ledger else None,
+            overhead_rub if priced_overhead else None)
+
+
+def project_credit_index(rows, pricing):
+    """`repo -> {creditsRub, creditsRubTasks, creditsRubOverhead}` for every repo.
+
+    Requirement 9.1: a project's `creditsRub` is its tasks plus its overhead
+    credits; 9.2 gives a spec only the task half, so both halves are returned.
+    A repo missing from the index has no credit line at all, which is not zero.
+    """
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row.get("repo") or "", []).append(row)
+    index = {}
+    for repo, chunk in grouped.items():
+        total, ledger_part, overhead_part = credit_split(chunk, pricing)
+        index[repo] = {"creditsRub": total, "creditsRubTasks": ledger_part,
+                       "creditsRubOverhead": overhead_part}
+    return index
 
 
 def row_estimates(rows, pricing):
@@ -1341,13 +1437,27 @@ def spec_name(spec):
     return name.lower(), name
 
 
-def build_specs(rows):
+def build_specs(rows, credits=None, pricing=None):
     """Per-spec totals. Rubles and tokens follow the same rules as everywhere:
-    only priced rows carry a price, and coverage is reported next to the sum."""
+    only priced rows carry a price, and coverage is reported next to the sum.
+
+    `pricing` is the loaded price file: a spec takes the **task** half of the
+    credits of its own rows, priced row by row with `rate_at`, so it never picks
+    up overhead that no task of it paid for. `credits` is the per-repo credit
+    index from `project_credit_index`, whose task half is the same number cut by
+    repository - the owner test compares the two. Without a price file both stay
+    `null` and `totalRub` falls back to the measured `costRub` alone.
+    """
+    rows = list(rows)
+    credits = credits or {}
     groups = {}
+    # A spec prices its own `credits` rows, not the repo's total: the per-repo
+    # index is for projects, its task half would still mix two specs of one repo.
+    per_spec = {}
     for row in rows:
         key, name = spec_name(row.get("spec"))
         bucket_key = f"{row.get('repo') or ''}/{key}"
+        per_spec.setdefault(bucket_key, []).append(row)
         bucket = groups.get(bucket_key)
         if bucket is None:
             bucket = {
@@ -1388,9 +1498,14 @@ def build_specs(rows):
         bucket["workRub"] = round4(bucket["workRub"]) if bucket["priced"] else None
         bucket["gateRub"] = round4(bucket["gateRub"]) if bucket["priced"] else None
         bucket["tokens"] = bucket["tokens"] if bucket["tasksWithTokens"] else None
+        task_credits = credit_split(per_spec[bucket["key"]], pricing)[1]
+        bucket["creditsRub"] = round4(task_credits) if task_credits is not None else None
+        bucket["totalRub"] = _total_rub(bucket["costRub"], bucket["creditsRub"])
+        # `pricedMerged` keeps its own inputs: a spec with credits but no priced
+        # task still has no rubles per merge, exactly as before.
         bucket["perMergedRub"] = (
-            round4(bucket["costRub"] / bucket["pricedMerged"])
-            if bucket["costRub"] is not None and bucket["pricedMerged"] else None)
+            round4(bucket["totalRub"] / bucket["pricedMerged"])
+            if bucket["totalRub"] is not None and bucket["pricedMerged"] else None)
         specs.append(bucket)
 
     specs.sort(key=lambda item: (-(item["costRub"] or 0), -item["tasks"]))
@@ -1416,14 +1531,20 @@ def overhead_by_repo(overhead):
     return {item.get("repo"): item for item in per_repo if isinstance(item, dict)}
 
 
-def build_projects(rows, specs, overhead=None):
+def build_projects(rows, specs, overhead=None, credits=None):
     """Per-repo totals plus the specs that make them up. Same rules as the spec
     table: rubles only from priced rows, coverage next to the sum.
 
     `overhead` is read for its `perRepo` block only: a project gains the cost
     of the sessions outside its tasks as four separate `overhead*` fields,
-    while `costRub`, `perMergedRub`, `tasks`, `merged`, `priced`, `specs` and
-    `tokens` keep the values the task bill gives them.
+    while `costRub`, `tasks`, `merged`, `priced`, `specs` and `tokens` keep the
+    values the task bill gives them.
+
+    `credits` is the per-repo credit index (`project_credit_index`). A project
+    gains `creditsRub` - its tasks **plus** its overhead `kind=kiro` rows, priced
+    row by row - and `totalRub = costRub + overheadRub + creditsRub` over the
+    parts that are known. `perMergedRub` is then recomputed from that total and
+    stays approximate, as Requirement 9.8 spells out.
 
     A repo shows up here when it has a ledger row or an overhead session: a
     project page that hides its sessions outside tasks is exactly the blind spot
@@ -1431,6 +1552,7 @@ def build_projects(rows, specs, overhead=None):
     `merged`, `priced`, `specs` and `tokens` stay 0 and `costRub` stays null,
     and property 2 closes over the live payload.
     """
+    credits = credits or {}
     projects = {}
     for row in rows:
         repo = row.get("repo") or ""
@@ -1498,12 +1620,27 @@ def build_projects(rows, specs, overhead=None):
         bucket["workRub"] = round4(bucket["workRub"]) if bucket["priced"] else None
         bucket["gateRub"] = round4(bucket["gateRub"]) if bucket["priced"] else None
         bucket["tokens"] = bucket["tokens"] if bucket["tasksWithTokens"] else None
-        bucket["perMergedRub"] = (
-            round4(bucket["costRub"] / bucket["pricedMerged"])
-            if bucket["costRub"] is not None and bucket["pricedMerged"] else None)
         entry = repo_overhead.get(repo) or {}
         for field, source in OVERHEAD_PROJECT_FIELDS:
             bucket[field] = entry.get(source)
+        # Both halves come from the same index, so a project's credit part is
+        # exactly its tasks plus its overhead: no row is priced twice or lost.
+        credit = credits.get(repo) or {}
+        task_credits = credit.get("creditsRubTasks")
+        overhead_credits = credit.get("creditsRubOverhead")
+        # Neither half priced -> no credit line at all, never a fake zero.
+        bucket["creditsRub"] = round4(credit.get("creditsRub")) \
+            if credit.get("creditsRub") is not None else None
+        bucket["totalRub"] = _total_rub(bucket["costRub"], bucket["overheadRub"],
+                                        bucket["creditsRub"])
+        # Requirement 9.8: the same approximate level, now over the full total.
+        # Without a priced merged task there is no denominator, as before.
+        bucket["perMergedRub"] = (
+            round4(bucket["totalRub"] / bucket["pricedMerged"])
+            if bucket["totalRub"] is not None and bucket["pricedMerged"] else None)
+        bucket["creditParts"] = {
+            "tasks": round4(task_credits) if task_credits is not None else None,
+            "overhead": round4(overhead_credits) if overhead_credits is not None else None}
         bucket["specList"] = by_repo.get(repo, [])
         out.append(bucket)
 
@@ -1811,12 +1948,50 @@ def _sum_known(values):
     return sum(known) if known else None
 
 
-def build_overhead(rows, ledger_rows, dispatches):
+def _total_rub(*parts):
+    """Requirement 9.4: the total is the sum of the parts that are known.
+
+    An unknown part is left out rather than counted as zero - that is exactly
+    what keeps `totalRub` equal to the measured number when no credits exist.
+    Rounded once, on the way out, so three round4 parts cannot drift apart.
+    """
+    total = _sum_known(parts)
+    return round4(total) if total is not None else None
+
+
+def priced_kiro_repo_credits(overhead, pricing):
+    """`overhead["perRepo"]` with `creditsRub` (Requirement 9.6), or without it.
+
+    Kept out of `build_overhead` on purpose: a price file that fails validation
+    must null every credit part (Requirement 9.7), and only `build_summary` knows
+    the `valuationStatus`. A repo whose Kiro rows cannot be priced gets `null`,
+    never a zero. The rest of the overhead block is passed through untouched.
+    """
+    block = overhead if isinstance(overhead, dict) else {}
+    per_repo = block.get("perRepo") or []
+    if not per_repo:
+        return block
+    entries = []
+    for item in per_repo:
+        entry = dict(item) if isinstance(item, dict) else {}
+        # Each repo carries its own `kind=kiro` rows privately; they never reach
+        # the payload, only the estimate they produce does.
+        entry["creditsRub"] = round4(credit_split(entry.pop("_kiro", None) or [], pricing)[2]) \
+            if pricing else None
+        entries.append(entry)
+    return dict(block, perRepo=entries)
+
+
+def build_overhead(rows, ledger_rows, dispatches, pricing=None):
     """The overhead bucket, exactly the contract in design.md.
 
     `ledger_rows` is accepted and deliberately not read: property 5 says an
     overhead file must leave the task bill (`costRub`, `perMergedRub`) and every
     existing summary field untouched, so this function cannot see them.
+
+    `pricing` only adds `creditsRub` to `perRepo[]`: the Kiro estimate for that
+    repository's `kind=kiro` rows, priced by `rate_at` on each row's own date,
+    exactly as the aggregate and the project pages are. No other field moves.
 
     A duplicate `key` keeps the last row - the producer rewrites `account` in
     place - and says so in a warning. Rubles and Kiro credits are summed apart:
@@ -1882,7 +2057,7 @@ def build_overhead(rows, ledger_rows, dispatches):
     for row in sessions + kiro:
         repo = row.get("repo") or "(unknown)"
         bucket = per_repo.setdefault(repo, {"repo": repo, "sessions": 0, "pricedSessions": 0,
-                                            "cost": [], "credits": []})
+                                            "cost": [], "credits": [], "kiro": []})
         if row.get("kind") == "session":
             bucket["sessions"] += 1
             if row.get("priced"):
@@ -1890,12 +2065,19 @@ def build_overhead(rows, ledger_rows, dispatches):
             bucket["cost"].append(cost(row))
         else:
             bucket["credits"].append(row.get("credits"))
+            bucket["kiro"].append(row)
     per_repo_list = [{
         "repo": bucket["repo"],
         "sessions": bucket["sessions"],
         "pricedSessions": bucket["pricedSessions"],
         "costRub": round4(_sum_known(bucket["cost"])),
         "credits": round2(_sum_known(bucket["credits"])),
+        # Requirement 9.6: the Kiro estimate for this repo's `kind=kiro` rows, by
+        # the same `rate_at` on each row's own date. It is priced here only when
+        # a price file was handed in; `build_summary` re-prices it from these
+        # rows, because only it knows whether the file passed validation.
+        "creditsRub": round4(credit_split(bucket["kiro"], pricing)[2]),
+        "_kiro": bucket["kiro"],
     } for bucket in per_repo.values()]
     per_repo_list.sort(key=lambda item: (-(item["costRub"] or 0.0), -item["sessions"], item["repo"]))
 
@@ -2198,11 +2380,31 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
         status = "ok"
         valuation = build_valuation(credit_rows(rows, overhead_rows), pricing)
 
+    # Requirement 9.7: without a valuation every credit part is null and each
+    # total falls back to the measured sum alone. The broken price file is the
+    # only failure that reaches here, so `cost` cannot disagree with the block.
+    credit_pricing = pricing if valuation is not None else None
+    credit_source = credit_rows(rows, overhead_rows, credit_repo_index(rows))
+    project_credits = project_credit_index(credit_source, credit_pricing)
+    # Requirement 9.6/9.7: `perRepo[].creditsRub` follows the same status as every
+    # other credit part, and the private `_kiro` rows never reach the payload.
+    overhead = priced_kiro_repo_credits(overhead, credit_pricing)
+    specs = build_specs(rows, pricing=credit_pricing)
+    task_credit_rub = credit_split([row for row in credit_source if row.get("ledger")],
+                                   credit_pricing)[1]
+    overhead_credit_rub = credit_split([row for row in credit_source if not row.get("ledger")],
+                                       credit_pricing)[2]
+    # The account total adds the measured bill to both halves; `totalRub` itself
+    # is left exactly as measured (Requirement 9.3).
+    credit_total = credit_split(credit_source, credit_pricing)[0]
+    cost_credit_rub = round4(credit_total) if credit_total is not None else None
+    total_with_credits = _total_rub(cost_total, cost_credit_rub)
+
     return {
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "window": window,
-        "specs": build_specs(rows),
-        "projects": build_projects(rows, build_specs(rows), overhead),
+        "specs": specs,
+        "projects": build_projects(rows, specs, overhead, project_credits),
         "specsOnDisk": build_specs_on_disk(spec_items or [], rows, spec_problems),
         "counts": counts,
         "workP90": {
@@ -2265,6 +2467,21 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
             "pricedMergedTasks": len(priced_merged),
             "perMergedRub": round4(cost_total / len(priced_merged))
             if cost_total is not None and priced_merged else None,
+            # Requirement 9.3: the credit side of the same account. `totalRub`
+            # above stays the measured number; these two only add the estimate,
+            # and both are null when there is no valuation at all.
+            "creditsRub": cost_credit_rub,
+            "creditsTasksRub": round4(task_credit_rub) if task_credit_rub is not None else None,
+            "creditsOverheadRub": round4(overhead_credit_rub)
+            if overhead_credit_rub is not None else None,
+            "totalWithCreditsRub": total_with_credits,
+            # The same level as `perMergedRub`, now over the credit-inclusive
+            # total, and approximate for the same reason (Requirement 9.8). It is
+            # null whenever the credit part is: no credits, no credit-inclusive
+            # level - the measured `perMergedRub` above is the whole story then.
+            "perMergedWithCreditsRub": round4(total_with_credits / len(priced_merged))
+            if cost_credit_rub is not None and total_with_credits is not None
+            and priced_merged else None,
             # The same period, the other half of the bill. Kept apart from the
             # task sums so `rubles per merge` never absorbs the orchestrator.
             "billTotalRub": overhead.get("billTotalRub"),
@@ -2380,7 +2597,7 @@ def build_state(paths, cache=None):
     warnings = ledger_problems + rule_problems + review_problems + eval_problems
     warnings += overhead_problems + dispatch_problems + pricing_problems
     warnings += repo_problems + spec_problems
-    overhead = build_overhead(overhead_rows, ledger, dispatches)
+    overhead = build_overhead(overhead_rows, ledger, dispatches, pricing)
     summary = build_summary(ledger, rules, reviews, evals, overhead, ledger_problems,
                             pricing=pricing, pricing_problems=pricing_problems,
                             overhead_rows=overhead_rows,
@@ -2818,7 +3035,9 @@ def selftest_pricing(paths):
            "expected refusal: %s from %s" % (
                (broken_problems or ["no code"])[0], os.path.basename(broken_path)))
 
-    # Property 1: the price file may not move a single measured ruble.
+    # Property 1: the price file may not move a single measured ruble. It does
+    # add fields of its own now (Requirement 9), so the comparison is over the
+    # measured keys: everything else must be byte-identical.
     overhead_path = os.path.join(BASE_DIR, "tests", "fixtures", "overhead",
                                  "overhead.sample.jsonl")
     overhead_rows = []
@@ -2838,15 +3057,26 @@ def selftest_pricing(paths):
     without = build_summary(ledger, [], [], [], overhead, [])
     priced = build_summary(ledger, [], [], [], overhead, [],
                            pricing=sample, overhead_rows=overhead_rows)
-    report(without["cost"] == priced["cost"]
+    measured_unchanged = all(
+        without["cost"].get(name) == priced["cost"].get(name)
+        for name in without["cost"]
+        if name not in CREDIT_COST_FIELDS)
+    report(measured_unchanged
            and without["overhead"]["totalRub"] == priced["overhead"]["totalRub"]
            and "estimatedRub" not in priced["cost"]
            and without["credits"]["valuationStatus"] == "missing"
            and priced["credits"]["valuationStatus"] == "ok"
-           and priced["credits"]["valuation"] is not None,
+           and priced["credits"]["valuation"] is not None
+           and without["cost"]["creditsRub"] is None
+           and without["cost"]["totalWithCreditsRub"] == without["cost"]["totalRub"]
+           and priced["cost"]["creditsRub"] is not None
+           and priced["cost"]["totalWithCreditsRub"] > priced["cost"]["totalRub"],
            "property-1", "cost %s RUB and overhead %s RUB identical with and without a price "
-           "file; valuationStatus missing -> ok, estimatedRub stays outside cost" % (
-               priced["cost"]["totalRub"], priced["overhead"]["totalRub"]))
+           "file; valuationStatus missing -> ok, estimatedRub stays outside cost; "
+           "creditsRub %s -> %s RUB, totalWithCreditsRub %s -> %s RUB" % (
+               priced["cost"]["totalRub"], priced["overhead"]["totalRub"],
+               without["cost"]["creditsRub"], priced["cost"]["creditsRub"],
+               without["cost"]["totalWithCreditsRub"], priced["cost"]["totalWithCreditsRub"]))
 
     # The aggregate is ledger + overhead, while `rowEstimates` is the ledger half
     # only: summing it lands on the ledger part, never on the total, so an
@@ -2868,8 +3098,141 @@ def selftest_pricing(paths):
            "adds %s RUB of kind=kiro overhead rows that are not duplicated" % (
                row_sum, valuation_rows["estimatedRub"], overhead_part))
 
+    failures += selftest_credit_totals(sample, ledger, overhead_rows)
+
     if failures:
         print("SELFTEST-CREDITS-PRICING failed: %d propert(ies)" % failures, file=sys.stderr)
+    return failures
+
+
+def selftest_credit_totals(pricing, ledger, overhead_rows):
+    """Requirement 9 on a fixture: credits in every total, and nowhere else.
+
+    The fixture is chosen so that every branch is exercised on purpose: one repo
+    with a priced task row, a creditless task and an overhead `kind=kiro` row, one
+    repo with only an overhead row, and a spec priced from its own task rows only.
+    The rates are the sample file's, on the row's own date, so the expected
+    numbers are computed here from `rate_at` instead of pasted.
+    """
+    failures = 0
+
+    def report(ok, name, text):
+        nonlocal failures
+        if not ok:
+            failures += 1
+        print("%s %-15s %-10s %s" % ("[ok]  " if ok else "[fail]", "credits-total", name, text))
+
+    ledger = [
+        {"key": "credit/t1", "repo": "credit-repo", "task": "t1", "spec": "credit-spec",
+         "outcome": "merged", "costReported": 1, "costRub": 10.0, "costWorkRub": 8.0,
+         "costGateRoutineRub": 2.0, "costGateDeepRub": 0.0, "credits": 100.0,
+         "creditsWork": 60.0, "creditsGate": 40.0, "createdAt": "2026-10-20T10:00:00Z"},
+        # No credits at all: the project keeps a credit line from its task row,
+        # this row must simply add nothing to it.
+        {"key": "credit/t2", "repo": "credit-repo", "task": "t2", "spec": "credit-spec",
+         "outcome": "merged", "costReported": 1, "costRub": 2.0, "costWorkRub": 2.0,
+         "costGateRoutineRub": 0.0, "costGateDeepRub": 0.0,
+         "createdAt": "2026-10-20T12:00:00Z"},
+    ]
+    kiro_rows = [
+        {"key": "kiro:credit-overhead", "kind": "kiro", "at": "2026-10-20",
+         "repo": "credit-repo", "credits": 50.0},
+        # Overhead outside any task: the repo exists only because of it, so its
+        # `costRub` is null and the total must still be the measured parts.
+        {"key": "kiro:overhead-only", "kind": "kiro", "at": "2026-10-20",
+         "repo": "kiro-only", "credits": 25.0},
+    ]
+    overhead_priced = build_overhead(kiro_rows, [], [], pricing)
+    task_rate = rate_at(pricing, "2026-10-20")[0]
+    want_task = round4(100.0 * task_rate)
+    want_overhead = round4(50.0 * task_rate)
+    summary = build_summary(ledger, [], [], [], overhead_priced, [],
+                            pricing=pricing, overhead_rows=kiro_rows)
+    projects = {item["repo"]: item for item in summary["projects"]}
+    specs = {item["name"]: item for item in summary["specs"]}
+    per_repo = {item["repo"]: item for item in summary["overhead"]["perRepo"]}
+    task_project = projects.get("credit-repo") or {}
+    only_project = projects.get("kiro-only") or {}
+    spec = specs.get("credit-spec") or {}
+
+    report(task_project.get("creditsRub") == round4(want_task + want_overhead)
+           and task_project.get("creditParts", {}).get("tasks") == want_task
+           and task_project.get("creditParts", {}).get("overhead") == want_overhead
+           and task_project.get("totalRub") == round4(10.0 + 2.0 + want_task + want_overhead)
+           and task_project.get("costRub") == 12.0
+           and task_project.get("perMergedRub") == round4(task_project["totalRub"] / 2),
+           "project", "credit-repo: costRub 12.0 + overheadRub null + creditsRub %s = %s RUB "
+           "over 2 merged row(s) -> %s RUB each" % (
+               task_project.get("creditsRub"), task_project.get("totalRub"),
+               task_project.get("perMergedRub")))
+
+    report(only_project.get("costRub") is None
+           and only_project.get("overheadRub") is None
+           and only_project.get("creditsRub") == round4(25.0 * task_rate)
+           and only_project.get("totalRub") == round4(25.0 * task_rate)
+           and only_project.get("perMergedRub") is None,
+           "overhead-only", "kiro-only: no task and no rubles measured, creditsRub and totalRub "
+           "carry the credit estimate alone (%s RUB), perMergedRub null" % (
+               only_project.get("totalRub"),))
+
+    report(spec.get("creditsRub") == want_task
+           and spec.get("totalRub") == round4(12.0 + want_task)
+           and spec.get("perMergedRub") == round4(spec["totalRub"] / 2),
+           "spec", "credit-spec: costRub 12.0 + creditsRub %s = %s RUB - the task half only, "
+           "no overhead" % (spec.get("creditsRub"), spec.get("totalRub")))
+
+    cost = summary["cost"]
+    report(cost["creditsRub"] == round4(want_task + want_overhead + 25.0 * task_rate)
+           and cost["creditsTasksRub"] == want_task
+           and cost["creditsOverheadRub"] == round4(want_overhead + 25.0 * task_rate)
+           and cost["totalRub"] == 12.0
+           and cost["totalWithCreditsRub"] == round4(12.0 + cost["creditsRub"])
+           and cost["perMergedWithCreditsRub"] == round4(cost["totalWithCreditsRub"] / 2),
+           "cost", "totalRub stays 12.0; creditsRub %s = tasks %s + overhead %s; "
+           "totalWithCreditsRub %s RUB" % (
+               cost["creditsRub"], cost["creditsTasksRub"], cost["creditsOverheadRub"],
+               cost["totalWithCreditsRub"]))
+
+    report(per_repo.get("credit-repo", {}).get("creditsRub") == want_overhead
+           and per_repo.get("kiro-only", {}).get("creditsRub") == round4(25.0 * task_rate),
+           "per-repo", "overhead.perRepo[] carries the Kiro estimate per repo: %s / %s RUB" % (
+               per_repo.get("credit-repo", {}).get("creditsRub"),
+               per_repo.get("kiro-only", {}).get("creditsRub")))
+
+    # Requirement 9.7: a broken price file nulls every credit part and leaves the
+    # totals at the measured sum, never at a partial estimate.
+    broken = build_summary(ledger, [], [], [], overhead_priced, [],
+                           pricing=None, pricing_problems=[PRICING_INVALID + "fx"],
+                           overhead_rows=kiro_rows)
+    broken_projects = {item["repo"]: item for item in broken["projects"]}
+    broken_specs = {item["name"]: item for item in broken["specs"]}
+    broken_cost = broken["cost"]
+    report(broken["credits"]["valuationStatus"] == "invalid"
+           and all(item.get("creditsRub") is None for item in broken["projects"])
+           and all(item.get("creditsRub") is None for item in broken["specs"])
+           and all(item.get("creditsRub") is None for item in broken["overhead"]["perRepo"])
+           and broken_cost["creditsRub"] is None
+           and broken_cost["totalWithCreditsRub"] == broken_cost["totalRub"] == 12.0
+           and broken_cost["perMergedWithCreditsRub"] is None
+           and broken_projects["credit-repo"]["totalRub"] == 12.0
+           and broken_projects["kiro-only"]["totalRub"] is None
+           and broken_specs["credit-spec"]["totalRub"] == 12.0,
+           "no-valuation", "valuationStatus=invalid -> every creditsRub null, totals are the "
+           "measured sum (12.0 RUB), an overhead-only repo totals null")
+
+    # Requirement 9.4: with credits present the total is the sum of the known
+    # parts, to a kopeck - the property the live payload is checked against too.
+    known = [item for item in summary["projects"]
+             if item.get("creditsRub") is not None]
+    sums_ok = all(abs(item["totalRub"] - sum(
+        part for part in (item.get("costRub"), item.get("overheadRub"), item.get("creditsRub"))
+        if part is not None)) <= 0.01 for item in known)
+    report(bool(known) and sums_ok,
+           "total-sum", "%d project(s) with credits: totalRub == costRub + overheadRub + "
+           "creditsRub within 0.01" % len(known))
+
+    if failures:
+        print("SELFTEST-CREDITS-TOTAL failed: %d propert(ies)" % failures, file=sys.stderr)
     return failures
 
 
@@ -3141,6 +3504,21 @@ def selftest(paths):
                        "n/a" if summed is None else "%.4f" % summed,
                        "n/a" if session_rub is None else "%.4f" % session_rub,
                        len(projects)))
+            # Requirement 9.4 on the live payload: every project's total is the
+            # sum of the parts that are known, to a kopeck. A project with no
+            # credit line is checked on the measured parts it does have.
+            checked, mismatched = 0, []
+            for item in projects:
+                parts = [item.get(name) for name in
+                         ("costRub", "overheadRub", "creditsRub") if item.get(name) is not None]
+                if not parts:
+                    continue
+                checked += 1
+                if item.get("totalRub") is None or abs(item["totalRub"] - sum(parts)) > 0.01:
+                    mismatched.append(item.get("repo") or "(no repo)")
+            report(checked > 0 and not mismatched, "credits-sum",
+                   "%d project(s): totalRub == costRub + overheadRub + creditsRub within "
+                   "0.01%s" % (checked, "" if not mismatched else "; broken: " + ", ".join(mismatched)))
         else:
             report(True, "overhead", "not found - empty state allowed (%s)" % paths["overhead"])
     except DataError as exc:
