@@ -108,9 +108,11 @@ list by rule. Under the KPI cards one caption line names the specs that exist on
 - with a link to Projects; the stale clause and its amber tone appear only when something is stale, and
 the line is hidden when there are no spec directories at all.
 
-**Tasks** - every ledger row in a sortable table (click a header). The default *Compact* view is nine
-columns: task, repo, outcome, rubles, longest work, time to review, reworks, verdict and creation date.
-**All fields** adds mode, runtime, attempts, continuations, gate rounds, work/gate rubles, Kiro
+**Tasks** - every ledger row in a sortable table (click a header). The default *Compact* view answers one
+question - what a task cost - and shows five columns: task, repo, outcome, price with the Kiro estimate,
+and the creation date. **All fields** adds the time and detail columns (longest worker attempt, time to
+first review, task lifetime, reworks, verdict), plus mode, runtime, attempts, continuations, gate rounds,
+work/gate rubles, Kiro
 credits, input/output/cached tokens and total minutes. Filters cover repo, spec, outcome, mode,
 runtime, work-minutes range and free text; a filter with no values in the ledger is not rendered. Clicking a
 row opens a side panel with every field, labelled in plain language with the raw key as a tooltip:
