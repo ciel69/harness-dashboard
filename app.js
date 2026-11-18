@@ -2959,28 +2959,21 @@ function projectTotals(project) {
 }
 
 function projectOverheadLine(project) {
-  if (project.overheadRub === null) {
+  const hasSessions = project.overheadSessions !== null && project.overheadSessions !== undefined;
+  const hasRub = project.overheadRub !== null && project.overheadRub !== undefined;
+  const hasCredits = project.overheadCredits !== null && project.overheadCredits !== undefined;
+  if (!hasSessions && !hasRub && !hasCredits) {
     return `<p class="project-overhead dim">${esc(t('projects.overheadNoData'))}</p>`;
   }
-  
   const parts = [];
-  parts.push(`${moneyCell(project.overheadRub)} ${t('unit.rub')}`);
-  
-  if (project.overheadCredits !== null) {
-    parts.push(`${moneyCell(project.overheadCredits)} ${t('unit.credits')}`);
-  }
-  
-  parts.push(`${int(project.overheadSessions)} ${state.lang === 'ru' ? 'сессий' : 'sessions'}`);
-  
-  const text = parts.join(' \u00b7 ');
-  const label = state.lang === 'ru' ? 'вне задач' : 'outside tasks';
-  
+  if (hasRub) parts.push(`${moneyCell(project.overheadRub)} ${t('unit.rub')}`);
+  if (hasCredits) parts.push(`${num(project.overheadCredits, 2)} ${t('unit.credits')}`);
+  if (hasSessions) parts.push(`${int(project.overheadSessions)} ${t('projects.sessions')}`);
   const title = t('projects.overheadTitle', {
     priced: int(project.overheadPricedSessions),
     sessions: int(project.overheadSessions),
   });
-  
-  return `<p class="project-overhead" title="${esc(title)}">${esc(label)}: ${text}</p>`;
+  return `<p class="project-overhead" title="${esc(title)}">${esc(t('projects.overheadLabel'))}: ${esc(parts.join(' \u00b7 '))}</p>`;
 }
 
 function renderProjects() {
@@ -3022,8 +3015,12 @@ function renderProjects() {
         ? ` (${specsDiskCount})`
         : '';
       
-      const overheadCompact = item.overheadRub !== null && item.overheadRub !== undefined
-        ? `<div class="pc-row dim"><span>${state.lang === 'ru' ? 'вне задач' : 'outside tasks'}</span><span class="mono">${moneyCell(item.overheadRub)} ${t('unit.rub')}</span></div>`
+      const hasRub = item.overheadRub !== null && item.overheadRub !== undefined;
+      const hasCred = item.overheadCredits !== null && item.overheadCredits !== undefined;
+      const overheadCompact = (hasRub || hasCred)
+        ? `<div class="pc-row dim"><span>${esc(t('projects.overheadLabel'))}</span><span class="mono">${
+          hasRub ? `${moneyCell(item.overheadRub)} ${t('unit.rub')}` : `${num(item.overheadCredits, 2)} ${t('unit.credits')}`
+        }</span></div>`
         : '';
       
       return `<a class="project-card" href="#projects/${encodeURIComponent(item.repo)}">
