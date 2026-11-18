@@ -1112,7 +1112,12 @@ function init() {
   window.addEventListener('resize', () => {
     if (!state.data) return;
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { renderChart(); renderViolationChart(); renderEfficiency(); }, 120);
+    resizeTimer = setTimeout(() => {
+      renderChart();
+      renderViolationChart();
+      renderEfficiency();
+      renderMoney();
+    }, 120);
   });
 
   syncDensityButtons();
@@ -1125,6 +1130,12 @@ function init() {
     state.pendingTask = decodeURIComponent(rest.join('/'));
   }
   setView(['overview', 'tasks', 'money', 'rules', 'evals', 'review'].includes(initialView) ? initialView : 'overview', false);
+  /* A hash edited by hand (or a link pasted into the same tab) still switches
+     the view instead of silently doing nothing. */
+  window.addEventListener('hashchange', () => {
+    const view = (location.hash || '').replace('#', '').split('/')[0];
+    if (['overview', 'tasks', 'money', 'rules', 'evals', 'review'].includes(view)) setView(view, false);
+  });
   loadData();
 }
 
@@ -1838,6 +1849,7 @@ function renderEfficiencyTrend() {
   const legend = $('cost-legend');
   const scale = $('eff-scale');
   host.innerHTML = '';
+  host.classList.remove('ready');
 
   const days = efficiencyDays();
   if (days.length < 2) {
@@ -1850,15 +1862,14 @@ function renderEfficiencyTrend() {
   const median = medianOf(days.map((bucket) => bucket.eff));
   $('eff-median').textContent = t('eff.medianShort', { value: num(median, 0) });
 
-  const W = hostWidth(host, 720);
-  const H = 190;
-  const M = { l: 40, r: 14, t: 14, b: 26 };
+  const W = Math.max(320, host.clientWidth || 640);
+  const H = 210;
+  const M = { l: 42, r: 46, t: 14, b: 24 };
   const iw = W - M.l - M.r;
   const ih = H - M.t - M.b;
 
-  /* The index is a percentage, but a 0-100 axis flattens a band of 45-75 into a
-     straight line. The window is padded and rounded so the shape is readable
-     while the labels keep the real percentages. */
+  /* Band of 45-75 on a 0-100 axis is a straight line; the window is padded and
+     rounded so the shape reads, while labels keep real percentages. */
   const values = days.map((bucket) => bucket.eff);
   let lo = Math.max(0, Math.floor((Math.min(...values) - 8) / 10) * 10);
   let hi = Math.min(100, Math.ceil((Math.max(...values) + 8) / 10) * 10);
@@ -1868,46 +1879,100 @@ function renderEfficiencyTrend() {
     hi = Math.min(100, lo + 30);
   }
   const y = (percent) => M.t + ih - ((percent - lo) / (hi - lo)) * ih;
+  const zeroY = y(median);
 
   const svg = svgEl('svg', {
-    viewBox: `0 0 ${W} ${H}`, width: W, height: H,
-    preserveAspectRatio: 'xMidYMid meet', role: 'img',
-    'aria-label': t('eff.aria'),
+    width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: 'svg',
+    role: 'img', 'aria-label': t('eff.aria'),
   });
 
+  const defs = svgEl('defs');
+  const clipPos = svgEl('clipPath', { id: `eff-pos-${Math.random().toString(36).slice(2, 8)}` });
+  clipPos.appendChild(svgEl('rect', { x: M.l, y: M.t, width: iw, height: Math.max(0, zeroY - M.t) }));
+  const clipNeg = svgEl('clipPath', { id: `eff-neg-${Math.random().toString(36).slice(2, 8)}` });
+  clipNeg.appendChild(svgEl('rect', {
+    x: M.l, y: zeroY, width: iw, height: Math.max(0, M.t + ih - zeroY),
+  }));
+  defs.appendChild(clipPos);
+  defs.appendChild(clipNeg);
+  svg.appendChild(defs);
+
+  const ticks = svgEl('g', { class: 'ticks series-in' });
   const tickStep = Math.max(5, Math.round((hi - lo) / 4 / 5) * 5);
   for (let tick = lo; tick <= hi + 1e-9; tick += tickStep) {
     const yy = y(tick);
-    svg.appendChild(svgEl('line', {
-      class: 'grid-line', x1: M.l, x2: W - M.r, y1: yy, y2: yy,
-    }));
-    svg.appendChild(svgEl('text', { x: M.l - 6, y: yy + 3.5, 'text-anchor': 'end' }, `${Math.round(tick)}%`));
+    ticks.appendChild(svgEl('line', { class: 'grid-line', x1: M.l, x2: W - M.r, y1: yy, y2: yy }));
+    ticks.appendChild(svgEl('text', {
+      x: M.l - 8, y: yy, 'text-anchor': 'end', 'dominant-baseline': 'central', class: 'label',
+    }, `${Math.round(tick)}%`));
   }
-  svg.appendChild(svgEl('line', {
-    class: 'axis-line', x1: M.l, x2: W - M.r, y1: M.t + ih, y2: M.t + ih,
-  }));
+  svg.appendChild(ticks);
 
   const step = iw / Math.max(1, days.length - 1);
   const points = days.map((bucket, index) => ({
     bucket,
-    x: days.length === 1 ? M.l + iw / 2 : M.l + index * step,
+    x: M.l + index * step,
     y: y(bucket.eff),
   }));
 
-  svg.appendChild(svgEl('polyline', {
-    class: 'eff-line',
-    points: points.map((point) => `${point.x},${point.y}`).join(' '),
-  }));
+  const series = svgEl('g', { class: 'series series-in' });
+  /* Fill from the median up and down, so "better than typical" has a colour. */
+  if (points.length > 1) {
+    const base = points.map((point) => `${point.x},${point.y}`).join('L');
+    const areaPath = `M${points[0].x},${zeroY}L${base}L${points[points.length - 1].x},${zeroY}Z`;
+    const areaPos = svgEl('path', { class: 'eff-area pos', d: areaPath });
+    areaPos.setAttribute('clip-path', `url(#${clipPos.getAttribute('id')})`);
+    const areaNeg = svgEl('path', { class: 'eff-area neg', d: areaPath });
+    areaNeg.setAttribute('clip-path', `url(#${clipNeg.getAttribute('id')})`);
+    series.appendChild(areaPos);
+    series.appendChild(areaNeg);
+  }
 
   svg.appendChild(svgEl('line', {
-    class: 'median-line',
-    x1: M.l, x2: W - M.r, y1: y(median), y2: y(median),
+    class: 'eff-zero', x1: M.l, x2: W - M.r, y1: zeroY, y2: zeroY,
   }));
-  /* A whole column is the hover target, not a four-pixel dot: the band carries
-     the facts, the dot only marks the value. */
-  const bandWidth = Math.max(24, step);
+
+  if (points.length > 1) {
+    series.appendChild(svgEl('polyline', {
+      class: 'eff-line',
+      points: points.map((point) => `${point.x},${point.y}`).join(' '),
+    }));
+  }
+
+  const last = points[points.length - 1];
+  series.appendChild(svgEl('circle', { class: 'eff-last-ring', cx: last.x, cy: last.y, r: 5 }));
+  series.appendChild(svgEl('circle', { class: 'eff-last-dot', cx: last.x, cy: last.y, r: 2.5 }));
+  series.appendChild(svgEl('text', {
+    class: 'eff-last-label', x: Math.min(W - M.r + 8, last.x + 10),
+    y: Math.max(M.t + 8, last.y - 9), 'text-anchor': 'start',
+  }, `${num(last.bucket.eff, 0)}%`));
+  svg.appendChild(series);
+
+  /* Crosshair: hairline + ring on the hovered day, keyboard included. */
+  const cursor = svgEl('g', { class: 'cursor' });
+  const curLine = svgEl('line', { class: 'cur-line', y1: M.t, y2: M.t + ih, x1: 0, x2: 0 });
+  const curRing = svgEl('circle', { class: 'cur-ring', r: 5, cx: 0, cy: 0 });
+  const curDot = svgEl('circle', { class: 'cur-dot', r: 2, cx: 0, cy: 0 });
+  cursor.appendChild(curLine);
+  cursor.appendChild(curRing);
+  cursor.appendChild(curDot);
+  svg.appendChild(cursor);
+
+  function showCursor(point) {
+    curLine.setAttribute('x1', point.x);
+    curLine.setAttribute('x2', point.x);
+    curRing.setAttribute('cx', point.x);
+    curRing.setAttribute('cy', point.y);
+    curDot.setAttribute('cx', point.x);
+    curDot.setAttribute('cy', point.y);
+    cursor.classList.add('show');
+  }
+  function hideCursor() {
+    cursor.classList.remove('show');
+  }
+
+  const bandWidth = Math.max(20, step);
   points.forEach((point) => {
-    const good = point.bucket.eff >= median;
     const tip = dayTipHtml(point.bucket, median);
 
     const band = svgEl('rect', {
@@ -1917,10 +1982,18 @@ function renderEfficiencyTrend() {
       height: ih,
       'data-day': point.bucket.start,
     });
-    band.addEventListener('mouseenter', (event) => openChartTip(tip, event.clientX, event.clientY, band));
-    band.addEventListener('mouseleave', scheduleChartTipClose);
-    /* Touch has no hover: a tap opens the same tip and the next tap closes it. */
-    band.addEventListener('click', (event) => openChartTip(tip, event.clientX, event.clientY, band));
+    band.addEventListener('mouseenter', (event) => {
+      showCursor(point);
+      openChartTip(tip, event.clientX, event.clientY, band);
+    });
+    band.addEventListener('mouseleave', () => {
+      hideCursor();
+      scheduleChartTipClose();
+    });
+    band.addEventListener('click', (event) => {
+      showCursor(point);
+      openChartTip(tip, event.clientX, event.clientY, band);
+    });
     svg.appendChild(band);
 
     const group = svgEl('g', {
@@ -1931,16 +2004,26 @@ function renderEfficiencyTrend() {
         date: point.bucket.start, value: num(point.bucket.eff, 1),
       }),
     });
-    group.appendChild(svgEl('circle', { cx: point.x, cy: point.y, r: 4, class: good ? 'eff-dot good' : 'eff-dot bad' }));
+    group.appendChild(svgEl('circle', {
+      cx: point.x, cy: point.y, r: 3, class: 'eff-dot',
+      fill: point.bucket.eff >= median ? 'var(--pos)' : 'var(--neg)',
+    }));
     group.appendChild(svgEl('text', {
       x: point.x, y: H - 8, 'text-anchor': 'middle', class: 'label',
     }, point.bucket.key));
-    group.addEventListener('focus', () => openChartTip(tip, 0, 0, group));
-    group.addEventListener('blur', closeChartTip);
+    group.addEventListener('focus', () => {
+      showCursor(point);
+      openChartTip(tip, 0, 0, band);
+    });
+    group.addEventListener('blur', () => {
+      hideCursor();
+      closeChartTip();
+    });
     svg.appendChild(group);
   });
 
   host.appendChild(svg);
+  requestAnimationFrame(() => host.classList.add('ready'));
 
   if (legend) {
     legend.innerHTML =

@@ -231,6 +231,25 @@ translated; ledger values, rule ids, agent names and commands stay exactly as st
 the vocabulary the tooling uses. The column density of the task table is remembered the same way
 (`harness.density`).
 
+## Design system
+
+The shell and the charts follow the trading-desk dashboard (`traider-bot`): one accent colour, explicit
+pos/neg semantics, hairlines instead of frames, a single duration scale.
+
+* Tokens live in `:root`: `--bg #0b121a`, `--panel #121c28`, `--panel-2 #1a2634`, `--line`,
+  `--line-2`, `--text`, `--muted`, `--accent #4db3ff`, `--pos #5fd38d`, `--neg #ff7b7b`,
+  `--warn #f5a524`, plus `--lift`, `--radius`/`--radius-sm`, `--ease-out`, `--dur-fast`,
+  `--dur-enter`. Status colours (`--green`, `--yellow`, `--red`, `--blue`) are aliases, so chips and
+  KPI borders cannot drift; chips are tinted with `rgba()` of the same colour instead of hexes.
+* Efficiency chart: the median is the zero line, the fill above it is `--pos` and below is `--neg`
+  through two `clipPath`s, so "better than typical" has a colour. Hover or keyboard focus draws a
+  crosshair with a ring; the last point keeps a ring and its value; grid lines are hairlines.
+* Every chart is drawn in real pixels measured from its container and re-rendered on resize, so text
+  stays 11px instead of being stretched by a scaled viewBox. Entrance is one 200ms opacity + 4px rise,
+  removed under `prefers-reduced-motion`; data updates never animate.
+* Keyboard: points are focusable and open the tip on focus, `Esc` closes it; touch taps instead of
+  hovering.
+
 ## Layout
 
 ```
