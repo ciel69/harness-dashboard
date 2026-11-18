@@ -1,0 +1,307 @@
+diff --git a/harness-before.ps1 b/harness-after.ps1
+index 1e0b7b0..6830f9a 100644
+--- a/harness-before.ps1
++++ b/harness-after.ps1
+@@ -21,8 +21,10 @@
+               status = running | exited | crashed | timeout (see "wait semantics")
+     read      -Task t [-Dispatch id] [-Limit n]
+     budget    -Task t                        OpenCode sessions cost for the task worktree
+-    reprice   [-Task t]                      recover a dispatch model from its OpenCode session and price it once
+-                                             (all tasks when -Task is omitted; priced dispatches are never touched)
++    reprice   [-Task t] [-Reset]             recover a dispatch model from its OpenCode session and price it once
++                                             (all tasks when -Task is omitted; priced dispatches are never touched,
++                                             and a window that overlaps an already priced one is left unpriced;
++                                             -Reset clears this task's money first and requires -Task)
+     gate      -Task t -Kind routine|deep [-Scope <text|@file>] [-Runtime r] [-Agent a] [-Model m] [-Effort lvl]
+               exit 0 only when a verdict was parsed; otherwise exit 1 with status timeout|crashed|no-verdict
+     close     -Task t [-Merge] [-Base b] [-Verdict APPROVED] [-Force] [-Spec f -TaskNum n]
+@@ -83,6 +85,8 @@ param(
+   # `Mode:` line, or <project>/.orca/mode. Injected into the brief so the worker
+   # cannot interpret it away.
+   [string]$Mode = '',
++  # reprice: clear this task's money fields before pricing it again. Requires -Task.
++  [switch]$Reset,
+   # terminal (default): a command in a managed terminal, our own exit marker.
+   # worker: Orca's supervised launcher, used for OpenCode 2 because it reports
+   # worker_done by itself and removes the false "stopped without reporting" alarms.
+@@ -664,23 +668,71 @@ function Get-TaskBudget($Rec, $Sessions) {
+ # model, so Get-DispatchPrice needs one and returns nothing without it. The model is still
+ # recoverable from the OpenCode session of the same worktree - that is what `reprice` is for.
+ 
+-function Resolve-DispatchModel($Rec, $Dispatch, $Sessions) {
+-  # -> @{ model; source = record|session; reason = no-window|no-session|ambiguous-model; windowEnd }
+-  # windowEnd names what closed the dispatch window: finishedAt, closedAt (a worker that hung)
+-  # or now - it is returned so the report can say why a null costRub happened.
++function Get-RepriceNow {
++  # One "now" per command run, so every window that has no finishedAt ends at the same instant
++  # and the report of one run is reproducible.
++  if (-not $script:RepriceNow) { $script:RepriceNow = [DateTime]::UtcNow }
++  return $script:RepriceNow
++}
++
++function Get-DispatchWindow($Rec, $Dispatch) {
++  # -> @{ from; to; endSource = finishedAt|now } or $null when startedAt is missing.
++  # A worker that hung never reported a finish (ra-2, ra-3 sat "running" until their task was
++  # closed), so its recorded window has no end. Requirement 4.1: such a window ends at the
++  # moment the command runs - NOT at the task's closedAt. Ending ra-2 and ra-3 at the same task
++  # close is exactly what let each of them bill the same 12:31-12:40 provider requests (7.3479
++  # twice). $Rec is kept in the signature because the caller has it and older code passed it in.
+   $from = ConvertTo-UtcDate (Get-Field $Dispatch 'startedAt' $null)
+-  # A worker that hung never reported a finish (ra-2, ra-3 sat "running" until the task was
+-  # closed), so its recorded window has no end. It ends when the task was closed, otherwise
+-  # now - without that the model could never be restored for exactly the dispatches this
+-  # command exists for. A worktree reused by a later dispatch then matches several sessions,
+-  # and that is reported as ambiguous-model instead of being guessed.
++  if (-not $from) { return $null }
+   $to = ConvertTo-UtcDate (Get-Field $Dispatch 'finishedAt' $null)
+-  $windowEnd = 'finishedAt'
+-  if (-not $to) { $to = ConvertTo-UtcDate (Get-Field $Rec 'closedAt' $null); $windowEnd = 'closedAt' }
+-  if (-not $to) { $to = [DateTime]::UtcNow; $windowEnd = 'now' }
++  $endSource = 'finishedAt'
++  if (-not $to) { $to = Get-RepriceNow; $endSource = 'now' }
++  if ($to -lt $from) { $to = $from }
++  return [pscustomobject]@{ from = $from; to = $to; endSource = $endSource }
++}
++
++function Test-WindowOverlap($A, $B) {
++  # Windows that merely touch (one ends where the next starts) do not overlap.
++  if (-not $A -or -not $B) { return $false }
++  return (($A.from -lt $B.to) -and ($B.from -lt $A.to))
++}
++
++function Get-PricedWindows([string]$Model, [string]$SkipKey, [string]$SkipId) {
++  # Requirement 4.2: the provider window is account-wide, so two dispatches running at the same
++  # time with the same model claim the same requests. Every dispatch that already carries money
++  # for that model blocks a real overlap - including one this run priced a moment ago, because
++  # the state is read fresh. A dispatch priced earlier can therefore never be double counted.
++  if (-not $Model) { return @() }
++  $out = @()
++  $st = Get-State
++  foreach ($p in $st.tasks.PSObject.Properties) {
++    $key = [string]$p.Value.key
++    if (-not $key) { $key = $p.Name }
++    foreach ($d in @(Get-Dispatches $p.Value)) {
++      if (-not $d) { continue }
++      if ($null -eq (Get-Field $d 'costRub' $null)) { continue }
++      if ([string](Get-Field $d 'model' '') -ne $Model) { continue }
++      if ($key -eq $SkipKey -and [string]$d.id -eq $SkipId) { continue }
++      $w = Get-DispatchWindow $p.Value $d
++      if (-not $w) { continue }
++      $out += [pscustomobject]@{ task = $key; id = [string]$d.id; window = $w }
++    }
++  }
++  return @($out)
++}
++
++function Resolve-DispatchModel($Rec, $Dispatch, $Sessions, $Window) {
++  # -> @{ model; source = record|session; reason = no-window|no-session|ambiguous-model; window }
++  # The window is resolved once by Get-DispatchWindow and passed in, so the model lookup and the
++  # price lookup cannot disagree about what the window was. It is returned so the report can say
++  # which window (and which end) produced a null costRub.
++  $win = $Window
++  if (-not $win) { $win = Get-DispatchWindow $Rec $Dispatch }
++  if (-not $win) { return [pscustomobject]@{ model = ''; source = ''; reason = 'no-window'; window = $null } }
++  $from = $win.from
++  $to = $win.to
+   $have = [string](Get-Field $Dispatch 'model' '')
+-  if ($have) { return [pscustomobject]@{ model = $have; source = 'record'; reason = $null; windowEnd = $windowEnd } }
+-  if (-not $from) { return [pscustomobject]@{ model = ''; source = ''; reason = 'no-window'; windowEnd = '' } }
++  if ($have) { return [pscustomobject]@{ model = $have; source = 'record'; reason = $null; window = $win } }
+   $lo = $from.AddSeconds(-60)
+   $hi = $to.AddSeconds(60)
+   $dir = Normalize-Path (Get-Field $Rec 'path' '')
+@@ -697,20 +749,21 @@ function Resolve-DispatchModel($Rec, $Dispatch, $Sessions) {
+     $tag = "$providerId/$modelId"
+     if ($models -notcontains $tag) { $models += $tag }
+   }
+-  if ($models.Count -eq 1) { return [pscustomobject]@{ model = $models[0]; source = 'session'; reason = $null; windowEnd = $windowEnd } }
+-  if ($models.Count -eq 0) { return [pscustomobject]@{ model = ''; source = ''; reason = 'no-session'; windowEnd = $windowEnd } }
+-  return [pscustomobject]@{ model = ''; source = ''; reason = 'ambiguous-model'; windowEnd = $windowEnd }
++  if ($models.Count -eq 1) { return [pscustomobject]@{ model = $models[0]; source = 'session'; reason = $null; window = $win } }
++  if ($models.Count -eq 0) { return [pscustomobject]@{ model = ''; source = ''; reason = 'no-session'; window = $win } }
++  return [pscustomobject]@{ model = ''; source = ''; reason = 'ambiguous-model'; window = $win }
+ }
+ 
+ function Reprice-Task($Rec, $Sessions) {
+   # Prices only dispatches with runtime=opencode and costRub=null, then rebuilds the budget
+   # snapshot from the stored costRub values. Returns a report; never throws for a missing
+-  # session or an empty provider window.
++  # session, an empty provider window or an overlap.
+   $rows = @()
+   $todo = @()
+   foreach ($d in @(Get-Dispatches $Rec)) {
+     if (-not $d) { continue }
+     $cost = Get-Field $d 'costRub' $null
++    $win = Get-DispatchWindow $Rec $d
+     $row = [ordered]@{
+       id           = [string]$d.id
+       role         = [string]$d.role
+@@ -720,13 +773,25 @@ function Reprice-Task($Rec, $Sessions) {
+       action       = 'kept'
+       reason       = $null
+       window       = ''
++      windowStart  = ''
++      windowEnd    = ''
++      windowEndSource = ''
++      overlapTask  = ''
++      overlapDispatch = ''
++      overlapAll   = ''
+       costBefore   = $cost
+       costAfter    = $cost
+       filtered     = Get-Field $d 'costFiltered' $null
+     }
++    if ($win) {
++      $row['window'] = ($win.from.ToString('o') + '..' + $win.to.ToString('o'))
++      $row['windowStart'] = $win.from.ToString('o')
++      $row['windowEnd'] = $win.to.ToString('o')
++      $row['windowEndSource'] = $win.endSource
++    }
+     $rows += $row
+     if ($null -eq $cost -and [string]$d.runtime -eq 'opencode') {
+-      $todo += [pscustomobject]@{ Dispatch = $d; Row = $row }
++      $todo += [pscustomobject]@{ Dispatch = $d; Row = $row; Window = $win }
+     }
+   }
+   $costBefore = 0.0
+@@ -752,8 +817,7 @@ function Reprice-Task($Rec, $Sessions) {
+   foreach ($t in $todo) {
+     $d = $t.Dispatch
+     $row = $t.Row
+-    $m = Resolve-DispatchModel $Rec $d $Sessions
+-    $row['window'] = $m.windowEnd
++    $m = Resolve-DispatchModel $Rec $d $Sessions $t.Window
+     if (-not $m.model) {
+       $row['action'] = 'unpriced'
+       $row['reason'] = $m.reason
+@@ -780,27 +844,38 @@ function Reprice-Task($Rec, $Sessions) {
+       continue
+     }
+     # The existing pricer reads $D.model, so it gets a clone carrying the recovered model
+-    # rather than a second window query with its own filter logic.
++    # rather than a second window query with its own filter logic. A window that never reported
++    # a finish ends at the moment this command runs (requirement 4.1); the clone carries that
++    # end so the pricer bills the same span the report shows.
++    $window = $m.window
++    if (-not $window) { $window = $t.Window }
++    if (-not $window) {
++      $row['action'] = 'unpriced'
++      $row['reason'] = 'no-window'
++      [void]$report['processed'].Add($row)
++      continue
++    }
++    # Requirement 4.2: the provider window is account-wide, so a window that reaches into an
++    # already priced dispatch of the same model would bill those requests twice. Open windows
++    # (endSource=now) are the usual case - ra-2 and ra-3 both hung and both claimed the same
++    # 12:31-12:40 spend - but the check is on the window, not on how it ended. Report the
++    # overlap instead of picking a winner: the owner decides whose task those requests are.
++    $hits = @()
++    foreach ($pw in (Get-PricedWindows $m.model ([string]$Rec.key) ([string]$d.id))) {
++      if (Test-WindowOverlap $window $pw.window) { $hits += $pw }
++    }
++    if ($hits.Count -gt 0) {
++      $row['action'] = 'unpriced'
++      $row['reason'] = 'overlapping-window'
++      $row['overlapTask'] = [string]$hits[0].task
++      $row['overlapDispatch'] = [string]$hits[0].id
++      $row['overlapAll'] = (@($hits | ForEach-Object { "$($_.task)/$($_.id) [$($_.window.from.ToString('o'))..$($_.window.to.ToString('o'))]" }) -join '; ')
++      [void]$report['processed'].Add($row)
++      continue
++    }
+     $clone = $d | Select-Object -Property *
+     $clone.model = $m.model
+-    # Get-DispatchPrice needs BOTH ends of the window and returns null without them, so a
+-    # dispatch that never reported a finish - exactly the case this command exists for - was
+-    # priced as "no requests" while the provider window was full of them. The end is the same
+-    # one the model was resolved with, and a later dispatch of the same task starts where this
+-    # one really ended: three retries in one task must not each bill the whole span.
+-    if (-not (Get-Field $d 'finishedAt' $null)) {
+-      $endDate = ConvertTo-UtcDate (Get-Field $Rec 'closedAt' '')
+-      if (-not $endDate) { $endDate = [DateTime]::UtcNow }
+-      $startDate = ConvertTo-UtcDate ([string]$d.startedAt)
+-      if ($startDate) {
+-        foreach ($nd in @(Get-Dispatches $Rec)) {
+-          if ([string]$nd.id -eq [string]$d.id) { continue }
+-          $nsDate = ConvertTo-UtcDate (Get-Field $nd 'startedAt' '')
+-          if ($nsDate -and $nsDate -gt $startDate -and $nsDate -lt $endDate) { $endDate = $nsDate }
+-        }
+-      }
+-      $clone.finishedAt = $endDate.ToString('o')
+-    }
++    if (-not (Get-Field $d 'finishedAt' $null)) { $clone.finishedAt = $window.to.ToString('o') }
+     $p = Get-DispatchPrice $clone
+     if (-not $p) {
+       $row['action'] = 'unpriced'
+@@ -872,6 +947,28 @@ function Reprice-Task($Rec, $Sessions) {
+   return [pscustomobject]$report
+ }
+ 
++function Reset-TaskPrices($Rec) {
++  # -Reset is the only way back from a wrong price: it clears the money fields of one task's
++  # dispatches so requirements 4.1-4.2 are applied from scratch. The model and its source stay -
++  # they are a repair, not money - and the budget snapshot is rebuilt afterwards from the
++  # cleared values, so a reset task cannot keep rubles in its budget either.
++  $clear = @{
++    costRub = $null; pricedRequests = $null; costForeign = $null
++    costModels = $null; costFiltered = $null; costSource = $null
++  }
++  $cleared = @()
++  $costBefore = 0.0
++  foreach ($d in @(Get-Dispatches $Rec)) {
++    if (-not $d) { continue }
++    $cur = Get-Field $d 'costRub' $null
++    if ($null -eq $cur) { continue }
++    $costBefore += [double]$cur
++    $cleared += [string]$d.id
++  }
++  foreach ($id in $cleared) { Update-DispatchRecord ([string]$Rec.key) $id $clear }
++  return [pscustomobject]@{ cleared = $cleared; costBefore = [math]::Round($costBefore, 4) }
++}
++
+ function Read-Terminal([string]$Handle, [int]$Lines) {
+   # Returns text (ANSI stripped), status running|exited|gone.
+   try {
+@@ -2598,10 +2695,16 @@ function Invoke-Reprice {
+   # Both sources are proven before the first write, so a failure cannot leave the record
+   # half-updated: Get-Sessions throws opencode-api, the key check throws plusvibe-key, and
+   # neither has touched the state.
++  # -Reset without -Task is refused: clearing money across every task at once is not something
++  # this command may do by accident (requirement 4.4).
++  if ($Reset -and -not $Task) {
++    Fail 'bad-args' 'reprice -Reset requires -Task' 'pass -Task <name>; a reset over every task is not allowed'
++  }
+   $sessions = Get-Sessions
+   if (-not (Get-PlusVibeKey)) {
+     Fail 'plusvibe-key' 'the PlusVibe key is missing, so no dispatch price can be read' 'put the key into ~/.config/opencode/secrets/plusvibe.key'
+   }
++  $script:RepriceNow = [DateTime]::UtcNow
+   $state = Get-State
+   $targets = @()
+   if ($Task) {
+@@ -2609,6 +2712,19 @@ function Invoke-Reprice {
+   } else {
+     foreach ($p in $state.tasks.PSObject.Properties) { $targets += $p.Value }
+   }
++  $resets = @()
++  if ($Reset) {
++    foreach ($rec in $targets) {
++      $rs = Reset-TaskPrices $rec
++      $resets += [ordered]@{ task = [string]$rec.key; cleared = $rs.cleared; costBefore = $rs.costBefore }
++    }
++    # Reprice-Task must see the cleared values, and the overlap guard must see every other task
++    # as it really is now, so both read a fresh state instead of the pre-reset snapshot.
++    $state = Get-State
++    $fresh = @()
++    foreach ($rec in $targets) { $fresh += (Find-Task $state ([string]$rec.key) $null) }
++    $targets = $fresh
++  }
+   $reports = @()
+   $restored = 0; $priced = 0; $unpriced = 0; $budgets = 0
+   foreach ($rec in $targets) {
+@@ -2621,6 +2737,7 @@ function Invoke-Reprice {
+   }
+   Write-Json ([ordered]@{
+       ok                = $true
++      reset             = $resets
+       tasks             = $reports.Count
+       restoredModels    = $restored
+       pricedDispatches  = $priced
