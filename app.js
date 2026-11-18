@@ -2960,13 +2960,18 @@ function projectTotals(project) {
   let spend, spendTitle;
   if (hasTotal) {
     spend = `≈ ${moneyCell(project.totalRub)}`;
-    const parts = [];
-    if (hasCost) parts.push(`OpenCode ${moneyCell(project.costRub)} ₽`);
-    if (project.overheadRub !== null && project.overheadRub !== undefined) {
-      parts.push(`${t('projects.overheadLabel')} ${moneyCell(project.overheadRub)} ₽`);
-    }
-    if (hasCredits) parts.push(`Kiro ≈ ${moneyCell(project.creditsRub)} ₽`);
-    spendTitle = parts.join(' · ');
+    const parts = [
+      hasCost
+        ? `${t('projects.splitTasks')} ${moneyCell(project.costRub)} ${t('unit.rub')}`
+        : `${t('projects.splitTasks')} ${t('value.notMeasured')}`,
+      project.overheadRub !== null && project.overheadRub !== undefined
+        ? `${t('projects.overheadLabel')} ${moneyCell(project.overheadRub)} ${t('unit.rub')}`
+        : `${t('projects.overheadLabel')} ${t('value.notMeasured')}`,
+      hasCredits
+        ? `${t('projects.splitCredits')} ≈ ${moneyCell(project.creditsRub)} ${t('unit.rub')}`
+        : `${t('projects.splitCredits')} ${t('value.notMeasured')}`,
+    ];
+    spendTitle = parts.join(' \u00b7 ');
   } else if (hasCost) {
     spend = moneyCell(project.costRub);
     spendTitle = undefined;
@@ -2976,12 +2981,14 @@ function projectTotals(project) {
   }
   
   const hasPerMerge = project.perMergedRub !== null && project.perMergedRub !== undefined;
-  const perMerge = hasPerMerge && hasCredits ? `≈ ${moneyCell(project.perMergedRub)}` : 
-                  hasPerMerge ? moneyCell(project.perMergedRub) : null;
+  const perMerge = hasPerMerge
+    ? (hasCredits ? `≈ ${moneyCell(project.perMergedRub)}` : moneyCell(project.perMergedRub))
+    : DASH;
+  const perMergeTitle = hasPerMerge ? t('projects.perMergeTitleFull') : t('value.notMeasured');
   
   return [
     [t('projects.total'), spend, t('unit.rub'), t('projects.totalSubOne', { specs: project.specs }), spendTitle],
-    [t('projects.perMerge'), perMerge, t('unit.rub'), t('projects.perMergeSub', { n: project.pricedMerged }), undefined],
+    [t('projects.perMerge'), perMerge, t('unit.rub'), t('projects.perMergeSub', { n: project.pricedMerged }), perMergeTitle],
     [t('projects.tasksKpi'), int(project.tasks), '', t('projects.tasksSub', { merged: project.merged, specs: project.specs }), undefined],
     [t('projects.pricedKpi'), int(project.priced), '', t('projects.pricedSub', { priced: project.priced, tasks: project.tasks }), undefined],
   ].map(([label, value, unit, sub, valueTitle]) => kpiCard({
