@@ -189,6 +189,16 @@
   </section>
 
   <section class="view" id="view-evals" role="tabpanel" aria-labelledby="tab-evals" hidden>
+    <div class="panel" id="evals-run-panel">
+      <div class="panel-head">
+        <h2 data-i18n="evals.runHead">Regression check</h2>
+        <span class="muted mono" id="evals-run-meta"></span>
+      </div>
+      <p class="caption" data-i18n="evals.runHint">The dashboard only reads the ledger: a run is a terminal command. Copy it and run it from the repo root.</p>
+      <div id="evals-run"></div>
+      <pre class="run-result" id="evals-run-result" hidden></pre>
+    </div>
+
     <div class="panel">
       <div class="panel-head">
         <h2 data-i18n="evals.title">Eval matrix</h2>

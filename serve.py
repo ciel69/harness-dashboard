@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +36,9 @@ DEFAULT_EVALS = r"E:\my-projects\harness-lab\evals.jsonl"
 LEDGER_FILE = "harness-ledger.jsonl"
 RULES_FILE = "harness-rules.jsonl"
 REVIEWS_DIR = "harness-reviews"
+EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
+EVAL_TIMEOUT_SEC = 600
+
 
 # Limits are the ones the repo policy states. They live here so the status chips
 # and the violation counts cannot drift apart from the numbers the UI prints.
@@ -539,6 +543,54 @@ def bucket_efficiency(bucket):
     return score, factors
 
 
+EVAL_MODES = {
+    # mode: (argv tail, timeout seconds, writes to the harness)
+    "control": (["-Control"], 600, False),
+    "compare": (["-Compare"], 600, False),
+    "check": (["-CheckResult"], 900, False),
+    "live": (["-Live"], 1800, True),
+}
+TASK_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def load_eval_tasks(lab_dir):
+    """Task ids the runner knows, for the picker. Missing file is not an error."""
+    path = os.path.join(lab_dir, "tasks.json")
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return []
+    tasks = data.get("tasks") if isinstance(data, dict) else data
+    if not isinstance(tasks, list):
+        return []
+    out = []
+    for item in tasks:
+        if isinstance(item, dict):
+            task_id = item.get("id") or item.get("task") or item.get("name")
+        else:
+            task_id = item
+        if isinstance(task_id, str) and TASK_ID.match(task_id):
+            out.append(task_id)
+    return sorted(set(out))
+
+
+def eval_argv(mode, task, record=False):
+    """Build the argv for one run. Only whitelisted modes and validated ids, so a
+    request can never turn into arbitrary command text."""
+    if mode not in EVAL_MODES:
+        raise ValueError("unknown mode: %s" % mode)
+    tail, timeout, writes = EVAL_MODES[mode]
+    argv = ["powershell", "-NoProfile", "-File", EVAL_SCRIPT] + list(tail)
+    if mode in ("live", "check"):
+        if not task or not TASK_ID.match(task):
+            raise ValueError("mode %s needs a task id" % mode)
+        argv += ["-Task", task]
+    if record and mode == "check":
+        argv.append("-Record")
+    return argv, timeout, writes
+
+
 def spec_name(spec):
     """Turn a spec path into a stable, readable name.
 
@@ -992,6 +1044,10 @@ def build_state(paths, cache=None):
     summary = build_summary(ledger, rules, reviews, evals, ledger_problems)
     return {
         "generatedAt": summary["generatedAt"],
+        # The page can offer a run button only when the server was started
+        # with --allow-run; the default stays read-only.
+        "allowRun": bool(getattr(DashboardHandler, "allow_run", False)),
+        "evalTasks": load_eval_tasks(os.path.dirname(EVAL_SCRIPT)),
         "sources": {
             "ledger": paths["ledger"],
             "rules": paths["rules"],
@@ -1045,6 +1101,63 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return None
         with open(path, "rb") as handle:
             return handle.read()
+
+    allow_run = False
+
+    def do_POST(self):
+        """Run one eval from the page. The owner asked for this: the dashboard is
+        the entry point for the harness, not a display case. Everything that can
+        become argv is whitelisted - a mode, a validated task id, a boolean - so a
+        request can never smuggle command text."""
+        route = urlparse(self.path).path
+        if route not in ("/api/eval-run", "/api/eval-control"):
+            self._json(404, {"error": "not found: %s" % route})
+            return
+        if not self.allow_run:
+            self._json(403, {"error": "runs are disabled; start serve.py without --no-run"})
+            return
+        if not os.path.isfile(EVAL_SCRIPT):
+            self._json(500, {"error": "eval script not found: %s" % EVAL_SCRIPT})
+            return
+
+        payload = {}
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"error": "body is not JSON"})
+                return
+        mode = payload.get("mode") or ("control" if route == "/api/eval-control" else "")
+        task = str(payload.get("task") or "")
+        record = payload.get("record") is True
+
+        try:
+            argv, timeout, writes = eval_argv(mode, task, record)
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+
+        lab = os.path.dirname(EVAL_SCRIPT)
+        started = dt.datetime.now(dt.timezone.utc)
+        try:
+            completed = subprocess.run(
+                argv, capture_output=True, text=True, timeout=timeout, cwd=lab)
+            output = (completed.stdout or "") + (completed.stderr or "")
+            self._json(200, {
+                "ok": completed.returncode == 0,
+                "code": completed.returncode,
+                "mode": mode,
+                "task": task or None,
+                "writes": writes,
+                "argv": argv[3:],
+                "seconds": round((dt.datetime.now(dt.timezone.utc) - started).total_seconds(), 1),
+                "output": output[-8000:],
+            })
+        except subprocess.TimeoutExpired:
+            self._json(504, {"error": "%s run timed out after %d s" % (mode, timeout)})
+        except Exception as exc:  # noqa: BLE001 - one request must not kill the server
+            self._json(500, {"error": "%s: %s" % (type(exc).__name__, exc)})
 
     def do_GET(self):
         route = urlparse(self.path).path
@@ -1212,6 +1325,8 @@ def main(argv=None):
                              "and harness-reviews/ (default %s)" % DEFAULT_STATE_DIR)
     parser.add_argument("--evals", default=DEFAULT_EVALS,
                         help="eval runs JSONL (default %s)" % DEFAULT_EVALS)
+    parser.add_argument("--no-run", action="store_true",
+                        help="disable eval runs from the page (POST /api/eval-run)")
     parser.add_argument("--selftest", action="store_true",
                         help="parse every source, print counts, exit non-zero on a problem")
     args = parser.parse_args(argv)
@@ -1222,6 +1337,8 @@ def main(argv=None):
         return selftest(paths)
 
     DashboardHandler.paths = paths
+    loopback = args.host in ("127.0.0.1", "localhost", "::1")
+    DashboardHandler.allow_run = (not args.no_run) and loopback
     DashboardHandler.started_at = dt.datetime.now(dt.timezone.utc)
     try:
         server = DashboardServer((args.host, args.port), DashboardHandler)

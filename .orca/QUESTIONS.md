@@ -47,9 +47,26 @@ two disagree.
 
 ---
 
-## 3. Price coverage limits the money side of the page
-
-`costReported > 0` on 10 of 188 rows, all in one week, so "cost per merge" is 19.25 ₽ over 7 merges and
+## 3. Price coverage limits the money side of the page`costReported > 0` on 10 of 188 rows, all in one week, so "cost per merge" is 19.25 ₽ over 7 merges and
 the Money chart has one priced bucket. The efficiency index does not depend on it, which is why the
 main page still shows a usable trend. Recommendation: keep pricing every dispatch; nothing in the UI
 needs to change when coverage grows.
+
+---
+
+---
+
+## 4. RESOLVED — eval runs from the page
+
+The owner overruled the read-only rule on 18 Nov: the dashboard is the entry point for the harness, so
+it must also start runs, not only show them. Shipped as `POST /api/eval-run`:
+
+* modes are a whitelist (`control`, `live`, `check`, `compare`) and each maps to fixed argv;
+* a task id must match `^[A-Za-z0-9_.-]{1,64}$` and exist in `harness-lab/tasks.json`;
+* `record` is a boolean that only applies to `check`;
+* runs are allowed only when the server binds to loopback, `--no-run` disables them;
+* the paid `live` mode additionally asks for a second click in the button itself.
+
+`--selftest` still proves the read-only contract for data: the server never opens a ledger or review
+file for writing. What changed is that the page may now execute a script, which is a deliberate product
+decision recorded here so a later reviewer does not "fix" it back.

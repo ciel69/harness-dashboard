@@ -402,6 +402,21 @@ const I18N = {
     'rules.inLedger': '{n} in ledger',
     'rules.fromLedgerNa': 'n/a from ledger',
 
+    'evals.runStart': 'Run',
+    'evals.runControl': 'Control \u2014 free; proves the checks separate a reference solution from the untouched fixture',
+    'evals.runLive': 'Live \u2014 paid; dispatches one worker to the fixture and records the run',
+    'evals.runCheck': 'CheckResult \u2014 judges the worker worktree; tick Write to append the row',
+    'evals.runCompare': 'Compare \u2014 reads history and flags a pass-to-fail change',
+    'evals.runConfirm': 'Confirm: this spends money',
+    'evals.runRunning': 'running\u2026',
+    'evals.runTask': 'task',
+    'evals.runRecord': 'write result',
+    'evals.runArgv': 'ran {argv} \u00b7 {sec} s \u00b7 exit {code}',
+    'evals.runWrote': 'The row was appended to evals.jsonl; the matrix reloads.',
+    'evals.runFailed': 'the run did not start: {msg}',
+    'evals.runHead': 'Regression check',
+    'evals.runHint': 'A run executes run_eval.ps1 on this machine: Control is free, Live dispatches a paid worker, Compare only reads history. Runs are allowed only while the server is bound to loopback; --no-run turns them off.',
+    'evals.runMeta': '{runs} run(s) recorded',
     'evals.title': 'Eval matrix',
     'evals.caption': 'Rows are tasks, columns are runs in chronological order. A pass followed by a fail is a regression.',
     'evals.meta': '{runs} runs \u00b7 {rows} rows \u00b7 {tasks} tasks \u00b7 {reg}',
@@ -811,7 +826,22 @@ const I18N = {
     'rules.inLedger': 'в ledger {n}',
     'rules.fromLedgerNa': 'ledger не считает',
 
-    'evals.title': 'Матрица прогонов',
+        'evals.runStart': '\u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c',
+    'evals.runControl': 'Control \u2014 \u0431\u0435\u0441\u043f\u043b\u0430\u0442\u043d\u043e; \u043f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442, \u0447\u0442\u043e \u0442\u0435\u0441\u0442\u044b \u043e\u0442\u043b\u0438\u0447\u0430\u044e\u0442 \u044d\u0442\u0430\u043b\u043e\u043d \u043e\u0442 \u043d\u0435\u0442\u0440\u043e\u043d\u0443\u0442\u043e\u0439 \u0437\u0430\u0433\u043e\u0442\u043e\u0432\u043a\u0438',
+    'evals.runLive': 'Live \u2014 \u043f\u043b\u0430\u0442\u043d\u043e; \u0437\u0430\u043f\u0443\u0441\u043a\u0430\u0435\u0442 \u043e\u0434\u043d\u043e\u0433\u043e \u0432\u043e\u0440\u043a\u0435\u0440\u0430 \u043d\u0430 \u0437\u0430\u0433\u043e\u0442\u043e\u0432\u043a\u0435 \u0438 \u0437\u0430\u043f\u0438\u0441\u044b\u0432\u0430\u0435\u0442 \u043f\u0440\u043e\u0433\u043e\u043d',
+    'evals.runCheck': 'CheckResult \u2014 \u0441\u0443\u0434\u0438\u0442 worktree \u0432\u043e\u0440\u043a\u0435\u0440\u0430; \u0433\u0430\u043b\u043a\u0430 \u00ab\u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c\u00bb \u0434\u043e\u0431\u0430\u0432\u0438\u0442 \u0441\u0442\u0440\u043e\u043a\u0443',
+    'evals.runCompare': 'Compare \u2014 \u0447\u0438\u0442\u0430\u0435\u0442 \u0438\u0441\u0442\u043e\u0440\u0438\u044e \u0438 \u043f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u043f\u0435\u0440\u0435\u0445\u043e\u0434 \u0443\u0441\u043f\u0435\u0445 \u2192 \u043f\u0440\u043e\u0432\u0430\u043b',
+    'evals.runConfirm': '\u041f\u043e\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435: \u044d\u0442\u043e \u0441\u043f\u0438\u0448\u0435\u0442 \u0434\u0435\u043d\u044c\u0433\u0438',
+    'evals.runRunning': '\u0432\u044b\u043f\u043e\u043b\u043d\u044f\u0435\u0442\u0441\u044f\u2026',
+    'evals.runTask': '\u0437\u0430\u0434\u0430\u0447\u0430',
+    'evals.runRecord': '\u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442',
+    'evals.runArgv': '\u0432\u044b\u043f\u043e\u043b\u043d\u0435\u043d\u043e {argv} \u00b7 {sec} \u0441 \u00b7 \u043a\u043e\u0434 {code}',
+    'evals.runWrote': '\u0421\u0442\u0440\u043e\u043a\u0430 \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d\u0430 \u0432 evals.jsonl; \u043c\u0430\u0442\u0440\u0438\u0446\u0430 \u043f\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u0430.',
+    'evals.runFailed': '\u0437\u0430\u043f\u0443\u0441\u043a \u043d\u0435 \u0441\u0442\u0430\u0440\u0442\u043e\u0432\u0430\u043b: {msg}',
+    'evals.runHead': 'Проверка регрессии',
+    'evals.runHint': 'Запуск выполняет run_eval.ps1 на этой машине: Control — бесплатно, Live — платный воркер, Compare — только чтение истории. Запуски разрешены только пока сервер слушает loopback; флаг --no-run их выключает.',
+    'evals.runMeta': 'записано прогонов: {runs}',
+'evals.title': 'Матрица прогонов',
     'evals.caption': 'Строки — задачи, колонки — прогоны по времени. Успех, после которого провал, считается регрессией.',
     'evals.meta': 'прогонов {runs} \u00b7 строк {rows} \u00b7 задач {tasks} \u00b7 {reg}',
     'evals.noRegressions': 'регрессий нет',
@@ -3078,8 +3108,139 @@ function renderRules() {
 /* evals                                                               */
 /* ------------------------------------------------------------------ */
 
-function evalCommand() {
-  return 'powershell -File E:\\my-projects\\harness-lab\\run_eval.ps1 -Live -Record';
+function evalCommand(flags) {
+  const suffix = flags ? ` ${flags}` : ' -Live -Record';
+  return `powershell -File E:\\my-projects\\harness-lab\\run_eval.ps1${suffix}`;
+}
+
+/* Runs from the page. The owner asked for this: the dashboard is the entry
+   point of the harness, not a display case. The server whitelists the mode and
+   validates the task id, so a click can only produce a known command. */
+const EVAL_MODES = [
+  { mode: 'control', label: 'evals.runControl', needsTask: false, confirm: false },
+  { mode: 'live', label: 'evals.runLive', needsTask: true, confirm: true },
+  { mode: 'check', label: 'evals.runCheck', needsTask: true, confirm: false, record: true },
+  { mode: 'compare', label: 'evals.runCompare', needsTask: false, confirm: false },
+];
+
+let pendingConfirm = null;
+
+function evalArgv(mode, task) {
+  const base = 'powershell -File E:\\my-projects\\harness-lab\\run_eval.ps1';
+  if (mode === 'control') return `${base} -Control`;
+  if (mode === 'compare') return `${base} -Compare`;
+  if (mode === 'live') return `${base} -Live -Task ${task || '<task>'}`;
+  return `${base} -CheckResult -Task ${task || '<task>'}`;
+}
+
+function renderEvalsRun(runs) {
+  const host = $('evals-run');
+  if (!host) return;
+  const canRun = state.data.allowRun === true;
+  const tasks = state.data.evalTasks || [];
+  const options = tasks.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join('');
+
+  host.innerHTML = EVAL_MODES.map((config) => {
+    const runnable = canRun && (!config.needsTask || tasks.length);
+    return `<div class="run-row" data-mode="${config.mode}">
+      <div class="run-label">${esc(t(config.label))}</div>
+      <div class="run-actions">
+        ${config.needsTask ? `<select class="run-task" aria-label="${esc(t('evals.runTask'))}">${options}</select>` : ''}
+        ${config.record ? `<label class="run-check"><input type="checkbox" class="run-record"> ${esc(t('evals.runRecord'))}</label>` : ''}
+        ${runnable ? `<button type="button" class="btn run-btn" data-mode="${config.mode}">${esc(t('evals.runStart'))}</button>` : ''}
+        <span class="run-cmd mono" data-cmd>${esc(evalArgv(config.mode, tasks[0]))}</span>
+        <button type="button" class="copy-btn" data-copy="${esc(evalArgv(config.mode, tasks[0]))}">${esc(t('app.copy'))}</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  host.querySelectorAll('.run-row').forEach((row) => {
+    const mode = row.dataset.mode;
+    const select = row.querySelector('.run-task');
+    const cmd = row.querySelector('[data-cmd]');
+    const copy = row.querySelector('[data-copy]');
+    const sync = () => {
+      const text = evalArgv(mode, select ? select.value : '');
+      cmd.textContent = text;
+      copy.dataset.copy = text;
+    };
+    if (select) select.addEventListener('change', sync);
+    sync();
+  });
+
+  host.querySelectorAll('.run-btn').forEach((button) => {
+    button.addEventListener('click', () => onRunClick(button));
+  });
+
+  const meta = $('evals-run-meta');
+  if (meta) meta.textContent = t('evals.runMeta', { runs });
+}
+
+/* A paid run asks once more, in the button itself: the first click arms it, the
+   second spends. A stray click neither writes nor bills. */
+function onRunClick(button) {
+  const row = button.closest('.run-row');
+  const mode = button.dataset.mode;
+  const config = EVAL_MODES.find((item) => item.mode === mode);
+  if (config.confirm && pendingConfirm !== button) {
+    pendingConfirm = button;
+    button.textContent = t('evals.runConfirm');
+    button.classList.add('armed');
+    setTimeout(() => {
+      if (pendingConfirm === button) {
+        pendingConfirm = null;
+        button.textContent = t('evals.runStart');
+        button.classList.remove('armed');
+      }
+    }, 6000);
+    return;
+  }
+  pendingConfirm = null;
+  button.classList.remove('armed');
+  button.textContent = t('evals.runStart');
+  const select = row.querySelector('.run-task');
+  const record = row.querySelector('.run-record');
+  void runEval(mode, select ? select.value : '', record ? record.checked : false, button);
+}
+
+async function runEval(mode, task, record, button) {
+  const result = $('evals-run-result');
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = t('evals.runRunning');
+  if (result) {
+    result.hidden = false;
+    result.dataset.state = 'running';
+    result.textContent = t('evals.runRunning');
+  }
+  const started = Date.now();
+  try {
+    const response = await fetch('/api/eval-run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, task, record }),
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+    const seconds = body.seconds || Math.round((Date.now() - started) / 1000);
+    if (result) {
+      result.dataset.state = body.ok ? 'ok' : 'fail';
+      const head = t('evals.runArgv', {
+        argv: (body.argv || []).join(' '), sec: seconds, code: body.code,
+      });
+      const note = body.writes ? `\n\n${t('evals.runWrote')}` : '';
+      result.textContent = `${head}${note}\n\n${body.output || ''}`.trim();
+    }
+  } catch (error) {
+    if (result) {
+      result.dataset.state = 'fail';
+      result.textContent = t('evals.runFailed', { msg: error.message });
+    }
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+    if (state.data) loadData();
+  }
 }
 
 function renderEvals() {
@@ -3088,6 +3249,7 @@ function renderEvals() {
   const meta = $('evals-meta');
   const body = $('evals-body');
   const sources = state.data.sources || {};
+  renderEvalsRun(evals.length ? new Set(evals.map((row) => row.run)).size : 0);
 
   if (!evals.length) {
     meta.textContent = t('evals.noRuns');
@@ -3095,7 +3257,7 @@ function renderEvals() {
       <h3>${esc(t('evals.emptyTitle'))}</h3>
       <p>${esc(t('evals.emptyBody', { file: sources.evals || 'evals.jsonl' }))}</p>
       <p>${esc(t('evals.emptyStep'))}</p>
-      ${codeBlock(evalCommand())}
+      ${codeBlock(evalCommand('-Live -Record'))}
       <p class="caption">${esc(t('evals.emptyFoot'))}</p>
     </div>`;
     return;

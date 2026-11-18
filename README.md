@@ -93,7 +93,20 @@ reason, cost per task in rubles and thresholds. A row whose verdict is `revert` 
 
 **Evals** - a matrix of tasks (rows) against runs (columns, chronological), each cell pass/fail plus
 minutes; a pass followed by a fail on the same task is highlighted as a regression and listed below.
-With no `evals.jsonl` the view explains that a baseline run is needed and prints the command.
+Above it sits the **regression check** panel with one row per mode and a **Run** button on each:
+
+| Mode | What it does | Cost |
+|---|---|---|
+| `-Control` | proves the checks still separate a reference solution from the untouched fixture | free |
+| `-Live` | dispatches one worker to the fixture for the chosen task and records the run | paid |
+| `-CheckResult` | judges the worker's worktree for the chosen task; the *write result* tick appends the row | free |
+| `-Compare` | reads the history and flags a pass-to-fail change | free |
+
+Every row also shows the exact command with a copy button, so the same run can be repeated in a
+terminal. Live asks for a second click in the button itself before it spends anything. Runs are
+executed by the server through a whitelist — a mode, a task id validated against `tasks.json`, one
+boolean — so a request can never become arbitrary command text. They are allowed only while the server
+is bound to loopback, and `--no-run` turns them off entirely.
 
 **Review** - the newest `harness-review-*.json` rendered: history stats, propose / decide / revert
 buckets, regressions, and next actions. Next actions come from the companion `.md` when present,
