@@ -1,0 +1,861 @@
+#!/usr/bin/env python3
+"""
+Harness dashboard - a read-only local server over the harness feedback loop data.
+
+Python 3 standard library only. Nothing in this file writes to a data source:
+every source is opened read-only, parsed, and cached by file mtime.
+
+Endpoints
+    GET /                 index.html
+    GET /styles.css       stylesheet
+    GET /app.js           client
+    GET /README.md        the readme, served as text
+    GET /api/state        ledger + rules + reviews + evals + computed summary
+    GET /health           {"ok": true, "rows": <ledger rows>}
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+VERSION = "1.0.0"
+
+DEFAULT_STATE_DIR = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state")
+DEFAULT_EVALS = r"E:\my-projects\harness-lab\evals.jsonl"
+
+LEDGER_FILE = "harness-ledger.jsonl"
+RULES_FILE = "harness-rules.jsonl"
+REVIEWS_DIR = "harness-reviews"
+
+# Limits are the ones the repo policy states. They live here so the status chips
+# and the violation counts cannot drift apart from the numbers the UI prints.
+WORK_LIMIT_MINUTES = 30.0        # "no dispatch over 30 minutes"
+FIX_SHARE_LIMIT_PCT = 10.0       # fix-round share ceiling
+FIRST_GATE_LIMIT_MINUTES = 90.0  # time box to the first gate
+MIN_SAMPLE = 5                   # below this a percentage is not trustworthy
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+STATIC_FILES = {
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/README.md": ("README.md", "text/plain; charset=utf-8"),
+}
+
+LEDGER_REQUIRED = ("key", "repo", "task", "outcome", "createdAt")
+LEDGER_NUMERIC = (
+    "attempts", "continuations", "workFailed", "workWithExit", "gateRounds",
+    "fixRounds", "deepGates", "minutesToFirstGate", "minutesTotal",
+    "workMinutesSum", "workMinutesMax", "credits", "creditsWork",
+    "creditsGate", "creditCap",
+)
+LEDGER_BOOL = ("tzUnknown", "overCap")
+OUTCOMES = ("merged", "closed", "active", "open")
+
+RULES_REQUIRED = ("id", "status", "metric", "text")
+RULE_STATUSES = ("legacy", "proposed", "active", "reverted")
+
+EVALS_REQUIRED = ("run", "task", "result", "at")
+EVAL_RESULTS = ("pass", "fail")
+
+
+class DataError(Exception):
+    """A source could not be parsed or violates the documented contract."""
+
+
+# --------------------------------------------------------------------------- #
+# parsing helpers
+# --------------------------------------------------------------------------- #
+
+_FRACTION = re.compile(r"\.(\d+)")
+
+
+def parse_ts(value):
+    """ISO-8601 -> aware UTC datetime, or None. Missing timezone is read as UTC."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    text = text.replace("Z", "+00:00")
+    text = _FRACTION.sub(lambda m: "." + m.group(1)[:6], text, count=1)
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def as_num(value):
+    """Numeric value or None. Null, '' and booleans are missing, never 0."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            return None
+    return None
+
+
+def as_bool(value):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return None
+
+
+def round2(value):
+    return None if value is None else round(value, 2)
+
+
+def percentile(values, q):
+    """Linear-interpolation percentile (same method the review harness uses)."""
+    vals = sorted(v for v in values if v is not None)
+    if not vals:
+        return None
+    k = (len(vals) - 1) * q
+    low = math.floor(k)
+    high = min(low + 1, len(vals) - 1)
+    return vals[low] + (vals[high] - vals[low]) * (k - low)
+
+
+def limit_status(value, limit, sample=None, min_sample=MIN_SAMPLE):
+    """red over the limit, yellow near it or on a thin sample, green otherwise."""
+    if value is None:
+        return "unknown"
+    if value > limit:
+        return "red"
+    if sample is not None and sample < min_sample:
+        return "yellow"
+    if limit and value >= limit * 0.8:
+        return "yellow"
+    return "green"
+
+
+# --------------------------------------------------------------------------- #
+# violations
+# --------------------------------------------------------------------------- #
+
+# Each registry rule names a metric "violations:<kind>". A kind is computable
+# only when the ledger actually carries the field the policy talks about.
+VIOLATION_KINDS = {
+    "task-over-30min": {
+        "label": "work minutes > 30",
+        "field": "workMinutesMax",
+        "limit": WORK_LIMIT_MINUTES,
+        "test": lambda v: v > WORK_LIMIT_MINUTES,
+    },
+    "continue-after-gate": {
+        "label": "continuations > 0",
+        "field": "continuations",
+        "limit": 0.0,
+        "test": lambda v: v > 0,
+    },
+    "over-90min-to-gate": {
+        "label": "minutes to first gate > 90",
+        "field": "minutesToFirstGate",
+        "limit": FIRST_GATE_LIMIT_MINUTES,
+        "test": lambda v: v > FIRST_GATE_LIMIT_MINUTES,
+    },
+    # The ledger currently records no test activity, so this kind counts as
+    # uncomputable instead of silently reporting a healthy zero.
+    "experiment-no-tests": {
+        "label": "tests written in an experiment spec",
+        "field": None,
+        "limit": None,
+        "test": None,
+    },
+}
+
+
+def row_violations(row):
+    kinds = []
+    for kind, spec in VIOLATION_KINDS.items():
+        test = spec["test"]
+        if test is None:
+            continue
+        value = row.get(spec["field"])
+        if value is not None and test(value):
+            kinds.append(kind)
+    return kinds
+
+
+def outcome_of(metric):
+    if not isinstance(metric, str):
+        return None
+    if metric.startswith("violations:"):
+        return metric.split(":", 1)[1].strip()
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# source loading
+# --------------------------------------------------------------------------- #
+
+class SourceCache:
+    """Parsed JSON keyed by (mtime_ns, size). Re-reads only when the file moves."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._entries = {}
+
+    def _signature(self, path):
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size)
+
+    def read_jsonl(self, path):
+        signature = self._signature(path)
+        if signature is None:
+            return None
+        with self._lock:
+            hit = self._entries.get(path)
+            if hit and hit[0] == signature:
+                return hit[1]
+        rows = []
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            for lineno, line in enumerate(handle, 1):
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    value = json.loads(text)
+                except json.JSONDecodeError as exc:
+                    raise DataError("%s:%d: %s" % (path, lineno, exc)) from exc
+                if not isinstance(value, dict):
+                    raise DataError("%s:%d: expected a JSON object per line" % (path, lineno))
+                rows.append(value)
+        with self._lock:
+            self._entries[path] = (signature, rows)
+        return rows
+
+    def read_json(self, path):
+        signature = self._signature(path)
+        if signature is None:
+            return None
+        with self._lock:
+            hit = self._entries.get(path)
+            if hit and hit[0] == signature:
+                return hit[1]
+        try:
+            with open(path, "r", encoding="utf-8-sig") as handle:
+                value = json.load(handle)
+        except json.JSONDecodeError as exc:
+            raise DataError("%s: %s" % (path, exc)) from exc
+        with self._lock:
+            self._entries[path] = (signature, value)
+        return value
+
+    def read_text(self, path):
+        signature = self._signature(path)
+        if signature is None:
+            return None
+        with self._lock:
+            hit = self._entries.get(("text", path))
+            if hit and hit[0] == signature:
+                return hit[1]
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            value = handle.read()
+        with self._lock:
+            self._entries[("text", path)] = (signature, value)
+        return value
+
+
+def resolve_paths(state_dir, evals_path):
+    return {
+        "state_dir": state_dir,
+        "ledger": os.path.join(state_dir, LEDGER_FILE),
+        "rules": os.path.join(state_dir, RULES_FILE),
+        "reviews_dir": os.path.join(state_dir, REVIEWS_DIR),
+        "evals": evals_path,
+    }
+
+
+def load_ledger(cache, path, strict=False):
+    raw = cache.read_jsonl(path)
+    if raw is None:
+        if strict:
+            raise DataError("missing ledger file: %s" % path)
+        return [], ["ledger file not found: %s" % path]
+    rows, problems = [], []
+    for index, row in enumerate(raw, 1):
+        missing = [name for name in LEDGER_REQUIRED if not str(row.get(name) or "").strip()]
+        if missing:
+            problems.append("ledger row %d: missing %s" % (index, ", ".join(missing)))
+        for field in LEDGER_NUMERIC:
+            value = row.get(field)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                continue
+            if isinstance(value, bool) or as_num(value) is None:
+                problems.append("ledger row %d: %s is not numeric (%r)" % (index, field, value))
+        outcome = row.get("outcome")
+        if outcome and outcome not in OUTCOMES:
+            problems.append("ledger row %d: unknown outcome %r" % (index, outcome))
+        normalized = dict(row)
+        for field in LEDGER_NUMERIC:
+            normalized[field] = as_num(row.get(field))
+        for field in LEDGER_BOOL:
+            normalized[field] = as_bool(row.get(field))
+        normalized["createdAtParsed"] = None
+        stamp = parse_ts(row.get("createdAt"))
+        if stamp is None:
+            problems.append("ledger row %d: unparsable createdAt %r" % (index, row.get("createdAt")))
+        else:
+            normalized["createdAtParsed"] = stamp.isoformat()
+        normalized["violationKinds"] = row_violations(normalized)
+        rows.append(normalized)
+    if problems and strict:
+        raise DataError("%s:\n  %s" % (path, "\n  ".join(problems[:10])))
+    return rows, problems
+
+
+def load_rules(cache, path, strict=False):
+    raw = cache.read_jsonl(path)
+    if raw is None:
+        if strict:
+            raise DataError("missing rules file: %s" % path)
+        return [], ["rules file not found: %s" % path]
+    rules, problems = [], []
+    for index, row in enumerate(raw, 1):
+        missing = [name for name in RULES_REQUIRED if not str(row.get(name) or "").strip()]
+        if missing:
+            problems.append("rule %d: missing %s" % (index, ", ".join(missing)))
+        status = row.get("status")
+        if status and status not in RULE_STATUSES:
+            problems.append("rule %d: unknown status %r" % (index, status))
+        thresholds = row.get("thresholds")
+        if thresholds is not None and not isinstance(thresholds, dict):
+            problems.append("rule %d: thresholds is not an object" % index)
+        normalized = dict(row)
+        normalized["thresholds"] = thresholds if isinstance(thresholds, dict) else {}
+        normalized["costPerTaskMin"] = as_num(row.get("cost_per_task_min"))
+        normalized["kind"] = outcome_of(row.get("metric"))
+        rules.append(normalized)
+    if problems and strict:
+        raise DataError("%s:\n  %s" % (path, "\n  ".join(problems[:10])))
+    return rules, problems
+
+
+def parse_review_md(text):
+    """Pull the 'Next actions' and legacy lines out of the companion markdown."""
+    result = {"historyLine": None, "nextActions": [], "legacyNotes": [], "sections": {}}
+    if not text:
+        return None
+    section = None
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip()
+        if line.startswith("History:"):
+            result["historyLine"] = line[len("History:"):].strip()
+            continue
+        if line.startswith("## "):
+            section = line[3:].strip().lower()
+            result["sections"][section] = []
+            continue
+        if section == "next actions" and line.strip():
+            item = re.sub(r"^\d+[.)]\s*", "", line.strip())
+            result["nextActions"].append(item)
+        elif section and section.startswith("legacy") and line.strip().startswith("- "):
+            result["legacyNotes"].append(line.strip()[2:])
+    return result
+
+
+def load_reviews(cache, directory, strict=False):
+    if not os.path.isdir(directory):
+        # A harness that never produced a review still gets a working dashboard:
+        # the Review view explains how to generate one.
+        return [], ["reviews directory not found: %s (empty state)" % directory]
+    names = sorted(
+        name for name in os.listdir(directory)
+        if name.startswith("harness-review-") and name.endswith(".json")
+    )
+    reviews, problems = [], []
+    for name in names:
+        path = os.path.join(directory, name)
+        data = cache.read_json(path)
+        if not isinstance(data, dict):
+            problems.append("%s: expected a JSON object" % name)
+            continue
+        missing = [key for key in ("date", "history", "decide") if key not in data]
+        if missing:
+            problems.append("%s: missing %s" % (name, ", ".join(missing)))
+        review = {
+            "file": name,
+            "date": str(data.get("date") or ""),
+            "history": data.get("history") if isinstance(data.get("history"), dict) else {},
+            "propose": data.get("propose") if isinstance(data.get("propose"), list) else [],
+            "decide": data.get("decide") if isinstance(data.get("decide"), list) else [],
+            "revert": data.get("revert") if isinstance(data.get("revert"), list) else [],
+            "regressions": data.get("regressions") if isinstance(data.get("regressions"), list) else [],
+            "evals": data.get("evals") if isinstance(data.get("evals"), dict) else {},
+            "markdown": None,
+        }
+        md_path = os.path.join(directory, name[:-5] + ".md")
+        md_text = cache.read_text(md_path)
+        if md_text:
+            review["markdown"] = {"file": os.path.basename(md_path), "text": md_text}
+            review["parsed"] = parse_review_md(md_text)
+        reviews.append(review)
+    reviews.sort(key=lambda item: item["date"])
+    if problems and strict:
+        raise DataError("%s:\n  %s" % (directory, "\n  ".join(problems[:10])))
+    return reviews, problems
+
+
+def load_evals(cache, path, strict=False):
+    if not os.path.exists(path):
+        # Documented as optional: the loop starts with an empty matrix.
+        return [], []
+    raw = cache.read_jsonl(path)
+    rows, problems = [], []
+    for index, row in enumerate(raw or [], 1):
+        missing = [name for name in EVALS_REQUIRED if not str(row.get(name) or "").strip()]
+        if missing:
+            problems.append("eval row %d: missing %s" % (index, ", ".join(missing)))
+        result = row.get("result")
+        if result and result not in EVAL_RESULTS:
+            problems.append("eval row %d: unknown result %r" % (index, result))
+        normalized = dict(row)
+        normalized["minutes"] = as_num(row.get("minutes"))
+        normalized["credits"] = as_num(row.get("credits"))
+        normalized["gateRounds"] = as_num(row.get("gateRounds"))
+        stamp = parse_ts(row.get("at"))
+        normalized["atParsed"] = stamp.isoformat() if stamp else None
+        rows.append(normalized)
+    if problems and strict:
+        raise DataError("%s:\n  %s" % (path, "\n  ".join(problems[:10])))
+    return rows, problems
+
+
+# --------------------------------------------------------------------------- #
+# summary
+# --------------------------------------------------------------------------- #
+
+def iso_week_start(moment):
+    day = moment.date() if isinstance(moment, dt.datetime) else moment
+    return day - dt.timedelta(days=day.weekday())
+
+
+def build_summary(rows, rules, reviews, evals, warnings):
+    merged = [row for row in rows if row.get("outcome") == "merged"]
+    work_values = [row.get("workMinutesMax") for row in rows if row.get("workMinutesMax") is not None]
+    work_p90 = percentile(work_values, 0.9)
+
+    fix_merged = [row for row in merged if (row.get("fixRounds") or 0) > 0]
+    fix_share = (100.0 * len(fix_merged) / len(merged)) if merged else None
+
+    kinds = {}
+    for kind, spec in VIOLATION_KINDS.items():
+        if spec["test"] is None:
+            kinds[kind] = {"kind": kind, "label": spec["label"], "count": 0,
+                           "computable": False, "limit": spec["limit"],
+                           "ruleIds": []}
+            continue
+        count = sum(1 for row in rows if kind in row.get("violationKinds", ()))
+        kinds[kind] = {"kind": kind, "label": spec["label"], "count": count,
+                       "computable": True, "limit": spec["limit"],
+                       "ruleIds": []}
+
+    for rule in rules:
+        kind = rule.get("kind")
+        if kind and kind in kinds:
+            kinds[kind]["ruleIds"].append(rule.get("id"))
+    for entry in kinds.values():
+        entry["registered"] = bool(entry["ruleIds"])
+
+    by_rule = []
+    for rule in rules:
+        kind = rule.get("kind")
+        if not kind:
+            continue
+        entry = kinds.get(kind)
+        by_rule.append({
+            "id": rule.get("id"),
+            "kind": kind,
+            "metric": rule.get("metric"),
+            "count": entry["count"] if entry else 0,
+            "computable": entry["computable"] if entry else False,
+            "limit": entry["limit"] if entry else None,
+        })
+    total_violations = sum(entry["count"] for entry in kinds.values() if entry["computable"])
+
+    now = dt.datetime.now(dt.timezone.utc)
+    stamps = [row.get("createdAtParsed") for row in rows if row.get("createdAtParsed")]
+    reference = max([now.date()] + [dt.date.fromisoformat(stamp[:10]) for stamp in stamps])
+
+    week_start = iso_week_start(reference)
+    week_starts = [week_start - dt.timedelta(weeks=offset) for offset in reversed(range(12))]
+    weeks = []
+    for start in week_starts:
+        weeks.append({
+            "key": "W%02d" % start.isocalendar()[1],
+            "start": start.isoformat(),
+            "end": (start + dt.timedelta(days=6)).isoformat(),
+            "merged": 0, "fix": 0, "total": 0,
+        })
+    week_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in weeks}
+    for row in rows:
+        stamp = row.get("createdAtParsed")
+        if not stamp:
+            continue
+        day = dt.date.fromisoformat(stamp[:10])
+        bucket = week_index.get(iso_week_start(day))
+        if bucket is None:
+            continue
+        bucket["total"] += 1
+        if row.get("outcome") == "merged":
+            bucket["merged"] += 1
+        if (row.get("fixRounds") or 0) > 0:
+            bucket["fix"] += 1
+
+    days = []
+    for offset in reversed(range(14)):
+        day = reference - dt.timedelta(days=offset)
+        days.append({"key": day.strftime("%d"), "start": day.isoformat(), "merged": 0, "fix": 0, "total": 0})
+    day_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in days}
+    for row in rows:
+        stamp = row.get("createdAtParsed")
+        if not stamp:
+            continue
+        day = dt.date.fromisoformat(stamp[:10])
+        bucket = day_index.get(day)
+        if bucket is None:
+            continue
+        bucket["total"] += 1
+        if row.get("outcome") == "merged":
+            bucket["merged"] += 1
+        if (row.get("fixRounds") or 0) > 0:
+            bucket["fix"] += 1
+
+    credits_work = [row.get("creditsWork") for row in rows if row.get("creditsWork") is not None]
+    credits_gate = [row.get("creditsGate") for row in rows if row.get("creditsGate") is not None]
+    credits_all = [row.get("credits") for row in rows if row.get("credits") is not None]
+
+    run_names = sorted({row.get("run") for row in evals if row.get("run")})
+    last_run = None
+    last_run_rows = []
+    if evals:
+        def stamp_of(row):
+            return row.get("atParsed") or ""
+        last_run_rows = []
+        ordered = sorted(evals, key=stamp_of)
+        last_run = ordered[-1].get("run")
+        last_run_rows = [row for row in ordered if row.get("run") == last_run]
+    last_pass = sum(1 for row in last_run_rows if row.get("result") == "pass")
+
+    counts = {name: 0 for name in OUTCOMES}
+    for row in rows:
+        outcome = row.get("outcome")
+        if outcome in counts:
+            counts[outcome] += 1
+    counts["rows"] = len(rows)
+
+    return {
+        "generatedAt": now.isoformat().replace("+00:00", "Z"),
+        "counts": counts,
+        "workP90": {
+            "value": round2(work_p90),
+            "n": len(work_values),
+            "missing": len(rows) - len(work_values),
+            "limit": WORK_LIMIT_MINUTES,
+            "status": limit_status(work_p90, WORK_LIMIT_MINUTES, len(work_values)),
+        },
+        "fixShare": {
+            "value": round2(fix_share),
+            "merged": len(merged),
+            "withFix": len(fix_merged),
+            "limit": FIX_SHARE_LIMIT_PCT,
+            "status": limit_status(fix_share, FIX_SHARE_LIMIT_PCT, len(merged)),
+        },
+        "violations": {
+            "total": total_violations,
+            "byKind": list(kinds.values()),
+            "byRule": by_rule,
+            "status": "green" if total_violations == 0 else (
+                "red" if any(entry["count"] > 0 and not entry["registered"] for entry in kinds.values())
+                else "yellow"),
+        },
+        "weeks": weeks,
+        "days": days,
+        "credits": {
+            "work": round2(sum(credits_work)),
+            "gate": round2(sum(credits_gate)),
+            "total": round2(sum(credits_all)),
+            "tasksWithCredits": len(credits_all),
+            "tasksWithWork": len(credits_work),
+            "tasksWithGate": len(credits_gate),
+        },
+        "evals": {
+            "runs": len(run_names),
+            "rows": len(evals),
+            "tasks": len({row.get("task") for row in evals if row.get("task")}),
+            "lastRun": last_run,
+            "lastRunPassRate": round2(100.0 * last_pass / len(last_run_rows)) if last_run_rows else None,
+            "lastRunRows": len(last_run_rows),
+        },
+        "limits": {
+            "workMinutes": WORK_LIMIT_MINUTES,
+            "fixSharePct": FIX_SHARE_LIMIT_PCT,
+            "firstGateMinutes": FIRST_GATE_LIMIT_MINUTES,
+        },
+        "warnings": warnings,
+    }
+
+
+def build_state(paths, cache=None):
+    cache = cache or SourceCache()
+    ledger, ledger_problems = load_ledger(cache, paths["ledger"])
+    rules, rule_problems = load_rules(cache, paths["rules"])
+    reviews, review_problems = load_reviews(cache, paths["reviews_dir"])
+    evals, eval_problems = load_evals(cache, paths["evals"])
+    warnings = ledger_problems + rule_problems + review_problems + eval_problems
+    summary = build_summary(ledger, rules, reviews, evals, ledger_problems)
+    return {
+        "generatedAt": summary["generatedAt"],
+        "sources": {
+            "ledger": paths["ledger"],
+            "rules": paths["rules"],
+            "reviews": paths["reviews_dir"],
+            "evals": paths["evals"],
+            "evalsPresent": os.path.exists(paths["evals"]),
+        },
+        "ledger": ledger,
+        "rules": rules,
+        "reviews": reviews,
+        "evals": evals,
+        "summary": summary,
+        "warnings": warnings,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# HTTP
+# --------------------------------------------------------------------------- #
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    server_version = "HarnessDashboard/" + VERSION
+    cache = SourceCache()
+    paths = {}
+    started_at = None
+
+    def log_message(self, fmt, *args):  # keep the console readable
+        sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
+
+    def _send(self, status, body, content_type):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _json(self, status, payload):
+        self._send(status, json.dumps(payload, ensure_ascii=False, default=str),
+                   "application/json; charset=utf-8")
+
+    def _read_static(self, name):
+        path = os.path.join(BASE_DIR, name)
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    def do_GET(self):
+        route = urlparse(self.path).path
+        try:
+            if route == "/api/state":
+                self._json(200, build_state(self.paths, self.cache))
+                return
+            if route == "/health":
+                ledger, problems = load_ledger(self.cache, self.paths["ledger"])
+                self._json(200, {
+                    "ok": True,
+                    "rows": len(ledger),
+                    "warnings": len(problems),
+                    "uptimeSec": round(
+                        (dt.datetime.now(dt.timezone.utc) - self.started_at).total_seconds(), 1),
+                })
+                return
+            if route in ("/", "/index.html"):
+                body = self._read_static("index.html")
+                if body is None:
+                    self._json(500, {"error": "index.html is missing next to serve.py"})
+                    return
+                self._send(200, body, "text/html; charset=utf-8")
+                return
+            if route in STATIC_FILES:
+                name, content_type = STATIC_FILES[route]
+                body = self._read_static(name)
+                if body is None:
+                    self._json(404, {"error": "not found: %s" % route})
+                    return
+                self._send(200, body, content_type)
+                return
+            self._json(404, {"error": "not found: %s" % route,
+                             "routes": ["/", "/api/state", "/health", "/styles.css", "/app.js", "/README.md"]})
+        except DataError as exc:
+            self._json(500, {"error": str(exc), "kind": "data"})
+        except Exception as exc:  # noqa: BLE001 - never kill the server on one request
+            self._json(500, {"error": "%s: %s" % (type(exc).__name__, exc)})
+
+
+class DashboardServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+# --------------------------------------------------------------------------- #
+# selftest / cli
+# --------------------------------------------------------------------------- #
+
+def selftest(paths):
+    cache = SourceCache()
+    failures = 0
+    lines = []
+
+    def report(ok, source, text, stream=None):
+        nonlocal failures
+        prefix = "[ok]  " if ok else "[fail]"
+        if not ok:
+            failures += 1
+        print("%s %-9s %s" % (prefix, source, text), file=stream or sys.stdout)
+
+    try:
+        ledger, problems = load_ledger(cache, paths["ledger"], strict=True)
+        by_outcome = {}
+        for row in ledger:
+            by_outcome[row["outcome"]] = by_outcome.get(row["outcome"], 0) + 1
+        detail = ", ".join("%s=%d" % (key, by_outcome[key]) for key in sorted(by_outcome))
+        report(True, "ledger", "%d rows (%s)" % (len(ledger), detail or "empty"))
+    except DataError as exc:
+        report(False, "ledger", str(exc), sys.stderr)
+
+    try:
+        rules, _ = load_rules(cache, paths["rules"], strict=True)
+        by_status = {}
+        for rule in rules:
+            by_status[rule["status"]] = by_status.get(rule["status"], 0) + 1
+        detail = ", ".join("%s=%d" % (key, by_status[key]) for key in sorted(by_status))
+        report(True, "rules", "%d rules (%s)" % (len(rules), detail or "empty"))
+    except DataError as exc:
+        report(False, "rules", str(exc), sys.stderr)
+
+    try:
+        reviews, review_problems = load_reviews(cache, paths["reviews_dir"], strict=True)
+        latest = reviews[-1]["date"] if reviews else "none"
+        absence = "" if os.path.isdir(paths["reviews_dir"]) else " (directory missing, empty state)"
+        report(True, "reviews", "%d file(s), latest %s%s" % (len(reviews), latest, absence))
+        for review in reviews:
+            for index, entry in enumerate(review["decide"], 1):
+                if not str(entry.get("id") or "").strip():
+                    report(False, "reviews", "%s: decide[%d] has no id" % (review["file"], index))
+    except DataError as exc:
+        report(False, "reviews", str(exc), sys.stderr)
+
+    try:
+        if os.path.exists(paths["evals"]):
+            evals, _ = load_evals(cache, paths["evals"], strict=True)
+            report(True, "evals", "%d rows" % len(evals))
+        else:
+            report(True, "evals", "not found - empty state allowed (%s)" % paths["evals"])
+    except DataError as exc:
+        report(False, "evals", str(exc), sys.stderr)
+
+    try:
+        state = build_state(paths, cache)
+        summary = state["summary"]
+        work = summary["workP90"]
+        fix = summary["fixShare"]
+        report(True, "summary",
+               "merged=%d workP90=%s (n=%d, %s) fixShare=%s (%s) violations=%d credits=%.2f" % (
+                   summary["counts"]["merged"],
+                   "n/a" if work["value"] is None else "%.1f min" % work["value"],
+                   work["n"], work["status"],
+                   "n/a" if fix["value"] is None else "%.1f%%" % fix["value"],
+                   fix["status"],
+                   summary["violations"]["total"],
+                   summary["credits"]["total"] or 0.0))
+        for warning in state["warnings"][:10]:
+            print("       warning: %s" % warning)
+    except DataError as exc:
+        report(False, "summary", str(exc), sys.stderr)
+
+    if failures:
+        print("SELFTEST failed: %d source(s) with problems" % failures, file=sys.stderr)
+        return 1
+    print("SELFTEST ok")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Read-only dashboard for the harness feedback loop (stdlib only).")
+    parser.add_argument("--port", type=int, default=8787, help="port (default 8787)")
+    parser.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
+    parser.add_argument("--state-dir", default=DEFAULT_STATE_DIR,
+                        help="directory holding harness-ledger.jsonl, harness-rules.jsonl "
+                             "and harness-reviews/ (default %s)" % DEFAULT_STATE_DIR)
+    parser.add_argument("--evals", default=DEFAULT_EVALS,
+                        help="eval runs JSONL (default %s)" % DEFAULT_EVALS)
+    parser.add_argument("--selftest", action="store_true",
+                        help="parse every source, print counts, exit non-zero on a problem")
+    args = parser.parse_args(argv)
+
+    paths = resolve_paths(os.path.abspath(args.state_dir), os.path.abspath(args.evals))
+
+    if args.selftest:
+        return selftest(paths)
+
+    DashboardHandler.paths = paths
+    DashboardHandler.started_at = dt.datetime.now(dt.timezone.utc)
+    try:
+        server = DashboardServer((args.host, args.port), DashboardHandler)
+    except OSError as exc:
+        print("cannot bind %s:%d - %s" % (args.host, args.port, exc), file=sys.stderr)
+        return 2
+
+    print("harness-dashboard %s  read-only" % VERSION)
+    print("  url     http://%s:%d" % (args.host, args.port))
+    print("  ledger  %s" % paths["ledger"])
+    print("  rules   %s" % paths["rules"])
+    print("  reviews %s" % paths["reviews_dir"])
+    print("  evals   %s%s" % (paths["evals"], "" if os.path.exists(paths["evals"]) else "  (missing, empty state)"))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
