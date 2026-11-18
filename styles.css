@@ -680,6 +680,21 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 
 #kpi-period { margin: -4px 0 14px; color: var(--muted); }
 
+.overview-specs-line { margin: -10px 0 14px; color: var(--muted); font-size: 12px; }
+.overview-specs-line .warn { color: var(--warn); }
+.overview-specs-line a { color: var(--accent); text-decoration: none; }
+.overview-specs-line a:hover { text-decoration: underline; }
+
+.spec-row.highlighted td { background: rgba(77, 179, 255, .15) !important; animation: spec-highlight 0.6s ease-out; }
+@keyframes spec-highlight { from { background: rgba(77, 179, 255, .25) !important; } }
+@media (prefers-reduced-motion: reduce) { .spec-row.highlighted td { animation: none; } }
+
+.spec-markers { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.spec-marker { font-size: 11px; color: var(--muted); }
+.spec-marker.not-dispatched { color: var(--yellow); }
+.spec-marker.stale { color: var(--warn); }
+.spec-marker.in-progress { color: var(--accent); }
+
 /* ---------- chart chrome (traider-bot band-chart / UiBandChart) ---------- */
 
 .chart svg { display: block; max-width: 100%; overflow: visible; }

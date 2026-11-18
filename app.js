@@ -79,6 +79,23 @@ const I18N = {
     'app.copied': 'copied',
     'app.selected': 'selected',
 
+    'overview.specsOnDisk': 'specs on disk: {count}, undispatched {undispatched}',
+    'overview.specsOnDiskStale': 'specs on disk: {count}, undispatched {undispatched}, stale {stale}',
+    'overview.specsOnDiskHidden': 'no specs on disk',
+    'overview.specsLink': 'see Projects',
+
+    'projects.specsDiskHead': 'Specs on disk',
+    'projects.colSpec': 'Spec',
+    'projects.colProgress': 'Done/Total',
+    'projects.colMode': 'Mode',
+    'projects.colMtime': 'Modified',
+    'projects.colStatus': 'Status',
+    'projects.specNotDispatched': 'not dispatched',
+    'projects.specStale': 'stale',
+    'projects.specInProgress': 'in progress',
+    'projects.specNotFound': 'Spec "{name}" not found in this project',
+    'projects.specsEmpty': 'No specs on disk for this project',
+
     'tab.overview': 'Overview',
     'tab.tasks': 'Tasks',
     'tab.money': 'Money',
@@ -579,6 +596,23 @@ const I18N = {
     'app.copy': 'копировать',
     'app.copied': 'скопировано',
     'app.selected': 'выделено',
+
+    'overview.specsOnDisk': 'спеки на диске: {count}, из них без задач {undispatched}',
+    'overview.specsOnDiskStale': 'спеки на диске: {count}, из них без задач {undispatched}, из них устарели {stale}',
+    'overview.specsOnDiskHidden': 'спек на диске нет',
+    'overview.specsLink': 'см. Проекты',
+
+    'projects.specsDiskHead': 'Спеки на диске',
+    'projects.colSpec': 'Спека',
+    'projects.colProgress': 'Готово/Всего',
+    'projects.colMode': 'Режим',
+    'projects.colMtime': 'Изменена',
+    'projects.colStatus': 'Статус',
+    'projects.specNotDispatched': 'не диспатчена',
+    'projects.specStale': 'устарела',
+    'projects.specInProgress': 'в работе',
+    'projects.specNotFound': 'Спека «{name}» не найдена в этом проекте',
+    'projects.specsEmpty': 'Спек на диске для этого проекта нет',
 
     'tab.overview': 'Обзор',
     'tab.tasks': 'Задачи',
@@ -1364,7 +1398,15 @@ function init() {
     const raw = (location.hash || '').replace('#', '');
     const [view, ...parts] = raw.split('/');
     if (!VIEWS.includes(view)) return;
-    state.project = view === 'projects' && parts.length ? decodeURIComponent(parts.join('/')) : null;
+    
+    /* Handle #projects/<repo>/spec/<name> */
+    if (view === 'projects' && parts.length >= 3 && parts[parts.length - 2] === 'spec') {
+      const repo = parts.slice(0, -2).join('/');
+      state.project = decodeURIComponent(repo);
+    } else {
+      state.project = view === 'projects' && parts.length ? decodeURIComponent(parts.join('/')) : null;
+    }
+    
     setView(view, false);
   });
   loadData();
@@ -1839,6 +1881,22 @@ function renderOverview() {
         range: dayRange(window.from, window.to), days: window.days, rows: window.rows,
       })
       : t('overview.periodEmpty');
+  }
+
+  /* Specs on disk line */
+  const specsOnDisk = s.specsOnDisk || {};
+  const specsLine = $('overview-specs-line');
+  if (specsLine) {
+    if (specsOnDisk.count > 0) {
+      specsLine.hidden = false;
+      const key = specsOnDisk.stale > 0 ? 'overview.specsOnDiskStale' : 'overview.specsOnDisk';
+      const params = { count: specsOnDisk.count, undispatched: specsOnDisk.undispatched };
+      if (specsOnDisk.stale > 0) params.stale = specsOnDisk.stale;
+      const statusClass = specsOnDisk.stale > 0 ? 'warn' : '';
+      specsLine.innerHTML = `<span class="${statusClass}">${esc(t(key, params))}</span> <a href="#projects">${esc(t('overview.specsLink'))}</a>`;
+    } else {
+      specsLine.hidden = true;
+    }
   }
 
   const worst = [work.status, fix.status, violations.status].includes('red') ? 'red'
@@ -2707,6 +2765,19 @@ function renderProjects() {
     grid.innerHTML = missing + projects.map((item) => {
       const spend = item.costRub === null ? DASH : `${moneyCell(item.costRub)} ${t('unit.rub')}`;
       const per = item.perMergedRub === null ? DASH : `${moneyCell(item.perMergedRub)} ${t('unit.rub')}`;
+      
+      /* Count specs on disk for this project */
+      const specsOnDisk = state.data?.summary?.specsOnDisk;
+      const projectSpecs = specsOnDisk?.items?.filter((s) => s.repo === item.repo) || [];
+      const specsDiskCount = projectSpecs.length;
+      const undispatchedCount = projectSpecs.filter((s) => !s.dispatched).length;
+      
+      const specsInfo = specsDiskCount > 0 && undispatchedCount > 0
+        ? ` (${undispatchedCount} ${t('projects.specNotDispatched').toLowerCase()})`
+        : specsDiskCount > 0
+        ? ` (${specsDiskCount})`
+        : '';
+      
       return `<a class="project-card" href="#projects/${encodeURIComponent(item.repo)}">
         <div class="pc-head">
           <span class="pc-name">${esc(item.repo)}</span>
@@ -2716,7 +2787,7 @@ function renderProjects() {
         <div class="pc-row"><span>${esc(t('projects.tasksKpi'))}</span><span class="mono">${int(item.tasks)}</span></div>
         <div class="pc-row"><span>${esc(t('projects.perMerge'))}</span><span class="mono">${per}</span></div>
         <div class="pc-row"><span>${esc(t('projects.pricedKpi'))}</span><span class="mono">${int(item.priced)} / ${int(item.tasks)}</span></div>
-        <div class="pc-row dim"><span>${esc(t('projects.specsCount', { n: item.specs }))}</span><span class="mono">${item.tokens === null ? DASH : compactNum(item.tokens)}</span></div>
+        <div class="pc-row dim"><span>${esc(t('projects.specsCount', { n: item.specs }))}${specsInfo}</span><span class="mono">${item.tokens === null ? DASH : compactNum(item.tokens)}</span></div>
       </a>`;
     }).join('');
     return;
@@ -2754,7 +2825,80 @@ function renderProjects() {
       </tbody></table>`
     : `<p class="empty-cell">${esc(t('money.specsEmpty'))}</p>`;
 
+  renderProjectSpecsOnDisk(project.repo);
   renderProjectChart(project);
+}
+
+/* Render specs on disk table for a project page */
+function renderProjectSpecsOnDisk(repo) {
+  const container = $('project-specs-disk');
+  if (!container) return;
+  
+  const specsOnDisk = state.data?.summary?.specsOnDisk;
+  if (!specsOnDisk || !specsOnDisk.items) {
+    container.hidden = true;
+    return;
+  }
+
+  const projectSpecs = specsOnDisk.items.filter((item) => item.repo === repo);
+  
+  if (!projectSpecs.length) {
+    container.hidden = true;
+    return;
+  }
+
+  container.hidden = false;
+  $('project-specs-disk-count').textContent = t('projects.specsCount', { n: projectSpecs.length });
+  
+  const hash = window.location.hash;
+  const match = hash.match(/#projects\/([^/]+)\/spec\/(.+)$/);
+  const highlightSpec = match && decodeURIComponent(match[2]);
+
+  const tbody = projectSpecs.map((spec) => {
+    const markers = [];
+    if (!spec.dispatched) markers.push(`<span class="spec-marker not-dispatched">${esc(t('projects.specNotDispatched'))}</span>`);
+    if (spec.stale) markers.push(`<span class="spec-marker stale">${esc(t('projects.specStale'))}</span>`);
+    if (spec.inProgress > 0) markers.push(`<span class="spec-marker in-progress">${esc(t('projects.specInProgress'))}</span>`);
+    
+    const markersHtml = markers.length ? `<div class="spec-markers">${markers.join('')}</div>` : '';
+    const progress = spec.inProgress > 0 ? `<strong>${spec.done}/${spec.total}</strong>` : `${spec.done}/${spec.total}`;
+    const mtime = spec.mtime ? spec.mtime.slice(0, 10) : DASH;
+    const rowClass = highlightSpec === spec.spec ? 'spec-row highlighted' : 'spec-row';
+    const rowId = `spec-${spec.spec}`;
+
+    return `<tr class="${rowClass}" id="${rowId}">
+      <td class="strong">${esc(spec.spec)}</td>
+      <td class="num">${progress}</td>
+      <td>${esc(spec.mode || DASH)}</td>
+      <td class="mono dim">${mtime}</td>
+      <td>${markersHtml}</td>
+    </tr>`;
+  }).join('');
+
+  $('project-specs-disk-table').innerHTML = `<table><thead><tr>
+    <th>${esc(t('projects.colSpec'))}</th>
+    <th class="num">${esc(t('projects.colProgress'))}</th>
+    <th>${esc(t('projects.colMode'))}</th>
+    <th>${esc(t('projects.colMtime'))}</th>
+    <th>${esc(t('projects.colStatus'))}</th>
+  </tr></thead><tbody>${tbody}</tbody></table>`;
+
+  /* Scroll to highlighted spec after render */
+  if (highlightSpec) {
+    setTimeout(() => {
+      const row = document.getElementById(`spec-${highlightSpec}`);
+      if (row) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        /* Spec not found, show message */
+        const msg = document.createElement('p');
+        msg.className = 'caption';
+        msg.style.color = 'var(--warn)';
+        msg.textContent = t('projects.specNotFound', { name: highlightSpec });
+        container.insertBefore(msg, container.firstChild);
+      }
+    }, 100);
+  }
 }
 
 /* One chart per project page, computed from that project's own rows: merged
