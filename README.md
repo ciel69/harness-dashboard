@@ -54,10 +54,12 @@ text instead of running it. Deleting or editing data stays a human action in the
 **Overview** - five KPI cards (merged tasks, work p90 against 30 min, fix-round share against 10%,
 violations against a target of 0, rubles spent) with a red/yellow/green border and a chip that only
 appears when something needs attention, a verdict line with the colour legend, an **efficiency
-block** (rubles per bucket as stacked bars of work vs gates, with the rubles-per-merged-task line
-once two buckets carry a price, plus rubles per merge, tokens per merge, priced coverage and the deep
-gate share), a weekly SVG bar chart of tasks merged vs tasks with a fix round (toggle to daily), and
-a violation bar list by rule.
+spread** (per day: the median of the chosen metric is the zero line and each day is drawn as its
+deviation from that median, amber above = costlier than a typical day, teal below = cheaper; the
+metric switches between rubles per merged task and tokens per merged task, and the block picks the one
+that has data), the rubles-per-merge / tokens-per-merge / priced-coverage / deep-gate stats beside it,
+a weekly SVG bar chart of tasks merged vs tasks with a fix round (toggle to daily), and a violation bar
+list by rule.
 
 **Tasks** - every ledger row in a sortable table (click a header). The default *Compact* view is nine
 columns: task, repo, outcome, rubles, work max, time to first gate, fix rounds, verdict and creation
@@ -70,11 +72,12 @@ and Kiro credits in their own group. Nulls are marked "missing", an unpriced row
 and red marks stay on `workMinutesMax > 30`, `continuations > 0`, `minutesToFirstGate > 90`.
 Deep link: `#tasks/<repo>/<task>`.
 
-**Money** - the bill on its own screen: total spent with worker time / routine gates / deep gates as
-four KPIs, the spend-per-bucket chart with the rubles-per-merge line, rubles per merged task in the
-panel head, and the ten most expensive tasks (click a row to open it in Tasks). With no priced row the
-whole view is one empty state that says so. Kiro credits appear on one line above the chart, never
-added to rubles.
+**Money** - the bill on its own screen, bucketed by day (toggle to weekly): total spent with worker
+time / routine gates / deep gates as four KPIs, the spend-per-bucket chart with the rubles-per-merge
+line when two buckets carry a price, rubles per merged task in the panel head, and the ten most
+expensive tasks (click a row to open it in Tasks). With no priced row the whole view is one empty
+state that says so. Kiro credits and the count of tasks whose role split is approximate appear on one
+line above the chart, never added to rubles.
 
 **Rules** - the registry with status, metric, before -> after from the newest review's `decide`
 block, a verdict badge (keep / revert / gathering / unmeasured / awaiting-probe) with the reviewer's
@@ -182,10 +185,15 @@ group and one line on the Money view, and is never added to any ruble total.
 
 `summary.cost` (`totalRub`, `workRub`, `gateRoutineRub`, `gateDeepRub`, `pricedTasks`, `rows`,
 `unpricedTasks`, `tasksWithCostField`, `coveragePct`, `deepSharePct`, `foreignRequests`,
-`pricedMergedTasks`, `perMergedRub`) and `summary.tokens` (`in`, `out`, `cache`, `total`,
-`tasksWithTokens`, `tasksWithTokensMerged`, `coveragePct`, `perMerged`) are computed server-side from
-the ledger. Weekly and daily buckets carry `cost`, `costWork`, `costGate`, `priced` and `pricedMerged`
-so the chart uses the same denominator as the KPI: one merged task that actually has a price.
+`unfilteredTasks`, `unfilteredRequests`, `pricedMergedTasks`, `perMergedRub`) and `summary.tokens`
+(`in`, `out`, `cache`, `total`, `tasksWithTokens`, `tasksWithTokensMerged`, `coveragePct`,
+`perMerged`) are computed server-side from the ledger. Weekly and daily buckets carry `cost`,
+`costWork`, `costGate`, `priced`, `pricedMerged`, `tokens` and `tokensMerged` so the charts use the
+same denominator as the KPI: one merged task that actually has a value.
+
+`costUnfiltered` counts requests whose model was unknown: their rubles are counted, but the work/gate
+split is a best effort, so the task panel carries the chip "role split is approximate" and the Money
+view repeats the count. `costPriced` / `costUnpriced` drive the coverage row ("8 of 9 dispatches").
 
 ## Language
 

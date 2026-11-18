@@ -5,6 +5,7 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const LANG_KEY = 'harness.lang';
 const DENSITY_KEY = 'harness.density';
+const METRIC_KEY = 'harness.metric';
 
 function readStored(key, allowed) {
   try {
@@ -30,9 +31,10 @@ const state = {
   data: null,
   view: 'overview',
   grain: 'week',
-  costGrain: 'week',
+  costGrain: 'day',
   lang: initialLang(),
   density: readStored(DENSITY_KEY, ['compact', 'full']) || 'compact',
+  costMetric: readStored(METRIC_KEY, ['rub', 'tokens']),
   filters: { q: '', repo: '', outcome: '', mode: '', runtime: '', minMax: '', maxMax: '' },
   sort: { key: 'createdAtParsed', dir: -1 },
   selected: null,
@@ -62,6 +64,7 @@ const I18N = {
     'app.evalsMissing': 'missing (empty state)',
     'app.loadError': 'Cannot load /api/state: {msg}',
     'app.warnBanner': 'Source warnings ({n}): {head}{more}',
+    'app.renderWarn': 'Rendered with gaps \u2014 a section reported an error:\n{list}',
     'app.more': '\u2026 {n} more',
     'app.dot.ok': 'server ok',
     'app.dot.error': 'request failed',
@@ -110,12 +113,24 @@ const I18N = {
     'overview.costTitle': 'Rubles from priced billing. Kiro credits are a separate unit and are not added here.',
 
     'eff.title': 'Efficiency and spend',
+    'eff.metricGroup': 'Efficiency metric',
+    'eff.metricRub': '\u20bd / merge',
+    'eff.metricTokens': 'tokens / merge',
+    'eff.median': 'median {value}',
+    'eff.over': 'costlier than the median',
+    'eff.under': 'cheaper than the median',
+    'eff.dayTip': '{date}: {value} \u00b7 {n} merge(s) \u00b7 {delta} vs median',
+    'eff.spreadCaption': '{metric} per day \u00b7 the line is the median, bars are the spread around it \u00b7 {days} day(s) with data \u00b7 {coverage}',
+    'eff.thinSpread': 'only {days} day(s) carry this metric \u2014 the spread needs at least two',
+    'eff.noMetric': 'No day carries this metric yet.',
+    'eff.aria': 'Deviation from the median {metric} per day',
     'eff.perMerged': '\u20bd per merged task',
     'eff.perMergedNote': 'over {n} priced merge(s)',
     'eff.tokensPerMerged': 'tokens per merged task',
     'eff.tokensPerMergedNote': 'in + out + cache, over {n} task(s)',
     'eff.coverage': 'priced',
     'eff.coverageNote': '{priced} of {rows} rows carry a price',
+    'eff.tokensCoverageNote': '{priced} of {rows} rows carry tokens',
     'eff.deepShare': 'deep gates',
     'eff.deepShareNote': '{rub} of the bill',
     'eff.legendWork': 'work',
@@ -140,6 +155,7 @@ const I18N = {
     'money.deepSub': '{pct} of the bill',
     'money.foreignNone': 'no foreign requests dropped',
     'money.foreign': '{n} foreign request(s) dropped from dispatch windows',
+    'money.unfilteredNote': 'The role split is approximate for {tasks} task(s): {req} request(s) carry no model.',
     'money.top': 'Most expensive tasks',
     'money.topCaption': 'Top 10 by rubles. A task without a price is not listed, never shown as 0.',
     'money.topCount': '{n} priced task(s)',
@@ -229,6 +245,8 @@ const I18N = {
     'panel.caption': 'Values are exactly what the ledger stores; an empty value is missing, not zero.',
     'panel.tzUnknown': 'timezone unknown',
     'panel.overCap': 'over the credit cap',
+    'panel.unfilteredChip': 'role split is approximate: {n} dispatch(es) without a model',
+    'panel.unfilteredTitle': 'These requests carry rubles but no model, so work and gate shares are approximate',
 
     'group.identity': 'Identity',
     'group.rounds': 'Rounds',
@@ -277,6 +295,7 @@ const I18N = {
     'field.costPriced': 'priced dispatches',
     'field.costUnpriced': 'unpriced dispatches',
     'field.costForeign': 'foreign requests dropped',
+    'field.costUnfiltered': 'requests without a model',
     'field.costCoverage': 'coverage',
     'field.costCoverageValue': '{priced} of {total} dispatches',
     'field.tokensMissing': 'not recorded',
@@ -389,6 +408,7 @@ const I18N = {
     'app.evalsMissing': 'нет (пусто)',
     'app.loadError': 'Не удалось загрузить /api/state: {msg}',
     'app.warnBanner': 'Предупреждения источников ({n}): {head}{more}',
+    'app.renderWarn': 'Отрисовано с пробелами \u2014 раздел сообщил об ошибке:\n{list}',
     'app.more': '\u2026 ещё {n}',
     'app.dot.ok': 'сервер отвечает',
     'app.dot.error': 'запрос не прошёл',
@@ -437,12 +457,24 @@ const I18N = {
     'overview.costTitle': 'Рубли по оценённому биллингу. Кредиты Kiro — другая единица, они сюда не складываются.',
 
     'eff.title': 'Эффективность и затраты',
+    'eff.metricGroup': 'Метрика эффективности',
+    'eff.metricRub': '\u20bd / слияние',
+    'eff.metricTokens': 'токены / слияние',
+    'eff.median': 'медиана {value}',
+    'eff.over': 'дороже медианы',
+    'eff.under': 'дешевле медианы',
+    'eff.dayTip': '{date}: {value} \u00b7 слитых {n} \u00b7 {delta} к медиане',
+    'eff.spreadCaption': '{metric} за день \u00b7 линия — медиана, столбики — разброс вокруг неё \u00b7 дней с данными {days} \u00b7 {coverage}',
+    'eff.thinSpread': 'метрику несут всего {days} дн. \u2014 для разброса нужно хотя бы два',
+    'eff.noMetric': 'Эту метрику пока не несёт ни один день.',
+    'eff.aria': 'Отклонение от медианы {metric} по дням',
     'eff.perMerged': '\u20bd за слитую задачу',
     'eff.perMergedNote': 'по {n} слитым с ценой',
     'eff.tokensPerMerged': 'токенов на слитую задачу',
     'eff.tokensPerMergedNote': 'вход + выход + кэш, по {n} задачам',
     'eff.coverage': 'покрытие ценой',
     'eff.coverageNote': 'цена есть у {priced} из {rows} строк',
+    'eff.tokensCoverageNote': 'токены есть у {priced} из {rows} строк',
     'eff.deepShare': 'глубокие гейты',
     'eff.deepShareNote': '{rub} от счёта',
     'eff.legendWork': 'работа',
@@ -467,6 +499,7 @@ const I18N = {
     'money.deepSub': '{pct} от счёта',
     'money.foreignNone': 'чужих запросов не отбрасывалось',
     'money.foreign': 'отброшено чужих запросов: {n}',
+    'money.unfilteredNote': 'У {tasks} задач разбивка по роли приблизительна: {req} запросов без модели.',
     'money.top': 'Самые дорогие задачи',
     'money.topCaption': 'Топ-10 по рублям. Задача без цены сюда не попадает и уж точно не показывается как 0.',
     'money.topCount': 'задач с ценой {n}',
@@ -556,6 +589,8 @@ const I18N = {
     'panel.caption': 'Значения ровно такие, как в ledger. Пустое значит «не записано», а не ноль.',
     'panel.tzUnknown': 'таймзона неизвестна',
     'panel.overCap': 'выше потолка кредитов',
+    'panel.unfilteredChip': 'разбивка по роли приблизительна: {n} диспатчей без модели',
+    'panel.unfilteredTitle': 'В этих запросах есть рубли, но нет модели, поэтому доли работы и гейтов приблизительны',
 
     'group.identity': 'Что это',
     'group.rounds': 'Раунды',
@@ -604,6 +639,7 @@ const I18N = {
     'field.costPriced': 'с ценой',
     'field.costUnpriced': 'без цены',
     'field.costForeign': 'отброшено чужих запросов',
+    'field.costUnfiltered': 'запросов без модели',
     'field.costCoverage': 'покрытие',
     'field.costCoverageValue': '{priced} из {total} диспатчей',
     'field.tokensMissing': 'не записано',
@@ -884,6 +920,17 @@ function init() {
     });
   });
 
+  const metricHost = $('cost-metric');
+  if (metricHost) {
+    metricHost.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-metric]');
+      if (!button) return;
+      state.costMetric = button.dataset.metric;
+      writeStored(METRIC_KEY, state.costMetric);
+      if (state.data) renderEfficiency();
+    });
+  }
+
   $('money-top-table').addEventListener('click', (event) => {
     const row = event.target.closest('tr[data-key]');
     if (!row) return;
@@ -1035,21 +1082,27 @@ async function loadData() {
   if (state.loading) return;
   state.loading = true;
   setStatusDot('loading');
+
+  let body = null;
   try {
     const response = await fetch('/api/state', { cache: 'no-store' });
-    const body = await response.json();
+    body = await response.json();
     if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
-    state.data = body;
-    decorateRows(body.ledger || []);
-    hideBanner('error-banner');
-    setStatusDot('ok');
-    renderAll();
   } catch (error) {
     setStatusDot('error');
     showBanner('error-banner', t('app.loadError', { msg: error.message }));
-  } finally {
     state.loading = false;
+    return;
   }
+
+  /* The payload is good from here on: a rendering problem must not be reported
+     as a network failure, and one broken section must not blank the others. */
+  state.data = body;
+  decorateRows(body.ledger || []);
+  hideBanner('error-banner');
+  setStatusDot('ok');
+  renderAll();
+  state.loading = false;
 }
 
 /* Old ledger rows carry no cost fields at all; a row without a priced billing
@@ -1064,7 +1117,31 @@ function decorateRows(rows) {
   });
 }
 
-function setStatusDot(status) {  const dot = $('status-dot');
+/* A server started before the billing fields existed returns no summary.cost.
+   The view then shows dashes and an empty state instead of throwing. */
+const EMPTY_COST = {
+  totalRub: null, workRub: null, gateRoutineRub: null, gateDeepRub: null,
+  pricedTasks: 0, rows: 0, unpricedTasks: 0, tasksWithCostField: 0,
+  coveragePct: null, deepSharePct: null, foreignRequests: null,
+  unfilteredTasks: 0, unfilteredRequests: null,
+  pricedMergedTasks: 0, perMergedRub: null,
+};
+
+const EMPTY_TOKENS = {
+  in: null, out: null, cache: null, total: null,
+  tasksWithTokens: 0, tasksWithTokensMerged: 0, coveragePct: null, perMerged: null,
+};
+
+function summaryCost(summary) {
+  return (summary && summary.cost) || EMPTY_COST;
+}
+
+function summaryTokens(summary) {
+  return (summary && summary.tokens) || EMPTY_TOKENS;
+}
+
+function setStatusDot(status) {
+  const dot = $('status-dot');
   dot.dataset.status = status;
   dot.title = t(`app.dot.${status}`) || status;
 }
@@ -1104,12 +1181,27 @@ function renderAll() {
     hideBanner('warn-banner');
   }
 
-  renderOverview();
-  renderTasks();
-  renderRules();
-  renderEvals();
-  renderReview();
-  renderMoney();
+  /* One broken section reports itself and leaves the rest of the dashboard
+     usable: a missing summary field must not cost the user the task table. */
+  const failures = [];
+  const guard = (name, fn) => {
+    try {
+      fn();
+    } catch (error) {
+      failures.push(`${name}: ${error.message}`);
+    }
+  };
+  guard(t('tab.overview'), renderOverview);
+  guard(t('tab.tasks'), renderTasks);
+  guard(t('tab.money'), renderMoney);
+  guard(t('tab.rules'), renderRules);
+  guard(t('tab.evals'), renderEvals);
+  guard(t('tab.review'), renderReview);
+
+  if (failures.length) {
+    const previous = data.warnings && data.warnings.length ? `${$('warn-banner').textContent}\n\n` : '';
+    showBanner('warn-banner', previous + t('app.renderWarn', { list: failures.join('\n') }));
+  }
 
   if (state.pendingTask) {
     const key = state.pendingTask;
@@ -1143,7 +1235,7 @@ function renderOverview() {
   const work = s.workP90;
   const fix = s.fixShare;
   const violations = s.violations;
-  const cost = s.cost;
+  const cost = summaryCost(s);
 
   const kinds = violations.byKind
     .filter((entry) => entry.count > 0)
@@ -1553,7 +1645,7 @@ function renderCostChart(opts) {
       (showLine ? `<span><i class="swatch swatch-line"></i>${esc(t('eff.legendLine'))}</span>` : '');
   }
 
-  const cost = state.data.summary.cost;
+  const cost = summaryCost(state.data.summary);
   const coverage = t('eff.coverageNote', { priced: cost.pricedTasks, rows: cost.tasksWithCostField });
   const thin = cost.pricedTasks < MIN_COST_SAMPLE || pricedBuckets.length < 2
     ? ` \u00b7 ${t('eff.thin', { tasks: cost.pricedTasks, buckets: pricedBuckets.length })}`
@@ -1565,10 +1657,166 @@ function renderCostChart(opts) {
   return true;
 }
 
+/* Efficiency is read as a spread around the median, per day: the median is the
+   zero line, a bar above it means that day cost more than a typical day. A
+   trend line needs weeks of priced history; a spread is meaningful sooner and
+   says plainly how far a day strays from the norm. */
+function efficiencySeries(metric) {
+  const days = state.data.summary.days || [];
+  return days.map((bucket) => {
+    const denominator = metric === 'rub' ? bucket.pricedMerged : bucket.tokensMerged;
+    const value = denominator > 0
+      ? (metric === 'rub' ? bucket.cost : bucket.tokens) / denominator
+      : null;
+    return {
+      key: bucket.key,
+      date: bucket.start,
+      value,
+      n: denominator,
+      merged: bucket.merged,
+    };
+  });
+}
+
+function medianOf(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function resolveCostMetric() {
+  if (state.costMetric) return state.costMetric;
+  const rubDays = efficiencySeries('rub').filter((point) => point.value !== null).length;
+  return rubDays >= 2 ? 'rub' : 'tokens';
+}
+
+function formatEfficiency(metric, value) {
+  if (value === null || value === undefined) return DASH;
+  return metric === 'rub' ? money(value) : compactNum(value);
+}
+
+function renderEfficiencySpread() {
+  const host = $('chart-cost');
+  const legend = $('cost-legend');
+  const caption = $('cost-caption');
+  host.innerHTML = '';
+  const metric = resolveCostMetric();
+  const metricLabel = metric === 'rub' ? t('eff.metricRub') : t('eff.metricTokens');
+  const series = efficiencySeries(metric);
+  const defined = series.filter((point) => point.value !== null);
+  const median = medianOf(defined.map((point) => point.value));
+
+  if (defined.length < 2) {
+    host.innerHTML = `<p class="chart-empty">${esc(defined.length
+      ? t('eff.thinSpread', { days: defined.length })
+      : t('eff.noMetric'))}</p>`;
+    if (legend) legend.innerHTML = '';
+    if (caption) caption.textContent = '';
+    return;
+  }
+
+  const W = hostWidth(host, 720);
+  const H = 210;
+  const M = { l: 54, r: 16, t: 12, b: 26 };
+  const iw = W - M.l - M.r;
+  const ih = H - M.t - M.b;
+  const maxDev = Math.max(...defined.map((point) => Math.abs(point.value - median)));
+  const step = niceStep(Math.max(maxDev, 1e-9), metric === 'rub' ? 0.01 : 1000);
+  const devMax = step * Math.max(1, Math.ceil(maxDev / step));
+  const y = (deviation) => M.t + ih / 2 - (deviation / devMax) * (ih / 2);
+
+  const svg = svgEl('svg', {
+    viewBox: `0 0 ${W} ${H}`, width: W, height: H,
+    preserveAspectRatio: 'xMidYMid meet', role: 'img',
+    'aria-label': t('eff.aria', { metric: metricLabel }),
+  });
+
+  for (let value = -devMax; value <= devMax + 1e-9; value += step) {
+    const yy = y(value);
+    svg.appendChild(svgEl('line', {
+      class: Math.abs(value) < 1e-9 ? 'median-line' : 'grid-line',
+      x1: M.l, x2: W - M.r, y1: yy, y2: yy,
+    }));
+    const label = metric === 'rub'
+      ? (Math.abs(value) >= 10 ? String(Math.round(value)) : value.toFixed(2).replace(/0+$/, '').replace(/\.$/, ''))
+      : compactNum(Math.abs(value) < 1 ? 0 : value);
+    svg.appendChild(svgEl('text', {
+      x: M.l - 6, y: yy + 3.5, 'text-anchor': 'end', class: Math.abs(value) < 1e-9 ? 'value' : 'dim',
+    }, label));
+  }
+
+  const groupWidth = iw / series.length;
+  const barWidth = Math.max(4, Math.min(22, groupWidth * 0.5));
+  const zeroY = y(0);
+
+  series.forEach((point, index) => {
+    const center = M.l + index * groupWidth + groupWidth / 2;
+    svg.appendChild(svgEl('text', {
+      x: center, y: H - 8, 'text-anchor': 'middle', class: 'label',
+    }, point.key));
+
+    if (point.value === null) {
+      svg.appendChild(svgEl('rect', {
+        class: 'bar-empty', x: center - barWidth / 2, y: zeroY - 1, width: barWidth, height: 2, rx: 1,
+      }));
+      return;
+    }
+
+    const deviation = point.value - median;
+    const height = Math.max(1.5, Math.abs(deviation) / devMax * (ih / 2));
+    const rect = svgEl('rect', {
+      class: deviation >= 0 ? 'bar-over' : 'bar-under',
+      x: center - barWidth / 2,
+      y: deviation >= 0 ? zeroY - height : zeroY,
+      width: barWidth,
+      height,
+      rx: 1,
+    });
+    const delta = `${deviation >= 0 ? '+' : '\u2212'}${formatEfficiency(metric, Math.abs(deviation))}`;
+    rect.appendChild(svgEl('title', {}, t('eff.dayTip', {
+      date: point.date,
+      value: formatEfficiency(metric, point.value),
+      n: point.n,
+      delta,
+    })));
+    svg.appendChild(rect);
+  });
+
+  /* The median is the reference line; the legend names its value, so the axis
+     end stays free of text that would clip on a narrow viewport. */
+
+  host.appendChild(svg);
+
+  if (legend) {
+    legend.innerHTML =
+      `<span><i class="swatch swatch-over"></i>${esc(t('eff.over'))}</span>` +
+      `<span><i class="swatch swatch-under"></i>${esc(t('eff.under'))}</span>` +
+      `<span><i class="swatch swatch-line"></i>${esc(t('eff.median', { value: formatEfficiency(metric, median) }))}</span>`;
+  }
+
+  const cost = summaryCost(state.data.summary);
+  const coverage = metric === 'rub'
+    ? t('eff.coverageNote', { priced: cost.pricedTasks, rows: cost.tasksWithCostField })
+    : t('eff.tokensCoverageNote', {
+      priced: summaryTokens(state.data.summary).tasksWithTokens,
+      rows: state.data.ledger.length,
+    });
+  if (caption) {
+    caption.innerHTML = esc(t('eff.spreadCaption', {
+      metric: metricLabel, days: defined.length, coverage,
+    }));
+  }
+}
+
+function tokensCovered() {
+  return summaryTokens(state.data.summary).tasksWithTokens;
+}
+
 function renderEfficiency() {
   if (!state.data) return;
-  const cost = state.data.summary.cost;
-  const tokens = state.data.summary.tokens;
+  const cost = summaryCost(state.data.summary);
+  const tokens = summaryTokens(state.data.summary);
 
   const covered = cost.coveragePct === null ? DASH : `${num(cost.coveragePct, 0)}%`;
   const deep = cost.deepSharePct === null ? DASH : `${num(cost.deepSharePct, 0)}%`;
@@ -1587,12 +1835,24 @@ function renderEfficiency() {
       <div class="n">${esc(note)}</div>
     </div>`).join('');
 
-  renderCostChart({ host: 'chart-cost', legend: 'cost-legend', caption: 'cost-caption', height: 210 });
+  renderEfficiencySpread();
+  syncMetricButtons();
+}
+
+function syncMetricButtons() {
+  const host = $('cost-metric');
+  if (!host) return;
+  const active = resolveCostMetric();
+  host.querySelectorAll('button[data-metric]').forEach((button) => {
+    const on = button.dataset.metric === active;
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-pressed', String(on));
+  });
 }
 
 function renderMoney() {
   if (!state.data) return;
-  const cost = state.data.summary.cost;
+  const cost = summaryCost(state.data.summary);
   const credits = state.data.summary.credits;
   const kpis = $('money-kpis');
   const note = $('money-note');
@@ -1650,9 +1910,17 @@ function renderMoney() {
     }),
   ].join('');
 
-  note.textContent = credits.tasksWithCredits
-    ? t('money.creditsNote', { value: `${num(credits.total, 2)} ${t('unit.credits')}` })
-    : '';
+  note.textContent = [
+    credits.tasksWithCredits
+      ? t('money.creditsNote', { value: `${num(credits.total, 2)} ${t('unit.credits')}` })
+      : '',
+    cost.unfilteredTasks
+      ? t('money.unfilteredNote', {
+        tasks: cost.unfilteredTasks,
+        req: cost.unfilteredRequests === null ? DASH : int(cost.unfilteredRequests),
+      })
+      : '',
+  ].filter(Boolean).join(' ');
 
   $('money-permerge').textContent = cost.perMergedRub === null
     ? ''
@@ -1924,7 +2192,7 @@ const PANEL_GROUPS = [
   ['group.identity', ['key', 'repo', 'task', 'taskNum', 'spec', 'base', 'baseCommit', 'mergeHead', 'runId', 'parent', 'outcome', 'mode']],
   ['group.rounds', ['attempts', 'continuations', 'workFailed', 'workWithExit', 'gateRounds', 'fixRounds', 'deepGates', 'finalVerdict']],
   ['group.time', ['minutesToFirstGate', 'minutesTotal', 'workMinutesSum', 'workMinutesMax', 'tzUnknown']],
-  ['group.cost', ['costRub', 'costWorkRub', 'costGateRoutineRub', 'costGateDeepRub', 'costCoverage', 'costForeign']],
+  ['group.cost', ['costRub', 'costWorkRub', 'costGateRoutineRub', 'costGateDeepRub', 'costCoverage', 'costUnfiltered', 'costForeign']],
   ['group.tokens', ['tokensIn', 'tokensOut', 'cacheRead']],
   ['group.credits', ['credits', 'creditsWork', 'creditsGate', 'creditCap', 'overCap']],
   ['group.runtime', ['runtime', 'model', 'agent', 'effort', 'createdAt']],
@@ -1994,6 +2262,11 @@ function openTask(key) {
     ...kinds.map((kind) => chip('red', kind)),
     row.tzUnknown ? chip('yellow', t('panel.tzUnknown')) : '',
     row.overCap ? chip('red', t('panel.overCap')) : '',
+    /* Rubles were counted but the model was unknown, so the work/gate split is
+       a best effort and the task says so instead of looking exact. */
+    (row.costUnfiltered || 0) > 0
+      ? chip('yellow', t('panel.unfilteredChip', { n: row.costUnfiltered }), t('panel.unfilteredTitle'))
+      : '',
   ].filter(Boolean).join('');
 
   const groups = PANEL_GROUPS.map(([titleKey, keys]) => {

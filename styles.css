@@ -486,3 +486,12 @@ td.cell-regression .eval-pill { background: #2a1417; box-shadow: inset 0 0 0 1px
   .tabs { overflow-x: auto; scrollbar-width: thin; }
   .tabs button { flex: 0 0 auto; }
 }
+
+/* ---------- efficiency spread ---------- */
+
+.chart .bar-over { fill: var(--amber); }
+.chart .bar-under { fill: var(--teal); }
+.chart .bar-over:hover, .chart .bar-under:hover { filter: brightness(1.2); }
+.chart .median-line { stroke: var(--blue); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.swatch-over { background: var(--amber); }
+.swatch-under { background: var(--teal); }

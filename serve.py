@@ -62,7 +62,7 @@ LEDGER_NUMERIC = (
     # different unit and are never added together.
     "tokensIn", "tokensOut", "cacheRead",
     "costRub", "costReported", "costWorkRub", "costGateRoutineRub",
-    "costGateDeepRub", "costPriced", "costUnpriced", "costForeign",
+    "costGateDeepRub", "costPriced", "costUnpriced", "costForeign", "costUnfiltered",
 )
 LEDGER_BOOL = ("tzUnknown", "overCap")
 OUTCOMES = ("merged", "closed", "active", "open")
@@ -462,6 +462,21 @@ def load_evals(cache, path, strict=False):
 # summary
 # --------------------------------------------------------------------------- #
 
+def add_bucket_tokens(bucket, row):
+    """Tokens are recorded independently of the price; a stored zero in input or
+    output is the producer's 'not collected' and must not count as a measurement."""
+    tokens_in = row.get("tokensIn")
+    tokens_out = row.get("tokensOut")
+    cache = row.get("cacheRead")
+    if tokens_in is None and tokens_out is None and cache is None:
+        return
+    if not (tokens_in or 0) and not (tokens_out or 0):
+        return
+    bucket["tokens"] += (tokens_in or 0) + (tokens_out or 0) + (cache or 0)
+    if row.get("outcome") == "merged":
+        bucket["tokensMerged"] += 1
+
+
 def iso_week_start(moment):
     day = moment.date() if isinstance(moment, dt.datetime) else moment
     return day - dt.timedelta(days=day.weekday())
@@ -541,7 +556,7 @@ def build_summary(rows, rules, reviews, evals, warnings):
             "start": start.isoformat(),
             "end": (start + dt.timedelta(days=6)).isoformat(),
             "merged": 0, "fix": 0, "total": 0,
-            "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0,
+            "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0, "tokens": 0, "tokensMerged": 0,
         })
     week_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in weeks}
     for row in rows:
@@ -558,12 +573,13 @@ def build_summary(rows, rules, reviews, evals, warnings):
         if (row.get("fixRounds") or 0) > 0:
             bucket["fix"] += 1
         add_bucket_cost(bucket, row)
+        add_bucket_tokens(bucket, row)
 
     days = []
     for offset in reversed(range(14)):
         day = reference - dt.timedelta(days=offset)
         days.append({"key": day.strftime("%d"), "start": day.isoformat(), "merged": 0, "fix": 0, "total": 0,
-                     "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0})
+                     "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0, "tokens": 0, "tokensMerged": 0})
     day_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in days}
     for row in rows:
         stamp = row.get("createdAtParsed")
@@ -579,6 +595,7 @@ def build_summary(rows, rules, reviews, evals, warnings):
         if (row.get("fixRounds") or 0) > 0:
             bucket["fix"] += 1
         add_bucket_cost(bucket, row)
+        add_bucket_tokens(bucket, row)
 
     for bucket in weeks + days:
         for name in ("cost", "costWork", "costGate"):
@@ -602,6 +619,8 @@ def build_summary(rows, rules, reviews, evals, warnings):
     cost_routine = cost_sum("costGateRoutineRub")
     cost_deep = cost_sum("costGateDeepRub")
     foreign_values = [row.get("costForeign") for row in priced if row.get("costForeign") is not None]
+    unfiltered_values = [row.get("costUnfiltered") for row in rows if row.get("costUnfiltered") is not None]
+    unfiltered_total = sum(unfiltered_values) if unfiltered_values else 0
     priced_merged = [row for row in priced if row.get("outcome") == "merged"]
 
     # Tokens are recorded independently of the price: an unpriced row can still
@@ -688,6 +707,11 @@ def build_summary(rows, rules, reviews, evals, warnings):
             "coveragePct": round2(100.0 * len(priced) / len(cost_rows)) if cost_rows else None,
             "deepSharePct": round2(100.0 * (cost_deep or 0) / cost_total) if cost_total else None,
             "foreignRequests": int(sum(foreign_values)) if foreign_values else None,
+            # Requests whose model was unknown: their rubles are counted, but the
+            # work/gate split is approximate, and the UI says so per task.
+            "unfilteredTasks": sum(
+                1 for row in rows if (row.get("costUnfiltered") or 0) > 0),
+            "unfilteredRequests": int(unfiltered_total) if unfiltered_values else None,
             "pricedMergedTasks": len(priced_merged),
             "perMergedRub": round4(cost_total / len(priced_merged))
             if cost_total is not None and priced_merged else None,
@@ -916,11 +940,13 @@ def selftest(paths):
         coverage = "n/a" if cost["coveragePct"] is None else "%.1f%%" % cost["coveragePct"]
         report(True, "cost",
                "%d priced row(s), %s RUB (work %s, routine %s, deep %s = %s of the bill); "
-               "coverage %s of %d row(s); %s foreign request(s)" % (
+               "coverage %s of %d row(s); %s foreign request(s); %d task(s) with %d unfiltered request(s)" % (
                    cost["pricedTasks"], rub(cost["totalRub"]), rub(cost["workRub"]),
                    rub(cost["gateRoutineRub"]), rub(cost["gateDeepRub"]), share,
                    coverage, cost["tasksWithCostField"],
-                   "n/a" if cost["foreignRequests"] is None else cost["foreignRequests"]))
+                   "n/a" if cost["foreignRequests"] is None else cost["foreignRequests"],
+                   cost["unfilteredTasks"],
+                   "n/a" if cost["unfilteredRequests"] is None else cost["unfilteredRequests"]))
         report(True, "tokens",
                "%s in / %s out / %s cache over %d row(s) (coverage %s)" % (
                    "n/a" if tokens["in"] is None else int(tokens["in"]),
