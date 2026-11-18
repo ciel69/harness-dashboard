@@ -3045,13 +3045,17 @@ function renderProjects() {
       let spend, spendTitle;
       if (hasTotal) {
         spend = `≈ ${moneyCell(item.totalRub)} ${t('unit.rub')}`;
-        const parts = [];
-        if (hasCost) parts.push(`OpenCode ${moneyCell(item.costRub)} ₽`);
-        if (item.overheadRub !== null && item.overheadRub !== undefined) {
-          parts.push(`${t('projects.overheadLabel')} ${moneyCell(item.overheadRub)} ₽`);
-        }
-        if (hasCredits) parts.push(`Kiro ≈ ${moneyCell(item.creditsRub)} ₽`);
-        spendTitle = parts.join(' · ');
+        spendTitle = [
+          hasCost
+            ? `${t('projects.splitTasks')} ${moneyCell(item.costRub)} ${t('unit.rub')}`
+            : `${t('projects.splitTasks')} ${t('value.notMeasured')}`,
+          item.overheadRub !== null && item.overheadRub !== undefined
+            ? `${t('projects.overheadLabel')} ${moneyCell(item.overheadRub)} ${t('unit.rub')}`
+            : `${t('projects.overheadLabel')} ${t('value.notMeasured')}`,
+          hasCredits
+            ? `${t('projects.splitCredits')} ≈ ${moneyCell(item.creditsRub)} ${t('unit.rub')}`
+            : `${t('projects.splitCredits')} ${t('value.notMeasured')}`,
+        ].join(' · ');
       } else if (hasCost) {
         spend = `${moneyCell(item.costRub)} ${t('unit.rub')}`;
         spendTitle = '';
