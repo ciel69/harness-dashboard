@@ -263,6 +263,11 @@ const I18N = {
     'projects.chartAria': 'Merged tasks per day in {repo}',
     'projects.chartNote': '{n} day(s)',
     'projects.chartCaption': '{merged} of {tasks} tasks in this project are merged. Bars are merges per day; the tooltip carries that day\'s spend.',
+    'projects.overhead': 'outside tasks: {rub} \u20bd \u00b7 {credits} cr \u00b7 {sessions} sessions',
+    'projects.overheadNoData': 'outside tasks: no data',
+    'projects.overheadLabel': 'outside tasks',
+    'projects.sessions': 'sessions',
+    'projects.overheadTitle': '{priced} of {sessions} priced',
     'money.specsTitle': 'Cost per spec',
     'money.specsCaption': 'A spec is a group of tasks from one spec file. Price is known for {priced} of {specs} spec(s); the average per priced spec is {avg}. A spec with no priced task shows a dash, never 0.',
     'money.specsCount': '{tasks} task(s) in {specs} spec(s)',
@@ -797,6 +802,11 @@ const I18N = {
     'projects.chartAria': 'Слито задач по дням в {repo}',
     'projects.chartNote': 'дней {n}',
     'projects.chartCaption': 'Слито {merged} из {tasks} задач проекта. Столбики — слияния по дням; траты дня в подсказке.',
+    'projects.overhead': 'вне задач: {rub} \u20bd \u00b7 {credits} кр. \u00b7 {sessions} сессий',
+    'projects.overheadNoData': 'вне задач: нет данных',
+    'projects.overheadLabel': 'вне задач',
+    'projects.sessions': 'сессий',
+    'projects.overheadTitle': '{priced} из {sessions} с ценой',
     'money.specsTitle': 'Стоимость по спекам',
     'money.specsCaption': 'Спека — это группа задач из одного файла спеки. Цена известна у {priced} из {specs} спек; в среднем на спеку с ценой — {avg}. У спеки без оценённых задач стоит прочерк, а не ноль.',
     'money.specsCount': 'задач {tasks} в {specs} спеках',
@@ -2952,6 +2962,24 @@ function projectTotals(project) {
   })).join('');
 }
 
+function projectOverheadLine(project) {
+  const hasSessions = project.overheadSessions !== null && project.overheadSessions !== undefined;
+  const hasRub = project.overheadRub !== null && project.overheadRub !== undefined;
+  const hasCredits = project.overheadCredits !== null && project.overheadCredits !== undefined;
+  if (!hasSessions && !hasRub && !hasCredits) {
+    return `<p class="project-overhead dim">${esc(t('projects.overheadNoData'))}</p>`;
+  }
+  const parts = [];
+  if (hasRub) parts.push(`${moneyCell(project.overheadRub)} ${t('unit.rub')}`);
+  if (hasCredits) parts.push(`${num(project.overheadCredits, 2)} ${t('unit.credits')}`);
+  if (hasSessions) parts.push(`${int(project.overheadSessions)} ${t('projects.sessions')}`);
+  const title = t('projects.overheadTitle', {
+    priced: int(project.overheadPricedSessions),
+    sessions: int(project.overheadSessions),
+  });
+  return `<p class="project-overhead" title="${esc(title)}">${esc(t('projects.overheadLabel'))}: ${esc(parts.join(' \u00b7 '))}</p>`;
+}
+
 function renderProjects() {
   if (!state.data) return;
   const projects = state.data.summary.projects || [];
@@ -2991,6 +3019,14 @@ function renderProjects() {
         ? ` (${specsDiskCount})`
         : '';
       
+      const hasRub = item.overheadRub !== null && item.overheadRub !== undefined;
+      const hasCred = item.overheadCredits !== null && item.overheadCredits !== undefined;
+      const overheadCompact = (hasRub || hasCred)
+        ? `<div class="pc-row dim"><span>${esc(t('projects.overheadLabel'))}</span><span class="mono">${
+          hasRub ? `${moneyCell(item.overheadRub)} ${t('unit.rub')}` : `${num(item.overheadCredits, 2)} ${t('unit.credits')}`
+        }</span></div>`
+        : '';
+      
       return `<a class="project-card" href="#projects/${encodeURIComponent(item.repo)}">
         <div class="pc-head">
           <span class="pc-name">${esc(item.repo)}</span>
@@ -3000,6 +3036,7 @@ function renderProjects() {
         <div class="pc-row"><span>${esc(t('projects.tasksKpi'))}</span><span class="mono">${int(item.tasks)}</span></div>
         <div class="pc-row"><span>${esc(t('projects.perMerge'))}</span><span class="mono">${per}</span></div>
         <div class="pc-row"><span>${esc(t('projects.pricedKpi'))}</span><span class="mono">${int(item.priced)} / ${int(item.tasks)}</span></div>
+        ${overheadCompact}
         <div class="pc-row dim"><span>${esc(t('projects.specsCount', { n: item.specs }))}${specsInfo}</span><span class="mono">${item.tokens === null ? DASH : compactNum(item.tokens)}</span></div>
       </a>`;
     }).join('');
@@ -3013,6 +3050,7 @@ function renderProjects() {
     tasks: project.tasks, merged: project.merged, specs: project.specs,
   });
   $('project-kpis').innerHTML = projectTotals(project);
+  $('project-overhead').innerHTML = projectOverheadLine(project);
 
   const specs = projectSpecs(project.repo);
   $('project-specs-count').textContent = t('projects.specsCount', { n: specs.length });
