@@ -27,7 +27,13 @@ _Tests: mvp_
   - Два числа: измеренное и оценка; «измерено + оценка» только с пометкой «оценка» и без утверждений о покрытии объединённой суммы.
   - `valuationStatus = "missing"` → путь к файлу; `"invalid"` → путь и поле из кода ошибки; никогда `0 ₽`.
   - i18n RU/EN.
-  - Приёмка: `node --check app.js`; на живом `/api/state` hero показывает сумму, разбивку и долю счёта, строка оценки несёт покрытие в кредитах и строках, раскрытие — ставку и курс; измеренный итог не смешан с оценкой.
+  - Приёмка: `node --check app.js`; на живом `/api/state` проверяется каждое из: `hero.value == cost.totalRub + overhead.totalRub` и
+  `hero.value != hero.value + credits.valuation.estimatedRub`; строка задач равна `cost.totalRub`;
+  доля равна `100*overhead.totalRub/hero.value` с точностью до 0.1; покрытие сессий равно
+  `pricedSessions/(sessions-coveredSessions)`; строка оценки содержит `estimatedCredits/credits` и
+  `estimatedRows/rows`; `valuationStatus`, `credits-pricing-invalid:<field>` и `sources.pricing` наблюдаемы
+  на живом ответе, а отсутствие файла и невалидный файл проверены прогоном с `--credits-pricing` (фикстура
+  и битая фикстура).
   - _Requirements: 2.2, 2.3, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 4.6_
 
 - [ ] 3. README: контракт файла цен и правило двух чисел
