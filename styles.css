@@ -64,6 +64,7 @@ a { color: var(--blue); }
 .mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
 .dim { color: var(--dim); }
+.estimate { color: var(--dim); opacity: 0.85; }
 .caption { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
 .hint { color: var(--muted); font-size: 12px; }
 
@@ -233,9 +234,27 @@ a { color: var(--blue); }
   letter-spacing: -.02em;
   white-space: nowrap;
 }
-.kpi-value small { font-size: 12px; color: var(--muted); margin-left: 3px; letter-spacing: 0; }
+/* The unit is part of the number: 0.55em of the value, same baseline, softened. */
+.kpi-value small { font-size: .55em; color: inherit; opacity: .75; margin-left: .25em; letter-spacing: 0; vertical-align: baseline; }
 .kpi-sub { color: var(--muted); font-size: 11.5px; min-height: 16px; overflow-wrap: anywhere; }
 .kpi-sub .mono { color: var(--muted); }
+
+/* ---------- the money headline ---------- */
+
+.kpi-hero { grid-column: 1 / -1; padding: 16px 18px 14px; }
+.kpi-hero .kpi-label { font-size: 12.5px; }
+.kpi-hero .kpi-value { font-size: 38px; margin: 4px 0 0; flex: 0 0 auto; }
+.kpi-hero-body { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 36px; }
+.kpi-lines { list-style: none; margin: 0; padding: 0; flex: 1 1 340px; min-width: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.kpi-lines li { overflow-wrap: anywhere; }
+.kpi-lines .is-estimate { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line-2); }
+.kpi-lines .is-missing, .kpi-lines .is-problem { color: var(--yellow); }
+.kpi-detail { margin-top: 10px; color: var(--muted); font-size: 12px; }
+.kpi-detail summary { cursor: pointer; width: fit-content; }
+.kpi-detail summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 3px; }
+.kpi-detail p { margin: 6px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
+.kpi-grid-hero { grid-template-columns: minmax(0, 1fr); }
+.kpi-group-caption { margin: 14px 0 8px; }
 
 /* ---------- chips ---------- */
 
@@ -488,6 +507,7 @@ td.cell-regression .eval-pill { background: rgba(255, 123, 123, .14); box-shadow
   .brand h1 { font-size: 14px; }
   .kpi-grid { gap: 8px; }
   .kpi-value { font-size: 21px; }
+  .kpi-hero .kpi-value { font-size: 30px; }
   .filters .reset { margin-left: 0; }
   .chip-legend { flex-direction: column; gap: 4px; }
 }
@@ -509,6 +529,8 @@ td.cell-regression .eval-pill { background: rgba(255, 123, 123, .14); box-shadow
 
 /* ---------- money view ---------- */
 
+.kpi-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 560px) { .kpi-grid-3 { grid-template-columns: minmax(0, 1fr); } }
 .kpi-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @media (max-width: 1200px) { .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 #money-top-table tbody tr[data-key] { cursor: pointer; }
@@ -604,7 +626,7 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 .chart-tip .tip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .chart-tip .tip-date { font-size: 12px; color: var(--muted); }
 .chart-tip .tip-score { font-family: var(--mono); font-size: 21px; color: var(--text); letter-spacing: -.01em; }
-.chart-tip .tip-score small { font-size: 11px; color: var(--muted); margin-left: 1px; }
+.chart-tip .tip-score small { font-size: .55em; opacity: .75; margin-left: .25em; }
 .chart-tip .tip-delta { font-family: var(--mono); font-size: 11.5px; margin-top: 1px; }
 .chart-tip .tip-delta.up { color: var(--teal); }
 .chart-tip .tip-delta.down { color: var(--amber); }
