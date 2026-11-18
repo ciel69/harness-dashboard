@@ -40,6 +40,7 @@
   <section class="view" id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
     <div class="kpi-grid" id="kpis"></div>
     <p class="caption kpi-period" id="kpi-period"></p>
+    <p class="caption overview-specs-line" id="overview-specs-line" hidden></p>
 
     <div class="panel panel-verdict">
       <div class="panel-head">
@@ -182,6 +183,14 @@
           <span class="muted" id="project-specs-count"></span>
         </div>
         <div class="table-wrap" id="project-specs"></div>
+      </div>
+
+      <div class="panel" id="project-specs-disk" hidden>
+        <div class="panel-head">
+          <h2 data-i18n="projects.specsDiskHead">Specs on disk</h2>
+          <span class="muted" id="project-specs-disk-count"></span>
+        </div>
+        <div class="table-wrap" id="project-specs-disk-table"></div>
       </div>
 
       <div class="panel">
