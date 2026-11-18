@@ -252,6 +252,7 @@ const I18N = {
     'money.colModel': 'Model',
     'money.colTitle': 'Title',
     'money.colShare': 'Share',
+    'money.colShareTitle': 'Share of the overhead sessions; the provider residual is not part of it',
     'money.coveredByResidual': 'in residual',
     'money.notMeasured': 'not measured',
     'money.hot': 'hot',
@@ -739,6 +740,7 @@ const I18N = {
     'money.colModel': 'Модель',
     'money.colTitle': 'Название',
     'money.colShare': 'Доля',
+    'money.colShareTitle': 'Доля от overhead-сессий; остаток провайдера в неё не входит',
     'money.coveredByResidual': 'в остатке',
     'money.notMeasured': 'не измерено',
     'money.hot': 'дорого',
@@ -2854,7 +2856,7 @@ function renderOverhead() {
         <th class="num">${esc(t('col.tokensIn'))}</th>
         <th class="num">${esc(t('col.tokensOut'))}</th>
         <th class="num">${esc(t('col.cache'))}</th>
-        <th class="num" title="доля от overhead-сессий; остаток провайдера в неё не входит">${esc(t('money.colShare'))}</th>
+        <th class="num" title="${esc(t('money.colShareTitle'))}">${esc(t('money.colShare'))}</th>
       </tr></thead><tbody>
       ${sessions.map((row) => {
         const costDisplay = row.priced 
