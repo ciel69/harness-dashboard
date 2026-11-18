@@ -97,6 +97,18 @@ OVERHEAD_NUMERIC = (
 # the unit is Kiro credits (never rubles), or the row is account metadata.
 OVERHEAD_BY_DESIGN = ("covered-by-residual", "credits-are-not-rubles", "informational")
 
+# Kiro credits never become rubles: the price file only lets the summary show
+# what those credits would cost, always as an estimate and never inside cost.
+PRICING_FILE = "harness-credits-pricing.json"
+PRICING_MISSING = "credits-pricing-missing"
+PRICING_INVALID = "credits-pricing-invalid:"
+PRICING_REQUIRED = ("tiers", "fx")
+# The field the invalid fixture breaks; the selftest expects exactly this one.
+PRICING_INVALID_FIELD = "fx.validFrom"
+PRICING_FIXTURES = os.path.join(BASE_DIR, "tests", "fixtures", "credits")
+PRICING_SAMPLE = "credits.pricing.sample.json"
+PRICING_BROKEN = "credits.pricing.invalid.json"
+
 
 class DataError(Exception):
     """A source could not be parsed or violates the documented contract."""
@@ -317,7 +329,7 @@ class SourceCache:
         return value
 
 
-def resolve_paths(state_dir, evals_path):
+def resolve_paths(state_dir, evals_path, pricing_path=None):
     return {
         "state_dir": state_dir,
         "ledger": os.path.join(state_dir, LEDGER_FILE),
@@ -328,6 +340,10 @@ def resolve_paths(state_dir, evals_path):
         # and the dispatches it already subtracted come from the same state dir.
         "overhead": os.path.join(state_dir, OVERHEAD_FILE),
         "orca": os.path.join(state_dir, ORCA_FILE),
+        # The price file is owner-authored and optional: without it the summary
+        # says "missing" and prints no ruble estimate at all.
+        "pricing": os.path.abspath(pricing_path) if pricing_path
+        else os.path.join(state_dir, PRICING_FILE),
     }
 
 
@@ -575,6 +591,225 @@ def load_dispatches(cache, path):
                 "costSource": str(item.get("costSource") or ""),
             })
     return dispatches, []
+
+
+# --------------------------------------------------------------------------- #
+# Kiro credit valuation
+# --------------------------------------------------------------------------- #
+
+def pricing_day(value):
+    """`YYYY-MM-DD` from the price file, or None. Days are dates, never instants."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return None
+    try:
+        dt.date.fromisoformat(text)
+    except ValueError:
+        return None
+    return text
+
+
+def _validate_pricing(raw):
+    """(pricing, problems). One broken rule invalidates the whole file: a wrong
+    rate would silently turn an estimate into a number that reads as measured."""
+    def bad(field):
+        return None, [PRICING_INVALID + field]
+
+    if not isinstance(raw, dict):
+        return bad("root")
+    for name in PRICING_REQUIRED:
+        if name not in raw:
+            return bad(name)
+    if not isinstance(raw.get("tiers"), list):
+        return bad("tiers")
+    if not isinstance(raw.get("fx"), list):
+        return bad("fx")
+
+    tiers, rate_on_day = [], {}
+    for entry in raw["tiers"]:
+        if not isinstance(entry, dict):
+            return bad("tiers")
+        # Two sources of truth for the rate would let them disagree.
+        if "usdPerCredit" in entry:
+            return bad("tiers.usdPerCredit")
+        tier_id = str(entry.get("id") or "").strip()
+        if not tier_id:
+            return bad("tiers.id")
+        credits = as_num(entry.get("credits"))
+        if credits is None or credits <= 0:
+            return bad("tiers.credits")
+        usd = as_num(entry.get("usd"))
+        if usd is None or usd <= 0:
+            return bad("tiers.usd")
+        day = pricing_day(entry.get("validFrom"))
+        if day is None:
+            return bad("tiers.validFrom")
+        rate = usd / credits
+        # Several packages may start on one day only while they cost the same
+        # (1000/$20, 2000/$40, 5000/$100 are all 0.02). Two different rates on
+        # one day would make `rateRef` - and the estimate - a lie.
+        known = rate_on_day.setdefault(day, rate)
+        if abs(known - rate) > 1e-12:
+            return bad("tiers.validFrom")
+        tiers.append({"id": tier_id, "credits": credits, "usd": usd,
+                      "validFrom": day, "usdPerCredit": rate})
+
+    fx, fx_days = [], set()
+    for entry in raw["fx"]:
+        if not isinstance(entry, dict):
+            return bad("fx")
+        day = pricing_day(entry.get("validFrom"))
+        if day is None:
+            return bad("fx.validFrom")
+        kind = as_num(entry.get("rubPerUsd"))
+        if kind is None or kind <= 0:
+            return bad("fx.rubPerUsd")
+        if day in fx_days:
+            return bad("fx.validFrom")
+        fx_days.add(day)
+        fx.append({"rubPerUsd": kind, "validFrom": day})
+
+    return {"tiers": tiers, "fx": fx,
+            "overage": raw.get("overage"),
+            "currency": raw.get("currency")}, []
+
+
+def load_pricing(cache, path, strict=False):
+    """The owner-authored price file, read-only and cached by (mtime_ns, size).
+
+    Problems are the exact codes the summary carries upstream: a missing file is
+    `credits-pricing-missing` (an empty state, not a fault), anything doubtful is
+    `credits-pricing-invalid:<field>`.
+    """
+    pricing, problems = None, None
+    try:
+        raw = cache.read_json(path)
+    except DataError:
+        problems = [PRICING_INVALID + "json"]
+    else:
+        if raw is None:
+            problems = [PRICING_MISSING]
+        else:
+            pricing, problems = _validate_pricing(raw)
+    if problems and strict:
+        raise DataError("%s: %s" % (path, ", ".join(problems)))
+    return pricing, problems
+
+
+def rate_at(pricing, day):
+    """(rubPerCredit, rateRef) for a UTC day, or (None, None) before the first period.
+
+    The credit rate and the FX rate are chosen independently: each takes the last
+    entry whose `validFrom` is not after the day. A row between two FX dates but
+    inside one tier period therefore keeps the tier of the older period while
+    taking the newer rate - which is what `rateRef` spells out.
+    """
+    if not pricing or not day:
+        return None, None
+    tiers = [tier for tier in pricing.get("tiers") or () if tier["validFrom"] <= day]
+    fx = [entry for entry in pricing.get("fx") or () if entry["validFrom"] <= day]
+    if not tiers or not fx:
+        return None, None
+    tier_day = max(tier["validFrom"] for tier in tiers)
+    # Packages sharing a date cost the same by rule; the reference names the
+    # smallest id, so the label never depends on the order of the file.
+    tier = min((item for item in tiers if item["validFrom"] == tier_day),
+               key=lambda item: item["id"])
+    fx_entry = max(fx, key=lambda item: item["validFrom"])
+    rate = tier["usdPerCredit"] * fx_entry["rubPerUsd"]
+    return rate, "tier:%s@%s/fx@%s" % (tier["id"], tier_day, fx_entry["validFrom"])
+
+
+def credit_rows(ledger, overhead_rows):
+    """The rows the estimate covers: ledger `credits` and overhead `kind=kiro`.
+
+    Only the `credits` field is read, never `creditsWork + creditsGate` (its
+    parts), and a row without credits never enters the estimate.
+    """
+    rows = []
+    for row in ledger:
+        credits = as_num(row.get("credits"))
+        if not credits:
+            continue
+        stamp = parse_ts(row.get("createdAt"))
+        rows.append({"source": str(row.get("key") or ""), "credits": credits,
+                     "date": stamp.date().isoformat() if stamp else None})
+    for row in overhead_rows or ():
+        if row.get("kind") != "kiro":
+            continue
+        credits = as_num(row.get("credits"))
+        if not credits:
+            continue
+        day = pricing_day(row.get("at"))
+        rows.append({"source": str(row.get("key") or ""), "credits": credits,
+                     "date": day})
+    return rows
+
+
+def build_valuation(rows, pricing):
+    """`summary.credits.valuation`: a dated estimate that never claims to be a bill.
+
+    Rubles accumulate unrounded and are rounded once on the way out, so a rate
+    change cannot move an unrelated row by a rounding step.
+    """
+    if not pricing:
+        return None
+    total = estimated = rub = 0.0
+    estimated_rows = 0
+    refs, unpriced, days = {}, [], []
+    for row in rows:
+        credits = row["credits"]
+        total += credits
+        day = row.get("date")
+        if not day:
+            unpriced.append({"date": None, "source": row["source"], "credits": credits,
+                             "unpricedReason": "no-date"})
+            continue
+        days.append(day)
+        rate, ref = rate_at(pricing, day)
+        if rate is None:
+            unpriced.append({"date": day, "source": row["source"], "credits": credits,
+                             "unpricedReason": "no-pricing-period"})
+            continue
+        estimated += credits
+        estimated_rows += 1
+        rub += credits * rate
+        bucket = refs.setdefault(ref, {"rateRef": ref, "credits": 0.0, "rub": 0.0,
+                                       "estimateConfidence": "estimate"})
+        bucket["credits"] += credits
+        bucket["rub"] += credits * rate
+
+    warnings = []
+    if not rows:
+        warnings.append("no-credit-rows")
+    elif total and not estimated:
+        # A price file that starts after the first credits prices nothing; the
+        # UI shows two numbers, so zero coverage has to be said out loud.
+        warnings.append("credits-pricing-zero-coverage")
+
+    rate_refs = sorted(refs.values(), key=lambda item: item["rateRef"])
+    for entry in rate_refs:
+        entry["credits"] = round4(entry["credits"])
+        entry["rub"] = round2(entry["rub"])
+    return {
+        "estimatedRub": round2(rub) if estimated else None,
+        "credits": round4(total),
+        "estimatedCredits": round4(estimated),
+        "estimatedRows": estimated_rows,
+        "rows": len(rows),
+        "coveragePct": round2(100.0 * estimated / total) if total else None,
+        "rateRefs": rate_refs,
+        "unpricedCredits": round4(sum(item["credits"] for item in unpriced)),
+        "unpriced": unpriced,
+        "estimateConfidence": "estimate",
+        # The period of every accounted row, priced or not: a bound that only
+        # covered priced rows would shrink when a price file is late.
+        "periodStart": min(days) if days else None,
+        "periodEnd": max(days) if days else None,
+        "warnings": warnings,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -1314,7 +1549,8 @@ def build_overhead(rows, ledger_rows, dispatches):
     }
 
 
-def build_summary(rows, rules, reviews, evals, overhead, warnings):
+def build_summary(rows, rules, reviews, evals, overhead, warnings,
+                  pricing=None, pricing_problems=None, overhead_rows=None):
     # The overhead block travels next to the task bill and never inside it: the
     # four money fields below are copies, `perMergedRub` keeps its own inputs.
     overhead = overhead if isinstance(overhead, dict) else build_overhead([], [], [])
@@ -1510,6 +1746,17 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings):
             counts[outcome] += 1
     counts["rows"] = len(rows)
 
+    # The estimate is a separate block: `valuation` never reaches into `cost`,
+    # and a missing or invalid price file leaves measured money untouched.
+    if pricing is None:
+        status = "invalid" if any(
+            str(code).startswith(PRICING_INVALID) for code in (pricing_problems or ())) \
+            else "missing"
+        valuation = None
+    else:
+        status = "ok"
+        valuation = build_valuation(credit_rows(rows, overhead_rows), pricing)
+
     return {
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "window": window,
@@ -1547,6 +1794,11 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings):
             "tasksWithCredits": len(credits_all),
             "tasksWithWork": len(credits_work),
             "tasksWithGate": len(credits_gate),
+            # What those credits would cost, dated and marked as an estimate.
+            # `ok | missing | invalid`; the failure code travels in the top-level
+            # warnings, so the two can never disagree.
+            "valuationStatus": status,
+            "valuation": valuation,
         },
         # Kiro credits and rubles never meet: different unit, different bill.
         "cost": {
@@ -1615,10 +1867,14 @@ def build_state(paths, cache=None):
     evals, eval_problems = load_evals(cache, paths["evals"])
     overhead_rows, overhead_problems = load_overhead(cache, paths["overhead"])
     dispatches, dispatch_problems = load_dispatches(cache, paths["orca"])
+    pricing_path = paths.get("pricing") or os.path.join(paths["state_dir"], PRICING_FILE)
+    pricing, pricing_problems = load_pricing(cache, pricing_path)
     warnings = ledger_problems + rule_problems + review_problems + eval_problems
-    warnings += overhead_problems + dispatch_problems
+    warnings += overhead_problems + dispatch_problems + pricing_problems
     overhead = build_overhead(overhead_rows, ledger, dispatches)
-    summary = build_summary(ledger, rules, reviews, evals, overhead, ledger_problems)
+    summary = build_summary(ledger, rules, reviews, evals, overhead, ledger_problems,
+                            pricing=pricing, pricing_problems=pricing_problems,
+                            overhead_rows=overhead_rows)
     return {
         "generatedAt": summary["generatedAt"],
         # The page can offer a run button only when the server was started
@@ -1634,6 +1890,8 @@ def build_state(paths, cache=None):
             "evalsPresent": os.path.exists(paths["evals"]),
             "overhead": paths["overhead"],
             "overheadPresent": os.path.exists(paths["overhead"]),
+            "pricing": pricing_path,
+            "pricingPresent": os.path.exists(pricing_path),
         },
         "ledger": ledger,
         "rules": rules,
@@ -1793,6 +2051,205 @@ class DashboardServer(ThreadingHTTPServer):
 # selftest / cli
 # --------------------------------------------------------------------------- #
 
+def selftest_pricing(paths):
+    """Fixture checks for the credit valuation, one line per property.
+
+    The fixtures are the owner test of this contract: a valid file with three
+    packages on one day and two FX dates, a broken file that must be refused
+    naming its field, and synthetic credit rows that prove the rate and the FX
+    rate are chosen independently. The live price file only has to be readable:
+    absent is the documented empty state, invalid is a failure.
+    """
+    cache = SourceCache()
+    failures = 0
+
+    def report(ok, name, text):
+        nonlocal failures
+        if not ok:
+            failures += 1
+        print("%s %-15s %-10s %s" % ("[ok]  " if ok else "[fail]", "credits-pricing", name,
+                                     text))
+
+    live_path = paths.get("pricing")
+    live, live_problems = load_pricing(cache, live_path) if live_path \
+        else (None, [PRICING_MISSING])
+    live_invalid = any(str(code).startswith(PRICING_INVALID) for code in live_problems or ())
+    if live:
+        report(True, "live", "%d tier(s), %d fx rate(s) from %s" % (
+            len(live["tiers"]), len(live["fx"]), live_path))
+    elif live_invalid:
+        report(False, "live", "the live price file is invalid: %s (%s)" % (
+            (live_problems or ["?"])[0], live_path))
+    else:
+        report(True, "live", "not found - empty state allowed, valuationStatus=missing (%s)"
+               % live_path)
+
+    sample_path = os.path.join(PRICING_FIXTURES, PRICING_SAMPLE)
+    sample, sample_problems = load_pricing(cache, sample_path)
+    if sample is None:
+        report(False, "sample", "fixture unusable: %s (%s)" % (
+            (sample_problems or ["?"])[0], sample_path))
+        print("SELFTEST-CREDITS-PRICING failed: the sample fixture is unreadable",
+              file=sys.stderr)
+        return failures
+    tier_days = sorted({tier["validFrom"] for tier in sample["tiers"]})
+    fx_days = sorted({entry["validFrom"] for entry in sample["fx"]})
+    report(len(sample["tiers"]) == 3 and len(tier_days) == 1 and len(fx_days) == 2,
+           "sample", "%d tier(s) on %s, %d fx rate(s) %s" % (
+               len(sample["tiers"]), ", ".join(tier_days), len(fx_days),
+               " -> ".join(fx_days)))
+
+    # Synthetic credit rows: before the first period, between the FX dates, after
+    # the later FX date, after a tier appended below, and one without a date.
+    rows = [
+        {"source": "synthetic/before-period", "date": "2026-09-20", "credits": 100.0},
+        {"source": "synthetic/between-fx", "date": "2026-10-05", "credits": 1000.0},
+        {"source": "synthetic/after-fx", "date": "2026-10-20", "credits": 500.0},
+        {"source": "synthetic/november", "date": "2026-11-05", "credits": 400.0},
+        {"source": "synthetic/no-date", "date": None, "credits": 100.0},
+    ]
+    valuation = build_valuation(rows, sample)
+    first_tier = min(sample["tiers"], key=lambda item: item["id"])
+    later_fx = max(sample["fx"], key=lambda entry: entry["validFrom"])
+
+    # Property 2: the tier comes from the older period, the FX rate from the
+    # newer one - one date would decide both if the selection were not separate.
+    rate, ref = rate_at(sample, "2026-10-20")
+    expected_ref = "tier:%s@%s/fx@%s" % (
+        first_tier["id"], first_tier["validFrom"], later_fx["validFrom"])
+    expected_rate = first_tier["usdPerCredit"] * later_fx["rubPerUsd"]
+    report(first_tier["validFrom"] != later_fx["validFrom"]
+           and ref == expected_ref and rate is not None
+           and abs(rate - expected_rate) < 1e-12
+           and any(item["rateRef"] == expected_ref for item in valuation["rateRefs"]),
+           "select", "2026-10-20 -> %s at %.4f RUB/credit (tier dated %s, fx dated %s)" % (
+               ref, rate or 0.0, first_tier["validFrom"], later_fx["validFrom"]))
+
+    reasons = {item["source"]: item["unpricedReason"] for item in valuation["unpriced"]}
+    report(reasons.get("synthetic/before-period") == "no-pricing-period"
+           and reasons.get("synthetic/no-date") == "no-date"
+           and len(valuation["unpriced"]) == 2
+           and "synthetic/after-fx" not in reasons,
+           "unpriced", "before the first period -> no-pricing-period, no date -> no-date; "
+           "%.2f credit(s) stay out of the estimate" % valuation["unpricedCredits"])
+
+    priced_rows = [row for row in rows if row["date"] and rate_at(sample, row["date"])[0]]
+    want_credits = round4(sum(row["credits"] for row in rows))
+    want_estimated = round4(sum(row["credits"] for row in priced_rows))
+    want_rub = round2(sum(row["credits"] * rate_at(sample, row["date"])[0]
+                          for row in priced_rows))
+    empty = build_valuation([], sample)
+    report(valuation["credits"] == want_credits
+           and valuation["estimatedCredits"] == want_estimated
+           and valuation["estimatedRows"] == len(priced_rows)
+           and valuation["rows"] == len(rows)
+           and valuation["estimatedRub"] == want_rub
+           and valuation["coveragePct"] == round2(100.0 * want_estimated / want_credits)
+           and valuation["unpricedCredits"] == round4(want_credits - want_estimated)
+           and empty["estimatedRub"] is None and empty["coveragePct"] is None,
+           "coverage", "%s of %s credit(s) priced (%.2f%%), %.2f RUB over %d of %d row(s); "
+           "nothing priced -> estimatedRub null, coveragePct null" % (
+               valuation["estimatedCredits"], valuation["credits"],
+               valuation["coveragePct"], valuation["estimatedRub"],
+               valuation["estimatedRows"], valuation["rows"]))
+
+    # Property 4: the estimate is labelled everywhere it appears, and the block
+    # has exactly the documented keys - no `costRub` alias, no stray field.
+    expected_keys = {"estimatedRub", "credits", "estimatedCredits", "estimatedRows", "rows",
+                     "coveragePct", "rateRefs", "unpricedCredits", "unpriced",
+                     "estimateConfidence", "periodStart", "periodEnd", "warnings"}
+    refs_ok = all(entry["estimateConfidence"] == "estimate"
+                  and set(entry) == {"rateRef", "credits", "rub", "estimateConfidence"}
+                  for entry in valuation["rateRefs"])
+    unpriced_ok = all(set(item) == {"date", "source", "credits", "unpricedReason"}
+                      for item in valuation["unpriced"])
+    report(set(valuation) == expected_keys
+           and valuation["estimateConfidence"] == "estimate"
+           and refs_ok and unpriced_ok
+           and valuation["periodStart"] == "2026-09-20"
+           and valuation["periodEnd"] == "2026-11-05",
+           "contract", "%d keys, every rateRef and the block are 'estimate', period %s..%s" % (
+               len(valuation), valuation["periodStart"], valuation["periodEnd"]))
+
+    # Property 2, the other half: a later tier moves only rows at or after it.
+    grown_raw = json.loads(json.dumps(cache.read_json(sample_path)))
+    grown_raw["tiers"].append({"id": "sub-20000", "credits": 20000, "usd": 380,
+                               "validFrom": "2026-11-01"})
+    grown, grown_problems = _validate_pricing(grown_raw)
+    if grown is None:
+        report(False, "append", "the grown price file was refused: %s"
+               % (grown_problems or ["?"])[0])
+        grown = sample
+
+    def per_row(pricing):
+        out = {}
+        for row in rows:
+            if not row["date"]:
+                continue
+            row_rate, row_ref = rate_at(pricing, row["date"])
+            out[row["source"]] = [row_ref, None if row_rate is None
+                                  else round2(row_rate * row["credits"])]
+        return out
+
+    before, after = per_row(sample), per_row(grown)
+    untouched = all(before[key] == after[key] for key in before
+                    if key != "synthetic/november")
+    moved = after["synthetic/november"] != before["synthetic/november"] and \
+        after["synthetic/november"][0] == "tier:sub-20000@2026-11-01/fx@%s" % later_fx["validFrom"]
+    grown_valuation = build_valuation(rows, grown)
+    report(untouched and moved
+           and grown_valuation["estimatedRub"] == round2(
+               valuation["estimatedRub"] - before["synthetic/november"][1]
+               + after["synthetic/november"][1]),
+           "append", "tier 2026-11-01 appended: earlier rows unchanged (%s stays %s RUB), "
+           "2026-11-05 %s %s RUB -> %s %s RUB, total %s -> %s RUB" % (
+               before["synthetic/after-fx"][0], before["synthetic/after-fx"][1],
+               before["synthetic/november"][0], before["synthetic/november"][1],
+               after["synthetic/november"][0], after["synthetic/november"][1],
+               valuation["estimatedRub"], grown_valuation["estimatedRub"]))
+
+    broken_path = os.path.join(PRICING_FIXTURES, PRICING_BROKEN)
+    broken, broken_problems = load_pricing(cache, broken_path)
+    expected_code = PRICING_INVALID + PRICING_INVALID_FIELD
+    report(broken is None and broken_problems == [expected_code], "invalid",
+           "expected refusal: %s from %s" % (
+               (broken_problems or ["no code"])[0], os.path.basename(broken_path)))
+
+    # Property 1: the price file may not move a single measured ruble.
+    overhead_path = os.path.join(BASE_DIR, "tests", "fixtures", "overhead",
+                                 "overhead.sample.jsonl")
+    overhead_rows = []
+    if os.path.exists(overhead_path):
+        overhead_rows, _ = load_overhead(cache, overhead_path)
+    overhead = build_overhead(overhead_rows, [], [])
+    ledger = [
+        {"key": "fixture/t1", "repo": "fixture", "task": "t1", "outcome": "merged",
+         "costReported": 1, "costRub": 5.0, "costWorkRub": 3.0, "credits": 4.0,
+         "costGateRoutineRub": 1.0, "costGateDeepRub": 1.0,
+         "createdAt": "2026-11-17T10:00:00Z"},
+        {"key": "fixture/t2", "repo": "fixture", "task": "t2", "outcome": "merged",
+         "costReported": 1, "costRub": 2.5, "costWorkRub": 2.5, "credits": 1.5,
+         "costGateRoutineRub": 0.0, "costGateDeepRub": 0.0,
+         "createdAt": "2026-11-17T12:00:00Z"},
+    ]
+    without = build_summary(ledger, [], [], [], overhead, [])
+    priced = build_summary(ledger, [], [], [], overhead, [],
+                           pricing=sample, overhead_rows=overhead_rows)
+    report(without["cost"] == priced["cost"]
+           and without["overhead"]["totalRub"] == priced["overhead"]["totalRub"]
+           and "estimatedRub" not in priced["cost"]
+           and without["credits"]["valuationStatus"] == "missing"
+           and priced["credits"]["valuationStatus"] == "ok"
+           and priced["credits"]["valuation"] is not None,
+           "property-1", "cost %s RUB and overhead %s RUB identical with and without a price "
+           "file; valuationStatus missing -> ok, estimatedRub stays outside cost" % (
+               priced["cost"]["totalRub"], priced["overhead"]["totalRub"]))
+
+    if failures:
+        print("SELFTEST-CREDITS-PRICING failed: %d propert(ies)" % failures, file=sys.stderr)
+    return failures
+
+
 def selftest(paths):
     cache = SourceCache()
     failures = 0
@@ -1864,6 +2321,8 @@ def selftest(paths):
             report(True, "overhead", "not found - empty state allowed (%s)" % paths["overhead"])
     except DataError as exc:
         report(False, "overhead", str(exc), sys.stderr)
+
+    failures += selftest_pricing(paths)
 
     try:
         state = build_state(paths, cache)
@@ -2060,6 +2519,9 @@ def main(argv=None):
                              "and harness-reviews/ (default %s)" % DEFAULT_STATE_DIR)
     parser.add_argument("--evals", default=DEFAULT_EVALS,
                         help="eval runs JSONL (default %s)" % DEFAULT_EVALS)
+    parser.add_argument("--credits-pricing", metavar="PATH",
+                        help="Kiro price file to value credits with "
+                             "(default <state-dir>/%s)" % PRICING_FILE)
     parser.add_argument("--no-run", action="store_true",
                         help="disable eval runs from the page (POST /api/eval-run)")
     parser.add_argument("--selftest", action="store_true",
@@ -2072,7 +2534,8 @@ def main(argv=None):
     if args.selftest_overhead:
         return selftest_overhead(os.path.abspath(args.selftest_overhead))
 
-    paths = resolve_paths(os.path.abspath(args.state_dir), os.path.abspath(args.evals))
+    paths = resolve_paths(os.path.abspath(args.state_dir), os.path.abspath(args.evals),
+                          args.credits_pricing)
 
     if args.selftest:
         return selftest(paths)

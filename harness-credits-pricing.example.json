@@ -1,0 +1,22 @@
+{
+  "_readme": [
+    "Copy to ~/.config/opencode/state/harness-credits-pricing.json and keep the owner's real numbers there.",
+    "tiers: a subscription package -> usd / credits is the credit rate. Omit usdPerCredit; two sources of truth would disagree.",
+    "Several tiers may share one validFrom only if they cost the same (1000/$20, 2000/$40, 5000/$100 = 0.02 USD/credit).",
+    "rateRef names the alphabetically first id on that date: tier:sub-1000@2026-10-01/fx@2026-10-01.",
+    "fx: rubPerUsd per date; a repeated validFrom is always an error.",
+    "Rows are priced with the last validFrom not after the row's own UTC day, rate and FX independently.",
+    "Keep the earliest validFrom at or before your first credit row: a later start prices nothing and coverage reads 0%.",
+    "Edit before the run you want to revalue; the summary is read-only and never writes this file."
+  ],
+  "currency": "USD",
+  "tiers": [
+    { "id": "sub-1000", "credits": 1000, "usd": 20, "validFrom": "2026-10-01" },
+    { "id": "sub-2000", "credits": 2000, "usd": 40, "validFrom": "2026-10-01" },
+    { "id": "sub-5000", "credits": 5000, "usd": 100, "validFrom": "2026-10-01" }
+  ],
+  "overage": null,
+  "fx": [
+    { "rubPerUsd": 92.5, "validFrom": "2026-10-01" }
+  ]
+}
