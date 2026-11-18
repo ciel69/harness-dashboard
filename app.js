@@ -287,6 +287,16 @@ const I18N = {
     'money.colModel': 'Model',
     'money.colTitle': 'Title',
     'money.colShare': 'Share',
+    'money.tipPriceTitle': 'Price of this task',
+    'money.tipExact': 'OpenCode, exact',
+    'money.tipEstimate': 'Kiro, estimate',
+    'money.tipNoEstimate': 'no estimate',
+    'money.tipUnknownExact': 'not measured',
+    'money.tipWork': 'worker time',
+    'money.tipGates': 'gates',
+    'money.reason.no-credits': 'no credits recorded',
+    'money.reason.no-pricing-period': 'no tariff covers this date',
+    'money.reason.no-date': 'the row has no date',
     'money.heroTitleBoth': 'measured provider bill {measured} plus the Kiro estimate {estimated}',
     'unit.hour': 'h',
     'col.toGateTitle': 'time from the task start to the first gate',
@@ -814,6 +824,16 @@ const I18N = {
     'money.colModel': 'Модель',
     'money.colTitle': 'Название',
     'money.colShare': 'Доля',
+    'money.tipPriceTitle': 'Цена этой задачи',
+    'money.tipExact': 'OpenCode, точно',
+    'money.tipEstimate': 'Kiro, оценка',
+    'money.tipNoEstimate': 'нет оценки',
+    'money.tipUnknownExact': 'не измерено',
+    'money.tipWork': 'работа воркеров',
+    'money.tipGates': 'гейты',
+    'money.reason.no-credits': 'кредитов нет',
+    'money.reason.no-pricing-period': 'на эту дату нет тарифа',
+    'money.reason.no-date': 'у строки нет даты',
     'money.heroTitleBoth': 'измеренный счёт провайдера {measured} плюс оценка Kiro {estimated}',
     'unit.hour': 'ч',
     'col.toGateTitle': 'время от старта задачи до первого гейта',
@@ -2782,44 +2802,33 @@ function priceTipCard(row) {
   const hasEstimate = row.creditsEstimate && row.creditsEstimate.rub !== null;
   const hasCost = row.isPriced;
   const hasReason = row.creditsEstimate && row.creditsEstimate.reason;
-  
+  const reasonText = (code) => t('money.reason.' + code);
+  const rub = (value) => `${moneyCell(value)} ${t('unit.rub')}`;
+
   const rows = [];
-  
   if (hasCost && hasEstimate) {
-    // Both exist: show total, then breakdown
-    rows.push(['', `≈ ${moneyCell(total)} ${t('unit.rub')}`]);
-    rows.push(['OpenCode, точно', `${moneyCell(costRub)} ${t('unit.rub')}`]);
-    const credits = row.credits || 0;
-    const ref = row.creditsEstimate.rateRef || '';
-    rows.push(['Kiro, оценка', `${moneyCell(creditsRub)} ${t('unit.rub')}`]);
-    rows.push(['', `${num(credits, 2)} ${t('unit.credits')}, ${ref}`]);
-  } else if (hasCost && !hasEstimate) {
-    // Only cost: show it and explain estimate is missing
-    rows.push(['OpenCode, точно', `${moneyCell(costRub)} ${t('unit.rub')}`]);
-    if (hasReason) {
-      const reasonKey = `money.reason.${row.creditsEstimate.reason}`;
-      rows.push(['Kiro, оценка', t(reasonKey)]);
-    } else {
-      rows.push(['Kiro, оценка', 'нет оценки']);
-    }
-  } else if (!hasCost && hasEstimate) {
-    // Only estimate: say OpenCode is zero, show estimate
-    rows.push(['OpenCode, точно', 'кредитов нет']);
-    const credits = row.credits || 0;
-    const ref = row.creditsEstimate.rateRef || '';
-    rows.push(['Kiro, оценка', `${moneyCell(creditsRub)} ${t('unit.rub')}`]);
-    rows.push(['', `${num(credits, 2)} ${t('unit.credits')}, ${ref}`]);
+    rows.push(['', `\u2248 ${rub(total)}`]);
+    rows.push([t('money.tipExact'), rub(costRub)]);
+    rows.push([t('money.tipEstimate'), rub(creditsRub)]);
+    rows.push(['', `${num(row.credits || 0, 2)} ${t('unit.credits')}, ${row.creditsEstimate.rateRef || ''}`]);
+  } else if (hasCost) {
+    rows.push([t('money.tipExact'), rub(costRub)]);
+    rows.push([t('money.tipEstimate'), hasReason ? reasonText(row.creditsEstimate.reason) : t('money.tipNoEstimate')]);
+  } else if (hasEstimate) {
+    rows.push([t('money.tipExact'), t('money.tipUnknownExact')]);
+    rows.push([t('money.tipEstimate'), rub(creditsRub)]);
+    rows.push(['', `${num(row.credits || 0, 2)} ${t('unit.credits')}, ${row.creditsEstimate.rateRef || ''}`]);
   } else {
-    // Neither: show reason or fallback
-    if (hasReason) {
-      const reasonKey = `money.reason.${row.creditsEstimate.reason}`;
-      rows.push(['', t(reasonKey)]);
-    } else {
-      rows.push(['', t('value.notPriced')]);
-    }
+    rows.push(['', hasReason ? reasonText(row.creditsEstimate.reason) : t('value.notPriced')]);
   }
-  
-  return tipCard('', null, null, rows);
+
+  // The native title used to carry the role split; the card carries it now.
+  if (hasCost) {
+    rows.push([t('money.tipWork'), rub(row.costWorkRub)]);
+    rows.push([t('money.tipGates'), rub(row.costGateRub)]);
+  }
+
+  return tipCard(t('money.tipPriceTitle'), null, null, rows);
 }
 
 
