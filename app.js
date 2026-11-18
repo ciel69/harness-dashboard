@@ -2984,7 +2984,7 @@ function projectTotals(project) {
   const perMerge = hasPerMerge
     ? (hasCredits ? `≈ ${moneyCell(project.perMergedRub)}` : moneyCell(project.perMergedRub))
     : DASH;
-  const perMergeTitle = hasPerMerge ? t('projects.perMergeTitleFull') : t('money.notMeasured');
+  const perMergeTitle = hasPerMerge ? t('overview.perMergeTitle') : t('money.notMeasured');
   
   return [
     [t('projects.total'), spend, t('unit.rub'), t('projects.totalSubOne', { specs: project.specs }), spendTitle],
