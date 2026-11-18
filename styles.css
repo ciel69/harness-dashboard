@@ -701,3 +701,17 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover { background: #3d5570; }
+
+/* ---------- projects ---------- */
+
+.projects-table tbody tr.project-row td {
+  background: var(--panel-2);
+  border-top: 1px solid var(--line);
+}
+.projects-table tbody tr.project-row { cursor: pointer; }
+.projects-table tbody tr.project-row:hover td { background: rgba(77, 179, 255, .1); }
+.projects-table tbody tr.project-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.projects-table tbody tr.project-row:first-child td { border-top: 0; }
+.projects-table tbody tr.spec-row td { font-size: 12px; }
+.projects-table tbody tr.spec-row .spec-name { padding-left: 26px; color: var(--muted); }
+.projects-table tbody tr.spec-row .spec-name::before { content: "└ "; color: var(--line-2); }

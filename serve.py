@@ -615,6 +615,67 @@ def build_specs(rows):
     return specs
 
 
+def build_projects(rows, specs):
+    """Per-repo totals plus the specs that make them up. Same rules as the spec
+    table: rubles only from priced rows, coverage next to the sum."""
+    projects = {}
+    for row in rows:
+        repo = row.get("repo") or ""
+        bucket = projects.get(repo)
+        if bucket is None:
+            bucket = {
+                "repo": repo,
+                "tasks": 0,
+                "merged": 0,
+                "priced": 0,
+                "unpriced": 0,
+                "pricedMerged": 0,
+                "costRub": 0.0,
+                "workRub": 0.0,
+                "gateRub": 0.0,
+                "tokens": 0,
+                "tasksWithTokens": 0,
+                "specs": 0,
+            }
+            projects[repo] = bucket
+        bucket["tasks"] += 1
+        if row.get("outcome") == "merged":
+            bucket["merged"] += 1
+        if row_is_priced(row):
+            bucket["priced"] += 1
+            bucket["costRub"] += row.get("costRub") or 0.0
+            bucket["workRub"] += row.get("costWorkRub") or 0.0
+            bucket["gateRub"] += (row.get("costGateRoutineRub") or 0.0) + (row.get("costGateDeepRub") or 0.0)
+            if row.get("outcome") == "merged":
+                bucket["pricedMerged"] += 1
+        elif row.get("costReported") is not None:
+            bucket["unpriced"] += 1
+        if (row.get("tokensIn") or 0) or (row.get("tokensOut") or 0):
+            bucket["tokens"] += (row.get("tokensIn") or 0) + (row.get("tokensOut") or 0) + (row.get("cacheRead") or 0)
+            bucket["tasksWithTokens"] += 1
+
+    by_repo = {}
+    for spec in specs:
+        by_repo.setdefault(spec["repo"], []).append(spec)
+        projects[spec["repo"]]["specs"] = projects[spec["repo"]].get("specs", 0)
+
+    out = []
+    for repo, bucket in projects.items():
+        bucket["specs"] = len(by_repo.get(repo, []))
+        bucket["costRub"] = round4(bucket["costRub"]) if bucket["priced"] else None
+        bucket["workRub"] = round4(bucket["workRub"]) if bucket["priced"] else None
+        bucket["gateRub"] = round4(bucket["gateRub"]) if bucket["priced"] else None
+        bucket["tokens"] = bucket["tokens"] if bucket["tasksWithTokens"] else None
+        bucket["perMergedRub"] = (
+            round4(bucket["costRub"] / bucket["pricedMerged"])
+            if bucket["costRub"] is not None and bucket["pricedMerged"] else None)
+        bucket["specList"] = by_repo.get(repo, [])
+        out.append(bucket)
+
+    out.sort(key=lambda item: (-(item["costRub"] or 0), -item["tasks"]))
+    return out
+
+
 def iso_week_start(moment):
     day = moment.date() if isinstance(moment, dt.datetime) else moment
     return day - dt.timedelta(days=day.weekday())
@@ -835,6 +896,7 @@ def build_summary(rows, rules, reviews, evals, warnings):
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "window": window,
         "specs": build_specs(rows),
+        "projects": build_projects(rows, build_specs(rows)),
         "counts": counts,
         "workP90": {
             "value": round2(work_p90),

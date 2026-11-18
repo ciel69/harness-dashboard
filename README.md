@@ -80,6 +80,11 @@ path collapse into one row; a spec without a priced task shows a dash. With no p
 view is one empty state that says so. Kiro credits and the count of tasks whose role split is
 approximate appear on one line above the chart, never added to rubles.
 
+**Projects** - the same numbers cut by repository: four KPIs (spent in total, rubles per merged task,
+tasks, how many carry a price) and a two-level table where each project row (tinted, clickable into its
+task list) sits above the specs that make it up. A spec with nothing priced shows a dash; the project
+total counts only what the billing could price.
+
 **Rules** - the registry with status, metric, before -> after from the newest review's `decide`
 block, a verdict badge (keep / revert / gathering / unmeasured / awaiting-probe) with the reviewer's
 reason, cost per task in rubles and thresholds. A row whose verdict is `revert` is red and carries

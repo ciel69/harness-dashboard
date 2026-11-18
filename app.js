@@ -27,6 +27,8 @@ function initialLang() {
   return browser.indexOf('ru') === 0 ? 'ru' : 'en';
 }
 
+const VIEWS = ['overview', 'tasks', 'money', 'projects', 'rules', 'evals', 'review'];
+
 const state = {
   data: null,
   view: 'overview',
@@ -80,6 +82,7 @@ const I18N = {
     'tab.overview': 'Overview',
     'tab.tasks': 'Tasks',
     'tab.money': 'Money',
+    'tab.projects': 'Projects',
     'tab.rules': 'Rules',
     'tab.evals': 'Evals',
     'tab.review': 'Review',
@@ -200,6 +203,20 @@ const I18N = {
     'money.colGate': 'Gates \u20bd',
     'money.colTokens': 'Tok in',
     'money.perMergeStat': '{value} per merge',
+    'projects.title': 'Projects',
+    'projects.caption': 'Totals per project, with every spec inside it. Rubles come from priced rows only; a project with nothing priced shows a dash, never 0. Click a project to open its tasks.',
+    'projects.count': '{projects} project(s) \u00b7 {tasks} task(s)',
+    'projects.empty': 'No project in the ledger yet.',
+    'projects.total': 'Spent in total',
+    'projects.totalSub': 'over {projects} project(s)',
+    'projects.perMerge': '\u20bd per merged task',
+    'projects.perMergeSub': 'over {n} priced merge(s)',
+    'projects.tasksKpi': 'Tasks',
+    'projects.tasksSub': '{merged} merged \u00b7 {specs} spec(s)',
+    'projects.pricedKpi': 'Price known',
+    'projects.pricedSub': '{priced} of {tasks} task(s)',
+    'projects.specsCount': 'specs: {n}',
+    'projects.colGroup': 'Project / spec',
     'money.specsTitle': 'Cost per spec',
     'money.specsCaption': 'A spec is a group of tasks from one spec file. Price is known for {priced} of {specs} spec(s); the average per priced spec is {avg}. A spec with no priced task shows a dash, never 0.',
     'money.specsCount': '{tasks} task(s) in {specs} spec(s)',
@@ -467,6 +484,7 @@ const I18N = {
     'tab.overview': 'Обзор',
     'tab.tasks': 'Задачи',
     'tab.money': 'Деньги',
+    'tab.projects': 'Проекты',
     'tab.rules': 'Правила',
     'tab.evals': 'Прогоны',
     'tab.review': 'Отчёт',
@@ -587,6 +605,20 @@ const I18N = {
     'money.colGate': 'Гейты \u20bd',
     'money.colTokens': 'Ток. вход',
     'money.perMergeStat': '{value} за слияние',
+    'projects.title': 'Проекты',
+    'projects.caption': 'Итоги по проекту и каждая спека внутри. Рубли — только по оценённым задачам; где цены нет, стоит прочерк, а не ноль. Клик по проекту открывает его задачи.',
+    'projects.count': 'проектов {projects} \u00b7 задач {tasks}',
+    'projects.empty': 'Проектов в ledger пока нет.',
+    'projects.total': 'Потрачено всего',
+    'projects.totalSub': 'по {projects} проектам',
+    'projects.perMerge': '\u20bd за слитую задачу',
+    'projects.perMergeSub': 'по {n} слитым с ценой',
+    'projects.tasksKpi': 'Задачи',
+    'projects.tasksSub': 'слито {merged} \u00b7 спек {specs}',
+    'projects.pricedKpi': 'Цена известна',
+    'projects.pricedSub': '{priced} из {tasks} задач',
+    'projects.specsCount': 'спек: {n}',
+    'projects.colGroup': 'Проект / спека',
     'money.specsTitle': 'Стоимость по спекам',
     'money.specsCaption': 'Спека — это группа задач из одного файла спеки. Цена известна у {priced} из {specs} спек; в среднем на спеку с ценой — {avg}. У спеки без оценённых задач стоит прочерк, а не ноль.',
     'money.specsCount': 'задач {tasks} в {specs} спеках',
@@ -1042,6 +1074,23 @@ function init() {
     });
     tip.addEventListener('mouseleave', closeChartTip);
   }
+
+  $('projects-table').addEventListener('click', (event) => {
+    const row = event.target.closest('tr.project-row');
+    if (!row) return;
+    state.filters = { q: '', repo: row.dataset.repo, outcome: '', mode: '', runtime: '', spec: '', minMax: '', maxMax: '' };
+    setView('tasks');
+    renderTasks();
+  });
+  $('projects-table').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const row = event.target.closest('tr.project-row');
+    if (!row) return;
+    event.preventDefault();
+    state.filters = { q: '', repo: row.dataset.repo, outcome: '', mode: '', runtime: '', spec: '', minMax: '', maxMax: '' };
+    setView('tasks');
+    renderTasks();
+  });
   document.addEventListener('click', (event) => {
     if (!tip || tip.hidden) return;
     if (tip.contains(event.target)) return;
@@ -1129,12 +1178,12 @@ function init() {
   if (initialView === 'tasks' && rest.length) {
     state.pendingTask = decodeURIComponent(rest.join('/'));
   }
-  setView(['overview', 'tasks', 'money', 'rules', 'evals', 'review'].includes(initialView) ? initialView : 'overview', false);
+  setView(VIEWS.includes(initialView) ? initialView : 'overview', false);
   /* A hash edited by hand (or a link pasted into the same tab) still switches
      the view instead of silently doing nothing. */
   window.addEventListener('hashchange', () => {
     const view = (location.hash || '').replace('#', '').split('/')[0];
-    if (['overview', 'tasks', 'money', 'rules', 'evals', 'review'].includes(view)) setView(view, false);
+    if (VIEWS.includes(view)) setView(view, false);
   });
   loadData();
 }
@@ -1199,6 +1248,7 @@ function setView(view, push = true) {
     renderEfficiency();
   }
   if (view === 'money') renderMoney();
+  if (view === 'projects') renderProjects();
 }
 
 async function loadData() {
@@ -1329,6 +1379,7 @@ function renderAll() {
   guard(t('tab.overview'), renderOverview);
   guard(t('tab.tasks'), renderTasks);
   guard(t('tab.money'), renderMoney);
+  guard(t('tab.projects'), renderProjects);
   guard(t('tab.rules'), renderRules);
   guard(t('tab.evals'), renderEvals);
   guard(t('tab.review'), renderReview);
@@ -1984,7 +2035,7 @@ function renderEfficiencyTrend() {
     });
     band.addEventListener('mouseenter', (event) => {
       showCursor(point);
-      openChartTip(tip, event.clientX, event.clientY, band);
+      openChartTip(tip, event.clientX, event.clientY);
     });
     band.addEventListener('mouseleave', () => {
       hideCursor();
@@ -1992,7 +2043,7 @@ function renderEfficiencyTrend() {
     });
     band.addEventListener('click', (event) => {
       showCursor(point);
-      openChartTip(tip, event.clientX, event.clientY, band);
+      openChartTip(tip, event.clientX, event.clientY);
     });
     svg.appendChild(band);
 
@@ -2013,7 +2064,8 @@ function renderEfficiencyTrend() {
     }, point.bucket.key));
     group.addEventListener('focus', () => {
       showCursor(point);
-      openChartTip(tip, 0, 0, band);
+      const box = band.getBoundingClientRect();
+      openChartTip(tip, box.left + box.width / 2, box.top + 20);
     });
     group.addEventListener('blur', () => {
       hideCursor();
@@ -2100,10 +2152,10 @@ function dayTipHtml(bucket, median) {
     <button type="button" class="copy-btn" data-copy="${esc(brief)}">${esc(t('app.copy'))}</button>`;
 }
 
-/* The tip is anchored to the day's column, never to the cursor: a card that
-   follows the pointer can never be clicked, because the button runs away from
-   the hand that chases it. */
-function openChartTip(html, x, y, anchor) {
+/* The tip is pinned next to the pointer, not to the column: a card anchored to
+   a wide band sits a whole column away from the hand, and the close delay runs
+   out before the pointer arrives. 16px away is always one short move. */
+function openChartTip(html, x, y) {
   if (tipHideTimer) {
     clearTimeout(tipHideTimer);
     tipHideTimer = null;
@@ -2111,31 +2163,20 @@ function openChartTip(html, x, y, anchor) {
   const tip = $('chart-tip');
   tip.innerHTML = html;
   tip.hidden = false;
-  placeChartTip(x, y, anchor);
+  placeChartTip(x, y);
 }
 
-function placeChartTip(x, y, anchor) {
+function placeChartTip(x, y) {
   const tip = $('chart-tip');
   if (tip.hidden) return;
   const box = tip.getBoundingClientRect();
-  let left;
-  let top;
-
-  if (anchor && anchor.getBoundingClientRect) {
-    const rect = anchor.getBoundingClientRect();
-    /* Flush against the column: bands sit edge to edge, so any gap would make
-       the pointer cross a neighbouring band and reload the tip mid-journey. */
-    left = rect.right;
-    if (left + box.width > window.innerWidth - 8) left = Math.max(8, rect.left - box.width);
-    top = rect.top;
-  } else {
-    left = x + 12;
-    top = y + 12;
-  }
-
-  if (top + box.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - box.height - 8);
-  tip.style.left = `${Math.round(left)}px`;
-  tip.style.top = `${Math.round(top)}px`;
+  const gap = 16;
+  let left = x + gap;
+  let top = y + gap;
+  if (left + box.width > window.innerWidth - 8) left = x - box.width - gap;
+  if (top + box.height > window.innerHeight - 8) top = y - box.height - gap;
+  tip.style.left = `${Math.round(Math.max(8, left))}px`;
+  tip.style.top = `${Math.round(Math.max(8, top))}px`;
 }
 
 function closeChartTip() {
@@ -2151,7 +2192,7 @@ function closeChartTip() {
    card: leaving a band schedules a close, entering the tip cancels it. */
 function scheduleChartTipClose() {
   if (tipHideTimer) clearTimeout(tipHideTimer);
-  tipHideTimer = setTimeout(closeChartTip, 170);
+  tipHideTimer = setTimeout(closeChartTip, 260);
 }
 
 function renderEfficiency() {
@@ -2189,6 +2230,100 @@ function renderEfficiency() {
   renderEfficiencyTrend();
 }
 
+
+/* Projects: the same numbers as the Money view, cut by repository and then by
+   spec inside it. A project row is a button into its task list. */
+function renderProjects() {
+  if (!state.data) return;
+  const projects = state.data.summary.projects || [];
+  const kpis = $('projects-kpis');
+  const table = $('projects-table');
+  const count = $('projects-count');
+
+  if (!projects.length) {
+    kpis.innerHTML = '';
+    count.textContent = '';
+    table.innerHTML = `<p class="empty-cell">${esc(t('projects.empty'))}</p>`;
+    return;
+  }
+
+  const tasks = projects.reduce((sum, p) => sum + p.tasks, 0);
+  const merged = projects.reduce((sum, p) => sum + p.merged, 0);
+  const priced = projects.reduce((sum, p) => sum + p.priced, 0);
+  const specs = projects.reduce((sum, p) => sum + p.specs, 0);
+  const spend = projects.reduce((sum, p) => sum + (p.costRub || 0), 0);
+  const pricedMerged = projects.reduce((sum, p) => sum + p.pricedMerged, 0);
+  const perMerge = pricedMerged ? spend / pricedMerged : null;
+
+  kpis.innerHTML = [
+    kpiCard({
+      label: t('projects.total'),
+      value: moneyCell(spend || (priced ? 0 : null)),
+      unit: t('unit.rub'),
+      status: 'neutral',
+      sub: t('projects.totalSub', { projects: projects.length }),
+    }),
+    kpiCard({
+      label: t('projects.perMerge'),
+      value: moneyCell(perMerge),
+      unit: t('unit.rub'),
+      status: 'neutral',
+      sub: t('projects.perMergeSub', { n: pricedMerged }),
+    }),
+    kpiCard({
+      label: t('projects.tasksKpi'),
+      value: int(tasks),
+      status: 'neutral',
+      sub: t('projects.tasksSub', { merged, specs }),
+    }),
+    kpiCard({
+      label: t('projects.pricedKpi'),
+      value: int(priced),
+      status: 'neutral',
+      sub: t('projects.pricedSub', { priced, tasks }),
+    }),
+  ].join('');
+
+  count.textContent = t('projects.count', { projects: projects.length, tasks });
+
+  const cells = (row, extraClass) => {
+    const money = row.costRub === null ? `<span class="dim">${DASH}</span>` : moneyCell(row.costRub);
+    const per = row.perMergedRub === null ? `<span class="dim">${DASH}</span>` : moneyCell(row.perMergedRub);
+    return `<td class="num">${int(row.tasks)}</td>
+      <td class="num">${int(row.merged)}</td>
+      <td class="num ${row.priced ? '' : 'dim'}">${int(row.priced)}</td>
+      <td class="num ${extraClass}">${money}</td>
+      <td class="num ${extraClass}">${per}</td>
+      <td class="num dim">${row.tokens === null ? DASH : compactNum(row.tokens)}</td>`;
+  };
+
+  const body = projects.map((project) => {
+    const rows = [`<tr class="project-row" data-repo="${esc(project.repo)}" tabindex="0" title="${esc(t('projects.caption'))}">
+        <td class="strong">${esc(project.repo || DASH)}
+          <span class="dim" style="margin-left:8px;font-size:11px">${esc(t('projects.specsCount', { n: project.specs }))}</span>
+        </td>
+        ${cells(project, '')}
+      </tr>`];
+
+    (project.specList || []).forEach((spec) => {
+      rows.push(`<tr class="spec-row">
+          <td class="spec-name">${esc(spec.name || t('money.noSpec'))}</td>
+          ${cells(spec, 'dim')}
+        </tr>`);
+    });
+    return rows.join('');
+  }).join('');
+
+  table.innerHTML = `<table class="projects-table"><thead><tr>
+      <th>${esc(t('projects.colGroup'))}</th>
+      <th class="num">${esc(t('money.colTasks'))}</th>
+      <th class="num">${esc(t('money.colMerged'))}</th>
+      <th class="num">${esc(t('money.colPricedShort'))}</th>
+      <th class="num">${esc(t('money.colSpent'))}</th>
+      <th class="num">${esc(t('money.colPerMergeShort'))}</th>
+      <th class="num">${esc(t('money.colTokensShort'))}</th>
+    </tr></thead><tbody>${body}</tbody></table>`;
+}
 
 function renderMoney() {
   if (!state.data) return;
