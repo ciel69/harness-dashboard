@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -43,6 +44,12 @@ ORCA_FILE = "orca-orch.json"
 EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
 ORCA_ORCH = os.path.join(os.path.expanduser("~"), ".config", "opencode", "scripts", "orca-orch.ps1")
 ORCA_STATE = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state", "orca-orch.json")
+# The producer of the ledger snapshot. `%USERPROFILE%` stays literal on purpose:
+# the string is copied by the owner into a shell, not resolved by the server.
+FRESHNESS_COMMAND = (
+    "powershell -NoProfile -ExecutionPolicy Bypass -File "
+    "%USERPROFILE%\\.config\\opencode\\scripts\\harness-ledger.ps1"
+)
 FIXTURE_REPO = "harness-lab-fixture"
 EVAL_TIMEOUT_SEC = 600
 
@@ -272,6 +279,14 @@ class SourceCache:
         except OSError:
             return None
         return (stat.st_mtime_ns, stat.st_size)
+
+    def stat(self, path):
+        """(mtime_ns, size) for a source, or None when it cannot be read at all.
+
+        Freshness compares exactly what the cache keys on, so a file the cache
+        would re-read is a file whose mtime the summary quotes.
+        """
+        return self._signature(path)
 
     def read_jsonl(self, path):
         signature = self._signature(path)
@@ -2163,6 +2178,70 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
     }
 
 
+def source_stamp(signature):
+    """Cache signature -> the ISO mtime the payload carries, or None."""
+    if not signature:
+        return None
+    return spec_stamp(dt.datetime.fromtimestamp(signature[0] / 1e9, dt.timezone.utc))
+
+
+def build_freshness(cache, paths):
+    """`summary.freshness`: does the snapshot still describe the live Orca state?
+
+    Two files and no thresholds: a snapshot older than the task state, or one
+    with fewer rows than there are tasks, is already behind - a five-minute
+    grace period is exactly the lie the owner complained about. Absent or
+    unreadable data is `unknown`, never `fresh`: the numbers on the page would
+    otherwise look as if they described today.
+    """
+    ledger_stat = cache.stat(paths["ledger"])
+    orca_stat = cache.stat(paths["orca"])
+    warnings = []
+    rows = None
+    tasks = None
+    if ledger_stat is not None:
+        try:
+            rows = cache.read_jsonl(paths["ledger"])
+        except (OSError, UnicodeDecodeError, DataError):
+            rows = None
+        if rows is None:
+            warnings.append("ledger-unreadable")
+    else:
+        warnings.append("ledger-missing")
+    if orca_stat is not None:
+        try:
+            state = cache.read_json(paths["orca"])
+        except (OSError, UnicodeDecodeError, DataError):
+            state = None
+        tasks = len(state.get("tasks") or {}) if isinstance(state, dict) else None
+        if tasks is None:
+            warnings.append("orca-unreadable")
+    else:
+        warnings.append("orca-missing")
+
+    ledger_rows = len(rows or [])
+    orca_tasks = tasks or 0
+    known = rows is not None and tasks is not None
+    stale = True
+    behind = None
+    if known:
+        behind = max(orca_tasks - ledger_rows, 0)
+        stale = ledger_stat[0] < orca_stat[0] or orca_tasks > ledger_rows
+        if stale and behind > 0:
+            warnings.append("ledger-stale:%d" % behind)
+    return {
+        "status": ("stale" if stale else "fresh") if known else "unknown",
+        "ledgerAt": source_stamp(ledger_stat),
+        "orcaAt": source_stamp(orca_stat),
+        "ledgerRows": ledger_rows,
+        "orcaTasks": orca_tasks,
+        "behind": behind,
+        "stale": stale,
+        "command": FRESHNESS_COMMAND if stale else None,
+        "warnings": warnings,
+    }
+
+
 def build_state(paths, cache=None):
     cache = cache or SourceCache()
     ledger, ledger_problems = load_ledger(cache, paths["ledger"])
@@ -2183,6 +2262,9 @@ def build_state(paths, cache=None):
                             pricing=pricing, pricing_problems=pricing_problems,
                             overhead_rows=overhead_rows,
                             spec_items=spec_items, spec_problems=repo_problems + spec_problems)
+    # Sits next to the numbers it qualifies: every figure below was computed from
+    # the snapshot, and the block says whether that snapshot is still current.
+    summary["freshness"] = build_freshness(cache, paths)
     return {
         "generatedAt": summary["generatedAt"],
         # The page can offer a run button only when the server was started
@@ -2690,6 +2772,89 @@ def selftest_specs():
     return failures
 
 
+def selftest_freshness():
+    """Property checks for `summary.freshness`, one line per situation.
+
+    No fixture directory: the block only compares two mtimes and two counts, so
+    each case is two tiny files in a throwaway state dir. The cases are the ones
+    the owner hit - a rebuilt snapshot is fresh, one task more in Orca is already
+    stale, and a missing snapshot is `unknown` rather than a quiet `fresh`.
+    """
+    failures = 0
+
+    def report(ok, name, text):
+        nonlocal failures
+        if not ok:
+            failures += 1
+        print("%s %-12s %-9s %s" % ("[ok]  " if ok else "[fail]", "freshness", name, text))
+
+    row = ('{"key": "a", "repo": "r", "task": "t", "outcome": "merged", '
+           '"createdAt": "2026-11-18T00:00:00Z"}')
+    holders = []
+
+    def state_dir(ledger_rows, orca_tasks, ledger_age=0.0, orca_age=0.0, ledger_text=None):
+        holder = tempfile.TemporaryDirectory(prefix="freshness-")
+        holders.append(holder)
+        paths = resolve_paths(holder.name, os.path.join(holder.name, "evals.jsonl"))
+        with open(paths["ledger"], "w", encoding="utf-8") as handle:
+            if ledger_text is not None:
+                handle.write(ledger_text)
+            else:
+                handle.write("".join("%s\n" % row for _ in range(ledger_rows)))
+        with open(paths["orca"], "w", encoding="utf-8") as handle:
+            json.dump({"tasks": {str(index): {"repo": "r"} for index in range(orca_tasks)}},
+                      handle)
+        now = time.time()
+        os.utime(paths["ledger"], (now - ledger_age, now - ledger_age))
+        os.utime(paths["orca"], (now - orca_age, now - orca_age))
+        return paths
+
+    fresh = build_freshness(SourceCache(), state_dir(2, 2, orca_age=60.0))
+    report(fresh["status"] == "fresh" and fresh["stale"] is False
+           and fresh["behind"] == 0 and fresh["command"] is None
+           and fresh["ledgerRows"] == 2 and fresh["orcaTasks"] == 2
+           and not fresh["warnings"],
+           "fresh", "ledger newer than orca, 2 rows / 2 tasks -> fresh, behind 0, no command")
+
+    behind = build_freshness(SourceCache(), state_dir(2, 5))
+    report(behind["status"] == "stale" and behind["stale"] is True and behind["behind"] == 3
+           and "ledger-stale:3" in behind["warnings"]
+           and behind["command"] == FRESHNESS_COMMAND,
+           "behind", "5 tasks / 2 rows -> stale, behind 3, ledger-stale:3, command present")
+
+    aged = build_freshness(SourceCache(), state_dir(2, 2, ledger_age=120.0))
+    report(aged["status"] == "stale" and aged["stale"] is True and aged["behind"] == 0
+           and not any(str(code).startswith("ledger-stale:") for code in aged["warnings"])
+           and aged["command"] == FRESHNESS_COMMAND,
+           "mtime", "ledger 2 min older, equal counts -> stale with behind 0 (no grace period)")
+
+    missing_paths = state_dir(2, 2)
+    os.remove(missing_paths["ledger"])
+    missing = build_freshness(SourceCache(), missing_paths)
+    report(missing["status"] == "unknown" and missing["stale"] is True
+           and missing["behind"] is None and "ledger-missing" in missing["warnings"]
+           and missing["command"] == FRESHNESS_COMMAND,
+           "no-ledger", "no harness-ledger.jsonl -> unknown, stale, behind null, ledger-missing")
+
+    broken = build_freshness(SourceCache(), state_dir(0, 2, ledger_text='{"task": \n'))
+    report(broken["status"] == "unknown" and broken["stale"] is True
+           and broken["behind"] is None and "ledger-unreadable" in broken["warnings"],
+           "bad-ledger", "unparsable ledger line -> unknown, stale, ledger-unreadable")
+
+    no_orca_paths = state_dir(2, 2)
+    os.remove(no_orca_paths["orca"])
+    no_orca = build_freshness(SourceCache(), no_orca_paths)
+    report(no_orca["status"] == "unknown" and no_orca["stale"] is True
+           and no_orca["ledgerRows"] == 2 and "orca-missing" in no_orca["warnings"],
+           "no-orca", "ledger reads, orca state gone -> unknown, stale, orca-missing")
+
+    for holder in holders:
+        holder.cleanup()
+    if failures:
+        print("SELFTEST-FRESHNESS failed: %d propert(ies)" % failures, file=sys.stderr)
+    return failures
+
+
 def selftest(paths):
     cache = SourceCache()
     failures = 0
@@ -2764,6 +2929,7 @@ def selftest(paths):
 
     failures += selftest_pricing(paths)
     failures += selftest_specs()
+    failures += selftest_freshness()
 
     try:
         state = build_state(paths, cache)
@@ -2781,6 +2947,14 @@ def selftest(paths):
                    summary["credits"]["total"] or 0.0))
         for warning in state["warnings"][:10]:
             print("       warning: %s" % warning)
+        freshness = summary["freshness"]
+        report(True, "freshness",
+               "ledger %s (%d rows) / orca %s (%d tasks); stale=%s behind=%s warnings=%s" % (
+                   freshness["ledgerAt"] or "missing", freshness["ledgerRows"],
+                   freshness["orcaAt"] or "missing", freshness["orcaTasks"],
+                   freshness["stale"],
+                   "n/a" if freshness["behind"] is None else freshness["behind"],
+                   ", ".join(freshness["warnings"]) or "none"))
     except DataError as exc:
         report(False, "summary", str(exc), sys.stderr)
 
