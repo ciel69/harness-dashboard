@@ -25,9 +25,9 @@ py -3 serve.py --evals E:\my-projects\harness-lab\evals.jsonl
 py -3 serve.py --selftest            # parse every source, print counts, exit 1 on a problem
 ```
 
-`--selftest` prints one line per source (ledger, rules, reviews, evals) and fails on a malformed
-line, a missing required field or a missing ledger/rules file. A missing `evals.jsonl` is not a
-failure: the eval matrix is documented to start empty.
+`--selftest` prints one line per source (ledger, rules, reviews, evals, overhead) and fails on a
+malformed line, a missing required field or a missing ledger/rules file. A missing `evals.jsonl` or
+`harness-overhead.jsonl` is not a failure: both views are documented to start empty.
 
 Default sources:
 
@@ -37,6 +37,7 @@ Default sources:
 | Rule registry | `%USERPROFILE%\.config\opencode\state\harness-rules.jsonl` | yes |
 | Reviews | `%USERPROFILE%\.config\opencode\state\harness-reviews\harness-review-*.json` | yes (may be zero files) |
 | Eval runs | `E:\my-projects\harness-lab\evals.jsonl` | no |
+| Overhead | `%USERPROFILE%\.config\opencode\state\harness-overhead.jsonl` | if present - a missing file is an empty state, not an error |
 
 Endpoints: `GET /`, `/index.html`, `/app.js`, `/styles.css`, `/README.md`, `/api/state`, `/health`.
 `/api/state` caches each file by `(mtime_ns, size)`, so pressing **Refresh** re-parses only what moved.
@@ -52,12 +53,14 @@ text instead of running it. Deleting or editing data stays a human action in the
 ## Views
 
 **Overview** - five KPI cards (merged tasks, work p90 against 30 min, fix-round share against 10%,
-violations against a target of 0, rubles spent) with a red/yellow/green border and a chip that only
-appears when something needs attention, a verdict line with the colour legend, an **efficiency trend**
-(harness efficiency in percent per day, its median as a dashed reference, teal above the median and
-amber below; hovering a day opens a tip with its facts and a copyable brief), the median / last-day /
-rework / cost-per-merge / priced-coverage stats under it, a weekly SVG bar chart of tasks merged vs
-tasks with a fix round (toggle to daily), and a violation bar list by rule.
+violations against a target of 0, rubles spent) plus, when the overhead source carries data, a sixth
+card **Outside tasks** («Над задачами») with the same share and coverage, all with a red/yellow/green
+border and a chip that only appears when something needs attention, a verdict line with the colour
+legend, an **efficiency trend** (harness efficiency in percent per day, its median as a dashed
+reference, teal above the median and amber below; hovering a day opens a tip with its facts and a
+copyable brief), the median / last-day / rework / cost-per-merge / priced-coverage stats under it, a
+weekly SVG bar chart of tasks merged vs tasks with a fix round (toggle to daily), and a violation bar
+list by rule.
 
 **Tasks** - every ledger row in a sortable table (click a header). The default *Compact* view is nine
 columns: task, repo, outcome, rubles, longest work, time to review, reworks, verdict and creation date.
@@ -71,14 +74,39 @@ and red marks stay on `workMinutesMax > 30`, `continuations > 0`, `minutesToFirs
 Deep link: `#tasks/<repo>/<task>`.
 
 **Money** - the bill on its own screen, bucketed by day (toggle to weekly): total spent with worker
-time / routine gates / deep gates as four KPIs, the spend-per-bucket chart with the rubles-per-merge
-line when two buckets carry a price, rubles per merged task in the panel head, the ten most expensive
-tasks (click a row to open it in Tasks), and **cost per spec** — tasks, merges, priced tasks, rubles
-spent, rubles per merge and tokens for every spec in the ledger, with the average per priced spec in
-the header. A spec is identified by its directory name, so the three ways the ledger spells the same
+time / routine gates / deep gates as four KPIs and a fifth card **Outside tasks** («Оркестрация вне
+задач») for the overhead bucket, the spend-per-bucket chart with the rubles-per-merge line when two
+buckets carry a price, rubles per merged task in the panel head, the ten most expensive tasks (click
+a row to open it in Tasks), and **cost per spec** — tasks, merges, priced tasks, rubles spent,
+rubles per merge and tokens for every spec in the ledger, with the average per priced spec in the
+header. A spec is identified by its directory name, so the three ways the ledger spells the same
 path collapse into one row; a spec without a priced task shows a dash. With no priced row the whole
 view is one empty state that says so. Kiro credits and the count of tasks whose role split is
 approximate appear on one line above the chart, never added to rubles.
+
+The overhead card shows `summary.overhead.totalRub`. Its sub line is «{share} счёта · покрытие …» /
+"{share} of the bill · coverage …", i.e. the share of the bill, the session coverage
+`pricedSessions` of `sessions - coveredSessions`, and the task coverage `taskPricedRows` of
+`taskRows`. The prefix «не менее» / "at least" appears only when every dispatch in the period is
+priced. Under it, three blocks:
+
+* **Топ сессий overhead** / *Top overhead sessions* - the ten most expensive sessions: date, agent,
+  model, repo, title, ₽, tokens in / out / cache and the row's share of the bucket. A session at
+  `costRub >= 10` carries the chip «дорого» / *hot*; a `covered-by-residual` row reads «в остатке» /
+  *in residual*, any other unpriced row «не измерено» / *not measured* - never `0 ₽`, and its share
+  is a dash.
+* **Разрывы: провайдер vs задачи** / *Gaps: provider vs tasks* - every day whose provider total was
+  measured: date, provider, task bill, residual. A negative residual is printed as it is and marked
+  red.
+* **The balance line** above the chart - «Баланс {balance} на {date} · провайдер за окно {total}» /
+  *Balance … on … · provider total … for the window*, plus «остаток измерен за {n} сут.» for the
+  number of priced days.
+
+The spend chart stacks the overhead series on the task bars, adds an `overhead` legend swatch and a
+separate tooltip row, and leaves `rubles per merge` untouched. With no overhead file both panels stay
+hidden and no overhead card is drawn: the Money view is exactly the task bill. A panel with nothing
+to show prints «Продюсер overhead не собирал» / *The producer did not collect overhead* and the
+producer command under it.
 
 **Projects** - an index of repositories (one card each: spent, rubles per merged task, priced count,
 spec count, tokens) and a **separate page per project** at `#projects/<repo>`: four KPIs for that
@@ -178,9 +206,50 @@ A same-named `.md` is optional and, when present, its `## Next actions` list is 
 Required: `run`, `task`, `result`, `at`. `result` is `pass | fail`. Optional numeric: `minutes`,
 `credits`, `gateRounds`; text: `runtime`, `agent`, `model`. Missing file = empty matrix.
 
+### `harness-overhead.jsonl` - one JSON object per row
+
+The account bill outside task worktrees: sessions that ran somewhere other than a task worktree,
+plus the PlusVibe residual the provider billed beyond what the dispatches already carry. The
+producer writes it next to the ledger in the same run, so it is **required if present** - a missing
+file is an empty state, not an error.
+
+Required: `key`, `kind`, `at` (`YYYY-MM-DD`, UTC). `kind` is one of
+`session | residual | kiro | account`. Common optional: `repo`, `priced`, `costRub`,
+`unpricedReason`. A duplicate `key` keeps the last row and raises a warning; the producer rewrites
+the `account` row in place instead of appending a second one.
+
+| `kind` | One row per | Own fields |
+|---|---|---|
+| `session` | session whose `dir` is not a task worktree | `dir`, `agent`, `model`, `provider`, `startedAt`, `title`, `tokensIn`, `tokensOut`, `cacheRead` |
+| `residual` | UTC day of the provider window | `providerTotalRub`, `dispatchesRub`, `requests` |
+| `kiro` | Kiro session outside a task | `dir`, `credits`, `turns`, `automation` |
+| `account` | producer run, fixed key `account` | `balanceRub`, `providerTotalRub`, `windowFrom`, `ranAt` |
+
+Null rules:
+
+* `priced: false` always means `costRub: null`. A price is never coerced to `0`: a row that claims
+  `priced: true` without a cost, or a cost without a price, is a malformed line and `--selftest`
+  exits 1.
+* A provider `count = 0` is a **measured zero** - the window really billed nothing, so the residual
+  is computed from it and can go negative. A session `cost = 0` is **not measured** - the session
+  endpoint on a direct provider reports no price, so the producer writes
+  `unpricedReason: "session-cost-missing"` and the row stays unpriced. Same digit, opposite
+  meaning: the provider counted its own requests, the session only failed to price them.
+* `PROVIDER_HISTORY_START = 2026-11-17`: every earlier day gets `priced: false`,
+  `unpricedReason: "before-provider-history"`, because those requests went through RouterAI and
+  PlusVibe does not know them. The day is written rather than skipped, so a gap never reads as a
+  day without spend.
+* `unpricedReason: "covered-by-residual"`: a session on a PlusVibe model. Its money is already
+  inside the residual row, so it counts as covered, not as unpriced.
+* `residual.costRub` may be negative when a dispatch started late on one day and the provider
+  booked its requests on the next. A negative residual is shown as it is.
+* `residual.costRub: null` - `paged-out`, `provider-unavailable` or `before-provider-history`: the
+  day is present, its money is unknown.
+
 ### `/api/state`
 
-`{generatedAt, sources, ledger[], rules[], reviews[], evals[], summary{}, warnings[]}`.
+`{generatedAt, sources, ledger[], rules[], reviews[], evals[], overhead[], summary{}, warnings[]}`.
+`sources` carries every resolved path plus `evalsPresent` and `overheadPresent`.
 
 `summary` is computed server-side from the ledger, not copied from the review file:
 
@@ -195,6 +264,33 @@ Required: `run`, `task`, `result`, `at`. `result` is `pass | fail`. Optional num
 * `evals` - runs, rows, tasks, last run and its pass rate;
 * `limits`, `warnings`.
 
+`summary.overhead` is the account bill outside tasks, computed from the overhead source and never
+from the ledger. Twenty-three keys, in five groups:
+
+* money and units - `totalRub` (`sessionRub` + `residualRub`), `sessionRub`, `residualRub`,
+  `credits` (Kiro, never added to rubles);
+* session coverage - `sessions`, `pricedSessions`, `unpricedSessions`, `coveredSessions`,
+  `coveragePct`;
+* days - `days` (days carrying a residual row), `pricedDays`;
+* period bill - `taskBillRub`, `taskRub` (dispatches priced by the provider window only),
+  `billTotalRub`, `shareOfBillPct`, `taskPricedRows`, `taskRows`;
+* detail - `perRepo`, `perDay`, `topSessions`, `account`, `gaps`, `warnings`.
+
+Counting rules:
+
+* `sessions` and `pricedSessions` count `kind=session` only. `kiro` rows increase neither and live
+  in `credits`.
+* `coveredSessions` sits outside the coverage denominator:
+  `coveragePct = 100 * pricedSessions / (sessions - coveredSessions)`, null when that denominator
+  is 0, and `unpricedSessions + coveredSessions + pricedSessions == sessions`.
+* The residual is a signed sum: negative days subtract.
+* `shareOfBillPct = 100 * totalRub / billTotalRub` over the same period, null when `totalRub` is
+  unknown or `billTotalRub <= 0`.
+* The period is the span of dates in the file; a dispatch is counted only when its `startedAt` day
+  falls inside it, so the share and the gaps compare like with like.
+* `topSessions` is the ten most expensive sessions, `hot` set at `costRub >= 10`; `gaps` is every
+  day whose provider total is measured.
+
 ## Metric definitions and the chip rule
 
 | Metric | Definition | Limit |
@@ -205,6 +301,7 @@ Required: `run`, `task`, `result`, `at`. `result` is `pass | fail`. Optional num
 | `task-over-30min` | `workMinutesMax > 30` | 0 |
 | `continue-after-gate` | `continuations > 0` | 0 |
 | `over-90min-to-gate` | `minutesToFirstGate > 90` | 0 |
+| Overhead | `summary.overhead.totalRub` - sessions outside a worktree plus the provider residual; period-level, never per task | no limit |
 | `experiment-no-tests` | not computable from the ledger (no test field) | shown as `n/a` |
 
 Chip status: **red** above the limit, **yellow** at 80% of the limit or when fewer than five samples
@@ -228,7 +325,8 @@ group and one line on the Money view, and is never added to any ruble total.
 
 `summary.cost` (`totalRub`, `workRub`, `gateRoutineRub`, `gateDeepRub`, `pricedTasks`, `rows`,
 `unpricedTasks`, `tasksWithCostField`, `coveragePct`, `deepSharePct`, `foreignRequests`,
-`unfilteredTasks`, `unfilteredRequests`, `pricedMergedTasks`, `perMergedRub`) and `summary.tokens`
+`unfilteredTasks`, `unfilteredRequests`, `pricedMergedTasks`, `perMergedRub`, plus the overhead
+copies `billTotalRub`, `shareOfBillPct`, `taskPricedRows`, `taskRows`) and `summary.tokens`
 (`in`, `out`, `cache`, `total`, `tasksWithTokens`, `tasksWithTokensMerged`, `coveragePct`,
 `perMerged`) are computed server-side from the ledger. Weekly and daily buckets carry `cost`,
 `costWork`, `costGate`, `priced`, `pricedMerged`, `tokens` and `tokensMerged` so the charts use the
@@ -237,6 +335,15 @@ same denominator as the KPI: one merged task that actually has a value.
 `costUnfiltered` counts requests whose model was unknown: their rubles are counted, but the work/gate
 split is a best effort, so the task panel carries the chip "role split is approximate" and the Money
 view repeats the count. `costPriced` / `costUnpriced` drive the coverage row ("8 of 9 dispatches").
+
+**Overhead is a separate bucket, not a task cost.** It is the money the account paid outside every
+task worktree — sessions that ran elsewhere plus the PlusVibe residual — and it is **never added to
+`rubles per merge`** or to any other per-task figure: the per-merge number is the task bill only.
+The bucket carries the same coverage rule as every other sum: rubles over priced sessions, the count
+of priced sessions out of `sessions - coveredSessions`, and the task side as `taskPricedRows` of
+`taskRows`. `summary.cost.perMergedRub` and `totalRub` are untouched by the overhead file — the
+`billTotalRub`, `shareOfBillPct`, `taskPricedRows` and `taskRows` in `summary.cost` are copies for
+the share line, which is why the same ledger reports the same task bill with or without it.
 
 ## Efficiency index
 
