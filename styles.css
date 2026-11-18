@@ -82,6 +82,19 @@ a { color: var(--blue); }
 
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 
+.freshness-line {
+  color: var(--warn);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+.freshness-line.clickable:hover {
+  color: var(--text);
+}
+.freshness-line.quiet {
+  color: var(--dim);
+}
+
 .status-dot {
   width: 8px;
   height: 8px;
