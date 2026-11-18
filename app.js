@@ -437,6 +437,14 @@ const I18N = {
     'evals.dispatchHint': 'A Live run only dispatches a worker: nothing is written to evals.jsonl, so it has no column. Press Judge & write once the worker reports and the row lands in a real run.',
     'evals.dispatchLost': 'worktree lost',
     'evals.worktreeGone': 'The worker worktree this record points at was removed, so there is nothing to judge. Run Live for this task again - Orca will create a fresh worktree - then judge that one.',
+    'evals.pickTest': 'Test',
+    'evals.runOne': 'Run',
+    'evals.runOneHint': 'One click: dispatch a worker, wait for it, judge the result and record it in evals.jsonl. Control and Compare stay in the section below for the terminal.',
+    'evals.runOff': 'Runs are disabled: start serve.py without --no-run and on loopback.',
+    'evals.more': 'Commands and Orca spaces',
+    'evals.advControl': 'Check the checks themselves (free)',
+    'evals.advCompare': 'Compare the recorded runs',
+    'evals.advCheck': 'Judge the current worktree and record it',
     'evals.runHead': 'Regression check',
     'evals.runHint': 'A run executes run_eval.ps1 on this machine: Control is free, Live dispatches a paid worker, Compare only reads history. Runs are allowed only while the server is bound to loopback; --no-run turns them off.',
     'evals.runMeta': '{runs} run(s) recorded',
@@ -884,6 +892,14 @@ const I18N = {
     'evals.dispatchHint': 'Live \u0442\u043e\u043b\u044c\u043a\u043e \u043e\u0442\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u0442 \u0432\u043e\u0440\u043a\u0435\u0440\u0430: \u0432 evals.jsonl \u043d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u043f\u0438\u0448\u0435\u0442\u0441\u044f, \u043f\u043e\u044d\u0442\u043e\u043c\u0443 \u0443 \u043d\u0435\u0433\u043e \u043d\u0435\u0442 \u043a\u043e\u043b\u043e\u043d\u043a\u0438. \u041d\u0430\u0436\u043c\u0438\u0442\u0435 \u00ab\u041f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0438 \u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c\u00bb, \u043a\u043e\u0433\u0434\u0430 \u0432\u043e\u0440\u043a\u0435\u0440 \u043e\u0442\u0447\u0438\u0442\u0430\u0435\u0442\u0441\u044f, \u2014 \u0441\u0442\u0440\u043e\u043a\u0430 \u043f\u043e\u044f\u0432\u0438\u0442\u0441\u044f \u0432 \u0440\u0435\u0430\u043b\u044c\u043d\u043e\u043c \u043f\u0440\u043e\u0433\u043e\u043d\u0435.',
     'evals.dispatchLost': 'worktree \u043f\u043e\u0442\u0435\u0440\u044f\u043d',
     'evals.worktreeGone': 'Worktree \u0432\u043e\u0440\u043a\u0435\u0440\u0430, \u043d\u0430 \u043a\u043e\u0442\u043e\u0440\u044b\u0439 \u0441\u0441\u044b\u043b\u0430\u0435\u0442\u0441\u044f \u0437\u0430\u043f\u0438\u0441\u044c, \u0443\u0434\u0430\u043b\u0451\u043d \u2014 \u0441\u0443\u0434\u0438\u0442\u044c \u043d\u0435\u0447\u0435\u0433\u043e. \u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 Live \u0434\u043b\u044f \u044d\u0442\u043e\u0439 \u0437\u0430\u0434\u0430\u0447\u0438 \u0437\u0430\u043d\u043e\u0432\u043e \u2014 Orca \u0441\u043e\u0437\u0434\u0430\u0441\u0442 \u0441\u0432\u0435\u0436\u0438\u0439 worktree \u2014 \u0438 \u0441\u0443\u0434\u0438\u0442\u0435 \u0443\u0436\u0435 \u0435\u0433\u043e.',
+    'evals.pickTest': '\u0422\u0435\u0441\u0442',
+    'evals.runOne': '\u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c',
+    'evals.runOneHint': '\u041e\u0434\u0438\u043d \u043a\u043b\u0438\u043a: \u043e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0432\u043e\u0440\u043a\u0435\u0440\u0430, \u0434\u043e\u0436\u0434\u0430\u0442\u044c\u0441\u044f \u0435\u0433\u043e, \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0438 \u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c \u0435\u0433\u043e \u0432 evals.jsonl. Control \u0438 Compare \u043e\u0441\u0442\u0430\u043b\u0438\u0441\u044c \u0432 \u0441\u0435\u043a\u0446\u0438\u0438 \u043d\u0438\u0436\u0435 \u2014 \u0434\u043b\u044f \u0442\u0435\u0440\u043c\u0438\u043d\u0430\u043b\u0430.',
+    'evals.runOff': '\u0417\u0430\u043f\u0443\u0441\u043a\u0438 \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u044b: \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 serve.py \u0431\u0435\u0437 --no-run \u0438 \u043d\u0430 loopback.',
+    'evals.more': '\u041a\u043e\u043c\u0430\u043d\u0434\u044b \u0438 \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u0430 Orca',
+    'evals.advControl': '\u041f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0441\u0430\u043c\u0438 \u0442\u0435\u0441\u0442\u044b (\u0431\u0435\u0441\u043f\u043b\u0430\u0442\u043d\u043e)',
+    'evals.advCompare': '\u0421\u0440\u0430\u0432\u043d\u0438\u0442\u044c \u0437\u0430\u043f\u0438\u0441\u0430\u043d\u043d\u044b\u0435 \u043f\u0440\u043e\u0433\u043e\u043d\u044b',
+    'evals.advCheck': '\u041f\u0440\u043e\u0441\u0443\u0434\u0438\u0442\u044c \u0442\u0435\u043a\u0443\u0449\u0438\u0439 worktree \u0438 \u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c',
 'evals.runHead': 'Проверка регрессии',
     'evals.runHint': 'Запуск выполняет run_eval.ps1 на этой машине: Control — бесплатно, Live — платный воркер, Compare — только чтение истории. Запуски разрешены только пока сервер слушает loopback; флаг --no-run их выключает.',
     'evals.runMeta': 'записано прогонов: {runs}',
@@ -3159,97 +3175,63 @@ function evalCommand(flags) {
   return `powershell -File E:\\my-projects\\harness-lab\\run_eval.ps1${suffix}`;
 }
 
-/* Runs from the page. The owner asked for this: the dashboard is the entry
-   point of the harness, not a display case. The server whitelists the mode and
-   validates the task id, so a click can only produce a known command. */
-const EVAL_MODES = [
-  { mode: 'control', label: 'evals.runControl', needsTask: false, confirm: false },
-  { mode: 'live', label: 'evals.runLive', needsTask: true, confirm: true },
-  { mode: 'check', label: 'evals.runCheck', needsTask: true, confirm: false, record: true },
-  { mode: 'compare', label: 'evals.runCompare', needsTask: false, confirm: false },
-];
-
-let pendingConfirm = null;
-
+/* One button, one test. The server owns the cycle: dispatch, wait for the
+   worker, judge, record. Modes, commands and Orca spaces live in "Advanced" so
+   the panel stays a picker and a button. */
 function evalArgv(mode, task) {
   const base = 'powershell -File E:\\my-projects\\harness-lab\\run_eval.ps1';
   if (mode === 'control') return `${base} -Control`;
   if (mode === 'compare') return `${base} -Compare`;
-  if (mode === 'live') return `${base} -Live -Task ${task || '<task>'}`;
-  return `${base} -CheckResult -Task ${task || '<task>'}`;
+  return `${base} -CheckResult -Task ${task || '<task>'} -Record`;
 }
 
 function renderEvalsRun(runs) {
   const host = $('evals-run');
   if (!host) return;
-  const canRun = state.data.allowRun === true;
   const tasks = state.data.evalTasks || [];
+  const canRun = state.data.allowRun === true && tasks.length > 0;
   const options = tasks.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join('');
 
-  host.innerHTML = EVAL_MODES.map((config) => {
-    const runnable = canRun && (!config.needsTask || tasks.length);
-    return `<div class="run-row" data-mode="${config.mode}">
-      <div class="run-label">${esc(t(config.label))}</div>
-      <div class="run-actions">
-        ${config.needsTask ? `<select class="run-task" aria-label="${esc(t('evals.runTask'))}">${options}</select>` : ''}
-        ${config.record ? `<label class="run-check"><input type="checkbox" class="run-record"> ${esc(t('evals.runRecord'))}</label>` : ''}
-        ${runnable ? `<button type="button" class="btn run-btn" data-mode="${config.mode}">${esc(t('evals.runStart'))}</button>` : ''}
-        <span class="run-cmd mono" data-cmd>${esc(evalArgv(config.mode, tasks[0]))}</span>
-        <button type="button" class="copy-btn" data-copy="${esc(evalArgv(config.mode, tasks[0]))}">${esc(t('app.copy'))}</button>
-      </div>
-    </div>`;
-  }).join('');
+  host.innerHTML = `<div class="run-simple">
+      <select class="run-task" aria-label="${esc(t('evals.pickTest'))}">${options}</select>
+      ${canRun
+        ? `<button type="button" class="btn run-main" id="evals-run-main">${esc(t('evals.runOne'))}</button>`
+        : ''}
+    </div>
+    <p class="caption">${esc(canRun ? t('evals.runOneHint') : t('evals.runOff'))}</p>`;
 
-  host.querySelectorAll('.run-row').forEach((row) => {
-    const mode = row.dataset.mode;
-    const select = row.querySelector('.run-task');
-    const cmd = row.querySelector('[data-cmd]');
-    const copy = row.querySelector('[data-copy]');
-    const sync = () => {
-      const text = evalArgv(mode, select ? select.value : '');
-      cmd.textContent = text;
-      copy.dataset.copy = text;
-    };
-    if (select) select.addEventListener('change', sync);
-    sync();
-  });
-
-  host.querySelectorAll('.run-btn').forEach((button) => {
-    button.addEventListener('click', () => onRunClick(button));
-  });
-
+  const button = $('evals-run-main');
+  const select = host.querySelector('.run-task');
+  if (button && select) {
+    button.addEventListener('click', () => onRunClick(button, select.value));
+  }
   const meta = $('evals-run-meta');
   if (meta) meta.textContent = t('evals.runMeta', { runs });
   renderEvalSpaces();
+  renderEvalAdvanced(tasks);
 }
 
-/* What a Live run leaves in Orca: the workspace exists until somebody closes it,
-   so the page shows it and offers the close the runner itself only prints. */
+/* What a run leaves in Orca, inside the Advanced section: a task whose worktree
+   still exists can be closed once its result is judged. */
 function renderEvalSpaces() {
   const host = $('evals-spaces');
   if (!host) return;
   const spaces = state.data.orcaSpaces;
-  const canRun = state.data.allowRun === true;
   if (!Array.isArray(spaces)) {
-    /* The page is newer than the server: without this line an old serve.py
-       looks like "there is nothing to clean up". */
     host.innerHTML = `<p class="caption warn-line">${esc(t('evals.spacesStale'))}</p>`;
     return;
   }
-  if (!spaces.length) {
+  const open = spaces.filter((space) => space.status !== 'closed' || space.exists);
+  if (!open.length) {
     host.innerHTML = `<p class="caption">${esc(t('evals.spacesEmpty'))}</p>`;
     return;
   }
-  host.innerHTML = `<table class="spaces-table"><thead><tr>
-      <th>${esc(t('evals.spaceTask'))}</th>
-      <th>${esc(t('evals.spaceStatus'))}</th>
-      <th>${esc(t('evals.spacePath'))}</th>
-      <th></th>
-    </tr></thead><tbody>
-    ${spaces.map((space) => `<tr class="${space.exists && space.status !== 'closed' ? 'space-live' : ''}">
+  const canRun = state.data.allowRun === true;
+  host.innerHTML = `<table class="spaces-table"><tbody>
+    ${open.map((space) => `<tr class="${space.exists ? 'space-live' : ''}">
       <td class="mono strong">${esc(space.task || space.key)}</td>
       <td>${chip(space.status === 'closed' ? 'neutral' : 'blue', space.status || '?')}</td>
-      <td class="mono dim" style="white-space:normal;max-width:420px">${esc(space.path || DASH)}${space.exists ? '' : ` <span class="dim">(${esc(t('evals.spaceGone'))})</span>`}</td>
+      <td class="mono dim" style="white-space:normal;max-width:380px">${esc(space.path || DASH)}${space.exists ? '' : ` <span class="dim">(${esc(t('evals.spaceGone'))})</span>`}</td>
       <td class="num">${canRun && space.status !== 'closed'
         ? `<button type="button" class="btn space-close" data-task="${esc(space.task)}">${esc(t('evals.spaceClose'))}</button>`
         : ''}</td>
@@ -3260,31 +3242,23 @@ function renderEvalSpaces() {
   });
 }
 
-/* A paid run asks once more, in the button itself: the first click arms it, the
-   second spends. A stray click neither writes nor bills. */
-function onRunClick(button) {
-  const row = button.closest('.run-row');
-  const mode = button.dataset.mode;
-  const config = EVAL_MODES.find((item) => item.mode === mode);
-  if (config.confirm && pendingConfirm !== button) {
-    pendingConfirm = button;
-    button.textContent = t('evals.runConfirm');
-    button.classList.add('armed');
-    setTimeout(() => {
-      if (pendingConfirm === button) {
-        pendingConfirm = null;
-        button.textContent = t('evals.runStart');
-        button.classList.remove('armed');
-      }
-    }, 6000);
-    return;
-  }
-  pendingConfirm = null;
-  button.classList.remove('armed');
-  button.textContent = t('evals.runStart');
-  const select = row.querySelector('.run-task');
-  const record = row.querySelector('.run-record');
-  void runEval(mode, select ? select.value : '', record ? record.checked : false, button);
+/* The old modes, kept as copyable commands for the terminal. */
+function renderEvalAdvanced(tasks) {
+  const host = $('evals-advanced');
+  if (!host) return;
+  const modes = [
+    ['control', t('evals.advControl')],
+    ['compare', t('evals.advCompare')],
+    ['check', t('evals.advCheck')],
+  ];
+  host.innerHTML = modes.map(([mode, label]) => `<div class="run-row">
+      <div class="run-label">${esc(label)}</div>
+      <div class="run-actions">${codeBlock(evalArgv(mode, tasks[0]))}</div>
+    </div>`).join('');
+}
+
+function onRunClick(button, task) {
+  void runEval('run', task, true, button);
 }
 
 async function runEval(mode, task, record, button) {

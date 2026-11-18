@@ -70,3 +70,35 @@ it must also start runs, not only show them. Shipped as `POST /api/eval-run`:
 `--selftest` still proves the read-only contract for data: the server never opens a ledger or review
 file for writing. What changed is that the page may now execute a script, which is a deliberate product
 decision recorded here so a later reviewer does not "fix" it back.
+
+---
+
+## 5. How does the page learn that a dispatched worker finished?
+
+**Blocks:** the single "Run" button. It dispatches a worker, then has to wait before it can judge and
+record; without a completion signal it can only wait for its timeout (45 min) and then judge whatever
+the worktree holds.
+
+**What was tried.** Polling `orca-orch.json` for the dispatch record. It does not work for a
+terminal-launched worker: after `t1_data` reported `worker_done` and committed `53a8631`, the record
+still reads `status: running`, `finishedAt: null`, no `exitFile`. The record flips only when Orca
+notices the terminal is gone, which is not when the work ends.
+
+**The precise signal exists but is destructive.** `orca orchestration check --run run_...` prints the
+`worker_done` message — and consumes it: a second call answers "No messages." A dashboard that polls it
+would eat the human's inbox, so the current code deliberately does not.
+
+**Options, in my order of preference.**
+
+1. A non-destructive read: `orca orchestration peek --run <id>` (or `check --no-ack`) that prints
+   without consuming. The dashboard polls it every 10 s and stops the moment `worker_done` for the task
+   appears. One CLI flag, no other change.
+2. Have `orca-orch` write the exit marker it already promises (`exitFile`, `finishedAt`) for the
+   terminal launcher too. The record then flips honestly and the page needs no inbox at all.
+3. Let the dashboard own the inbox for fixture runs only: it calls `check` first and re-publishes what
+   it consumed. Cheap, but it makes the page a participant in the message bus instead of a reader —
+   I would rather not without your call.
+
+Until one of these lands, the button works end to end, but the "wait" leg burns its timeout when the
+dispatch record never flips.
+

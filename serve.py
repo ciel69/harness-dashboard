@@ -594,7 +594,8 @@ class EvalJobs:
             while len(self._jobs) > self.MAX_JOBS:
                 oldest = next(iter(self._jobs))
                 self._jobs.pop(oldest, None)
-        thread = threading.Thread(target=self._run, args=(job_id, argv, timeout), daemon=True)
+        thread = threading.Thread(
+            target=self._run, args=(job_id, argv, timeout, meta.get("task") or None), daemon=True)
         thread.start()
         return record
 
@@ -618,7 +619,11 @@ class EvalJobs:
             if process.poll() is None:
                 kill_tree(process.pid)
 
-    def _run(self, job_id, argv, timeout):
+    def _run(self, job_id, argv, timeout, task=None):
+        """Live, then wait for the worker, then judge and record: the human pressed
+        one button, so the job owns the whole cycle."""
+        if task:
+            return self._run_full_cycle(job_id, argv, timeout, task)
         started = time.time()
         flags = 0
         if hasattr(subprocess, "CREATE_NO_WINDOW"):
@@ -670,6 +675,68 @@ class EvalJobs:
             if record is not None:
                 record.update(update)
 
+    def _run_full_cycle(self, job_id, argv, timeout, task):
+        started = time.time()
+        chunks = []
+
+        def emit(text):
+            if text:
+                chunks.append(text.rstrip())
+
+        def run(args, limit, label):
+            emit("$ " + " ".join(args[3:]))
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, cwd=os.path.dirname(EVAL_SCRIPT), creationflags=flags)
+            with self._lock:
+                record = self._jobs.get(job_id)
+                if record is not None:
+                    record["process"] = proc
+                    record["pid"] = proc.pid
+            try:
+                out = proc.communicate(timeout=limit)[0] or ""
+            except subprocess.TimeoutExpired:
+                kill_tree(proc.pid)
+                out = "%s timed out after %d s" % (label, limit)
+            emit(out)
+            return proc.returncode
+
+        live = ["powershell", "-NoProfile", "-File", EVAL_SCRIPT, "-Live", "-Task", task]
+        run(live, timeout, "Live")
+
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with self._lock:
+                record = self._jobs.get(job_id)
+                if record is not None and record.get("cancelRequested"):
+                    emit("stopped by hand")
+                    break
+            if worker_done(task):
+                emit("worker done, judging")
+                break
+            if self._jobs.get(job_id) is None:
+                break
+            time.sleep(10)
+        else:
+            emit("worker did not report in %d s; judging the worktree anyway" % timeout)
+
+        check = ["powershell", "-NoProfile", "-File", EVAL_SCRIPT,
+                 "-CheckResult", "-Task", task, "-Record"]
+        code = run(check, 900, "CheckResult")
+
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is not None:
+                record.update({
+                    "state": "done",
+                    "ok": code == 0,
+                    "code": code,
+                    "output": "\n".join(chunks)[-8000:],
+                    "seconds": round(time.time() - started, 1),
+                    "process": None,
+                    "pid": None,
+                })
+
     def get(self, job_id):
         with self._lock:
             record = self._jobs.get(job_id)
@@ -684,6 +751,8 @@ EVAL_MODES = {
     "compare": (["-Compare"], 600, False),
     "check": (["-CheckResult"], 900, False),
     "live": (["-Live"], 1800, True),
+    # what the one button uses: dispatch, wait, judge, record
+    "run": (["-Live"], 2700, True),
 }
 
 # Closing the Orca space a -Live run created: the runner never removes it, and a
@@ -714,6 +783,33 @@ def load_eval_tasks(lab_dir):
     return sorted(set(out))
 
 
+def worker_done(task):
+    """Has the worker of this fixture task reported?
+
+    Only the dispatch record is consulted, and only its terminal states count.
+    The Orchestration inbox would be the precise signal, but `orca orchestration
+    check` consumes the messages it prints, so a dashboard that polls it would
+    steal the human's own inbox. Until there is a non-destructive hook, a task
+    that never flips shows as "not done" and the cycle falls through to judging
+    on its timeout (see .orca/QUESTIONS.md, question 5).
+    """
+    try:
+        with open(ORCA_STATE, "r", encoding="utf-8-sig") as handle:
+            state = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return False
+    record = (state.get("tasks") or {}).get("%s/%s" % (FIXTURE_REPO, task))
+    if not isinstance(record, dict):
+        return False
+    if (record.get("status") or "") == "closed":
+        return True
+    dispatches = record.get("dispatches") or []
+    last = dispatches[-1] if dispatches else None
+    if not isinstance(last, dict):
+        return False
+    return (last.get("status") or "") in ("done", "exited", "failed")
+
+
 def eval_argv(mode, task, record=False):
     """Build the argv for one run. Only whitelisted modes and validated ids, so a
     request can never turn into arbitrary command text."""
@@ -727,7 +823,7 @@ def eval_argv(mode, task, record=False):
         raise ValueError("unknown mode: %s" % mode)
     tail, timeout, writes = EVAL_MODES[mode]
     argv = ["powershell", "-NoProfile", "-File", EVAL_SCRIPT] + list(tail)
-    if mode in ("live", "check"):
+    if mode in ("live", "check", "run"):
         if not task or not TASK_ID.match(task):
             raise ValueError("mode %s needs a task id" % mode)
         argv += ["-Task", task]

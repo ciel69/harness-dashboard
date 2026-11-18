@@ -830,3 +830,13 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 .matrix td.dispatch-cell { text-align: left; white-space: nowrap; }
 .matrix td.dispatch-cell .chip { margin-right: 8px; }
 .judge-btn { font-size: 11px; padding: 2px 9px; }
+
+/* ---------- one-button run panel ---------- */
+
+.run-simple { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; flex-wrap: wrap; }
+.run-simple .run-task { min-width: 180px; }
+.run-main { font-weight: 600; padding: 6px 18px; }
+.run-more { margin-top: 14px; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.run-more > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.run-more > summary:hover { color: var(--text); }
+.run-more .run-row { grid-template-columns: minmax(0, 1fr) auto; }
