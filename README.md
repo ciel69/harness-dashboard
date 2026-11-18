@@ -55,10 +55,9 @@ text instead of running it. Deleting or editing data stays a human action in the
 violations against a target of 0, rubles spent) with a red/yellow/green border and a chip that only
 appears when something needs attention, a verdict line with the colour legend, an **efficiency trend**
 (harness efficiency in percent per day, its median as a dashed reference, teal above the median and
-amber below; clicking a day opens a fact card with that day's numbers and a block to paste into an
-agent brief), the median / last-day / rework / cost-per-merge / priced-coverage stats under it, a
-weekly SVG bar chart of tasks merged vs tasks with a fix round (toggle to daily), and a violation bar
-list by rule.
+amber below; hovering a day opens a tip with its facts and a copyable brief), the median / last-day /
+rework / cost-per-merge / priced-coverage stats under it, a weekly SVG bar chart of tasks merged vs
+tasks with a fix round (toggle to daily), and a violation bar list by rule.
 
 **Tasks** - every ledger row in a sortable table (click a header). The default *Compact* view is nine
 columns: task, repo, outcome, rubles, work max, time to first gate, fix rounds, verdict and creation
@@ -205,9 +204,11 @@ Money and tokens are deliberately **not** in the index: their coverage is partia
 priced bill would score lower than an identical day whose bill was never collected. They are shown in
 the point tooltip and in the day card instead, next to the three frictions that produced the score.
 
-The chart plots the index per day, draws the period median as a dashed line, and treats a click on a
-point as "collect the facts": the card below lists the day's numbers and hands over a ready sentence
-for an agent brief (copy button included).
+The chart plots the index per day and draws the period median as a dashed line. Hovering a day (the
+whole column is the target, not the four-pixel dot) opens a tip with that day's numbers — merged/total,
+rework, work over 30 min, continuations, cost, tokens — its delta to the median, and the same sentence
+your agent brief needs, one copy button away. Keyboard focus on a point opens the same tip; on touch a
+tap opens and closes it.
 
 ## Language
 

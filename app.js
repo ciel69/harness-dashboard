@@ -34,7 +34,6 @@ const state = {
   costGrain: 'day',
   lang: initialLang(),
   density: readStored(DENSITY_KEY, ['compact', 'full']) || 'compact',
-  selectedDay: null,
   filters: { q: '', repo: '', outcome: '', mode: '', runtime: '', minMax: '', maxMax: '' },
   sort: { key: 'createdAtParsed', dir: -1 },
   selected: null,
@@ -43,6 +42,10 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+/* Tip close is deferred so the pointer can travel from a chart band into the
+   tip itself (it carries the copy button). */
+let tipHideTimer = null;
 
 /* ------------------------------------------------------------------ */
 /* translations                                                        */
@@ -117,11 +120,11 @@ const I18N = {
     'eff.aboveMedian': 'above the median',
     'eff.belowMedian': 'below the median',
     'eff.medianLine': 'median {value}%',
-    'eff.clickHint': 'click a day to collect its facts',
+    'eff.hoverHint': 'hover a day for its facts',
+    'eff.vsMedian': 'vs the median',
     'eff.scale': 'Efficiency = 100% minus the average of three frictions: share of merges that needed rework, share of tasks over the 30 min box, share with a continuation after a gate - each counts double up to 50%. Money and tokens stay out of the index; they are in the tooltip and the day card.',
     'eff.aria': 'Harness efficiency in percent per day',
     'eff.pointAria': '{date}: efficiency {value}%',
-    'eff.pointTip': '{date}: {value}% \u00b7 merged {merged} \u00b7 rework {fix}',
     'eff.notEnough': 'Fewer than two days carry enough data for an efficiency series.',
     'eff.statMedian': 'median efficiency',
     'eff.statMedianNote': 'over {n} day(s)',
@@ -133,7 +136,6 @@ const I18N = {
     'eff.statCostNote': 'over {n} priced merge(s)',
     'eff.statCoverage': 'priced',
     'eff.coverageNote': '{priced} of {rows} rows carry a price',
-    'eff.detailHead': 'Day',
     'eff.points': 'p.',
     'eff.detailMerged': 'merged / all rows',
     'eff.detailRework': 'rework',
@@ -141,7 +143,6 @@ const I18N = {
     'eff.detailCont': 'continuation after a gate',
     'eff.detailCost': 'cost',
     'eff.detailTokens': 'tokens',
-    'eff.detailHint': 'Copy the block above into an agent brief: it names the day, its efficiency against the median, and the three frictions behind it.',
     'eff.brief': 'Day {date}: efficiency {value}% (median {median}%). Merged {merged} of {total} rows, rework {fix}, work over 30 min {over30}, continuations after a gate {cont}. Cost {cost}, tokens {tokens}. Compare with the median day and name the friction that moved.',
     'eff.legendWork': 'work',
     'eff.legendGate': 'gates',
@@ -471,11 +472,11 @@ const I18N = {
     'eff.aboveMedian': 'выше медианы',
     'eff.belowMedian': 'ниже медианы',
     'eff.medianLine': 'медиана {value}%',
-    'eff.clickHint': 'клик по дню собирает его факты',
+    'eff.hoverHint': 'наведите на день — появятся факты',
+    'eff.vsMedian': 'к медиане',
     'eff.scale': 'Эффективность = 100% минус среднее из трёх трений: доля слияний с переделкой, доля задач дольше 30 минут, доля задач с продолжением после гейта — каждое считается вдвое до 50%. Деньги и токены в индекс не входят: они в тултипе и в карточке дня.',
     'eff.aria': 'Эффективность харнесса в процентах по дням',
     'eff.pointAria': '{date}: эффективность {value}%',
-    'eff.pointTip': '{date}: {value}% \u00b7 слито {merged} \u00b7 переделки {fix}',
     'eff.notEnough': 'Меньше двух дней несут достаточно данных для кривой эффективности.',
     'eff.statMedian': 'медиана эффективности',
     'eff.statMedianNote': 'за {n} дн.',
@@ -487,7 +488,6 @@ const I18N = {
     'eff.statCostNote': 'по {n} слитым с ценой',
     'eff.statCoverage': 'покрытие ценой',
     'eff.coverageNote': 'цена есть у {priced} из {rows} строк',
-    'eff.detailHead': 'День',
     'eff.points': 'п.',
     'eff.detailMerged': 'слито / всего строк',
     'eff.detailRework': 'переделки',
@@ -495,7 +495,6 @@ const I18N = {
     'eff.detailCont': 'продолжение после гейта',
     'eff.detailCost': 'цена',
     'eff.detailTokens': 'токены',
-    'eff.detailHint': 'Скопируйте блок выше в бриф агенту: в нём день, его эффективность против медианы и три трения, из которых она сложена.',
     'eff.brief': 'День {date}: эффективность {value}% (медиана {median}%). Слито {merged} из {total} строк, переделок {fix}, работа дольше 30 мин {over30}, продолжений после гейта {cont}. Цена {cost}, токены {tokens}. Сравни с медианным днём и назови трение, из-за которого день выбился.',
     'eff.legendWork': 'работа',
     'eff.legendGate': 'гейты',
@@ -947,12 +946,23 @@ function init() {
     openTask(row.dataset.key);
   });
 
-  $('chart-cost').addEventListener('click', (event) => {
-    const point = event.target.closest('[data-day]');
-    if (!point) return;
-    state.selectedDay = state.selectedDay === point.dataset.day ? null : point.dataset.day;
-    if (state.data) renderEfficiency();
+  const tip = $('chart-tip');
+  if (tip) {
+    tip.addEventListener('mouseenter', () => {
+      if (tipHideTimer) {
+        clearTimeout(tipHideTimer);
+        tipHideTimer = null;
+      }
+    });
+    tip.addEventListener('mouseleave', closeChartTip);
+  }
+  document.addEventListener('click', (event) => {
+    if (!tip || tip.hidden) return;
+    if (tip.contains(event.target)) return;
+    if (event.target.closest && event.target.closest('.eff-band')) return;
+    closeChartTip();
   });
+  window.addEventListener('scroll', closeChartTip, { passive: true });
 
   $('task-density').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-density]');
@@ -1760,31 +1770,44 @@ function renderEfficiencyTrend() {
     class: 'median-line',
     x1: M.l, x2: W - M.r, y1: y(median), y2: y(median),
   }));
+  /* A whole column is the hover target, not a four-pixel dot: the band carries
+     the facts, the dot only marks the value. */
+  const bandWidth = Math.max(24, step);
   points.forEach((point) => {
-    const selected = state.selectedDay === point.bucket.start;
     const good = point.bucket.eff >= median;
-    const group = svgEl('g', {
-      class: `eff-point${selected ? ' selected' : ''}`,
+    const tip = dayTipHtml(point.bucket, median);
+
+    const band = svgEl('rect', {
+      class: 'eff-band',
+      x: Math.max(M.l, point.x - bandWidth / 2), y: M.t,
+      width: Math.min(bandWidth, W - M.r - Math.max(M.l, point.x - bandWidth / 2)),
+      height: ih,
       'data-day': point.bucket.start,
+    });
+    band.addEventListener('mouseenter', (event) => openChartTip(tip, event.clientX, event.clientY));
+    band.addEventListener('mousemove', (event) => moveChartTip(event.clientX, event.clientY));
+    band.addEventListener('mouseleave', scheduleChartTipClose);
+    /* Touch has no hover: a tap opens the same tip and the next tap closes it. */
+    band.addEventListener('click', (event) => openChartTip(tip, event.clientX, event.clientY));
+    svg.appendChild(band);
+
+    const group = svgEl('g', {
+      class: 'eff-point',
       tabindex: '0',
       role: 'button',
       'aria-label': t('eff.pointAria', {
         date: point.bucket.start, value: num(point.bucket.eff, 1),
       }),
     });
-    group.appendChild(svgEl('circle', { cx: point.x, cy: point.y, r: selected ? 6 : 4, class: good ? 'eff-dot good' : 'eff-dot bad' }));
-    if (selected) {
-      group.appendChild(svgEl('circle', { cx: point.x, cy: point.y, r: 9, class: 'eff-ring' }));
-    }
-    group.appendChild(svgEl('title', {}, t('eff.pointTip', {
-      date: point.bucket.start,
-      value: num(point.bucket.eff, 1),
-      merged: point.bucket.merged,
-      fix: point.bucket.fix,
-    })));
+    group.appendChild(svgEl('circle', { cx: point.x, cy: point.y, r: 4, class: good ? 'eff-dot good' : 'eff-dot bad' }));
     group.appendChild(svgEl('text', {
       x: point.x, y: H - 8, 'text-anchor': 'middle', class: 'label',
     }, point.bucket.key));
+    group.addEventListener('focus', () => {
+      const box = group.getBoundingClientRect();
+      openChartTip(tip, box.left + box.width / 2, box.top);
+    });
+    group.addEventListener('blur', closeChartTip);
     svg.appendChild(group);
   });
 
@@ -1795,39 +1818,23 @@ function renderEfficiencyTrend() {
       `<span><i class="swatch swatch-under"></i>${esc(t('eff.aboveMedian'))}</span>` +
       `<span><i class="swatch swatch-over"></i>${esc(t('eff.belowMedian'))}</span>` +
       `<span><i class="swatch swatch-line"></i>${esc(t('eff.medianLine', { value: num(median, 0) }))}</span>` +
-      `<span class="legend-hint">${esc(t('eff.clickHint'))}</span>`;
+      `<span class="legend-hint">${esc(t('eff.hoverHint'))}</span>`;
   }
   if (scale) scale.innerHTML = esc(t('eff.scale'));
 }
 
-/* The selected day becomes a fact sheet: the numbers behind the point, in one
-   block that can be pasted into an agent's brief. */
-function renderEfficiencyDetail() {
-  const host = $('eff-detail');
-  if (!host) return;
-  const days = efficiencyDays();
-  if (!state.selectedDay) {
-    host.innerHTML = '';
-    return;
-  }
-  const bucket = days.find((item) => item.start === state.selectedDay);
-  if (!bucket) {
-    host.innerHTML = '';
-    return;
-  }
-  const median = medianOf(days.map((item) => item.eff));
+/* Hover tip: the day's facts in one card, plus the sentence for an agent brief. */
+function dayTipHtml(bucket, median) {
   const delta = median === null ? null : bucket.eff - median;
   const share = (part, whole) => (whole ? `${Math.round((100 * part) / whole)}%` : DASH);
-
-  const rows = [
+  const facts = [
     [t('eff.detailMerged'), `${int(bucket.merged)} / ${int(bucket.total)}`],
     [t('eff.detailRework'), `${int(bucket.fix)} \u00b7 ${share(bucket.fix, bucket.merged)}`],
     [t('eff.detailOver30'), `${int(bucket.over30)} \u00b7 ${share(bucket.over30, bucket.total)}`],
     [t('eff.detailCont'), `${int(bucket.contTasks)} \u00b7 ${share(bucket.contTasks, bucket.total)}`],
-    [t('eff.detailCost'), bucket.pricedMerged > 0 ? money(bucket.cost) : t('value.notPriced')],
+    [t('eff.detailCost'), bucket.pricedMerged > 0 ? money(bucket.cost) : DASH],
     [t('eff.detailTokens'), bucket.tokensMerged > 0 ? compactNum(bucket.tokens) : DASH],
   ];
-
   const brief = t('eff.brief', {
     date: bucket.start,
     value: num(bucket.eff, 1),
@@ -1837,27 +1844,59 @@ function renderEfficiencyDetail() {
     fix: int(bucket.fix),
     over30: int(bucket.over30),
     cont: int(bucket.contTasks),
-    cost: bucket.pricedMerged > 0 ? money(bucket.cost) : t('value.notPriced'),
+    cost: bucket.pricedMerged > 0 ? money(bucket.cost) : DASH,
     tokens: bucket.tokensMerged > 0 ? compactNum(bucket.tokens) : DASH,
   });
 
-  host.innerHTML = `<div class="day-card">
-    <div class="day-head">
-      <div>
-        <div class="k">${esc(t('eff.detailHead'))}</div>
-        <div class="day-date mono">${esc(bucket.start)}</div>
-      </div>
-      <div class="day-score">
-        <span class="v">${num(bucket.eff, 1)}<small>%</small></span>
-        ${delta === null ? '' : `<span class="delta ${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '\u25b2' : '\u25bc'} ${num(Math.abs(delta), 1)} ${t('eff.points')}</span>`}
-      </div>
+  return `<div class="tip-head">
+      <span class="tip-date mono">${esc(bucket.start)}</span>
+      <span class="tip-score mono">${num(bucket.eff, 1)}<small>%</small></span>
     </div>
-    <dl class="day-facts">
-      ${rows.map(([label, value]) => `<div class="fact"><dt>${esc(label)}</dt><dd class="mono">${value}</dd></div>`).join('')}
+    ${delta === null ? '' : `<div class="tip-delta ${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '\u25b2' : '\u25bc'} ${num(Math.abs(delta), 1)} ${esc(t('eff.points'))} ${esc(t('eff.vsMedian'))}</div>`}
+    <dl class="tip-facts">
+      ${facts.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd class="mono">${value}</dd></div>`).join('')}
     </dl>
-    ${codeBlock(brief)}
-    <p class="caption">${esc(t('eff.detailHint'))}</p>
-  </div>`;
+    <button type="button" class="copy-btn" data-copy="${esc(brief)}">${esc(t('app.copy'))}</button>`;
+}
+
+function openChartTip(html, x, y) {
+  if (tipHideTimer) {
+    clearTimeout(tipHideTimer);
+    tipHideTimer = null;
+  }
+  const tip = $('chart-tip');
+  tip.innerHTML = html;
+  tip.hidden = false;
+  moveChartTip(x, y);
+}
+
+function moveChartTip(x, y) {
+  const tip = $('chart-tip');
+  if (tip.hidden) return;
+  const box = tip.getBoundingClientRect();
+  const gap = 14;
+  let left = x + gap;
+  let top = y + gap;
+  if (left + box.width > window.innerWidth - 8) left = Math.max(8, x - box.width - gap);
+  if (top + box.height > window.innerHeight - 8) top = Math.max(8, y - box.height - gap);
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+function closeChartTip() {
+  if (tipHideTimer) {
+    clearTimeout(tipHideTimer);
+    tipHideTimer = null;
+  }
+  const tip = $('chart-tip');
+  if (tip) tip.hidden = true;
+}
+
+/* The tip holds a copy button, so it must survive the trip from the band to the
+   card: leaving a band schedules a close, entering the tip cancels it. */
+function scheduleChartTipClose() {
+  if (tipHideTimer) clearTimeout(tipHideTimer);
+  tipHideTimer = setTimeout(closeChartTip, 170);
 }
 
 function renderEfficiency() {
@@ -1893,7 +1932,6 @@ function renderEfficiency() {
     </div>`).join('');
 
   renderEfficiencyTrend();
-  renderEfficiencyDetail();
 }
 
 
