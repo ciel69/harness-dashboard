@@ -96,6 +96,11 @@ const I18N = {
     'verdict.yellow': 'watch: near a limit or on a thin sample',
     'verdict.green': 'healthy: every measured limit holds',
     'verdict.unknown': 'no data yet',
+    'verdict.listWork': 'work p90 {value} min vs a {limit} min limit',
+    'verdict.listFix': 'rework {value}% vs a {limit}% limit',
+    'verdict.listViol': '{value} violation(s) vs a target of 0',
+    'verdict.allOk': 'work p90, rework share and violations are all within their limits',
+    'verdict.limitsNote': 'Limits: {work} min of work per task, {fix}% rework share, 0 violations. They are the repo policy from AGENTS.md, encoded in serve.py as WORK_LIMIT_MINUTES and FIX_SHARE_LIMIT_PCT; the same numbers drive the chips.',
     'legend.red': 'above the limit',
     'legend.yellow': 'near a limit, or fewer than 5 samples',
     'legend.green': 'within the limit',
@@ -457,6 +462,11 @@ const I18N = {
     'verdict.yellow': 'на грани: близко к лимиту или мало замеров',
     'verdict.green': 'здорово: все измеренные лимиты в норме',
     'verdict.unknown': 'данных пока нет',
+    'verdict.listWork': 'работа p90 {value} мин при лимите {limit} мин',
+    'verdict.listFix': 'переделки {value}% при лимите {limit}%',
+    'verdict.listViol': 'нарушений {value} при цели 0',
+    'verdict.allOk': 'работа p90, доля переделок и нарушения — все в пределах лимитов',
+    'verdict.limitsNote': 'Лимиты: {work} мин работы на задачу, {fix}% переделок, 0 нарушений. Это политика репозитория из AGENTS.md, зашитая в serve.py как WORK_LIMIT_MINUTES и FIX_SHARE_LIMIT_PCT; те же числа рисуют чипы.',
     'legend.red': 'выше лимита',
     'legend.yellow': 'близко к лимиту или меньше 5 замеров',
     'legend.green': 'в норме',
@@ -1333,7 +1343,24 @@ function renderOverview() {
 
   const worst = [work.status, fix.status, violations.status].includes('red') ? 'red'
     : [work.status, fix.status, violations.status].includes('yellow') ? 'yellow' : 'green';
-  $('verdict-line').innerHTML = chip(worst, t(`verdict.${worst}`));
+
+  /* The verdict names the limit it is talking about: a bare "limit exceeded"
+     sends the reader hunting through the cards for the number. */
+  const checks = [
+    { status: work.status, text: t('verdict.listWork', { value: num(work.value, 1), limit: num(work.limit, 0) }) },
+    { status: fix.status, text: t('verdict.listFix', { value: num(fix.value, 1), limit: num(fix.limit, 0) }) },
+    { status: violations.status, text: t('verdict.listViol', { value: int(violations.total) }) },
+  ];
+  const flagged = checks.filter((check) => check.status !== 'green');
+  const detail = flagged.length
+    ? flagged.map((check) => esc(check.text)).join(' \u00b7 ')
+    : esc(t('verdict.allOk'));
+
+  $('verdict-line').innerHTML = chip(worst, t(`verdict.${worst}`)) +
+    `<span class="verdict-detail">${detail}</span>`;
+  $('verdict-limits').textContent = t('verdict.limitsNote', {
+    work: num(work.limit, 0), fix: num(fix.limit, 0),
+  });
   $('chip-legend').innerHTML = ['red', 'yellow', 'green'].map((status) =>
     `<span class="legend-item"><i class="swatch swatch-${status}"></i>${esc(t(`legend.${status}`))}</span>`).join('');
 
@@ -1802,11 +1829,10 @@ function renderEfficiencyTrend() {
       height: ih,
       'data-day': point.bucket.start,
     });
-    band.addEventListener('mouseenter', (event) => openChartTip(tip, event.clientX, event.clientY));
-    band.addEventListener('mousemove', (event) => moveChartTip(event.clientX, event.clientY));
+    band.addEventListener('mouseenter', (event) => openChartTip(tip, event.clientX, event.clientY, band));
     band.addEventListener('mouseleave', scheduleChartTipClose);
     /* Touch has no hover: a tap opens the same tip and the next tap closes it. */
-    band.addEventListener('click', (event) => openChartTip(tip, event.clientX, event.clientY));
+    band.addEventListener('click', (event) => openChartTip(tip, event.clientX, event.clientY, band));
     svg.appendChild(band);
 
     const group = svgEl('g', {
@@ -1821,10 +1847,7 @@ function renderEfficiencyTrend() {
     group.appendChild(svgEl('text', {
       x: point.x, y: H - 8, 'text-anchor': 'middle', class: 'label',
     }, point.bucket.key));
-    group.addEventListener('focus', () => {
-      const box = group.getBoundingClientRect();
-      openChartTip(tip, box.left + box.width / 2, box.top);
-    });
+    group.addEventListener('focus', () => openChartTip(tip, 0, 0, group));
     group.addEventListener('blur', closeChartTip);
     svg.appendChild(group);
   });
@@ -1903,7 +1926,10 @@ function dayTipHtml(bucket, median) {
     <button type="button" class="copy-btn" data-copy="${esc(brief)}">${esc(t('app.copy'))}</button>`;
 }
 
-function openChartTip(html, x, y) {
+/* The tip is anchored to the day's column, never to the cursor: a card that
+   follows the pointer can never be clicked, because the button runs away from
+   the hand that chases it. */
+function openChartTip(html, x, y, anchor) {
   if (tipHideTimer) {
     clearTimeout(tipHideTimer);
     tipHideTimer = null;
@@ -1911,20 +1937,31 @@ function openChartTip(html, x, y) {
   const tip = $('chart-tip');
   tip.innerHTML = html;
   tip.hidden = false;
-  moveChartTip(x, y);
+  placeChartTip(x, y, anchor);
 }
 
-function moveChartTip(x, y) {
+function placeChartTip(x, y, anchor) {
   const tip = $('chart-tip');
   if (tip.hidden) return;
   const box = tip.getBoundingClientRect();
-  const gap = 14;
-  let left = x + gap;
-  let top = y + gap;
-  if (left + box.width > window.innerWidth - 8) left = Math.max(8, x - box.width - gap);
-  if (top + box.height > window.innerHeight - 8) top = Math.max(8, y - box.height - gap);
-  tip.style.left = `${left}px`;
-  tip.style.top = `${top}px`;
+  let left;
+  let top;
+
+  if (anchor && anchor.getBoundingClientRect) {
+    const rect = anchor.getBoundingClientRect();
+    /* Flush against the column: bands sit edge to edge, so any gap would make
+       the pointer cross a neighbouring band and reload the tip mid-journey. */
+    left = rect.right;
+    if (left + box.width > window.innerWidth - 8) left = Math.max(8, rect.left - box.width);
+    top = rect.top;
+  } else {
+    left = x + 12;
+    top = y + 12;
+  }
+
+  if (top + box.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - box.height - 8);
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
 }
 
 function closeChartTip() {

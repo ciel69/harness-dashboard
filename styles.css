@@ -501,10 +501,6 @@ td.cell-regression .eval-pill { background: #2a1417; box-shadow: inset 0 0 0 1px
 .chart .eff-dot { stroke: var(--panel); stroke-width: 1.5; }
 .chart .eff-dot.good { fill: var(--teal); }
 .chart .eff-dot.bad { fill: var(--amber); }
-.chart .eff-ring { fill: none; stroke: var(--text); stroke-width: 2; opacity: .55; }
-.chart .eff-point { cursor: pointer; }
-.chart .eff-point:focus-visible { outline: none; }
-.chart .eff-point:focus-visible circle.eff-dot { stroke: var(--blue); stroke-width: 2.5; }
 .legend-hint { margin-left: auto; color: var(--muted); font-size: 11.5px; }
 
 .day-card {
@@ -609,3 +605,17 @@ tbody tr:nth-child(even):hover td:first-child { background: #18222d; }
 .chart-tip .tf-val { color: var(--text); font-size: 11.5px; }
 .chart-tip .tf-bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: #1d2733; overflow: hidden; }
 .chart-tip .tf-bar i { display: block; height: 100%; background: var(--amber); }
+
+/* The dot is decoration: the whole column is the hover target, so the point
+   must not swallow pointer events (keyboard focus still works on it). */
+.chart .eff-point { pointer-events: none; }
+.chart .eff-point:focus-visible { outline: none; }
+.chart .eff-point:focus-visible circle.eff-dot { stroke: var(--blue); stroke-width: 2.5; }
+
+.verdict-detail {
+  color: var(--muted);
+  font-size: 12px;
+  margin-left: 10px;
+  line-height: 1.45;
+}
+#verdict-limits { margin-top: 6px; }
