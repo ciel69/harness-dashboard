@@ -824,3 +824,9 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 .spaces-table .space-close { font-size: 11.5px; padding: 3px 9px; }
 
 .warn-line { color: #f4d8a3; }
+
+/* ---------- matrix: dispatched column ---------- */
+
+.matrix td.dispatch-cell { text-align: left; white-space: nowrap; }
+.matrix td.dispatch-cell .chip { margin-right: 8px; }
+.judge-btn { font-size: 11px; padding: 2px 9px; }

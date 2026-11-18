@@ -430,6 +430,12 @@ const I18N = {
     'evals.spaceAfterNone': 'Orca: no space appeared for {task}. The run output above says why.',
     'evals.spaceClosedNote': 'Orca: the space for {task} is closed.',
     'evals.spaceStillOpen': 'Orca: the space for {task} is still open \u2014 the close reported a problem, see the output.',
+    'evals.colDispatched': 'dispatched',
+    'evals.colDispatchedSub': 'no result yet',
+    'evals.dispatched': 'running',
+    'evals.judge': 'Judge & write',
+    'evals.dispatchHint': 'A Live run only dispatches a worker: nothing is written to evals.jsonl, so it has no column. Press Judge & write once the worker reports and the row lands in a real run.',
+    'evals.dispatchLost': 'worktree lost',
     'evals.runHead': 'Regression check',
     'evals.runHint': 'A run executes run_eval.ps1 on this machine: Control is free, Live dispatches a paid worker, Compare only reads history. Runs are allowed only while the server is bound to loopback; --no-run turns them off.',
     'evals.runMeta': '{runs} run(s) recorded',
@@ -870,6 +876,12 @@ const I18N = {
     'evals.spaceAfterNone': 'Orca: \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e \u0434\u043b\u044f {task} \u043d\u0435 \u043f\u043e\u044f\u0432\u0438\u043b\u043e\u0441\u044c. \u041f\u0440\u0438\u0447\u0438\u043d\u0430 \u0432 \u0432\u044b\u0432\u043e\u0434\u0435 \u0432\u044b\u0448\u0435.',
     'evals.spaceClosedNote': 'Orca: \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e \u0434\u043b\u044f {task} \u0437\u0430\u043a\u0440\u044b\u0442\u043e.',
     'evals.spaceStillOpen': 'Orca: \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e \u0434\u043b\u044f {task} \u0432\u0441\u0451 \u0435\u0449\u0451 \u043e\u0442\u043a\u0440\u044b\u0442\u043e \u2014 \u0437\u0430\u043a\u0440\u044b\u0442\u0438\u0435 \u0441\u043e\u043e\u0431\u0449\u0438\u043b\u043e \u043e \u043f\u0440\u043e\u0431\u043b\u0435\u043c\u0435, \u0441\u043c. \u0432\u044b\u0432\u043e\u0434.',
+    'evals.colDispatched': '\u0432 \u0440\u0430\u0431\u043e\u0442\u0435',
+    'evals.colDispatchedSub': '\u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442\u0430 \u0435\u0449\u0451 \u043d\u0435\u0442',
+    'evals.dispatched': '\u0440\u0430\u0437\u0432\u0451\u0440\u043d\u0443\u0442',
+    'evals.judge': '\u041f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0438 \u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c',
+    'evals.dispatchHint': 'Live \u0442\u043e\u043b\u044c\u043a\u043e \u043e\u0442\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u0442 \u0432\u043e\u0440\u043a\u0435\u0440\u0430: \u0432 evals.jsonl \u043d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u043f\u0438\u0448\u0435\u0442\u0441\u044f, \u043f\u043e\u044d\u0442\u043e\u043c\u0443 \u0443 \u043d\u0435\u0433\u043e \u043d\u0435\u0442 \u043a\u043e\u043b\u043e\u043d\u043a\u0438. \u041d\u0430\u0436\u043c\u0438\u0442\u0435 \u00ab\u041f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0438 \u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c\u00bb, \u043a\u043e\u0433\u0434\u0430 \u0432\u043e\u0440\u043a\u0435\u0440 \u043e\u0442\u0447\u0438\u0442\u0430\u0435\u0442\u0441\u044f, \u2014 \u0441\u0442\u0440\u043e\u043a\u0430 \u043f\u043e\u044f\u0432\u0438\u0442\u0441\u044f \u0432 \u0440\u0435\u0430\u043b\u044c\u043d\u043e\u043c \u043f\u0440\u043e\u0433\u043e\u043d\u0435.',
+    'evals.dispatchLost': 'worktree \u043f\u043e\u0442\u0435\u0440\u044f\u043d',
 'evals.runHead': 'Проверка регрессии',
     'evals.runHint': 'Запуск выполняет run_eval.ps1 на этой машине: Control — бесплатно, Live — платный воркер, Compare — только чтение истории. Запуски разрешены только пока сервер слушает loopback; флаг --no-run их выключает.',
     'evals.runMeta': 'записано прогонов: {runs}',
@@ -3408,7 +3420,15 @@ function renderEvals() {
     else if (row.result === 'fail') info.fail += 1;
   });
   const runs = [...runInfo.values()].sort((a, b) => (a.at || '').localeCompare(b.at || '') || a.id.localeCompare(b.id));
-  const tasks = [...new Set(evals.map((row) => row.task))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  /* -Live only dispatches: it writes nothing to evals.jsonl, so a dispatched task
+     has no column and used to vanish from this table. An open Orca space is the
+     record of that dispatch, so it becomes a row. */
+  const dispatched = new Map();
+  (state.data.orcaSpaces || []).forEach((space) => {
+    if (space.status !== 'closed' && space.task) dispatched.set(space.task, space);
+  });
+  const tasks = [...new Set([...evals.map((row) => row.task), ...dispatched.keys()])]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
   const cellKey = (run, task) => `${run}\u0000${task}`;
   const cells = new Map();
@@ -3441,7 +3461,9 @@ function renderEvals() {
   const head = `<th>${esc(t('evals.colTask'))}</th>` + runs.map((run) => {
     const rate = run.total ? Math.round((100 * run.pass) / run.total) : 0;
     return `<th class="run">${esc(run.id)}<span class="run-date">${esc(shortTime(run.at))} \u00b7 ${esc(t('evals.passRate', { n: rate }))}</span></th>`;
-  }).join('');
+  }).join('') + (dispatched.size
+    ? `<th class="run">${esc(t('evals.colDispatched'))}<span class="run-date">${esc(t('evals.colDispatchedSub'))}</span></th>`
+    : '');
 
   const rows = tasks.map((task) => {
     const cellsHtml = runs.map((run) => {
@@ -3460,10 +3482,22 @@ function renderEvals() {
       });
       return `<td class="${cls}" title="${esc(title)}"><span class="eval-pill">${isRegression ? '\u25bc ' : ''}${esc(cell.result || '?')}<span class="mins">${num(cell.minutes, 1)}m</span></span></td>`;
     }).join('');
-    return `<tr><td class="task-name mono">${esc(task)}</td>${cellsHtml}</tr>`;
+    const space = dispatched.get(task);
+    /* A record whose worktree is gone cannot be judged: the runner would fail with
+       "worktree is gone", so the table says it first instead of offering a button. */
+    const dispatchCell = dispatched.size
+      ? `<td class="dispatch-cell">${space
+        ? (space.exists
+          ? `<span class="chip chip-blue">${esc(t('evals.dispatched'))}</span>
+             <button type="button" class="btn judge-btn" data-judge="${esc(task)}">${esc(t('evals.judge'))}</button>`
+          : `<span class="chip chip-yellow">${esc(t('evals.dispatchLost'))}</span>`)
+        : '<span class="dim">\u2014</span>'}</td>`
+      : '';
+    return `<tr><td class="task-name mono">${esc(task)}</td>${cellsHtml}${dispatchCell}</tr>`;
   }).join('');
 
   body.innerHTML = `<div class="table-wrap"><table class="matrix"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>
+    ${dispatched.size ? `<p class="caption">${esc(t('evals.dispatchHint'))}</p>` : ''}
     <div class="legend" style="margin-top:8px">
       <span><i class="swatch" style="background:#3fbf8f"></i>${esc(t('evals.legendPass'))}</span>
       <span><i class="swatch" style="background:#e35b5f"></i>${esc(t('evals.legendFail'))}</span>
@@ -3476,6 +3510,10 @@ function renderEvals() {
       ${regressions.map((item) => `<tr><td class="mono">${esc(item.task)}</td><td class="mono">${esc(item.run)}</td>
         <td class="num">${num(item.minutes, 1)}</td><td class="num">${moneyCell(item.credits)}</td></tr>`).join('')}
       </tbody></table>` : ''}`;
+
+  body.querySelectorAll('.judge-btn').forEach((button) => {
+    button.addEventListener('click', () => runEval('check', button.dataset.judge, true, button));
+  });
 }
 
 /* ------------------------------------------------------------------ */
