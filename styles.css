@@ -763,3 +763,11 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 .back-link:hover { text-decoration: underline; }
 .back-link::before { content: "← "; }
 .project-title { font-size: 18px; letter-spacing: -.01em; color: var(--text); margin: 2px 0 12px; text-transform: none; }
+
+/* Bars are decoration: the column band is the target, so a bar must never
+   swallow the pointer and leave the chart without a tip. */
+.chart .bar-merged,
+.chart .bar-fix,
+.chart .bar-viol,
+.chart .bar-track,
+.chart .bar-empty { pointer-events: none; }

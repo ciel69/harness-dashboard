@@ -223,7 +223,6 @@ const I18N = {
     'projects.chartAria': 'Merged tasks per day in {repo}',
     'projects.chartNote': '{n} day(s)',
     'projects.chartCaption': '{merged} of {tasks} tasks in this project are merged. Bars are merges per day; the tooltip carries that day\'s spend.',
-    'projects.barTip': '{day}: merged {merged} of {total} \u00b7 spent {cost}',
     'money.specsTitle': 'Cost per spec',
     'money.specsCaption': 'A spec is a group of tasks from one spec file. Price is known for {priced} of {specs} spec(s); the average per priced spec is {avg}. A spec with no priced task shows a dash, never 0.',
     'money.specsCount': '{tasks} task(s) in {specs} spec(s)',
@@ -246,11 +245,19 @@ const I18N = {
     'chart.aria': 'Tasks merged and tasks with a fix round, per {grain}',
     'chart.legendMerged': 'merged',
     'chart.legendFix': 'with a fix round',
-    'chart.mergedTip': '{key}: {n} merged',
-    'chart.fixTip': '{key}: {n} with a fix round',
     'chart.trimmed': '{shown} of {total} buckets shown, empty neighbours trimmed',
     'chart.buckets': '{n} buckets',
     'chart.noDated': 'no dated rows',
+    'chart.rowsSub': '{n} row(s) in the ledger',
+    'chart.mergedLegend': 'merged',
+    'chart.fixLegend': 'with rework',
+    'chart.pricedSub': '{priced} priced of {rows} row(s)',
+    'viol.colRule': 'rule',
+    'chart.rowsSub': 'строк в ledger: {n}',
+    'chart.mergedLegend': 'слито',
+    'chart.fixLegend': 'с переделкой',
+    'chart.pricedSub': 'с ценой {priced} из {rows} строк',
+    'viol.colRule': 'правило',
     'chart.caption': '{grain} \u00b7 {window} \u00b7 {span} \u00b7 merged {merged}, with a fix round {fix} (a task can be both)',
 
     'viol.title': 'Violations by rule',
@@ -259,8 +266,6 @@ const I18N = {
     'viol.none': 'nothing recorded against a rule',
     'viol.noRegistry': 'no rules loaded',
     'viol.aria': 'Violations by rule',
-    'viol.tip': '{kind}: {n} task(s) \u00b7 {ownership}',
-    'viol.ownerRule': 'rule {ids}',
     'viol.ownerNone': 'no rule owns this kind',
     'viol.nA': 'n/a',
 
@@ -632,7 +637,6 @@ const I18N = {
     'projects.chartAria': 'Слито задач по дням в {repo}',
     'projects.chartNote': 'дней {n}',
     'projects.chartCaption': 'Слито {merged} из {tasks} задач проекта. Столбики — слияния по дням; траты дня в подсказке.',
-    'projects.barTip': '{day}: слито {merged} из {total} \u00b7 потрачено {cost}',
     'money.specsTitle': 'Стоимость по спекам',
     'money.specsCaption': 'Спека — это группа задач из одного файла спеки. Цена известна у {priced} из {specs} спек; в среднем на спеку с ценой — {avg}. У спеки без оценённых задач стоит прочерк, а не ноль.',
     'money.specsCount': 'задач {tasks} в {specs} спеках',
@@ -655,11 +659,14 @@ const I18N = {
     'chart.aria': 'Слитые задачи и задачи с переделкой по интервалам: {grain}',
     'chart.legendMerged': 'слито',
     'chart.legendFix': 'с переделкой',
-    'chart.mergedTip': '{key}: слито {n}',
-    'chart.fixTip': '{key}: с переделкой {n}',
     'chart.trimmed': 'показано {shown} из {total} интервалов, пустые края скрыты',
     'chart.buckets': 'интервалов {n}',
     'chart.noDated': 'нет строк с датой',
+    'chart.rowsSub': 'строк в ledger: {n}',
+    'chart.mergedLegend': 'слито',
+    'chart.fixLegend': 'с переделкой',
+    'chart.pricedSub': 'с ценой {priced} из {rows} строк',
+    'viol.colRule': 'правило',
     'chart.caption': '{grain} \u00b7 {window} \u00b7 {span} \u00b7 слито {merged}, с переделкой {fix} (задача может быть в обоих)',
 
     'viol.title': 'Нарушения по правилам',
@@ -668,8 +675,6 @@ const I18N = {
     'viol.none': 'нарушений не записано',
     'viol.noRegistry': 'правила не загружены',
     'viol.aria': 'Нарушения по правилам',
-    'viol.tip': '{kind}: задач {n} \u00b7 {ownership}',
-    'viol.ownerRule': 'правило {ids}',
     'viol.ownerNone': 'этим нарушением никто не владеет',
     'viol.nA': 'нет',
 
@@ -1605,6 +1610,12 @@ function renderChart() {
     const mergedX = center - barWidth - gap / 2;
     const fixX = center + gap / 2;
 
+    chartBand(svg, { x: M.l + index * groupWidth, y: M.t, width: groupWidth, height: ih },
+      tipCard(bucket.key, String(bucket.merged), t('chart.rowsSub', { n: bucket.total }), [
+        [t('chart.mergedLegend'), String(bucket.merged)],
+        [t('chart.fixLegend'), String(bucket.fix)],
+      ]));
+
     if (bucket.merged === 0 && bucket.fix === 0) {
       svg.appendChild(svgEl('rect', {
         class: 'bar-empty', x: center - barWidth - gap / 2, y: M.t + ih - 1.5,
@@ -1613,21 +1624,17 @@ function renderChart() {
     }
     const mergedHeight = Math.max(bucket.merged > 0 ? 1.5 : 0, (bucket.merged / yMax) * ih);
     if (mergedHeight > 0) {
-      const rect = svgEl('rect', {
+      svg.appendChild(svgEl('rect', {
         class: 'bar-merged', x: mergedX, y: y(bucket.merged),
-        width: barWidth, height: mergedHeight, rx: 1,
-      });
-      rect.appendChild(svgEl('title', {}, t('chart.mergedTip', { key: bucket.key, n: bucket.merged })));
-      svg.appendChild(rect);
+        width: barWidth, height: mergedHeight, rx: 2,
+      }));
     }
     const fixHeight = Math.max(bucket.fix > 0 ? 1.5 : 0, (bucket.fix / yMax) * ih);
     if (fixHeight > 0) {
-      const rect = svgEl('rect', {
+      svg.appendChild(svgEl('rect', {
         class: 'bar-fix', x: fixX, y: y(bucket.fix),
-        width: barWidth, height: fixHeight, rx: 1,
-      });
-      rect.appendChild(svgEl('title', {}, t('chart.fixTip', { key: bucket.key, n: bucket.fix })));
-      svg.appendChild(rect);
+        width: barWidth, height: fixHeight, rx: 2,
+      }));
     }
     svg.appendChild(svgEl('text', {
       x: center, y: H - 8, 'text-anchor': 'middle', class: 'label',
@@ -1716,19 +1723,19 @@ function renderViolationChart() {
       class: 'bar-track', x: M.l, y: barY, width: barSpace, height: barH, rx: 2,
     }));
 
-    const rect = svgEl('rect', {
+    chartBand(svg, { x: M.l, y: rowY, width: barSpace, height: rowHeight },
+      tipCard(kindLabel(entry.kind), String(entry.count), null, [
+        [t('viol.colRule'), entry.ruleIds.length ? entry.ruleIds.join(', ') : t('viol.ownerNone')],
+      ]));
+
+    svg.appendChild(svgEl('rect', {
       x: M.l,
       y: barY,
       width,
       height: barH,
       rx: 2,
       class: 'bar-viol' + (entry.registered ? '' : ' unregistered'),
-    });
-    const ownership = entry.ruleIds.length
-      ? t('viol.ownerRule', { ids: entry.ruleIds.join(', ') })
-      : t('viol.ownerNone');
-    rect.appendChild(svgEl('title', {}, t('viol.tip', { kind: entry.kind, n: entry.count, ownership })));
-    svg.appendChild(rect);
+    }));
 
     svg.appendChild(svgEl('text', {
       x: W - 4, y: rowY + 16, 'text-anchor': 'end', class: 'value',
@@ -1810,23 +1817,28 @@ function renderCostChart(opts) {
     const work = bucket.costWork || 0;
     const gate = bucket.costGate || 0;
 
+    chartBand(svg, { x: M.l + index * groupWidth, y: M.t, width: groupWidth, height: ih },
+      tipCard(bucket.key,
+        bucket.priced ? `${moneyCell(bucket.cost || 0)} ${t('unit.rub')}` : DASH,
+        t('chart.pricedSub', { priced: bucket.priced || 0, rows: bucket.total || 0 }), [
+        [t('eff.legendWork'), `${moneyCell(work)} ${t('unit.rub')}`],
+        [t('eff.legendGate'), `${moneyCell(gate)} ${t('unit.rub')}`],
+        [t('money.colPerMergeShort'), bucket.pricedMerged ? `${moneyCell((bucket.cost || 0) / bucket.pricedMerged)} ${t('unit.rub')}` : DASH],
+      ]));
+
     if (work > 0) {
       const height = Math.max(1, (work / costMax) * ih);
-      const rect = svgEl('rect', {
+      svg.appendChild(svgEl('rect', {
         class: 'bar-merged', x: center - barWidth / 2, y: baseY - height,
-        width: barWidth, height, rx: 1,
-      });
-      rect.appendChild(svgEl('title', {}, `${bucket.key}: ${t('eff.legendWork')} ${num(work, 2)} ${t('unit.rub')}`));
-      svg.appendChild(rect);
+        width: barWidth, height, rx: 2,
+      }));
     }
     if (gate > 0) {
       const height = Math.max(1, (gate / costMax) * ih);
-      const rect = svgEl('rect', {
+      svg.appendChild(svgEl('rect', {
         class: 'bar-fix', x: center - barWidth / 2, y: baseY - (work / costMax) * ih - height,
-        width: barWidth, height, rx: 1,
-      });
-      rect.appendChild(svgEl('title', {}, `${bucket.key}: ${t('eff.legendGate')} ${num(gate, 2)} ${t('unit.rub')}`));
-      svg.appendChild(rect);
+        width: barWidth, height, rx: 2,
+      }));
     }
 
     svg.appendChild(svgEl('text', {
@@ -2155,6 +2167,33 @@ function dayTipHtml(bucket, median) {
     <button type="button" class="copy-btn" data-copy="${esc(brief)}">${esc(t('app.copy'))}</button>`;
 }
 
+/* One tip shape for every chart: a head line, an optional value, and rows. */
+function tipCard(title, value, sub, rows) {
+  return `<div class="tip-head">
+      <span class="tip-date mono">${esc(title)}</span>
+      ${value ? `<span class="tip-score mono">${value}</span>` : ''}
+    </div>
+    ${sub ? `<div class="tip-delta">${esc(sub)}</div>` : ''}
+    ${rows && rows.length ? `<dl class="tip-facts">
+      ${rows.map(([label, text]) => `<div><dt>${esc(label)}</dt><dd class="mono">${text}</dd></div>`).join('')}
+    </dl>` : ''}`;
+}
+
+/* A column that carries a tip: the whole slice is the target, not the bar. The
+   tip is pinned next to the pointer once, so it never chases the hand. */
+function chartBand(svg, box, html) {
+  const band = svgEl('rect', {
+    class: 'col-hover',
+    x: box.x, y: box.y, width: Math.max(8, box.width), height: Math.max(8, box.height),
+  });
+  const open = (event) => openChartTip(html, event.clientX, event.clientY);
+  band.addEventListener('mouseenter', open);
+  band.addEventListener('click', open);
+  band.addEventListener('mouseleave', scheduleChartTipClose);
+  svg.appendChild(band);
+  return band;
+}
+
 /* The tip is pinned next to the pointer, not to the column: a card anchored to
    a wide band sits a whole column away from the hand, and the close delay runs
    out before the pointer arrives. 16px away is always one short move. */
@@ -2392,15 +2431,16 @@ function renderProjectChart(project) {
   days.forEach((day, index) => {
     const center = M.l + index * groupWidth + groupWidth / 2;
     const height = Math.max(day.merged > 0 ? 2 : 0, (day.merged / top) * ih);
-    const rect = svgEl('rect', {
+    chartBand(svg, { x: M.l + index * groupWidth, y: M.t, width: groupWidth, height: ih },
+      tipCard(day.day, String(day.merged), null, [
+        [t('money.colMerged'), `${int(day.merged)} / ${int(day.total)}`],
+        [t('eff.detailCost'), day.priced ? money(day.cost) : DASH],
+      ]));
+
+    svg.appendChild(svgEl('rect', {
       class: 'bar-merged', x: center - barWidth / 2, y: M.t + ih - height,
       width: barWidth, height, rx: 2,
-    });
-    rect.appendChild(svgEl('title', {}, t('projects.barTip', {
-      day: day.day, merged: day.merged, total: day.total,
-      cost: day.priced ? money(day.cost) : t('value.notPriced'),
-    })));
-    svg.appendChild(rect);
+    }));
     svg.appendChild(svgEl('text', { x: center, y: H - 8, 'text-anchor': 'middle', class: 'label' }, day.day.slice(8)));
   });
 

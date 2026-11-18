@@ -253,6 +253,11 @@ pos/neg semantics, hairlines instead of frames, a single duration scale.
 * Every chart is drawn in real pixels measured from its container and re-rendered on resize, so text
   stays 11px instead of being stretched by a scaled viewBox. Entrance is one 200ms opacity + 4px rise,
   removed under `prefers-reduced-motion`; data updates never animate.
+* **Every chart has a tooltip, without exception.** They share one card (`tipCard`) and one behaviour:
+  the whole column or row is the target, bars are `pointer-events: none` so they can never swallow the
+  pointer, the card is pinned 16px from the cursor with edge flipping, and it is reachable with the
+  mouse (260ms close delay cancelled when the pointer enters the card). Native SVG `<title>` is not
+  used — it is slow, unstyled and cannot be read comfortably.
 * Keyboard: points are focusable and open the tip on focus, `Esc` closes it; touch taps instead of
   hovering.
 
