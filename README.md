@@ -53,12 +53,11 @@ text instead of running it. Deleting or editing data stays a human action in the
 
 **Overview** - five KPI cards (merged tasks, work p90 against 30 min, fix-round share against 10%,
 violations against a target of 0, rubles spent) with a red/yellow/green border and a chip that only
-appears when something needs attention, a verdict line with the colour legend, an **efficiency
-spread** (per day: the median of the chosen metric is the zero line and each day is drawn as its
-deviation from that median, amber above = costlier than a typical day, teal below = cheaper; the
-metric switches between rubles per merged task and tokens per merged task, and the block picks the one
-that has data), the rubles-per-merge / tokens-per-merge / priced-coverage / deep-gate stats beside it,
-a weekly SVG bar chart of tasks merged vs tasks with a fix round (toggle to daily), and a violation bar
+appears when something needs attention, a verdict line with the colour legend, an **efficiency trend**
+(harness efficiency in percent per day, its median as a dashed reference, teal above the median and
+amber below; clicking a day opens a fact card with that day's numbers and a block to paste into an
+agent brief), the median / last-day / rework / cost-per-merge / priced-coverage stats under it, a
+weekly SVG bar chart of tasks merged vs tasks with a fix round (toggle to daily), and a violation bar
 list by rule.
 
 **Tasks** - every ledger row in a sortable table (click a header). The default *Compact* view is nine
@@ -194,6 +193,21 @@ same denominator as the KPI: one merged task that actually has a value.
 `costUnfiltered` counts requests whose model was unknown: their rubles are counted, but the work/gate
 split is a best effort, so the task panel carries the chip "role split is approximate" and the Money
 view repeats the count. `costPriced` / `costUnpriced` drive the coverage row ("8 of 9 dispatches").
+
+## Efficiency index
+
+`days[].eff` and `weeks[].eff` are computed server-side (`bucket_efficiency`): **100% minus the average
+of three frictions**, each saturating at half the bucket — the share of merges that needed rework, the
+share of tasks over the 30 minute box, and the share of tasks with a continuation after a gate. A
+friction at or above 50% of the bucket scores full penalty, so a day with garbage everywhere lands at 0.
+
+Money and tokens are deliberately **not** in the index: their coverage is partial, so a day with a
+priced bill would score lower than an identical day whose bill was never collected. They are shown in
+the point tooltip and in the day card instead, next to the three frictions that produced the score.
+
+The chart plots the index per day, draws the period median as a dashed line, and treats a click on a
+point as "collect the facts": the card below lists the day's numbers and hands over a ready sentence
+for an agent brief (copy button included).
 
 ## Language
 

@@ -34,7 +34,7 @@ const state = {
   costGrain: 'day',
   lang: initialLang(),
   density: readStored(DENSITY_KEY, ['compact', 'full']) || 'compact',
-  costMetric: readStored(METRIC_KEY, ['rub', 'tokens']),
+  selectedDay: null,
   filters: { q: '', repo: '', outcome: '', mode: '', runtime: '', minMax: '', maxMax: '' },
   sort: { key: 'createdAtParsed', dir: -1 },
   selected: null,
@@ -112,27 +112,37 @@ const I18N = {
     'overview.costSub': '{n} tasks priced \u00b7 {avg} per priced merge',
     'overview.costTitle': 'Rubles from priced billing. Kiro credits are a separate unit and are not added here.',
 
-    'eff.title': 'Efficiency and spend',
-    'eff.metricGroup': 'Efficiency metric',
-    'eff.metricRub': '\u20bd / merge',
-    'eff.metricTokens': 'tokens / merge',
-    'eff.median': 'median {value}',
-    'eff.over': 'costlier than the median',
-    'eff.under': 'cheaper than the median',
-    'eff.dayTip': '{date}: {value} \u00b7 {n} merge(s) \u00b7 {delta} vs median',
-    'eff.spreadCaption': '{metric} per day \u00b7 the line is the median, bars are the spread around it \u00b7 {days} day(s) with data \u00b7 {coverage}',
-    'eff.thinSpread': 'only {days} day(s) carry this metric \u2014 the spread needs at least two',
-    'eff.noMetric': 'No day carries this metric yet.',
-    'eff.aria': 'Deviation from the median {metric} per day',
-    'eff.perMerged': '\u20bd per merged task',
-    'eff.perMergedNote': 'over {n} priced merge(s)',
-    'eff.tokensPerMerged': 'tokens per merged task',
-    'eff.tokensPerMergedNote': 'in + out + cache, over {n} task(s)',
-    'eff.coverage': 'priced',
+    'eff.title': 'Efficiency',
+    'eff.medianShort': 'median {value}%',
+    'eff.aboveMedian': 'above the median',
+    'eff.belowMedian': 'below the median',
+    'eff.medianLine': 'median {value}%',
+    'eff.clickHint': 'click a day to collect its facts',
+    'eff.scale': 'Efficiency = 100% minus the average of three frictions: share of merges that needed rework, share of tasks over the 30 min box, share with a continuation after a gate - each counts double up to 50%. Money and tokens stay out of the index; they are in the tooltip and the day card.',
+    'eff.aria': 'Harness efficiency in percent per day',
+    'eff.pointAria': '{date}: efficiency {value}%',
+    'eff.pointTip': '{date}: {value}% \u00b7 merged {merged} \u00b7 rework {fix}',
+    'eff.notEnough': 'Fewer than two days carry enough data for an efficiency series.',
+    'eff.statMedian': 'median efficiency',
+    'eff.statMedianNote': 'over {n} day(s)',
+    'eff.statLast': 'last day',
+    'eff.statLastNote': '{sign}{value} p. vs the median',
+    'eff.statRework': 'rework share',
+    'eff.statReworkNote': 'limit {limit}%',
+    'eff.statCost': 'cost per merge',
+    'eff.statCostNote': 'over {n} priced merge(s)',
+    'eff.statCoverage': 'priced',
     'eff.coverageNote': '{priced} of {rows} rows carry a price',
-    'eff.tokensCoverageNote': '{priced} of {rows} rows carry tokens',
-    'eff.deepShare': 'deep gates',
-    'eff.deepShareNote': '{rub} of the bill',
+    'eff.detailHead': 'Day',
+    'eff.points': 'p.',
+    'eff.detailMerged': 'merged / all rows',
+    'eff.detailRework': 'rework',
+    'eff.detailOver30': 'work over 30 min',
+    'eff.detailCont': 'continuation after a gate',
+    'eff.detailCost': 'cost',
+    'eff.detailTokens': 'tokens',
+    'eff.detailHint': 'Copy the block above into an agent brief: it names the day, its efficiency against the median, and the three frictions behind it.',
+    'eff.brief': 'Day {date}: efficiency {value}% (median {median}%). Merged {merged} of {total} rows, rework {fix}, work over 30 min {over30}, continuations after a gate {cont}. Cost {cost}, tokens {tokens}. Compare with the median day and name the friction that moved.',
     'eff.legendWork': 'work',
     'eff.legendGate': 'gates',
     'eff.legendLine': '\u20bd per merged task',
@@ -456,27 +466,37 @@ const I18N = {
     'overview.costSub': 'задач с ценой {n} \u00b7 {avg} за слитую с ценой',
     'overview.costTitle': 'Рубли по оценённому биллингу. Кредиты Kiro — другая единица, они сюда не складываются.',
 
-    'eff.title': 'Эффективность и затраты',
-    'eff.metricGroup': 'Метрика эффективности',
-    'eff.metricRub': '\u20bd / слияние',
-    'eff.metricTokens': 'токены / слияние',
-    'eff.median': 'медиана {value}',
-    'eff.over': 'дороже медианы',
-    'eff.under': 'дешевле медианы',
-    'eff.dayTip': '{date}: {value} \u00b7 слитых {n} \u00b7 {delta} к медиане',
-    'eff.spreadCaption': '{metric} за день \u00b7 линия — медиана, столбики — разброс вокруг неё \u00b7 дней с данными {days} \u00b7 {coverage}',
-    'eff.thinSpread': 'метрику несут всего {days} дн. \u2014 для разброса нужно хотя бы два',
-    'eff.noMetric': 'Эту метрику пока не несёт ни один день.',
-    'eff.aria': 'Отклонение от медианы {metric} по дням',
-    'eff.perMerged': '\u20bd за слитую задачу',
-    'eff.perMergedNote': 'по {n} слитым с ценой',
-    'eff.tokensPerMerged': 'токенов на слитую задачу',
-    'eff.tokensPerMergedNote': 'вход + выход + кэш, по {n} задачам',
-    'eff.coverage': 'покрытие ценой',
+    'eff.title': 'Эффективность',
+    'eff.medianShort': 'медиана {value}%',
+    'eff.aboveMedian': 'выше медианы',
+    'eff.belowMedian': 'ниже медианы',
+    'eff.medianLine': 'медиана {value}%',
+    'eff.clickHint': 'клик по дню собирает его факты',
+    'eff.scale': 'Эффективность = 100% минус среднее из трёх трений: доля слияний с переделкой, доля задач дольше 30 минут, доля задач с продолжением после гейта — каждое считается вдвое до 50%. Деньги и токены в индекс не входят: они в тултипе и в карточке дня.',
+    'eff.aria': 'Эффективность харнесса в процентах по дням',
+    'eff.pointAria': '{date}: эффективность {value}%',
+    'eff.pointTip': '{date}: {value}% \u00b7 слито {merged} \u00b7 переделки {fix}',
+    'eff.notEnough': 'Меньше двух дней несут достаточно данных для кривой эффективности.',
+    'eff.statMedian': 'медиана эффективности',
+    'eff.statMedianNote': 'за {n} дн.',
+    'eff.statLast': 'последний день',
+    'eff.statLastNote': '{sign}{value} п. к медиане',
+    'eff.statRework': 'доля переделок',
+    'eff.statReworkNote': 'лимит {limit}%',
+    'eff.statCost': 'цена слияния',
+    'eff.statCostNote': 'по {n} слитым с ценой',
+    'eff.statCoverage': 'покрытие ценой',
     'eff.coverageNote': 'цена есть у {priced} из {rows} строк',
-    'eff.tokensCoverageNote': 'токены есть у {priced} из {rows} строк',
-    'eff.deepShare': 'глубокие гейты',
-    'eff.deepShareNote': '{rub} от счёта',
+    'eff.detailHead': 'День',
+    'eff.points': 'п.',
+    'eff.detailMerged': 'слито / всего строк',
+    'eff.detailRework': 'переделки',
+    'eff.detailOver30': 'работа дольше 30 мин',
+    'eff.detailCont': 'продолжение после гейта',
+    'eff.detailCost': 'цена',
+    'eff.detailTokens': 'токены',
+    'eff.detailHint': 'Скопируйте блок выше в бриф агенту: в нём день, его эффективность против медианы и три трения, из которых она сложена.',
+    'eff.brief': 'День {date}: эффективность {value}% (медиана {median}%). Слито {merged} из {total} строк, переделок {fix}, работа дольше 30 мин {over30}, продолжений после гейта {cont}. Цена {cost}, токены {tokens}. Сравни с медианным днём и назови трение, из-за которого день выбился.',
     'eff.legendWork': 'работа',
     'eff.legendGate': 'гейты',
     'eff.legendLine': '\u20bd за слитую задачу',
@@ -920,22 +940,18 @@ function init() {
     });
   });
 
-  const metricHost = $('cost-metric');
-  if (metricHost) {
-    metricHost.addEventListener('click', (event) => {
-      const button = event.target.closest('button[data-metric]');
-      if (!button) return;
-      state.costMetric = button.dataset.metric;
-      writeStored(METRIC_KEY, state.costMetric);
-      if (state.data) renderEfficiency();
-    });
-  }
-
   $('money-top-table').addEventListener('click', (event) => {
     const row = event.target.closest('tr[data-key]');
     if (!row) return;
     setView('tasks');
     openTask(row.dataset.key);
+  });
+
+  $('chart-cost').addEventListener('click', (event) => {
+    const point = event.target.closest('[data-day]');
+    if (!point) return;
+    state.selectedDay = state.selectedDay === point.dataset.day ? null : point.dataset.day;
+    if (state.data) renderEfficiency();
   });
 
   $('task-density').addEventListener('click', (event) => {
@@ -1657,27 +1673,12 @@ function renderCostChart(opts) {
   return true;
 }
 
-/* Efficiency is read as a spread around the median, per day: the median is the
-   zero line, a bar above it means that day cost more than a typical day. A
-   trend line needs weeks of priced history; a spread is meaningful sooner and
-   says plainly how far a day strays from the norm. */
-function efficiencySeries(metric) {
-  const days = state.data.summary.days || [];
-  return days.map((bucket) => {
-    const denominator = metric === 'rub' ? bucket.pricedMerged : bucket.tokensMerged;
-    const value = denominator > 0
-      ? (metric === 'rub' ? bucket.cost : bucket.tokens) / denominator
-      : null;
-    return {
-      key: bucket.key,
-      date: bucket.start,
-      value,
-      n: denominator,
-      merged: bucket.merged,
-    };
-  });
-}
-
+/* Efficiency as a percentage per day. The index is server-side (see
+   bucket_efficiency): 100% minus the average of three frictions — rework share,
+   share of tasks over the 30 min box, share with a continuation after a gate —
+   each saturating at half the bucket. Money and tokens are partial-coverage
+   data, so they ride in the tooltip and the day card instead of moving the
+   score. The median is the reference: above it the day was better than typical. */
 function medianOf(values) {
   const sorted = [...values].sort((a, b) => a - b);
   if (!sorted.length) return null;
@@ -1685,147 +1686,203 @@ function medianOf(values) {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-function resolveCostMetric() {
-  if (state.costMetric) return state.costMetric;
-  const rubDays = efficiencySeries('rub').filter((point) => point.value !== null).length;
-  return rubDays >= 2 ? 'rub' : 'tokens';
+function efficiencyDays() {
+  return (state.data.summary.days || []).filter((bucket) => bucket.eff !== null && bucket.eff !== undefined);
 }
 
-function formatEfficiency(metric, value) {
-  if (value === null || value === undefined) return DASH;
-  return metric === 'rub' ? money(value) : compactNum(value);
-}
-
-function renderEfficiencySpread() {
+function renderEfficiencyTrend() {
   const host = $('chart-cost');
   const legend = $('cost-legend');
-  const caption = $('cost-caption');
+  const scale = $('eff-scale');
   host.innerHTML = '';
-  const metric = resolveCostMetric();
-  const metricLabel = metric === 'rub' ? t('eff.metricRub') : t('eff.metricTokens');
-  const series = efficiencySeries(metric);
-  const defined = series.filter((point) => point.value !== null);
-  const median = medianOf(defined.map((point) => point.value));
 
-  if (defined.length < 2) {
-    host.innerHTML = `<p class="chart-empty">${esc(defined.length
-      ? t('eff.thinSpread', { days: defined.length })
-      : t('eff.noMetric'))}</p>`;
+  const days = efficiencyDays();
+  if (days.length < 2) {
+    host.innerHTML = `<p class="chart-empty">${esc(t('eff.notEnough'))}</p>`;
     if (legend) legend.innerHTML = '';
-    if (caption) caption.textContent = '';
+    if (scale) scale.textContent = '';
     return;
   }
 
+  const median = medianOf(days.map((bucket) => bucket.eff));
+  $('eff-median').textContent = t('eff.medianShort', { value: num(median, 0) });
+
   const W = hostWidth(host, 720);
-  const H = 210;
-  const M = { l: 54, r: 16, t: 12, b: 26 };
+  const H = 190;
+  const M = { l: 40, r: 14, t: 14, b: 26 };
   const iw = W - M.l - M.r;
   const ih = H - M.t - M.b;
-  const maxDev = Math.max(...defined.map((point) => Math.abs(point.value - median)));
-  const step = niceStep(Math.max(maxDev, 1e-9), metric === 'rub' ? 0.01 : 1000);
-  const devMax = step * Math.max(1, Math.ceil(maxDev / step));
-  const y = (deviation) => M.t + ih / 2 - (deviation / devMax) * (ih / 2);
+
+  /* The index is a percentage, but a 0-100 axis flattens a band of 45-75 into a
+     straight line. The window is padded and rounded so the shape is readable
+     while the labels keep the real percentages. */
+  const values = days.map((bucket) => bucket.eff);
+  let lo = Math.max(0, Math.floor((Math.min(...values) - 8) / 10) * 10);
+  let hi = Math.min(100, Math.ceil((Math.max(...values) + 8) / 10) * 10);
+  if (hi - lo < 30) {
+    const centre = (hi + lo) / 2;
+    lo = Math.max(0, Math.round((centre - 15) / 5) * 5);
+    hi = Math.min(100, lo + 30);
+  }
+  const y = (percent) => M.t + ih - ((percent - lo) / (hi - lo)) * ih;
 
   const svg = svgEl('svg', {
     viewBox: `0 0 ${W} ${H}`, width: W, height: H,
     preserveAspectRatio: 'xMidYMid meet', role: 'img',
-    'aria-label': t('eff.aria', { metric: metricLabel }),
+    'aria-label': t('eff.aria'),
   });
 
-  for (let value = -devMax; value <= devMax + 1e-9; value += step) {
-    const yy = y(value);
+  const tickStep = Math.max(5, Math.round((hi - lo) / 4 / 5) * 5);
+  for (let tick = lo; tick <= hi + 1e-9; tick += tickStep) {
+    const yy = y(tick);
     svg.appendChild(svgEl('line', {
-      class: Math.abs(value) < 1e-9 ? 'median-line' : 'grid-line',
-      x1: M.l, x2: W - M.r, y1: yy, y2: yy,
+      class: 'grid-line', x1: M.l, x2: W - M.r, y1: yy, y2: yy,
     }));
-    const label = metric === 'rub'
-      ? (Math.abs(value) >= 10 ? String(Math.round(value)) : value.toFixed(2).replace(/0+$/, '').replace(/\.$/, ''))
-      : compactNum(Math.abs(value) < 1 ? 0 : value);
-    svg.appendChild(svgEl('text', {
-      x: M.l - 6, y: yy + 3.5, 'text-anchor': 'end', class: Math.abs(value) < 1e-9 ? 'value' : 'dim',
-    }, label));
+    svg.appendChild(svgEl('text', { x: M.l - 6, y: yy + 3.5, 'text-anchor': 'end' }, `${Math.round(tick)}%`));
   }
+  svg.appendChild(svgEl('line', {
+    class: 'axis-line', x1: M.l, x2: W - M.r, y1: M.t + ih, y2: M.t + ih,
+  }));
 
-  const groupWidth = iw / series.length;
-  const barWidth = Math.max(4, Math.min(22, groupWidth * 0.5));
-  const zeroY = y(0);
+  const step = iw / Math.max(1, days.length - 1);
+  const points = days.map((bucket, index) => ({
+    bucket,
+    x: days.length === 1 ? M.l + iw / 2 : M.l + index * step,
+    y: y(bucket.eff),
+  }));
 
-  series.forEach((point, index) => {
-    const center = M.l + index * groupWidth + groupWidth / 2;
-    svg.appendChild(svgEl('text', {
-      x: center, y: H - 8, 'text-anchor': 'middle', class: 'label',
-    }, point.key));
+  svg.appendChild(svgEl('polyline', {
+    class: 'eff-line',
+    points: points.map((point) => `${point.x},${point.y}`).join(' '),
+  }));
 
-    if (point.value === null) {
-      svg.appendChild(svgEl('rect', {
-        class: 'bar-empty', x: center - barWidth / 2, y: zeroY - 1, width: barWidth, height: 2, rx: 1,
-      }));
-      return;
-    }
-
-    const deviation = point.value - median;
-    const height = Math.max(1.5, Math.abs(deviation) / devMax * (ih / 2));
-    const rect = svgEl('rect', {
-      class: deviation >= 0 ? 'bar-over' : 'bar-under',
-      x: center - barWidth / 2,
-      y: deviation >= 0 ? zeroY - height : zeroY,
-      width: barWidth,
-      height,
-      rx: 1,
+  svg.appendChild(svgEl('line', {
+    class: 'median-line',
+    x1: M.l, x2: W - M.r, y1: y(median), y2: y(median),
+  }));
+  points.forEach((point) => {
+    const selected = state.selectedDay === point.bucket.start;
+    const good = point.bucket.eff >= median;
+    const group = svgEl('g', {
+      class: `eff-point${selected ? ' selected' : ''}`,
+      'data-day': point.bucket.start,
+      tabindex: '0',
+      role: 'button',
+      'aria-label': t('eff.pointAria', {
+        date: point.bucket.start, value: num(point.bucket.eff, 1),
+      }),
     });
-    const delta = `${deviation >= 0 ? '+' : '\u2212'}${formatEfficiency(metric, Math.abs(deviation))}`;
-    rect.appendChild(svgEl('title', {}, t('eff.dayTip', {
-      date: point.date,
-      value: formatEfficiency(metric, point.value),
-      n: point.n,
-      delta,
+    group.appendChild(svgEl('circle', { cx: point.x, cy: point.y, r: selected ? 6 : 4, class: good ? 'eff-dot good' : 'eff-dot bad' }));
+    if (selected) {
+      group.appendChild(svgEl('circle', { cx: point.x, cy: point.y, r: 9, class: 'eff-ring' }));
+    }
+    group.appendChild(svgEl('title', {}, t('eff.pointTip', {
+      date: point.bucket.start,
+      value: num(point.bucket.eff, 1),
+      merged: point.bucket.merged,
+      fix: point.bucket.fix,
     })));
-    svg.appendChild(rect);
+    group.appendChild(svgEl('text', {
+      x: point.x, y: H - 8, 'text-anchor': 'middle', class: 'label',
+    }, point.bucket.key));
+    svg.appendChild(group);
   });
-
-  /* The median is the reference line; the legend names its value, so the axis
-     end stays free of text that would clip on a narrow viewport. */
 
   host.appendChild(svg);
 
   if (legend) {
     legend.innerHTML =
-      `<span><i class="swatch swatch-over"></i>${esc(t('eff.over'))}</span>` +
-      `<span><i class="swatch swatch-under"></i>${esc(t('eff.under'))}</span>` +
-      `<span><i class="swatch swatch-line"></i>${esc(t('eff.median', { value: formatEfficiency(metric, median) }))}</span>`;
+      `<span><i class="swatch swatch-under"></i>${esc(t('eff.aboveMedian'))}</span>` +
+      `<span><i class="swatch swatch-over"></i>${esc(t('eff.belowMedian'))}</span>` +
+      `<span><i class="swatch swatch-line"></i>${esc(t('eff.medianLine', { value: num(median, 0) }))}</span>` +
+      `<span class="legend-hint">${esc(t('eff.clickHint'))}</span>`;
   }
-
-  const cost = summaryCost(state.data.summary);
-  const coverage = metric === 'rub'
-    ? t('eff.coverageNote', { priced: cost.pricedTasks, rows: cost.tasksWithCostField })
-    : t('eff.tokensCoverageNote', {
-      priced: summaryTokens(state.data.summary).tasksWithTokens,
-      rows: state.data.ledger.length,
-    });
-  if (caption) {
-    caption.innerHTML = esc(t('eff.spreadCaption', {
-      metric: metricLabel, days: defined.length, coverage,
-    }));
-  }
+  if (scale) scale.innerHTML = esc(t('eff.scale'));
 }
 
-function tokensCovered() {
-  return summaryTokens(state.data.summary).tasksWithTokens;
+/* The selected day becomes a fact sheet: the numbers behind the point, in one
+   block that can be pasted into an agent's brief. */
+function renderEfficiencyDetail() {
+  const host = $('eff-detail');
+  if (!host) return;
+  const days = efficiencyDays();
+  if (!state.selectedDay) {
+    host.innerHTML = '';
+    return;
+  }
+  const bucket = days.find((item) => item.start === state.selectedDay);
+  if (!bucket) {
+    host.innerHTML = '';
+    return;
+  }
+  const median = medianOf(days.map((item) => item.eff));
+  const delta = median === null ? null : bucket.eff - median;
+  const share = (part, whole) => (whole ? `${Math.round((100 * part) / whole)}%` : DASH);
+
+  const rows = [
+    [t('eff.detailMerged'), `${int(bucket.merged)} / ${int(bucket.total)}`],
+    [t('eff.detailRework'), `${int(bucket.fix)} \u00b7 ${share(bucket.fix, bucket.merged)}`],
+    [t('eff.detailOver30'), `${int(bucket.over30)} \u00b7 ${share(bucket.over30, bucket.total)}`],
+    [t('eff.detailCont'), `${int(bucket.contTasks)} \u00b7 ${share(bucket.contTasks, bucket.total)}`],
+    [t('eff.detailCost'), bucket.pricedMerged > 0 ? money(bucket.cost) : t('value.notPriced')],
+    [t('eff.detailTokens'), bucket.tokensMerged > 0 ? compactNum(bucket.tokens) : DASH],
+  ];
+
+  const brief = t('eff.brief', {
+    date: bucket.start,
+    value: num(bucket.eff, 1),
+    median: median === null ? DASH : num(median, 0),
+    merged: int(bucket.merged),
+    total: int(bucket.total),
+    fix: int(bucket.fix),
+    over30: int(bucket.over30),
+    cont: int(bucket.contTasks),
+    cost: bucket.pricedMerged > 0 ? money(bucket.cost) : t('value.notPriced'),
+    tokens: bucket.tokensMerged > 0 ? compactNum(bucket.tokens) : DASH,
+  });
+
+  host.innerHTML = `<div class="day-card">
+    <div class="day-head">
+      <div>
+        <div class="k">${esc(t('eff.detailHead'))}</div>
+        <div class="day-date mono">${esc(bucket.start)}</div>
+      </div>
+      <div class="day-score">
+        <span class="v">${num(bucket.eff, 1)}<small>%</small></span>
+        ${delta === null ? '' : `<span class="delta ${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '\u25b2' : '\u25bc'} ${num(Math.abs(delta), 1)} ${t('eff.points')}</span>`}
+      </div>
+    </div>
+    <dl class="day-facts">
+      ${rows.map(([label, value]) => `<div class="fact"><dt>${esc(label)}</dt><dd class="mono">${value}</dd></div>`).join('')}
+    </dl>
+    ${codeBlock(brief)}
+    <p class="caption">${esc(t('eff.detailHint'))}</p>
+  </div>`;
 }
 
 function renderEfficiency() {
   if (!state.data) return;
   const cost = summaryCost(state.data.summary);
   const tokens = summaryTokens(state.data.summary);
+  const days = efficiencyDays();
+  const median = medianOf(days.map((bucket) => bucket.eff));
+  const last = days.length ? days[days.length - 1] : null;
+  const delta = median !== null && last ? last.eff - median : null;
 
   const covered = cost.coveragePct === null ? DASH : `${num(cost.coveragePct, 0)}%`;
-  const deep = cost.deepSharePct === null ? DASH : `${num(cost.deepSharePct, 0)}%`;
-
   const stats = [
-    ['eff.perMerged', money(cost.perMergedRub), t('eff.perMergedNote', { n: cost.pricedMergedTasks })],
-    ['eff.tokensPerMerged', compactNum(tokens.perMerged), t('eff.tokensPerMergedNote', { n: tokens.tasksWithTokensMerged })],
-    ['eff.coverage', covered, t('eff.coverageNote', { priced: cost.pricedTasks, rows: cost.tasksWithCostField })],
-    ['eff.deepShare', deep, t('eff.deepShareNote', { rub: money(cost.gateDeepRub) })],
+    ['eff.statMedian', median === null ? DASH : `${num(median, 0)}%`,
+      t('eff.statMedianNote', { n: days.length })],
+    ['eff.statLast', last ? `${num(last.eff, 1)}%` : DASH,
+      delta === null ? DASH : t('eff.statLastNote', {
+        sign: delta >= 0 ? '+' : '\u2212', value: num(Math.abs(delta), 1),
+      })],
+    ['eff.statRework', num(state.data.summary.fixShare.value, 0) + '%',
+      t('eff.statReworkNote', { limit: num(state.data.summary.fixShare.limit, 0) })],
+    ['eff.statCost', money(cost.perMergedRub),
+      t('eff.statCostNote', { n: cost.pricedMergedTasks })],
+    ['eff.statCoverage', covered,
+      t('eff.coverageNote', { priced: cost.pricedTasks, rows: cost.tasksWithCostField })],
   ];
 
   $('eff-stats').innerHTML = stats.map(([label, value, note]) => `
@@ -1835,20 +1892,10 @@ function renderEfficiency() {
       <div class="n">${esc(note)}</div>
     </div>`).join('');
 
-  renderEfficiencySpread();
-  syncMetricButtons();
+  renderEfficiencyTrend();
+  renderEfficiencyDetail();
 }
 
-function syncMetricButtons() {
-  const host = $('cost-metric');
-  if (!host) return;
-  const active = resolveCostMetric();
-  host.querySelectorAll('button[data-metric]').forEach((button) => {
-    const on = button.dataset.metric === active;
-    button.classList.toggle('on', on);
-    button.setAttribute('aria-pressed', String(on));
-  });
-}
 
 function renderMoney() {
   if (!state.data) return;

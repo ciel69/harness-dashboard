@@ -49,18 +49,14 @@
 
     <div class="panel">
       <div class="panel-head">
-        <h2 data-i18n="eff.title">Efficiency and spend</h2>
-        <div class="seg" id="cost-metric" role="group" data-i18n-aria="eff.metricGroup" aria-label="Efficiency metric">
-          <button type="button" data-metric="rub" data-i18n="eff.metricRub">&#8381; / merge</button>
-          <button type="button" data-metric="tokens" data-i18n="eff.metricTokens">tokens / merge</button>
-        </div>
+        <h2 data-i18n="eff.title">Efficiency</h2>
+        <span class="muted mono" id="eff-median"></span>
       </div>
-      <div class="eff-grid">
-        <div class="chart" id="chart-cost"></div>
-        <div class="eff-stats" id="eff-stats"></div>
-      </div>
+      <div class="chart" id="chart-cost"></div>
       <div class="legend" id="cost-legend"></div>
-      <p class="caption" id="cost-caption"></p>
+      <p class="caption" id="eff-scale"></p>
+      <div class="eff-stats" id="eff-stats"></div>
+      <div id="eff-detail"></div>
     </div>
 
     <div class="panel-grid">

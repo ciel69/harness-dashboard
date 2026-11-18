@@ -477,6 +477,26 @@ def add_bucket_tokens(bucket, row):
         bucket["tokensMerged"] += 1
 
 
+def bucket_efficiency(bucket):
+    """Harness efficiency for one bucket, 0..100.
+
+    Three equally weighted frictions, each saturating at half the bucket:
+    rework (merged tasks that came back), work over the 30 minute box, and a
+    continuation after a gate. Money and tokens stay out of the index: their
+    coverage is partial, so including them would move the score for a reason
+    that has nothing to do with the harness. They live in the tooltip.
+    """
+    parts = []
+    if bucket["merged"]:
+        parts.append(min(1.0, (bucket["fix"] / bucket["merged"]) / 0.5))
+    if bucket["total"]:
+        parts.append(min(1.0, (bucket["over30"] / bucket["total"]) / 0.5))
+        parts.append(min(1.0, (bucket["contTasks"] / bucket["total"]) / 0.5))
+    if not parts:
+        return None
+    return round(100.0 * (1.0 - sum(parts) / len(parts)), 1)
+
+
 def iso_week_start(moment):
     day = moment.date() if isinstance(moment, dt.datetime) else moment
     return day - dt.timedelta(days=day.weekday())
@@ -556,7 +576,8 @@ def build_summary(rows, rules, reviews, evals, warnings):
             "start": start.isoformat(),
             "end": (start + dt.timedelta(days=6)).isoformat(),
             "merged": 0, "fix": 0, "total": 0,
-            "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0, "tokens": 0, "tokensMerged": 0,
+            "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0,
+            "tokens": 0, "tokensMerged": 0, "over30": 0, "contTasks": 0,
         })
     week_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in weeks}
     for row in rows:
@@ -572,6 +593,10 @@ def build_summary(rows, rules, reviews, evals, warnings):
             bucket["merged"] += 1
         if (row.get("fixRounds") or 0) > 0:
             bucket["fix"] += 1
+        if (row.get("workMinutesMax") or 0) > WORK_LIMIT_MINUTES:
+            bucket["over30"] += 1
+        if (row.get("continuations") or 0) > 0:
+            bucket["contTasks"] += 1
         add_bucket_cost(bucket, row)
         add_bucket_tokens(bucket, row)
 
@@ -579,7 +604,8 @@ def build_summary(rows, rules, reviews, evals, warnings):
     for offset in reversed(range(14)):
         day = reference - dt.timedelta(days=offset)
         days.append({"key": day.strftime("%d"), "start": day.isoformat(), "merged": 0, "fix": 0, "total": 0,
-                     "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0, "tokens": 0, "tokensMerged": 0})
+                     "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0,
+                     "tokens": 0, "tokensMerged": 0, "over30": 0, "contTasks": 0})
     day_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in days}
     for row in rows:
         stamp = row.get("createdAtParsed")
@@ -594,12 +620,17 @@ def build_summary(rows, rules, reviews, evals, warnings):
             bucket["merged"] += 1
         if (row.get("fixRounds") or 0) > 0:
             bucket["fix"] += 1
+        if (row.get("workMinutesMax") or 0) > WORK_LIMIT_MINUTES:
+            bucket["over30"] += 1
+        if (row.get("continuations") or 0) > 0:
+            bucket["contTasks"] += 1
         add_bucket_cost(bucket, row)
         add_bucket_tokens(bucket, row)
 
     for bucket in weeks + days:
         for name in ("cost", "costWork", "costGate"):
             bucket[name] = round4(bucket[name])
+        bucket["eff"] = bucket_efficiency(bucket)
 
     credits_work = [row.get("creditsWork") for row in rows if row.get("creditsWork") is not None]
     credits_gate = [row.get("creditsGate") for row in rows if row.get("creditsGate") is not None]
