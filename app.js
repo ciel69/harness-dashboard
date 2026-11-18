@@ -186,7 +186,7 @@ const I18N = {
     'money.heroPartTasks': 'tasks',
     'money.unlinked': 'not linked to tasks',
     'money.heroTasks': '{label} {value} \u00b7 priced {priced} of {rows} rows',
-    'money.heroOverhead': '{label} {value} \u00b7 sessions {sessions}',
+    'money.heroOverhead': '{label} {value} \u00b7 {share} of the whole bill \u00b7 sessions {sessions}',
     'money.heroMissing': 'No data: {parts}',
     'money.rolesCaption': 'Task bill by role: {total} \u00b7 priced {priced} of {rows} ledger rows \u00b7 {unpriced} unpriced',
     'money.creditsNote': 'Kiro credits: {value} \u2014 a separate unit, never added to rubles.',
@@ -685,7 +685,7 @@ const I18N = {
     'money.heroPartTasks': 'задачи',
     'money.unlinked': 'не привязано к задачам',
     'money.heroTasks': '{label} {value} \u00b7 цена у {priced} из {rows} строк',
-    'money.heroOverhead': '{label} {value} \u00b7 сессии {sessions}',
+    'money.heroOverhead': '{label} {value} \u00b7 {share} \u043e\u0431\u0449\u0435\u0433\u043e \u0441\u0447\u0451\u0442\u0430 \u00b7 сессии {sessions}',
     'money.heroMissing': 'Нет данных: {parts}',
     'money.rolesCaption': 'Счёт задач по ролям: {total} \u00b7 цена у {priced} из {rows} строк ledger \u00b7 без цены {unpriced}',
     'money.creditsNote': 'Кредиты Kiro: {value} \u2014 отдельная единица, с рублями не складываются.',
@@ -1722,7 +1722,10 @@ function totalSpentCard(summary, warnings) {
       label: t('money.heroPartTasks'), value: money(taskRub),
       priced: int(overhead.taskPricedRows), rows: int(overhead.taskRows),
     })],
-    ['', t('money.heroOverhead', { label: t('money.unlinked'), value: money(unlinkedRub), sessions })],
+    ['', t('money.heroOverhead', {
+      label: t('money.unlinked'), value: money(unlinkedRub), sessions,
+      share: Number.isFinite(overhead.shareOfBillPct) ? `${num(overhead.shareOfBillPct, 1)}%` : DASH,
+    })],
   ];
   if (missing.length) lines.push(['is-missing', t('money.heroMissing', { parts: missing.join(', ') })]);
   if (view.line) lines.push([view.kind === 'problem' ? 'is-problem' : 'is-estimate', view.line]);
