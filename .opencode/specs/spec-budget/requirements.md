@@ -50,6 +50,9 @@ Scope: бюджет спеки — работа кондуктора по мет
 6. WHEN `spec-run` запущен с `-Session <id>` THE эта сессия SHALL быть добавлена к найденным явно.
 7. WHEN сессии не найдены THE `conductorRub` SHALL быть `null`, `conductorStatus: "unknown"`, а не `0`.
 8. WHEN кредиты кондуктора получены THE они SHALL храниться отдельной единицей и SHALL NOT складываться с рублями.
+9. WHEN кондуктор работает на Kiro (переменной `OPENCODE_SESSION_ID` нет) THE `-Done` SHALL искать сессию в `~/.kiro/sessions`, у которой `workspacePaths` содержит корень репозитория и `createdAt` попадает в окно прогона, и взять её `usage_summary` как `conductorCredits`, `runtime = "kiro"`, `metricsSource = "kiro-session"`.
+10. WHEN кондуктор работает на OpenCode THE `runtime` SHALL быть `"opencode"`, а `conductorRub` — его `cost`; `conductorCredits` при этом `null`.
+11. WHEN найдены обе разновидности (например Kiro-сессия и сессия OpenCode в одном окне) THE запись SHALL содержать обе части отдельно, а `runtime` SHALL быть `"mixed"`.
 
 ### Requirement 3: Борда показывает полную цену
 
