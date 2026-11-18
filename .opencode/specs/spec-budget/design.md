@@ -48,9 +48,11 @@ def build_spec_budget(rows, spec_runs) -> dict
 ```
 
 Правила:
-- `tasksRub` — сумма `costRub` строк ledger этой спеки (как сейчас);
-- `tasksCreditsRub` — сумма `creditsEstimate.rub` тех же строк;
-- `conductorRub` — из записи прогона; `null` при `unmarked` / `unknown`;
+- `tasksRub` — сумма `costRub` строк ledger этой спеки (провайдерский биллинг);
+- `tasksCreditsRub` — сумма `creditsEstimate.rub` тех же строк: параллельная оценка Kiro-потребления, а не добавка к `costRub` (Kiro не проходит через провайдера);
+- `conductorRub` — из записи прогона; сессии ограничены корнем репозитория, пути задач из `orca-orch.json` исключены, поэтому кондуктор и задачи разбивают разные множества сессий; `null` при `unmarked` / `unknown`;
+- `provenance` — словарь `{"tasks": "ledger", "credits": "estimate", "conductor": "spec-run" | "unmarked" | "unknown"}`;
+- `gates` — число записей `gates` в `orca-orch.json` этой спеки, чьё время попадает в окно прогона; без метки — `null`;
 - `totalRub` — сумма трёх, только если все три `not null`, иначе сумма известных с пометкой неполноты;
 - `perMergeRub` — `totalRub / merged`, «≈»;
 - `gates` — число гейтов в окне прогона (для «дорогой петли»).
@@ -81,6 +83,8 @@ def build_spec_budget(rows, spec_runs) -> dict
 | OpenCode недоступен на `-Done` | запись пишется с `conductorStatus="unknown"`, `conductorRub=null` |
 | Две метки на одну спеку | `already-running`, новая не создаётся |
 | Пересечение прогонов | сессии уходят более раннему, второй `sharedSessions=true` |
+| `-Session` вне окна или не найден | предупреждение `session-out-of-window`, сессия не добавляется |
+| Кондуктор без сессий | `conductorRub=null`, `conductorStatus="unknown"`, UI пишет «кондуктор не помечен» |
 | Файл битый | сервер пропускает строку с warning, `unreadable` |
 
 ## Testing Strategy
