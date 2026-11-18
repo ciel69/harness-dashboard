@@ -208,7 +208,7 @@ const I18N = {
     'money.colGate': 'Gates \u20bd',
     'money.colTokens': 'Tok in',
     'money.perMergeStat': '{value} per merge',
-    'money.heroEstimate': 'Kiro \u2248 {value} \u00b7 estimate \u00b7 {estimated}/{credits} credits',
+    'money.heroEstimate': 'Kiro \u2248 {value} \u00b7 estimate \u00b7 {estimated}/{credits} credits \u00b7 {estRows}/{rows} rows',
     'money.heroEstimateNone': 'Kiro: no estimate \u00b7 {credits} credits exist, but no rate covers their dates',
     'money.heroReason': '{reason}: {n} row(s)',
     'money.reason.no-pricing-period': 'no rate for the date',
@@ -707,7 +707,7 @@ const I18N = {
     'money.colGate': 'Гейты \u20bd',
     'money.colTokens': 'Ток. вход',
     'money.perMergeStat': '{value} за слияние',
-    'money.heroEstimate': 'Kiro \u2248 {value} \u00b7 оценка \u00b7 {estimated}/{credits} кредитов',
+    'money.heroEstimate': 'Kiro \u2248 {value} \u00b7 оценка \u00b7 {estimated}/{credits} кредитов \u00b7 {estRows}/{rows} строк',
     'money.heroEstimateNone': 'Kiro: оценки нет \u00b7 кредиты есть ({credits}), но ни один тариф не покрывает их даты',
     'money.heroReason': '{reason}: {n} строк',
     'money.reason.no-pricing-period': 'нет тарифа на дату',
@@ -1643,8 +1643,10 @@ function valuationView(credits, warnings) {
     return view;
   }
   if (status !== 'ok') {
-    // A missing price file is an empty state, not a fault: no line, a hint in the details.
-    if (credits && credits.total > 0) view.details.push(t('money.valuationMissing', { path: PRICING_FILE_HINT }));
+    // A missing price file is an empty state, not a fault, but the line must still
+    // name the file the owner has to create.
+    view.kind = 'estimate';
+    view.line = t('money.valuationMissing', { path: PRICING_FILE_HINT });
     return view;
   }
   if (!valuation || !(valuation.credits > 0)) return view;
@@ -1662,7 +1664,9 @@ function valuationView(credits, warnings) {
   view.line = t('money.heroEstimate', {
     value: money(valuation.estimatedRub),
     estimated: num(valuation.estimatedCredits, 0),
-    credits: num(valuation.credits, 0),
+    credits: num(valuation.credits, 1),
+    estRows: int(valuation.estimatedRows),
+    rows: int(valuation.rows),
   });
   // Rates are shown only when the server sent them; nothing is reconstructed.
   (valuation.rateRefs || []).forEach((ref) => {
@@ -1697,9 +1701,14 @@ document.addEventListener('toggle', (event) => {
 function totalSpentCard(summary, warnings) {
   const cost = summaryCost(summary);
   const overhead = summary.overhead || {};
-  const total = cost.billTotalRub ?? overhead.billTotalRub ?? null;
-  const taskRub = overhead.taskBillRub ?? null;
+  // One pipeline for every "task bill" number on the page: the ledger rollup.
+  // The server's overhead.taskBillRub is dispatch-window money and differs by
+  // construction, so it is not used here.
+  const taskRub = Number.isFinite(cost.totalRub) ? cost.totalRub : null;
   const unlinkedRub = overhead.totalRub ?? null;
+  const total = (taskRub === null && unlinkedRub === null)
+    ? null
+    : (taskRub || 0) + (unlinkedRub || 0);
   const measured = overhead.sessions - overhead.coveredSessions;
   const sessions = measured > 0 ? `${overhead.pricedSessions}/${measured}` : DASH;
   const view = valuationView(summary.credits, warnings);
