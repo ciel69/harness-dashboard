@@ -425,6 +425,11 @@ const I18N = {
     'evals.spaceGone': 'directory is gone',
     'evals.spaceClose': 'Close space',
     'evals.runLost': 'the job is gone: the server restarted while it ran',
+    'evals.spacesStale': 'This page is newer than the running server: restart serve.py to see the Orca spaces.',
+    'evals.spaceAfter': 'Orca: {key} is {status} \u00b7 {path}',
+    'evals.spaceAfterNone': 'Orca: no space appeared for {task}. The run output above says why.',
+    'evals.spaceClosedNote': 'Orca: the space for {task} is closed.',
+    'evals.spaceStillOpen': 'Orca: the space for {task} is still open \u2014 the close reported a problem, see the output.',
     'evals.runHead': 'Regression check',
     'evals.runHint': 'A run executes run_eval.ps1 on this machine: Control is free, Live dispatches a paid worker, Compare only reads history. Runs are allowed only while the server is bound to loopback; --no-run turns them off.',
     'evals.runMeta': '{runs} run(s) recorded',
@@ -860,6 +865,11 @@ const I18N = {
     'evals.spaceGone': '\u043a\u0430\u0442\u0430\u043b\u043e\u0433 \u0443\u0436\u0435 \u0443\u0434\u0430\u043b\u0451\u043d',
     'evals.spaceClose': '\u0417\u0430\u043a\u0440\u044b\u0442\u044c \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e',
     'evals.runLost': '\u0437\u0430\u0434\u0430\u0447\u0430 \u043f\u043e\u0442\u0435\u0440\u044f\u043d\u0430: \u0441\u0435\u0440\u0432\u0435\u0440 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a\u0430\u043b\u0441\u044f \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u043f\u0440\u043e\u0433\u043e\u043d\u0430',
+    'evals.spacesStale': '\u0421\u0442\u0440\u0430\u043d\u0438\u0446\u0430 \u043d\u043e\u0432\u0435\u0435 \u0437\u0430\u043f\u0443\u0449\u0435\u043d\u043d\u043e\u0433\u043e \u0441\u0435\u0440\u0432\u0435\u0440\u0430: \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 serve.py, \u0447\u0442\u043e\u0431\u044b \u0443\u0432\u0438\u0434\u0435\u0442\u044c \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u0430 Orca.',
+    'evals.spaceAfter': 'Orca: \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e {key} \u2014 {status} \u00b7 {path}',
+    'evals.spaceAfterNone': 'Orca: \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e \u0434\u043b\u044f {task} \u043d\u0435 \u043f\u043e\u044f\u0432\u0438\u043b\u043e\u0441\u044c. \u041f\u0440\u0438\u0447\u0438\u043d\u0430 \u0432 \u0432\u044b\u0432\u043e\u0434\u0435 \u0432\u044b\u0448\u0435.',
+    'evals.spaceClosedNote': 'Orca: \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e \u0434\u043b\u044f {task} \u0437\u0430\u043a\u0440\u044b\u0442\u043e.',
+    'evals.spaceStillOpen': 'Orca: \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e \u0434\u043b\u044f {task} \u0432\u0441\u0451 \u0435\u0449\u0451 \u043e\u0442\u043a\u0440\u044b\u0442\u043e \u2014 \u0437\u0430\u043a\u0440\u044b\u0442\u0438\u0435 \u0441\u043e\u043e\u0431\u0449\u0438\u043b\u043e \u043e \u043f\u0440\u043e\u0431\u043b\u0435\u043c\u0435, \u0441\u043c. \u0432\u044b\u0432\u043e\u0434.',
 'evals.runHead': 'Проверка регрессии',
     'evals.runHint': 'Запуск выполняет run_eval.ps1 на этой машине: Control — бесплатно, Live — платный воркер, Compare — только чтение истории. Запуски разрешены только пока сервер слушает loopback; флаг --no-run их выключает.',
     'evals.runMeta': 'записано прогонов: {runs}',
@@ -3204,8 +3214,14 @@ function renderEvalsRun(runs) {
 function renderEvalSpaces() {
   const host = $('evals-spaces');
   if (!host) return;
-  const spaces = state.data.orcaSpaces || [];
+  const spaces = state.data.orcaSpaces;
   const canRun = state.data.allowRun === true;
+  if (!Array.isArray(spaces)) {
+    /* The page is newer than the server: without this line an old serve.py
+       looks like "there is nothing to clean up". */
+    host.innerHTML = `<p class="caption warn-line">${esc(t('evals.spacesStale'))}</p>`;
+    return;
+  }
   if (!spaces.length) {
     host.innerHTML = `<p class="caption">${esc(t('evals.spacesEmpty'))}</p>`;
     return;
@@ -3295,8 +3311,34 @@ async function runEval(mode, task, record, button) {
   } finally {
     button.disabled = false;
     button.textContent = label;
-    if (state.data) loadData();
+    if (state.data) {
+      await loadData();
+      noteSpaceOutcome(mode, task);
+    }
   }
+}
+
+/* "Запустил — и ничего не появилось" is the question a Live run must answer by
+   itself: name the Orca space of that task and its state after the run. */
+function noteSpaceOutcome(mode, task) {
+  const result = $('evals-run-result');
+  if (!result || !task) return;
+  const spaces = state.data.orcaSpaces;
+  if (!Array.isArray(spaces)) {
+    result.textContent += `\n\n${t('evals.spacesStale')}`;
+    return;
+  }
+  const space = spaces.find((item) => item.task === task);
+  if (mode === 'close') {
+    result.textContent += `\n\n${space && space.status === 'closed'
+      ? t('evals.spaceClosedNote', { task })
+      : t('evals.spaceStillOpen', { task })}`;
+    return;
+  }
+  if (mode !== 'live') return;
+  result.textContent += `\n\n${space
+    ? t('evals.spaceAfter', { key: space.key, status: space.status, path: space.path || DASH })
+    : t('evals.spaceAfterNone', { task })}`;
 }
 
 async function pollEvalJob(jobId, started) {
