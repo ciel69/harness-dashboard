@@ -381,9 +381,9 @@ const I18N = {
     'col.tokensIn': 'Tok in',
     'col.tokensOut': 'Tok out',
     'col.cache': 'Cache',
-    'col.workMax': 'Longest work, min',
+    'col.workMax': 'Longest attempt, min',
     'col.toGate': 'To first review, min',
-    'col.total': 'Total, min',
+    'col.total': 'Task lifetime, min',
     'col.verdict': 'Verdict',
     'col.created': 'Created',
 
@@ -910,9 +910,9 @@ const I18N = {
     'col.tokensIn': 'Ток. вход',
     'col.tokensOut': 'Ток. выход',
     'col.cache': 'Кэш',
-    'col.workMax': 'Дольше всего, мин',
+    'col.workMax': 'Самая долгая попытка, мин',
     'col.toGate': 'До первого ревью, мин',
-    'col.total': 'Всего, мин',
+    'col.total': 'Жизнь задачи, мин',
     'col.verdict': 'Вердикт',
     'col.created': 'Создана',
 
@@ -3588,7 +3588,7 @@ const TASK_COLUMNS = [
     cell: (row) => tokenCell(row, 'tokensOut') },
   { key: 'cacheRead', label: 'col.cache', type: 'num',
     cell: (row) => tokenCell(row, 'cacheRead') },
-  { key: 'workMinutesMax', label: 'col.workMax', type: 'num', compact: true,
+  { key: 'workMinutesMax', label: 'col.workMax', type: 'num', compact: true, title: 'col.workMaxTitle',
     cell: (row) => {
       const value = row.workMinutesMax;
       if (value === null || value === undefined) return `<td class="num dim">${DASH}</td>`;
@@ -3604,7 +3604,7 @@ const TASK_COLUMNS = [
     } },
   { key: 'fixRounds', label: 'col.fixRounds', type: 'num', compact: true,
     cell: (row) => `<td class="num">${int(row.fixRounds)}</td>` },
-  { key: 'minutesTotal', label: 'col.total', type: 'num',
+  { key: 'minutesTotal', label: 'col.total', type: 'num', title: 'col.totalTitle',
     cell: (row) => {
       const value = row.minutesTotal;
       if (value === null || value === undefined) return `<td class="num dim">${DASH}</td>`;
@@ -3731,8 +3731,10 @@ function renderTaskTable() {
     const active = state.sort.key === column.key;
     const arrow = active ? `<span class="arrow">${state.sort.dir === 1 ? '\u25b2' : '\u25bc'}</span>` : '';
     const label = t(column.label);
+    // A column may explain what it measures; the sort hint then follows it.
+    const hint = column.title ? `${t(column.title)} \u00b7 ` : '';
     return `<th class="sortable ${column.type === 'num' ? 'num' : ''}" data-sort="${column.key}" data-type="${column.type}"
-      title="${esc(t('tasks.sortBy', { label }))}">${esc(label)}${arrow}</th>`;
+      title="${esc(hint + t('tasks.sortBy', { label }))}">${esc(label)}${arrow}</th>`;
   }).join('');
 
   const body = rows.length
