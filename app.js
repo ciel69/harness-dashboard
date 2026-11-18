@@ -436,6 +436,7 @@ const I18N = {
     'evals.judge': 'Judge & write',
     'evals.dispatchHint': 'A Live run only dispatches a worker: nothing is written to evals.jsonl, so it has no column. Press Judge & write once the worker reports and the row lands in a real run.',
     'evals.dispatchLost': 'worktree lost',
+    'evals.worktreeGone': 'The worker worktree this record points at was removed, so there is nothing to judge. Run Live for this task again - Orca will create a fresh worktree - then judge that one.',
     'evals.runHead': 'Regression check',
     'evals.runHint': 'A run executes run_eval.ps1 on this machine: Control is free, Live dispatches a paid worker, Compare only reads history. Runs are allowed only while the server is bound to loopback; --no-run turns them off.',
     'evals.runMeta': '{runs} run(s) recorded',
@@ -882,6 +883,7 @@ const I18N = {
     'evals.judge': '\u041f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0438 \u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c',
     'evals.dispatchHint': 'Live \u0442\u043e\u043b\u044c\u043a\u043e \u043e\u0442\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u0442 \u0432\u043e\u0440\u043a\u0435\u0440\u0430: \u0432 evals.jsonl \u043d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u043f\u0438\u0448\u0435\u0442\u0441\u044f, \u043f\u043e\u044d\u0442\u043e\u043c\u0443 \u0443 \u043d\u0435\u0433\u043e \u043d\u0435\u0442 \u043a\u043e\u043b\u043e\u043d\u043a\u0438. \u041d\u0430\u0436\u043c\u0438\u0442\u0435 \u00ab\u041f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0438 \u0437\u0430\u043f\u0438\u0441\u0430\u0442\u044c\u00bb, \u043a\u043e\u0433\u0434\u0430 \u0432\u043e\u0440\u043a\u0435\u0440 \u043e\u0442\u0447\u0438\u0442\u0430\u0435\u0442\u0441\u044f, \u2014 \u0441\u0442\u0440\u043e\u043a\u0430 \u043f\u043e\u044f\u0432\u0438\u0442\u0441\u044f \u0432 \u0440\u0435\u0430\u043b\u044c\u043d\u043e\u043c \u043f\u0440\u043e\u0433\u043e\u043d\u0435.',
     'evals.dispatchLost': 'worktree \u043f\u043e\u0442\u0435\u0440\u044f\u043d',
+    'evals.worktreeGone': 'Worktree \u0432\u043e\u0440\u043a\u0435\u0440\u0430, \u043d\u0430 \u043a\u043e\u0442\u043e\u0440\u044b\u0439 \u0441\u0441\u044b\u043b\u0430\u0435\u0442\u0441\u044f \u0437\u0430\u043f\u0438\u0441\u044c, \u0443\u0434\u0430\u043b\u0451\u043d \u2014 \u0441\u0443\u0434\u0438\u0442\u044c \u043d\u0435\u0447\u0435\u0433\u043e. \u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 Live \u0434\u043b\u044f \u044d\u0442\u043e\u0439 \u0437\u0430\u0434\u0430\u0447\u0438 \u0437\u0430\u043d\u043e\u0432\u043e \u2014 Orca \u0441\u043e\u0437\u0434\u0430\u0441\u0442 \u0441\u0432\u0435\u0436\u0438\u0439 worktree \u2014 \u0438 \u0441\u0443\u0434\u0438\u0442\u0435 \u0443\u0436\u0435 \u0435\u0433\u043e.',
 'evals.runHead': 'Проверка регрессии',
     'evals.runHint': 'Запуск выполняет run_eval.ps1 на этой машине: Control — бесплатно, Live — платный воркер, Compare — только чтение истории. Запуски разрешены только пока сервер слушает loopback; флаг --no-run их выключает.',
     'evals.runMeta': 'записано прогонов: {runs}',
@@ -3312,8 +3314,13 @@ async function runEval(mode, task, record, button) {
       const head = t('evals.runArgv', {
         argv: (job.argv || []).join(' '), sec: job.seconds || 0, code: job.code ?? '—',
       });
-      const note = job.writes ? `\n\n${t('evals.runWrote')}` : '';
-      result.textContent = `${head}${note}\n\n${job.output || ''}`.trim();
+      const note = job.writes && job.ok ? `\n\n${t('evals.runWrote')}` : '';
+      /* "worktree is gone" is the runner's way of saying the Orca record points at
+         a directory that no longer exists: the run has nothing to judge. Say what
+         to do instead of leaving the raw line as the answer. */
+      const gone = /worktree is gone/i.test(job.output || '')
+        ? `\n\n${t('evals.worktreeGone')}` : '';
+      result.textContent = `${head}${note}${gone}\n\n${job.output || ''}`.trim();
     }
   } catch (error) {
     if (result) {
