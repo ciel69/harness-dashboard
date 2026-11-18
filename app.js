@@ -201,7 +201,7 @@ const I18N = {
     'money.empty': 'No prices collected yet',
     'money.emptyBody': 'Every row has costReported = 0, so the bill is unknown rather than zero. As soon as the ledger producer records billing, this view fills itself.',
     'money.chartTitle': 'Spend per period',
-    'money.heroLabel': 'Total spent (measured)',
+    'money.heroLabel': 'Total spent',
     'money.heroTitle': 'Measured provider bill: the task bill plus spend that no task record owns. The Kiro estimate is not part of this number.',
     'money.heroPartTasks': 'tasks',
     'money.unlinked': 'not linked to tasks',
@@ -286,6 +286,11 @@ const I18N = {
     'money.colModel': 'Model',
     'money.colTitle': 'Title',
     'money.colShare': 'Share',
+    'money.heroTitleBoth': 'measured provider bill {measured} plus the Kiro estimate {estimated}',
+    'unit.hour': 'h',
+    'col.toGateTitle': 'time from the task start to the first gate',
+    'col.priceTitleBoth': 'exact OpenCode price {exact} \u00b7 Kiro \u2248 {est} ({credits} credits, {ref})',
+    'col.priceTitleEstimateOnly': 'only the Kiro estimate is known: \u2248 {est} ({credits} credits, {ref})',
     'money.colShareTitle': 'Share of the overhead sessions; the provider residual is not part of it',
     'money.coveredByResidual': 'in residual',
     'money.notMeasured': 'not measured',
@@ -368,9 +373,9 @@ const I18N = {
     'col.tokensIn': 'Tok in',
     'col.tokensOut': 'Tok out',
     'col.cache': 'Cache',
-    'col.workMax': 'Longest work',
-    'col.toGate': 'To review',
-    'col.total': 'Total',
+    'col.workMax': 'Longest work, min',
+    'col.toGate': 'To first review, min',
+    'col.total': 'Total, min',
     'col.verdict': 'Verdict',
     'col.created': 'Created',
 
@@ -722,7 +727,7 @@ const I18N = {
     'money.empty': 'Цены ещё не собраны',
     'money.emptyBody': 'У всех строк costReported = 0, то есть счёт неизвестен, а не равен нулю. Как только ledger начнёт записывать биллинг, экран заполнится сам.',
     'money.chartTitle': 'Затраты по интервалам',
-    'money.heroLabel': 'Всего потрачено (измерено)',
+    'money.heroLabel': 'Всего потрачено',
     'money.heroTitle': 'Измеренный счёт провайдера: счёт задач плюс траты без привязки к задачам. Оценка Kiro в это число не входит.',
     'money.heroPartTasks': 'задачи',
     'money.unlinked': 'не привязано к задачам',
@@ -807,6 +812,11 @@ const I18N = {
     'money.colModel': 'Модель',
     'money.colTitle': 'Название',
     'money.colShare': 'Доля',
+    'money.heroTitleBoth': 'измеренный счёт провайдера {measured} плюс оценка Kiro {estimated}',
+    'unit.hour': 'ч',
+    'col.toGateTitle': 'время от старта задачи до первого гейта',
+    'col.priceTitleBoth': 'точная цена OpenCode {exact} \u00b7 Kiro \u2248 {est} ({credits} кр., {ref})',
+    'col.priceTitleEstimateOnly': 'известна только оценка Kiro: \u2248 {est} ({credits} кр., {ref})',
     'money.colShareTitle': 'Доля от overhead-сессий; остаток провайдера в неё не входит',
     'money.coveredByResidual': 'в остатке',
     'money.notMeasured': 'не измерено',
@@ -884,9 +894,9 @@ const I18N = {
     'col.tokensIn': 'Ток. вход',
     'col.tokensOut': 'Ток. выход',
     'col.cache': 'Кэш',
-    'col.workMax': 'Дольше всего',
-    'col.toGate': 'До ревью',
-    'col.total': 'Всего',
+    'col.workMax': 'Дольше всего, мин',
+    'col.toGate': 'До первого ревью, мин',
+    'col.total': 'Всего, мин',
     'col.verdict': 'Вердикт',
     'col.created': 'Создана',
 
@@ -1839,7 +1849,7 @@ document.addEventListener('toggle', (event) => {
 
 /* One block for "how much was spent": the measured total (task bill plus spend
    no task record owns), its two parts and, apart and marked, the Kiro estimate.
-   The estimate is never folded into the number. */
+   When an estimate exists, it is added to the hero value with ≈. */
 function totalSpentCard(summary, warnings) {
   const cost = summaryCost(summary);
   const overhead = summary.overhead || {};
@@ -1848,17 +1858,28 @@ function totalSpentCard(summary, warnings) {
   // construction, so it is not used here.
   const taskRub = Number.isFinite(cost.totalRub) ? cost.totalRub : null;
   const unlinkedRub = overhead.totalRub ?? null;
-  const total = (taskRub === null && unlinkedRub === null)
+  const measuredTotal = (taskRub === null && unlinkedRub === null)
     ? null
     : (taskRub || 0) + (unlinkedRub || 0);
+  
   const measured = overhead.sessions - overhead.coveredSessions;
   const sessions = measured > 0 ? `${overhead.pricedSessions}/${measured}` : DASH;
   const pricingPath = (state.data && state.data.sources && state.data.sources.pricing) || PRICING_FILE_HINT;
   const view = valuationView(summary.credits, warnings, pricingPath);
+  
+  // Add Kiro estimate to hero value when it exists
+  const valuation = summary.credits && summary.credits.valuation;
+  const estimatedRub = (valuation && Number.isFinite(valuation.estimatedRub)) ? valuation.estimatedRub : null;
+  const hasEstimate = estimatedRub !== null;
+  const total = hasEstimate && measuredTotal !== null
+    ? measuredTotal + estimatedRub
+    : measuredTotal;
+  const showApprox = hasEstimate;
+  
   // The share is computed from the two numbers printed beside it, so the line
   // cannot contradict the hero it sits in.
-  const sharePct = (total && total > 0 && unlinkedRub !== null)
-    ? `${num((100 * unlinkedRub) / total, 1)}%`
+  const sharePct = (measuredTotal && measuredTotal > 0 && unlinkedRub !== null)
+    ? `${num((100 * unlinkedRub) / measuredTotal, 1)}%`
     : DASH;
 
   const missing = [];
@@ -1879,13 +1900,20 @@ function totalSpentCard(summary, warnings) {
   if (view.line) lines.push([view.kind === 'problem' ? 'is-problem' : 'is-estimate', view.line, view.title || null]);
 
   const details = (unlinkedRub === null ? [] : [t('money.overheadTitle')]).concat(view.details);
+  
+  let heroTitle = t('money.heroTitle');
+  if (hasEstimate && measuredTotal !== null) {
+    heroTitle = t('money.heroTitleBoth', {
+      measured: money(measuredTotal), estimated: money(estimatedRub),
+    });
+  }
 
   return `<div class="kpi kpi-hero" data-status="neutral">
     <div class="kpi-head">
-      <span class="kpi-label" title="${esc(t('money.heroTitle'))}">${esc(t('money.heroLabel'))}</span>
+      <span class="kpi-label" title="${esc(heroTitle)}">${esc(t('money.heroLabel'))}</span>
     </div>
     <div class="kpi-hero-body">
-      <div class="kpi-value">${total === null ? DASH : `${moneyCell(total)}<small>${esc(t('unit.rub'))}</small>`}</div>
+      <div class="kpi-value">${total === null ? DASH : `${showApprox ? '≈ ' : ''}${moneyCell(total)}<small>${esc(t('unit.rub'))}</small>`}</div>
       <ul class="kpi-lines">${lines.map(([cls, text, tip]) => `<li${cls ? ` class="${cls}"` : ''}${tip ? ` title="${esc(tip)}"` : ''}>${esc(text)}</li>`).join('')}</ul>
     </div>
     ${details.length ? `<details class="kpi-detail"${heroDetailsOpen ? ' open' : ''}>
@@ -3426,7 +3454,49 @@ const TASK_COLUMNS = [
   /* Rubles first: this is the bill. Kiro credits are a different unit and get
      their own column, never a ruble sign. */
   { key: 'costRub', label: 'col.cost', type: 'num', compact: true,
-    cell: (row) => `<td class="${cellClass('num', row.isPriced ? '' : 'dim')}" title="${esc(rubTitle(row))}">${row.isPriced ? moneyCell(row.costRub) : DASH}</td>` },
+    cell: (row) => {
+      const costRub = row.costRub || 0;
+      const creditsRub = (row.creditsEstimate && row.creditsEstimate.rub) || 0;
+      const total = costRub + creditsRub;
+      const hasEstimate = row.creditsEstimate && row.creditsEstimate.rub !== null;
+      const hasReason = row.creditsEstimate && row.creditsEstimate.reason;
+      
+      let title = '';
+      let displayed = DASH;
+      let cls = 'num dim';
+      
+      if (row.isPriced && hasEstimate) {
+        // Both known: show combined with ≈
+        displayed = `≈ ${moneyCell(total)}`;
+        cls = 'num';
+        title = t('col.priceTitleBoth', {
+          exact: money(costRub), est: money(creditsRub),
+          credits: num(row.credits || 0, 2), ref: row.creditsEstimate.rateRef || '',
+        });
+      } else if (row.isPriced && !hasEstimate) {
+        // Only measured known
+        displayed = moneyCell(costRub);
+        cls = 'num';
+        if (hasReason) {
+          title = row.creditsEstimate.reason;
+        } else {
+          title = rubTitle(row);
+        }
+      } else if (!row.isPriced && hasEstimate) {
+        // Only estimate known
+        displayed = `≈ ${moneyCell(creditsRub)}`;
+        cls = 'num estimate';
+        title = t('col.priceTitleEstimateOnly', {
+          est: money(creditsRub), credits: num(row.credits || 0, 2),
+          ref: row.creditsEstimate.rateRef || '',
+        });
+      } else {
+        // Nothing known
+        title = t('value.notPriced');
+      }
+      
+      return `<td class="${cellClass(cls)}" title="${esc(title)}">${displayed}</td>`;
+    } },
   { key: 'costWorkRub', label: 'col.costWork', type: 'num',
     cell: (row) => rubCell(row, row.costWorkRub) },
   { key: 'costGateRub', label: 'col.costGate', type: 'num',
@@ -3440,13 +3510,28 @@ const TASK_COLUMNS = [
   { key: 'cacheRead', label: 'col.cache', type: 'num',
     cell: (row) => tokenCell(row, 'cacheRead') },
   { key: 'workMinutesMax', label: 'col.workMax', type: 'num', compact: true,
-    cell: (row) => `<td class="${cellClass('num', (row.workMinutesMax || 0) > 30 ? 'viol' : '')}">${num(row.workMinutesMax, 1)}</td>` },
+    cell: (row) => {
+      const value = row.workMinutesMax;
+      if (value === null || value === undefined) return `<td class="num dim">${DASH}</td>`;
+      const hours = value >= 60 ? ` (${num(value / 60, 1)} ${t('unit.hour')})` : '';
+      return `<td class="${cellClass('num', value > 30 ? 'viol' : '')}">${num(value, 1)} ${t('unit.min')}${hours}</td>`;
+    } },
   { key: 'minutesToFirstGate', label: 'col.toGate', type: 'num', compact: true,
-    cell: (row) => `<td class="${cellClass('num', (row.minutesToFirstGate || 0) > 90 ? 'viol' : '')}">${num(row.minutesToFirstGate, 1)}</td>` },
+    cell: (row) => {
+      const value = row.minutesToFirstGate;
+      if (value === null || value === undefined) return `<td class="num dim">${DASH}</td>`;
+      const hours = value >= 60 ? ` (${num(value / 60, 1)} ${t('unit.hour')})` : '';
+      return `<td class="${cellClass('num', value > 90 ? 'viol' : '')}" title="Время от создания задачи до первого гейта">${num(value, 1)} ${t('unit.min')}${hours}</td>`;
+    } },
   { key: 'fixRounds', label: 'col.fixRounds', type: 'num', compact: true,
     cell: (row) => `<td class="num">${int(row.fixRounds)}</td>` },
   { key: 'minutesTotal', label: 'col.total', type: 'num',
-    cell: (row) => `<td class="num">${num(row.minutesTotal, 1)}</td>` },
+    cell: (row) => {
+      const value = row.minutesTotal;
+      if (value === null || value === undefined) return `<td class="num dim">${DASH}</td>`;
+      const hours = value >= 60 ? ` (${num(value / 60, 1)} ${t('unit.hour')})` : '';
+      return `<td class="num">${num(value, 1)} ${t('unit.min')}${hours}</td>`;
+    } },
   { key: 'finalVerdict', label: 'col.verdict', type: 'text', compact: true,
     cell: (row) => `<td>${verdictText(row.finalVerdict)}</td>` },
   { key: 'createdAtParsed', label: 'col.created', type: 'text', compact: true,

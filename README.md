@@ -11,9 +11,18 @@ panel, on the Money tab and in the efficiency block on the Overview. Money is su
 only and always travels with its coverage: a row whose billing could not be priced is unknown, never
 free.
 
+**Combined pricing:** The tasks table shows **one approximate total per task** (≈ N ₽) that combines the
+exact OpenCode price and the Kiro estimate when both are known. Hover the value to see the split. When
+only one price exists, the ≈ sign disappears. Sorting by price uses the measured OpenCode cost only,
+ignoring the estimate. **All numeric columns name their unit** in the header (`₽`, `мин`, `токены`), and
+every duration value carries its unit (`мин` or `ч` at ≥ 60 min). A cell without a measurement shows a
+dash, never `0`.
+
 Kiro credits are a third unit with no ruble price of their own, so they are valued **separately**, as a
-dated estimate read from an owner-authored price file, and shown next to the measured bill - never added
-to it (see *The money block* and *Kiro credit valuation*).
+dated estimate read from an owner-authored price file. The **Overview hero value** includes the Kiro
+estimate when present (≈ sign appears), while sub-lines keep the measured split and add one Kiro estimate
+line. The estimate is also shown in the task price column when available. See *The money block* and *Kiro
+credit valuation* for details.
 
 No frameworks, no npm, no CDN. Python 3 standard library server + vanilla HTML/CSS/JS, hand-built
 inline SVG charts. Works fully offline.
@@ -154,7 +163,7 @@ sessions in a worktree are not counted", see *Known gap*). Hovering the line sho
 with its tier date and the RUB per USD with its FX date, taken from `valuation.rateRefs[]` and never
 recomputed in the client. When no rate covers the dates the line reads «Kiro: оценки нет · кредиты есть
 ({credits}), но ни один тариф не покрывает их даты» / "no estimate …". This line is **never** part of
-the hero value: `hero.value != hero.value + credits.valuation.estimatedRub` holds by construction.
+With an estimate present the headline becomes `hero.value = measured + estimatedRub` and carries the `≈` sign; without one it stays the measured number. `costRub`, `totalRub`, `billTotalRub`, `shareOfBillPct` and `perMergedRub` never include the estimate.
 
 A `<details>` block under the card carries the rest: what the bucket without a task record is, the full
 estimate scope, one line per rate group with the rate, both dates and the rubles that group produced,
