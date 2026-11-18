@@ -28,12 +28,13 @@ Scope: индикатор устаревания снимка ledger на бор
 
 #### Acceptance Criteria
 
-1. WHEN сервер собирает состояние THE `summary.freshness` SHALL содержать `ledgerAt`, `orcaAt`, `ledgerRows`, `orcaTasks`, `behind` (целое: насколько задач в Orca больше), `stale` (bool) и `warnings[]`.
+1. WHEN сервер собирает состояние THE `summary.freshness` SHALL содержать `status` (`fresh | stale | unknown`), `ledgerAt`, `orcaAt`, `ledgerRows`, `orcaTasks`, `behind` (целое: насколько задач в Orca больше; `null` при `unknown`), `stale` (bool) и `warnings[]`.
 2. WHEN mtime снимка меньше mtime источника задач THE `stale` SHALL быть `true`.
 3. WHEN `orcaTasks > ledgerRows` THE `stale` SHALL быть `true` независимо от mtime.
-4. WHEN оба файла отсутствуют или нечитаемы THE `stale` SHALL быть `false`, а причина — в `warnings`.
-5. WHEN `stale = true` THE `warnings` SHALL содержать `ledger-stale:<behind>` и `summary.freshness` SHALL нести команду пересборки в `command`.
-6. WHEN `stale = false` THE `command` SHALL быть `null`.
+4. IF снимок отсутствует или нечитаем THEN `status = "unknown"`, `stale = true`, `behind = null`, а причина — в `warnings` (`ledger-missing` / `ledger-unreadable`): отсутствие данных SHALL NOT выглядеть как свежие данные.
+5. IF источник задач отсутствует или нечитаем, а снимок читается THEN `status = "unknown"`, `stale = true`, причина в `warnings` (`orca-missing` / `orca-unreadable`).
+6. WHEN `stale = true` THE `warnings` SHALL содержать `ledger-stale:<behind>` и `summary.freshness` SHALL нести команду пересборки в `command`.
+7. WHEN `stale = false` THE `command` SHALL быть `null`.
 
 ### Requirement 2: Видно на экране
 

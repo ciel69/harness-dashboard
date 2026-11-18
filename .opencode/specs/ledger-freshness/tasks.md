@@ -12,11 +12,11 @@ _Tests: mvp_
 
 - [ ] 1. Сервер: `summary.freshness`
   - Файлы: `serve.py`.
-  - Сравнение mtime `harness-ledger.jsonl` и `orca-orch.json` (путь уже есть в `paths`), счётчики `ledgerRows`/`orcaTasks` (`tasks` в orca-состоянии), флаг `stale` по требованиям 1.2–1.3, `behind`, `command`, `warnings`.
-  - Read-only, кэш по `(mtime_ns, size)`; отсутствие файла — `stale = false` и warning, не падение.
+  - Сравнение mtime `harness-ledger.jsonl` и `orca-orch.json` (путь уже есть в `paths`), счётчики `ledgerRows`/`orcaTasks` (`tasks` в orca-состоянии), флаг `status` (`fresh | stale | unknown`) по требованиям 1.2–1.5, `behind`, `command`, `warnings`.
+  - Read-only, кэш по `(mtime_ns, size)`; отсутствие или нечитаемость любого из файлов — `status = "unknown"`, `stale = true` и warning, не падение.
   - `--selftest` печатает строку `freshness` с обоими mtime и `stale`.
   - Приёмка: `py -3 serve.py --selftest` зелёный; на живых данных после пересборки `stale = false`; после искусственного сдвига mtime снимка (или при `orcaTasks > ledgerRows`) `stale = true` и warning `ledger-stale:<behind>`; `summary.cost` и `summary.overhead` не изменились.
-  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 3.1, 3.2, 3.3_
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 3.1, 3.2, 3.3_
 
 - [ ] 2. UI: строка в шапке
   - Файлы: `app.js`, `index.html`, `styles.css`.
