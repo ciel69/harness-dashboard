@@ -33,10 +33,18 @@ py -3 serve.py --selftest            # parse every source, print counts, exit 1 
 `--credits-pricing <path>` points the valuation at another price file than the default one in the state
 directory. That is how a run is checked against the sample fixture without the owner's live file.
 
-`--selftest` prints one line per source (ledger, rules, reviews, evals, overhead, credits-pricing) and
-fails on a malformed line, a missing required field or a missing ledger/rules file. A missing
-`evals.jsonl`, `harness-overhead.jsonl` or `harness-credits-pricing.json` is not a failure: all three
-views are documented to start empty.
+`--selftest` prints one line per source (ledger, rules, reviews, evals, overhead, credits-pricing,
+specs-on-disk) and fails on a malformed line, a missing required field or a missing ledger/rules file. A
+missing `evals.jsonl`, `harness-overhead.jsonl` or `harness-credits-pricing.json` is not a failure: all
+three views are documented to start empty.
+
+The `specs-on-disk` lines are a contract check on the fixture in `tests/fixtures/specs/` - three spec
+directories, one of them a `tasks.md` that is not UTF-8 at all - not a count of the live tree. One line
+per correctness property: an entry for every directory with a `tasks.md`, the counters closing, a
+shared spec name across two repositories raising `spec-name-collision`, a broken file giving zeros plus
+`spec-unreadable` instead of an exception, and `stale` clearing once the ledger has a row. The live scan
+depends on the owner's `orca-orch.json` and is not part of `--selftest`, so a missing repository shows
+up as a warning on the page, not as an exit code.
 
 The `credits-pricing` line is a contract check, not a count. It reports the live file (`ok` with its
 tier and FX counts, `not found - empty state allowed`, or a failure when the live file is invalid), then
@@ -57,6 +65,7 @@ Default sources:
 | Eval runs | `E:\my-projects\harness-lab\evals.jsonl` | no |
 | Overhead | `%USERPROFILE%\.config\opencode\state\harness-overhead.jsonl` | if present - a missing file is an empty state, not an error |
 | Kiro price file | `%USERPROFILE%\.config\opencode\state\harness-credits-pricing.json` (override: `--credits-pricing <path>`) | no - read-only, absent means `valuationStatus = "missing"`, which is an empty state |
+| Spec directories | `<repo>\.kiro\specs\<name>\tasks.md` and `<repo>\.opencode\specs\<name>\tasks.md` for every repository in `%USERPROFILE%\.config\opencode\state\orca-orch.json` | no - read-only and derived, nothing is written (see *Spec directories on disk*) |
 
 Endpoints: `GET /`, `/index.html`, `/app.js`, `/styles.css`, `/README.md`, `/api/state`, `/health`.
 `/api/state` caches each file by `(mtime_ns, size)`, so pressing **Refresh** re-parses only what moved.
@@ -79,7 +88,10 @@ legend, an **efficiency trend** (harness efficiency in percent per day, its medi
 reference, teal above the median and amber below; hovering a day opens a tip with its facts and a
 copyable brief), the median / last-day / rework / cost-per-merge / priced-coverage stats under it, a
 weekly SVG bar chart of tasks merged vs tasks with a fix round (toggle to daily), and a violation bar
-list by rule.
+list by rule. Under the KPI cards one caption line names the specs that exist only as files -
+«спеки на диске: N, из них без задач M, из них устарели K» / "specs on disk: … undispatched … stale …"
+- with a link to Projects; the stale clause and its amber tone appear only when something is stale, and
+the line is hidden when there are no spec directories at all.
 
 **Tasks** - every ledger row in a sortable table (click a header). The default *Compact* view is nine
 columns: task, repo, outcome, rubles, longest work, time to review, reworks, verdict and creation date.
@@ -171,9 +183,13 @@ overhead не собирал» / *The producer did not collect overhead* and the
 
 **Projects** - an index of repositories (one card each: spent, rubles per merged task, priced count,
 spec count, tokens) and a **separate page per project** at `#projects/<repo>`: four KPIs for that
-project, its specs as a table, and a daily chart of merged tasks where the tooltip carries that day's
-spend. Unknown repository falls back to the index with a line saying so. The split exists so a project
-can grow its own charts later without touching the index.
+project, its specs as a table, a **specs on disk** table, and a daily chart of merged tasks where the
+tooltip carries that day's spend. The disk table lists one row per spec directory of that repository:
+spec, `done/total` (a spec with `inProgress > 0` is bold), mode, modification date and the markers
+«не диспатчена» / *not dispatched*, «устарела» / *stale* and «в работе» / *in progress*. The deep link
+`#projects/<repo>/spec/<name>` opens that page, highlights the row, scrolls to it and says so when the
+name is not in this project. Unknown repository falls back to the index with a line saying so. The split
+exists so a project can grow its own charts later without touching the index.
 
 **Rules** - the registry with status, metric, before -> after from the newest review's `decide`
 block, a verdict badge (keep / revert / gathering / unmeasured / awaiting-probe) with the reviewer's
@@ -376,6 +392,73 @@ and the card shows the path to create: a missing file is a state, not a warning,
 top-level `warnings` for it. Both states are covered by
 `--selftest`, which stays green for a missing live file and exits 1 for an invalid one.
 
+### Spec directories on disk
+
+The third source is not a file but a set of directories. For every repository named in `orca-orch.json`
+(`tasks[].path` → its root, deduplicated by repo name), the server looks at
+`<repo>\.kiro\specs\<name>\tasks.md` and `<repo>\.opencode\specs\<name>\tasks.md`. A spec is a directory
+that holds `tasks.md`; a directory without the file is not on the board yet. The source is **read-only
+and derived**: the file is opened with `open(..., "r")`, parsed as text and never executed, and nothing
+is written back, so a plan that appears between two requests is on the page after the next one. The read
+is cached by `(mtime_ns, size)` like every other source file.
+
+`summary.specsOnDisk` is `{items[], count, undispatched, stale, warnings[]}`: `count` is the number of
+entries, `undispatched` the number with `dispatched: false`, `stale` the number with `stale: true`, and
+`warnings` carries the scan's codes. Measured on 2026-11-18 the live state was `count` 92,
+`undispatched` 87, `stale` 67, with `repo-missing:harness-lab-fixture` in `warnings`; those numbers are a
+snapshot that moves with every spec directory created or deleted, not a contract.
+
+`items[]`, one entry per spec directory:
+
+| Field | Meaning |
+|---|---|
+| `repo` | repository name from `orca-orch.json` |
+| `spec` | the spec directory name |
+| `path` | absolute path of its `tasks.md` |
+| `mtime` | ISO modification time of `tasks.md`, `null` when it cannot be stat-ed |
+| `mode` | the `Mode:` value, `null` when the file has none |
+| `total` | task lines in the file |
+| `open` / `inProgress` / `done` | task lines by state |
+| `optional` | tasks also counted in one of the three states |
+| `ledgerRows` | ledger rows whose `spec` path ends with this directory name |
+| `dispatched` | `ledgerRows > 0` |
+| `stale` | `mtime` older than 30 days **and** `dispatched: false` |
+
+Counting rules:
+
+* Only lines that start with a checkbox count: `- [x]` is `done`, `- [~]` is `inProgress`, `- [ ]` is
+  `open`. A plain bullet, an indented bullet or an upper-case `- [X]` is not a task line and is ignored.
+* An optional task (an asterisk after the box, or `(optional)` in its text) counts in `optional` **and**
+  in its state, so `open + inProgress + done == total` and `optional <= total` hold for every entry. A
+  `tasks.md` with no task lines still gets an entry, with every counter at `0`.
+* `Mode:` is the first line among the first 40 that starts with `Mode:`; the value is the rest of the
+  line, trimmed. A `Mode:` below line 40 is not read, and a file without one is `null`, not an error.
+* The ledger join is by the **last path segment** of the recorded `spec` (the rule `spec_name` already
+  applies to the spec table), because the ledger stores a path and a disk entry is a directory name.
+
+Failure and edge rules:
+
+* A repository in `orca-orch.json` whose directory is gone is skipped with `repo-missing:<repo>`; a
+  repository that simply has neither spec directory is absent without a warning.
+* A `tasks.md` that cannot be decoded or read gives an entry with zeros plus `spec-unreadable:<path>`,
+  never an exception, so one broken plan cannot hide the rest of the board.
+* Two repositories holding a spec of the same name both stay on the board and raise
+  `spec-name-collision:<name>`; `ledgerRows` and `dispatched` then cannot say which repository the row
+  belongs to.
+* A spec the ledger knows but the disk does not is not in `specsOnDisk`: it keeps appearing from the
+  ledger as before.
+
+**Why it exists.** A spec being authored has no ledger row yet - the directory is written before the
+first dispatch - so before this source the board showed nothing for it. Measured on 2026-11-18, the
+`cinderhold` spec `v3-room-assault` was on disk with `done/total` 2/9, `mode` `experiment` and
+`dispatched: false`, and the board had no row for it at all; the same request counted 92 specs on disk,
+87 undispatched and 67 stale.
+
+**Known limit.** This source shows what is on disk, not what the orchestrator is doing right now: it is
+a static file with a date and counters, nothing polls OpenCode, and the active session, the agent
+writing the plan and the step in progress are invisible here. A live session view is a separate unit,
+not a later field on this one.
+
 ### `/api/state`
 
 `{generatedAt, sources, ledger[], rules[], reviews[], evals[], overhead[], summary{}, warnings[]}`.
@@ -395,6 +478,8 @@ which is what lets `--credits-pricing` redirect the whole valuation.
 * `credits` - work/gate/total sums over non-null values, how many tasks report them,
   `valuationStatus` and `valuation` (see *Kiro credit valuation* below);
 * `evals` - runs, rows, tasks, last run and its pass rate;
+* `specsOnDisk` - the spec directories found on disk, joined with the ledger (see
+  *Spec directories on disk*);
 * `limits`, `warnings`.
 
 `summary.overhead` is the spend that no task record owns, computed from the overhead source and never
