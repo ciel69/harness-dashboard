@@ -414,6 +414,7 @@ const I18N = {
     'evals.runArgv': 'ran {argv} \u00b7 {sec} s \u00b7 exit {code}',
     'evals.runWrote': 'The row was appended to evals.jsonl; the matrix reloads.',
     'evals.runFailed': 'the run did not start: {msg}',
+    'evals.runSeconds': 's',
     'evals.runHead': 'Regression check',
     'evals.runHint': 'A run executes run_eval.ps1 on this machine: Control is free, Live dispatches a paid worker, Compare only reads history. Runs are allowed only while the server is bound to loopback; --no-run turns them off.',
     'evals.runMeta': '{runs} run(s) recorded',
@@ -838,7 +839,8 @@ const I18N = {
     'evals.runArgv': '\u0432\u044b\u043f\u043e\u043b\u043d\u0435\u043d\u043e {argv} \u00b7 {sec} \u0441 \u00b7 \u043a\u043e\u0434 {code}',
     'evals.runWrote': '\u0421\u0442\u0440\u043e\u043a\u0430 \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d\u0430 \u0432 evals.jsonl; \u043c\u0430\u0442\u0440\u0438\u0446\u0430 \u043f\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u0430.',
     'evals.runFailed': '\u0437\u0430\u043f\u0443\u0441\u043a \u043d\u0435 \u0441\u0442\u0430\u0440\u0442\u043e\u0432\u0430\u043b: {msg}',
-    'evals.runHead': 'Проверка регрессии',
+        'evals.runSeconds': '\u0441',
+'evals.runHead': 'Проверка регрессии',
     'evals.runHint': 'Запуск выполняет run_eval.ps1 на этой машине: Control — бесплатно, Live — платный воркер, Compare — только чтение истории. Запуски разрешены только пока сервер слушает loopback; флаг --no-run их выключает.',
     'evals.runMeta': 'записано прогонов: {runs}',
 'evals.title': 'Матрица прогонов',
@@ -3222,14 +3224,16 @@ async function runEval(mode, task, record, button) {
     });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
-    const seconds = body.seconds || Math.round((Date.now() - started) / 1000);
+    /* The run is a background job: the request only starts it, so a reload or a
+       dropped connection cannot lose the result or kill the run. */
+    const job = await pollEvalJob(body.jobId, started);
     if (result) {
-      result.dataset.state = body.ok ? 'ok' : 'fail';
+      result.dataset.state = job.ok ? 'ok' : 'fail';
       const head = t('evals.runArgv', {
-        argv: (body.argv || []).join(' '), sec: seconds, code: body.code,
+        argv: (job.argv || []).join(' '), sec: job.seconds || 0, code: job.code ?? '—',
       });
-      const note = body.writes ? `\n\n${t('evals.runWrote')}` : '';
-      result.textContent = `${head}${note}\n\n${body.output || ''}`.trim();
+      const note = job.writes ? `\n\n${t('evals.runWrote')}` : '';
+      result.textContent = `${head}${note}\n\n${job.output || ''}`.trim();
     }
   } catch (error) {
     if (result) {
@@ -3240,6 +3244,21 @@ async function runEval(mode, task, record, button) {
     button.disabled = false;
     button.textContent = label;
     if (state.data) loadData();
+  }
+}
+
+async function pollEvalJob(jobId, started) {
+  const result = $('evals-run-result');
+  for (;;) {
+    const response = await fetch(`/api/eval-job/${jobId}`, { cache: 'no-store' });
+    const job = await response.json();
+    if (!response.ok) throw new Error(job.error || `HTTP ${response.status}`);
+    if (job.state === 'done') return job;
+    if (result) {
+      const seconds = Math.round((Date.now() - started) / 1000);
+      result.textContent = `${t('evals.runRunning')} ${seconds} ${t('evals.runSeconds')}`;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
   }
 }
 

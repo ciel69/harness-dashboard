@@ -108,6 +108,11 @@ executed by the server through a whitelist — a mode, a task id validated again
 boolean — so a request can never become arbitrary command text. They are allowed only while the server
 is bound to loopback, and `--no-run` turns them off entirely.
 
+A run is a **background job**: `POST /api/eval-run` answers 202 with a job id in milliseconds, the page
+polls `GET /api/eval-job/<id>`, and a ten minute `-Live` therefore survives a reload or a dropped
+connection — the run continues and the result stays readable. A client that walks away mid-response is
+a normal disconnect: the server logs the request and closes, it does not print a traceback.
+
 **Review** - the newest `harness-review-*.json` rendered: history stats, propose / decide / revert
 buckets, regressions, and next actions. Next actions come from the companion `.md` when present,
 otherwise they are derived from the registry and the ledger (marked as derived). With no review file

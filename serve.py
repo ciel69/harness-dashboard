@@ -25,6 +25,8 @@ import re
 import subprocess
 import sys
 import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -542,6 +544,73 @@ def bucket_efficiency(bucket):
         }
     return score, factors
 
+
+class EvalJobs:
+    """Runs live in a thread and are polled by id: a ten minute -Live must not
+    depend on one HTTP connection staying open, and a dropped connection must
+    not lose the result."""
+
+    MAX_JOBS = 20
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs = {}
+
+    def start(self, argv, timeout, meta):
+        job_id = uuid.uuid4().hex[:12]
+        record = {
+            "id": job_id,
+            "state": "running",
+            "argv": argv[3:],
+            "mode": meta.get("mode"),
+            "task": meta.get("task") or None,
+            "writes": meta.get("writes", False),
+            "startedAt": time.strftime("%H:%M:%S"),
+            "code": None,
+            "seconds": None,
+            "output": "",
+        }
+        with self._lock:
+            self._jobs[job_id] = record
+            while len(self._jobs) > self.MAX_JOBS:
+                oldest = next(iter(self._jobs))
+                self._jobs.pop(oldest, None)
+        thread = threading.Thread(target=self._run, args=(job_id, argv, timeout), daemon=True)
+        thread.start()
+        return record
+
+    def _run(self, job_id, argv, timeout):
+        started = time.time()
+        update = {}
+        try:
+            completed = subprocess.run(
+                argv, capture_output=True, text=True, timeout=timeout,
+                cwd=os.path.dirname(EVAL_SCRIPT))
+            update = {
+                "state": "done",
+                "ok": completed.returncode == 0,
+                "code": completed.returncode,
+                "output": ((completed.stdout or "") + (completed.stderr or ""))[-8000:],
+            }
+        except subprocess.TimeoutExpired:
+            update = {"state": "done", "ok": False, "code": None,
+                      "output": "timed out after %d s" % timeout}
+        except Exception as exc:  # noqa: BLE001 - a job must fail visibly, not silently
+            update = {"state": "done", "ok": False, "code": None,
+                      "output": "%s: %s" % (type(exc).__name__, exc)}
+        update["seconds"] = round(time.time() - started, 1)
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is not None:
+                record.update(update)
+
+    def get(self, job_id):
+        with self._lock:
+            record = self._jobs.get(job_id)
+            return dict(record) if record else None
+
+
+EVAL_JOBS = EvalJobs()
 
 EVAL_MODES = {
     # mode: (argv tail, timeout seconds, writes to the harness)
@@ -1088,8 +1157,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            # The browser closed the tab, navigated, or a long run outlived the
+            # request. That is a normal disconnect, not a server fault.
+            self.close_connection = True
 
     def _json(self, status, payload):
         self._send(status, json.dumps(payload, ensure_ascii=False, default=str),
@@ -1138,30 +1209,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
             return
 
-        lab = os.path.dirname(EVAL_SCRIPT)
-        started = dt.datetime.now(dt.timezone.utc)
-        try:
-            completed = subprocess.run(
-                argv, capture_output=True, text=True, timeout=timeout, cwd=lab)
-            output = (completed.stdout or "") + (completed.stderr or "")
-            self._json(200, {
-                "ok": completed.returncode == 0,
-                "code": completed.returncode,
-                "mode": mode,
-                "task": task or None,
-                "writes": writes,
-                "argv": argv[3:],
-                "seconds": round((dt.datetime.now(dt.timezone.utc) - started).total_seconds(), 1),
-                "output": output[-8000:],
-            })
-        except subprocess.TimeoutExpired:
-            self._json(504, {"error": "%s run timed out after %d s" % (mode, timeout)})
-        except Exception as exc:  # noqa: BLE001 - one request must not kill the server
-            self._json(500, {"error": "%s: %s" % (type(exc).__name__, exc)})
+        record = EVAL_JOBS.start(argv, timeout, {"mode": mode, "task": task, "writes": writes})
+        self._json(202, {
+            "jobId": record["id"],
+            "argv": record["argv"],
+            "mode": mode,
+            "task": task or None,
+            "writes": writes,
+        })
 
     def do_GET(self):
         route = urlparse(self.path).path
         try:
+            if route.startswith("/api/eval-job/"):
+                job = EVAL_JOBS.get(route.rsplit("/", 1)[-1])
+                if job is None:
+                    self._json(404, {"error": "no such job"})
+                else:
+                    self._json(200, job)
+                return
             if route == "/api/state":
                 self._json(200, build_state(self.paths, self.cache))
                 return
