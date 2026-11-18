@@ -121,8 +121,8 @@ const I18N = {
     'overview.violations': 'Rule breaks',
     'overview.violTitle': 'A task that broke a harness rule: ran too long, continued without a fresh brief, or waited too long for review',
     'overview.cost': 'Task bill',
-    'overview.costSub': '{avg} per merged task \u00b7 priced {n} of {rows} \u00b7 orchestration excluded',
-    'overview.costTitle': 'Rubles attributed to tasks: the provider bill for their tokens and their worktree sessions. Orchestration outside tasks and Kiro credits are not included.',
+    'overview.costSub': '{avg} per merged task \u00b7 priced {n} of {rows} \u00b7 spend without task attribution excluded',
+    'overview.costTitle': 'Rubles attributed to tasks: the provider bill for their tokens and their worktree sessions. Spend that no task record owns and Kiro credits are not included.',
     'overview.period': 'Data covers {range}: {days} day(s), {rows} task(s). Every number above is for that whole window, not for today.',
     'overview.periodEmpty': 'No data yet: the ledger has no task with a date.',
     'kind.task-over-30min': 'worked over 30 min',
@@ -183,7 +183,7 @@ const I18N = {
     'money.chartTitle': 'Spend per period',
     'money.total': 'Task bill',
     'money.totalSub': '{priced} of {rows} priced rows \u00b7 {unpriced} unpriced',
-    'money.totalTitle': 'Task rows only: worker time and gates. Orchestration outside tasks is its own card and is not counted here.',
+    'money.totalTitle': 'Task rows only: worker time and gates. Spend that no task record owns has its own card and is not counted here.',
     'money.creditsNote': 'Kiro credits: {value} \u2014 a separate unit, never added to rubles.',
     'money.work': 'Worker time',
     'money.gateRoutine': 'Routine gates',
@@ -235,9 +235,9 @@ const I18N = {
     'money.colSpent': 'Spent, \u20bd',
     'money.colPerMergeShort': '\u20bd / merge',
     'money.colTokensShort': 'Tokens',
-    'money.overhead': 'Orchestration outside tasks',
-    'money.overheadSub': '{share} of the whole bill \u00b7 coverage {sessionCov} \u00b7 tasks {taskCov} \u00b7 not part of the task bill',
-    'money.overheadTitle': 'Sessions not in a worktree and PlusVibe residual, by date measured',
+    'money.overhead': 'Not linked to tasks',
+    'money.overheadSub': '{share} of the whole bill · sessions {sessionCov} · tasks {taskCov} · almost all before 2026-11-17, when per-task money was not recorded',
+    'money.overheadTitle': 'Sessions that no task record owns: almost all predate 2026-11-17, when per-task money and tokens were not recorded yet (measured 2026-11-18). Not a separate cost centre - the same work, without attribution.',
     'money.overheadCoverageSession': '{priced}/{measured}',
     'money.overheadCoverageTask': '{priced}/{total}',
     'money.overheadCoverageComplete': 'at least {priced}/{total}',
@@ -260,7 +260,7 @@ const I18N = {
     'money.gapsCount': '{n} day(s)',
     'money.colProvider': 'Provider',
     'money.colResidual': 'Residual',
-    'money.overheadAboveTasks': 'Outside tasks',
+    'money.overheadAboveTasks': 'Not linked to tasks',
     'money.overheadExcluded': 'Overhead not included',
     'money.overheadLegend': 'overhead',
 
@@ -609,8 +609,8 @@ const I18N = {
     'overview.violations': 'Нарушения правил',
     'overview.violTitle': 'Задача нарушила правило харнесса: слишком долго работала, продолжила без нового разбора или долго ждала ревью',
     'overview.cost': 'Счёт задач',
-    'overview.costSub': '{avg} за слитую задачу \u00b7 цена известна у {n} из {rows} \u00b7 оркестрация не входит',
-    'overview.costTitle': 'Рубли, приписанные задачам: провайдерский счёт за их токены и сессии в их worktree. Оркестрация вне задач и кредиты Kiro сюда не входят.',
+    'overview.costSub': '{avg} за слитую задачу \u00b7 цена известна у {n} из {rows} \u00b7 траты без привязки к задачам не входят',
+    'overview.costTitle': 'Рубли, приписанные задачам: провайдерский счёт за их токены и сессии в их worktree. Траты без привязки к задачам и кредиты Kiro сюда не входят.',
     'overview.period': 'Данные за {range}: дней {days}, задач {rows}. Все числа выше — за это окно целиком, а не за сегодня.',
     'overview.periodEmpty': 'Данных пока нет: в ledger нет ни одной задачи с датой.',
     'kind.task-over-30min': 'работали дольше 30 мин',
@@ -671,7 +671,7 @@ const I18N = {
     'money.chartTitle': 'Затраты по интервалам',
     'money.total': 'Счёт задач',
     'money.totalSub': 'оценено {priced} из {rows} строк с биллингом \u00b7 без цены {unpriced}',
-    'money.totalTitle': 'Сумма по задачам: работа воркеров и гейты. Оркестрация вне задач показана отдельной карточкой и здесь не учитывается.',
+    'money.totalTitle': 'Сумма по задачам: работа воркеров и гейты. Траты без привязки к задачам показаны отдельной карточкой и здесь не учитываются.',
     'money.creditsNote': 'Кредиты Kiro: {value} \u2014 отдельная единица, с рублями не складываются.',
     'money.work': 'Работа воркеров',
     'money.gateRoutine': 'Рутинные гейты',
@@ -723,9 +723,9 @@ const I18N = {
     'money.colSpent': 'Потрачено, \u20bd',
     'money.colPerMergeShort': '\u20bd за слитую',
     'money.colTokensShort': 'Токены',
-    'money.overhead': 'Оркестрация вне задач',
-    'money.overheadSub': '{share} общего счёта \u00b7 покрытие {sessionCov} \u00b7 задачи {taskCov} \u00b7 не входит в счёт задач',
-    'money.overheadTitle': 'Сессии не в worktree и остаток PlusVibe, по измеренной дате',
+    'money.overhead': 'Не привязано к задачам',
+    'money.overheadSub': '{share} общего счёта \u00b7 сессии {sessionCov} \u00b7 задачи {taskCov} \u00b7 почти всё до 17.11, когда суммы по задачам не писались',
+    'money.overheadTitle': 'Сессии, которые не принадлежат ни одной задаче: почти все — до 17.11.2026, когда суммы и токены по спекам ещё не записывались (замер 18.11.2026). Это не отдельная статья расходов, а та же работа без привязки.',
     'money.overheadCoverageSession': '{priced}/{measured}',
     'money.overheadCoverageTask': '{priced}/{total}',
     'money.overheadCoverageComplete': 'не менее {priced}/{total}',
@@ -748,7 +748,7 @@ const I18N = {
     'money.gapsCount': 'дней {n}',
     'money.colProvider': 'Провайдер',
     'money.colResidual': 'Остаток',
-    'money.overheadAboveTasks': 'Вне задач',
+    'money.overheadAboveTasks': 'Не привязано к задачам',
     'money.overheadExcluded': 'overhead не входит',
     'money.overheadLegend': 'overhead',
 
@@ -1498,7 +1498,7 @@ function hideBanner(id) {
 }
 
 /* ------------------------------------------------------------------ */
-/* render orchestration                                                */
+/* render the overhead bucket (spend no task record owns)              */
 /* ------------------------------------------------------------------ */
 
 function renderAll() {
