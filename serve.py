@@ -39,6 +39,9 @@ LEDGER_FILE = "harness-ledger.jsonl"
 RULES_FILE = "harness-rules.jsonl"
 REVIEWS_DIR = "harness-reviews"
 EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
+ORCA_ORCH = os.path.join(os.path.expanduser("~"), ".config", "opencode", "scripts", "orca-orch.ps1")
+ORCA_STATE = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state", "orca-orch.json")
+FIXTURE_REPO = "harness-lab-fixture"
 EVAL_TIMEOUT_SEC = 600
 
 
@@ -545,6 +548,22 @@ def bucket_efficiency(bucket):
     return score, factors
 
 
+def kill_tree(pid):
+    """Kill a process and everything it started.
+
+    subprocess.kill() only reaps the direct child: run_eval.ps1 starts python,
+    and -Live starts a worker, so a timeout or a cancel used to leave those
+    grandchildren alive holding a worktree and a paid session.
+    """
+    if not pid:
+        return
+    try:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                       capture_output=True, timeout=20)
+    except Exception:  # noqa: BLE001 - best effort, the job is already gone
+        pass
+
+
 class EvalJobs:
     """Runs live in a thread and are polled by id: a ten minute -Live must not
     depend on one HTTP connection staying open, and a dropped connection must
@@ -579,26 +598,73 @@ class EvalJobs:
         thread.start()
         return record
 
+    def cancel(self, job_id):
+        """Stop the whole tree of a running job. Returns the job or None."""
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None:
+                return None
+            process = record.get("process")
+            record["cancelRequested"] = True
+        if process is not None and process.poll() is None:
+            kill_tree(process.pid)
+        with self._lock:
+            return dict(self._jobs.get(job_id) or {})
+
+    def cancel_all(self):
+        with self._lock:
+            processes = [r.get("process") for r in self._jobs.values() if r.get("process")]
+        for process in processes:
+            if process.poll() is None:
+                kill_tree(process.pid)
+
     def _run(self, job_id, argv, timeout):
         started = time.time()
-        update = {}
+        flags = 0
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        process = subprocess.Popen(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            cwd=os.path.dirname(EVAL_SCRIPT), creationflags=flags)
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is not None:
+                record["process"] = process
+                record["pid"] = process.pid
+
+        timed_out = False
         try:
-            completed = subprocess.run(
-                argv, capture_output=True, text=True, timeout=timeout,
-                cwd=os.path.dirname(EVAL_SCRIPT))
-            update = {
-                "state": "done",
-                "ok": completed.returncode == 0,
-                "code": completed.returncode,
-                "output": ((completed.stdout or "") + (completed.stderr or ""))[-8000:],
-            }
+            output = process.communicate(timeout=timeout)[0] or ""
         except subprocess.TimeoutExpired:
-            update = {"state": "done", "ok": False, "code": None,
-                      "output": "timed out after %d s" % timeout}
-        except Exception as exc:  # noqa: BLE001 - a job must fail visibly, not silently
-            update = {"state": "done", "ok": False, "code": None,
-                      "output": "%s: %s" % (type(exc).__name__, exc)}
-        update["seconds"] = round(time.time() - started, 1)
+            timed_out = True
+            kill_tree(process.pid)
+            try:
+                output = process.communicate(timeout=15)[0] or ""
+            except subprocess.TimeoutExpired:
+                output = ""
+        except Exception as exc:  # noqa: BLE001 - a job must fail visibly
+            kill_tree(process.pid)
+            output = "%s: %s" % (type(exc).__name__, exc)
+
+        with self._lock:
+            cancelled = bool((self._jobs.get(job_id) or {}).get("cancelRequested"))
+        code = process.returncode
+        if timed_out:
+            tail = "\n\ntimed out after %d s; the process tree was stopped" % timeout
+        elif cancelled:
+            tail = "\n\nstopped by hand; the process tree was stopped"
+        else:
+            tail = ""
+        update = {
+            "state": "done",
+            "ok": (not timed_out) and (not cancelled) and code == 0,
+            "code": code,
+            "cancelled": cancelled or timed_out,
+            "output": (output[-8000:] + tail).strip(),
+            "seconds": round(time.time() - started, 1),
+            "pid": None,
+            "process": None,
+        }
         with self._lock:
             record = self._jobs.get(job_id)
             if record is not None:
@@ -613,12 +679,16 @@ class EvalJobs:
 EVAL_JOBS = EvalJobs()
 
 EVAL_MODES = {
-    # mode: (argv tail, timeout seconds, writes to the harness)
+    # mode: (argv tail for run_eval.ps1, timeout seconds, writes to the harness)
     "control": (["-Control"], 600, False),
     "compare": (["-Compare"], 600, False),
     "check": (["-CheckResult"], 900, False),
     "live": (["-Live"], 1800, True),
 }
+
+# Closing the Orca space a -Live run created: the runner never removes it, and a
+# leftover workspace keeps a worktree and a terminal alive behind the page.
+CLOSE_TIMEOUT = 300
 TASK_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
@@ -647,6 +717,12 @@ def load_eval_tasks(lab_dir):
 def eval_argv(mode, task, record=False):
     """Build the argv for one run. Only whitelisted modes and validated ids, so a
     request can never turn into arbitrary command text."""
+    if mode == "close":
+        if not task or not TASK_ID.match(task):
+            raise ValueError("mode close needs a task id")
+        argv = ["powershell", "-NoProfile", "-File", ORCA_ORCH,
+                "close", "-Repo", FIXTURE_REPO, "-Task", task]
+        return argv, CLOSE_TIMEOUT, True
     if mode not in EVAL_MODES:
         raise ValueError("unknown mode: %s" % mode)
     tail, timeout, writes = EVAL_MODES[mode]
@@ -658,6 +734,34 @@ def eval_argv(mode, task, record=False):
     if record and mode == "check":
         argv.append("-Record")
     return argv, timeout, writes
+
+
+def load_orca_spaces():
+    """Orca tasks of the fixture repo: what a -Live run leaves behind."""
+    try:
+        with open(ORCA_STATE, "r", encoding="utf-8-sig") as handle:
+            state = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return []
+    tasks = state.get("tasks") or {}
+    spaces = []
+    for key, task in tasks.items():
+        if not isinstance(task, dict):
+            continue
+        if (task.get("repo") or "") != FIXTURE_REPO:
+            continue
+        path = task.get("path") or ""
+        spaces.append({
+            "key": key,
+            "task": task.get("task") or "",
+            "status": task.get("status") or "",
+            "branch": task.get("branch") or "",
+            "path": path,
+            "exists": bool(path) and os.path.isdir(path),
+            "merged": bool(task.get("merged")),
+        })
+    spaces.sort(key=lambda item: (item["status"] == "closed", item["key"]))
+    return spaces
 
 
 def spec_name(spec):
@@ -1117,6 +1221,7 @@ def build_state(paths, cache=None):
         # with --allow-run; the default stays read-only.
         "allowRun": bool(getattr(DashboardHandler, "allow_run", False)),
         "evalTasks": load_eval_tasks(os.path.dirname(EVAL_SCRIPT)),
+        "orcaSpaces": load_orca_spaces(),
         "sources": {
             "ledger": paths["ledger"],
             "rules": paths["rules"],
@@ -1181,6 +1286,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         become argv is whitelisted - a mode, a validated task id, a boolean - so a
         request can never smuggle command text."""
         route = urlparse(self.path).path
+        if route.startswith("/api/eval-job/") and route.endswith("/cancel"):
+            job_id = route.split("/")[3]
+            job = EVAL_JOBS.cancel(job_id)
+            if job is None:
+                self._json(404, {"error": "no such job"})
+            else:
+                self._json(202, {"jobId": job_id, "cancelling": True})
+            return
         if route not in ("/api/eval-run", "/api/eval-control"):
             self._json(404, {"error": "not found: %s" % route})
             return
@@ -1226,7 +1339,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if job is None:
                     self._json(404, {"error": "no such job"})
                 else:
-                    self._json(200, job)
+                    self._json(200, {k: v for k, v in job.items() if k != "process"})
                 return
             if route == "/api/state":
                 self._json(200, build_state(self.paths, self.cache))
@@ -1423,6 +1536,8 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\nstopped")
     finally:
+        # A killed dashboard must not leave an eval process tree behind.
+        EVAL_JOBS.cancel_all()
         server.server_close()
     return 0
 

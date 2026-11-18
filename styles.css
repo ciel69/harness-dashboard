@@ -811,3 +811,14 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 .run-result[data-state="ok"] { border-color: rgba(95, 211, 141, .35); color: #b3ecc9; }
 .run-result[data-state="fail"] { border-color: rgba(255, 123, 123, .38); color: #ffc9c9; }
 @media (max-width: 900px) { .run-actions { justify-content: flex-start; } }
+
+.run-live { display: flex; justify-content: flex-end; margin-top: 10px; }
+.run-live .btn { border-color: rgba(255, 123, 123, .4); color: #ffc9c9; }
+.run-live .btn:hover { background: rgba(255, 123, 123, .12); }
+
+/* ---------- orca spaces ---------- */
+
+.spaces-head { margin-top: 18px; }
+.spaces-table { margin-top: 8px; }
+.spaces-table tbody tr.space-live td { background: rgba(77, 179, 255, .05); }
+.spaces-table .space-close { font-size: 11.5px; padding: 3px 9px; }

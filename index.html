@@ -196,7 +196,14 @@
       </div>
       <p class="caption" data-i18n="evals.runHint">The dashboard only reads the ledger: a run is a terminal command. Copy it and run it from the repo root.</p>
       <div id="evals-run"></div>
+      <div class="run-live">
+        <button type="button" class="btn" id="evals-run-stop" data-i18n="evals.runStop" hidden>Stop</button>
+      </div>
       <pre class="run-result" id="evals-run-result" hidden></pre>
+
+      <h3 class="spaces-head" data-i18n="evals.spacesHead">Orca spaces of the fixture</h3>
+      <p class="caption" data-i18n="evals.spacesHint">A Live run creates an Orca workspace and never removes it. Close it here when the result is judged.</p>
+      <div id="evals-spaces"></div>
     </div>
 
     <div class="panel">

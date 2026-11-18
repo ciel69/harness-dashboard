@@ -113,6 +113,24 @@ polls `GET /api/eval-job/<id>`, and a ten minute `-Live` therefore survives a re
 connection — the run continues and the result stays readable. A client that walks away mid-response is
 a normal disconnect: the server logs the request and closes, it does not print a traceback.
 
+**Nothing is left running.** A job owns its whole process tree: the child is started in its own process
+group, and a timeout, a `Stop` click (`POST /api/eval-job/<id>/cancel`) or a dashboard shutdown all run
+`taskkill /F /T` on that pid. Killing the dashboard therefore kills the eval it started, and a hung
+`run_eval.ps1` cannot keep a worktree or a paid session alive behind the page.
+
+**Orca workspaces are shown, not leaked.** `-Live` creates a workspace for `harness-lab-fixture/<task>`
+and never removes it, so the panel lists every fixture workspace from `orca-orch.json` — task, status,
+path, and whether the directory still exists — with a **Close space** button that runs
+`orca-orch.ps1 close -Repo harness-lab-fixture -Task <id>`. Closed spaces stay visible as history. A
+worker that is still alive can re-create its workspace under a `-2` suffix; the path column makes that
+obvious, and the close should be pressed after the run is judged.
+
+**Orca spaces are visible and closable.** A `-Live` run creates `harness-lab-fixture/<task>` in Orca
+through `orca-orch new-task` and the runner never removes it, so the Evals view lists every fixture
+space from `orca-orch.json` — task, status, workspace path, whether the directory still exists — and a
+**Close space** button on each, which runs the same `orca-orch.ps1 close -Repo harness-lab-fixture
+-Task <id>` the script only prints as advice. The list refreshes after every run and after every close.
+
 **Review** - the newest `harness-review-*.json` rendered: history stats, propose / decide / revert
 buckets, regressions, and next actions. Next actions come from the companion `.md` when present,
 otherwise they are derived from the registry and the ledger (marked as derived). With no review file

@@ -415,6 +415,16 @@ const I18N = {
     'evals.runWrote': 'The row was appended to evals.jsonl; the matrix reloads.',
     'evals.runFailed': 'the run did not start: {msg}',
     'evals.runSeconds': 's',
+    'evals.runStop': 'Stop',
+    'evals.spacesHead': 'Orca spaces of the fixture',
+    'evals.spacesHint': 'A Live run creates an Orca workspace and never removes it. Close it here once the result is judged.',
+    'evals.spacesEmpty': 'No Orca space for the fixture: nothing to clean up.',
+    'evals.spaceTask': 'task',
+    'evals.spaceStatus': 'status',
+    'evals.spacePath': 'workspace',
+    'evals.spaceGone': 'directory is gone',
+    'evals.spaceClose': 'Close space',
+    'evals.runLost': 'the job is gone: the server restarted while it ran',
     'evals.runHead': 'Regression check',
     'evals.runHint': 'A run executes run_eval.ps1 on this machine: Control is free, Live dispatches a paid worker, Compare only reads history. Runs are allowed only while the server is bound to loopback; --no-run turns them off.',
     'evals.runMeta': '{runs} run(s) recorded',
@@ -840,6 +850,16 @@ const I18N = {
     'evals.runWrote': '\u0421\u0442\u0440\u043e\u043a\u0430 \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d\u0430 \u0432 evals.jsonl; \u043c\u0430\u0442\u0440\u0438\u0446\u0430 \u043f\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u0430.',
     'evals.runFailed': '\u0437\u0430\u043f\u0443\u0441\u043a \u043d\u0435 \u0441\u0442\u0430\u0440\u0442\u043e\u0432\u0430\u043b: {msg}',
         'evals.runSeconds': '\u0441',
+    'evals.runStop': '\u041e\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c',
+    'evals.spacesHead': '\u041f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u0430 Orca \u0434\u043b\u044f \u0437\u0430\u0433\u043e\u0442\u043e\u0432\u043a\u0438',
+    'evals.spacesHint': 'Live \u0441\u043e\u0437\u0434\u0430\u0451\u0442 \u0440\u0430\u0431\u043e\u0447\u0435\u0435 \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e Orca \u0438 \u0441\u0430\u043c \u0435\u0433\u043e \u043d\u0435 \u0443\u0431\u0438\u0440\u0430\u0435\u0442. \u0417\u0430\u043a\u0440\u043e\u0439\u0442\u0435 \u0435\u0433\u043e \u0437\u0434\u0435\u0441\u044c, \u043a\u043e\u0433\u0434\u0430 \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0443\u0436\u0435 \u043e\u0446\u0435\u043d\u0451\u043d.',
+    'evals.spacesEmpty': '\u041f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432 Orca \u0434\u043b\u044f \u0437\u0430\u0433\u043e\u0442\u043e\u0432\u043a\u0438 \u043d\u0435\u0442 \u2014 \u0443\u0431\u0438\u0440\u0430\u0442\u044c \u043d\u0435\u0447\u0435\u0433\u043e.',
+    'evals.spaceTask': '\u0437\u0430\u0434\u0430\u0447\u0430',
+    'evals.spaceStatus': '\u0441\u0442\u0430\u0442\u0443\u0441',
+    'evals.spacePath': '\u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e',
+    'evals.spaceGone': '\u043a\u0430\u0442\u0430\u043b\u043e\u0433 \u0443\u0436\u0435 \u0443\u0434\u0430\u043b\u0451\u043d',
+    'evals.spaceClose': '\u0417\u0430\u043a\u0440\u044b\u0442\u044c \u043f\u0440\u043e\u0441\u0442\u0440\u0430\u043d\u0441\u0442\u0432\u043e',
+    'evals.runLost': '\u0437\u0430\u0434\u0430\u0447\u0430 \u043f\u043e\u0442\u0435\u0440\u044f\u043d\u0430: \u0441\u0435\u0440\u0432\u0435\u0440 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a\u0430\u043b\u0441\u044f \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u043f\u0440\u043e\u0433\u043e\u043d\u0430',
 'evals.runHead': 'Проверка регрессии',
     'evals.runHint': 'Запуск выполняет run_eval.ps1 на этой машине: Control — бесплатно, Live — платный воркер, Compare — только чтение истории. Запуски разрешены только пока сервер слушает loopback; флаг --no-run их выключает.',
     'evals.runMeta': 'записано прогонов: {runs}',
@@ -3176,6 +3196,38 @@ function renderEvalsRun(runs) {
 
   const meta = $('evals-run-meta');
   if (meta) meta.textContent = t('evals.runMeta', { runs });
+  renderEvalSpaces();
+}
+
+/* What a Live run leaves in Orca: the workspace exists until somebody closes it,
+   so the page shows it and offers the close the runner itself only prints. */
+function renderEvalSpaces() {
+  const host = $('evals-spaces');
+  if (!host) return;
+  const spaces = state.data.orcaSpaces || [];
+  const canRun = state.data.allowRun === true;
+  if (!spaces.length) {
+    host.innerHTML = `<p class="caption">${esc(t('evals.spacesEmpty'))}</p>`;
+    return;
+  }
+  host.innerHTML = `<table class="spaces-table"><thead><tr>
+      <th>${esc(t('evals.spaceTask'))}</th>
+      <th>${esc(t('evals.spaceStatus'))}</th>
+      <th>${esc(t('evals.spacePath'))}</th>
+      <th></th>
+    </tr></thead><tbody>
+    ${spaces.map((space) => `<tr class="${space.exists && space.status !== 'closed' ? 'space-live' : ''}">
+      <td class="mono strong">${esc(space.task || space.key)}</td>
+      <td>${chip(space.status === 'closed' ? 'neutral' : 'blue', space.status || '?')}</td>
+      <td class="mono dim" style="white-space:normal;max-width:420px">${esc(space.path || DASH)}${space.exists ? '' : ` <span class="dim">(${esc(t('evals.spaceGone'))})</span>`}</td>
+      <td class="num">${canRun && space.status !== 'closed'
+        ? `<button type="button" class="btn space-close" data-task="${esc(space.task)}">${esc(t('evals.spaceClose'))}</button>`
+        : ''}</td>
+    </tr>`).join('')}
+    </tbody></table>`;
+  host.querySelectorAll('.space-close').forEach((button) => {
+    button.addEventListener('click', () => runEval('close', button.dataset.task, false, button));
+  });
 }
 
 /* A paid run asks once more, in the button itself: the first click arms it, the
@@ -3249,16 +3301,35 @@ async function runEval(mode, task, record, button) {
 
 async function pollEvalJob(jobId, started) {
   const result = $('evals-run-result');
-  for (;;) {
-    const response = await fetch(`/api/eval-job/${jobId}`, { cache: 'no-store' });
-    const job = await response.json();
-    if (!response.ok) throw new Error(job.error || `HTTP ${response.status}`);
-    if (job.state === 'done') return job;
-    if (result) {
-      const seconds = Math.round((Date.now() - started) / 1000);
-      result.textContent = `${t('evals.runRunning')} ${seconds} ${t('evals.runSeconds')}`;
+  const stop = $('evals-run-stop');
+  if (stop) {
+    stop.hidden = false;
+    stop.onclick = () => {
+      stop.disabled = true;
+      void fetch(`/api/eval-job/${jobId}/cancel`, { method: 'POST' });
+    };
+  }
+  try {
+    for (;;) {
+      const response = await fetch(`/api/eval-job/${jobId}`, { cache: 'no-store' });
+      const job = await response.json();
+      /* Jobs live in memory: a server restart loses the id, and a page that keeps
+         polling forever looks like a hang. Say so instead. */
+      if (response.status === 404) throw new Error(t('evals.runLost'));
+      if (!response.ok) throw new Error(job.error || `HTTP ${response.status}`);
+      if (job.state === 'done') return job;
+      if (result) {
+        const seconds = Math.round((Date.now() - started) / 1000);
+        result.textContent = `${t('evals.runRunning')} ${seconds} ${t('evals.runSeconds')}`;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500));
     }
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+  } finally {
+    if (stop) {
+      stop.hidden = true;
+      stop.disabled = false;
+      stop.onclick = null;
+    }
   }
 }
 
