@@ -96,29 +96,34 @@ const I18N = {
     'verdict.yellow': 'watch: near a limit or on a thin sample',
     'verdict.green': 'healthy: every measured limit holds',
     'verdict.unknown': 'no data yet',
-    'verdict.listWork': 'work p90 {value} min vs a {limit} min limit',
-    'verdict.listFix': 'rework {value}% vs a {limit}% limit',
+    'verdict.listWork': 'time per task {value} min vs a {limit} min target',
+    'verdict.listFix': '{value}% of merged tasks came back vs an allowed {limit}%',
     'verdict.listViol': '{value} violation(s) vs a target of 0',
     'verdict.allOk': 'work p90, rework share and violations are all within their limits',
-    'verdict.limitsNote': 'Limits: {work} min of work per task, {fix}% rework share, 0 violations. They are the repo policy from AGENTS.md, encoded in serve.py as WORK_LIMIT_MINUTES and FIX_SHARE_LIMIT_PCT; the same numbers drive the chips.',
+    'verdict.limitsNote': 'The limits come from the harness policy (AGENTS.md): {work} min of work per task, at most {fix}% of tasks sent back, no rule breaks at all. The same numbers colour the chips above.',
+    'verdict.limitsSource': 'In code: serve.py WORK_LIMIT_MINUTES = {work}, FIX_SHARE_LIMIT_PCT = {fix}.',
     'legend.red': 'above the limit',
     'legend.yellow': 'near a limit, or fewer than 5 samples',
     'legend.green': 'within the limit',
 
     'overview.merged': 'Merged tasks',
-    'overview.mergedSub': 'rows {rows} \u00b7 active {active} \u00b7 closed {closed}',
-    'overview.mergedTitle': 'Rows with outcome=merged in the ledger',
-    'overview.workP90': 'Work p90',
-    'overview.workSub': 'limit {limit} min \u00b7 measured {n} \u00b7 empty {missing}',
-    'overview.workTitle': '90th percentile of work minutes per task. An empty value is unknown, never zero.',
-    'overview.fixShare': 'Fix-round share',
-    'overview.fixSub': '{withFix} of {merged} merged needed another round \u00b7 limit {limit}%',
-    'overview.fixTitle': 'Merged tasks that came back after a verdict, divided by merged tasks',
-    'overview.violations': 'Violations',
-    'overview.violTitle': 'Sum of the rule kinds the ledger can compute',
-    'overview.cost': 'Cost',
-    'overview.costSub': '{n} tasks priced \u00b7 {avg} per priced merge',
-    'overview.costTitle': 'Rubles from priced billing. Kiro credits are a separate unit and are not added here.',
+    'overview.mergedSub': '{rows} rows: {merged} merged \u00b7 {active} in progress \u00b7 {closed} closed',
+    'overview.mergedTitle': 'Tasks that reached the base branch. One row in the ledger is one task.',
+    'overview.workP90': 'Time per task',
+    'overview.workSub': '90% of tasks finished faster \u00b7 target {limit} min \u00b7 {n} of {rows} measured',
+    'overview.workTitle': 'p90: nine tasks out of ten took less than this. Tasks with no recorded time are skipped, not counted as zero.',
+    'overview.fixShare': 'Tasks that came back',
+    'overview.fixSub': '{withFix} of {merged} merged came back for rework \u00b7 allowed {limit}%',
+    'overview.fixTitle': 'A merged task that a review sent back and that needed another dispatch',
+    'overview.violations': 'Rule breaks',
+    'overview.violTitle': 'A task that broke a harness rule: ran too long, continued without a fresh brief, or waited too long for review',
+    'overview.cost': 'Money spent',
+    'overview.costSub': '{avg} per merged task \u00b7 price known for {n} of {rows}',
+    'overview.costTitle': 'Rubles are the provider bill for tokens (PlusVibe). Kiro credits are a separate unit and are not included.',
+    'kind.task-over-30min': 'worked over 30 min',
+    'kind.continue-after-gate': 'continued without a review',
+    'kind.over-90min-to-gate': 'waited over 90 min for review',
+    'kind.experiment-no-tests': 'tests written in an experiment',
 
     'eff.title': 'Efficiency',
     'eff.medianShort': 'median {value}%',
@@ -127,7 +132,8 @@ const I18N = {
     'eff.medianLine': 'median {value}%',
     'eff.hoverHint': 'hover a day for its facts',
     'eff.vsMedian': 'vs the median',
-    'eff.scale': 'Efficiency = 100% minus a weighted sum of five frictions, each scored against the level where it costs the whole day: rework share (x0.40), mean work minutes per task (x0.25, 60 min is the zero point), continuations after a gate (x0.15), rule violations (x0.10) and gate latency over 90 min (x0.10). Money and tokens stay out of the index - their coverage is partial - and live in the tip.',
+    'eff.scale': 'How it is scored: 100% minus the penalties for rework, long work on a task, continuing without a review, breaking a rule, and waiting too long for review. Money and tokens stay out of the score - their coverage is partial - and live in the tip. Hover the caption for the exact weights.',
+    'eff.scaleWeights': 'Weights: rework 40%, work time 25% (60 min is the zero point), continuations 15%, rule breaks 10%, review latency 10%. The work-time penalty needs at least five measured tasks in the day.',
     'eff.aria': 'Harness efficiency in percent per day',
     'eff.pointAria': '{date}: efficiency {value}%',
     'eff.notEnough': 'Fewer than two days carry enough data for an efficiency series.',
@@ -137,9 +143,9 @@ const I18N = {
     'eff.statLastNote': '{sign}{value} p. vs the median',
     'eff.statRework': 'rework share',
     'eff.statReworkNote': 'limit {limit}%',
-    'eff.statCost': 'cost per merge',
-    'eff.statCostNote': 'over {n} priced merge(s)',
-    'eff.statCoverage': 'priced',
+    'eff.statCostPerMerge': '\u20bd per merged task',
+    'eff.statCostNote': 'over {n} merge(s) with a price',
+    'eff.statPriced': 'price known',
     'eff.coverageNote': '{priced} of {rows} rows carry a price',
     'eff.points': 'p.',
     'eff.factorRework': 'rework',
@@ -249,16 +255,16 @@ const I18N = {
     'col.attempts': 'Att',
     'col.continuations': 'Cont',
     'col.gateRounds': 'Gates',
-    'col.fixRounds': 'Fixes',
+    'col.fixRounds': 'Reworks',
     'col.cost': 'Cost, \u20bd',
-    'col.costWork': 'Work \u20bd',
-    'col.costGate': 'Gates \u20bd',
+    'col.costWork': 'Work, \u20bd',
+    'col.costGate': 'Gates, \u20bd',
     'col.credits': 'Kiro cr',
     'col.tokensIn': 'Tok in',
     'col.tokensOut': 'Tok out',
     'col.cache': 'Cache',
-    'col.workMax': 'Work max',
-    'col.toGate': '\u2192Gate',
+    'col.workMax': 'Longest work',
+    'col.toGate': 'To review',
     'col.total': 'Total',
     'col.verdict': 'Verdict',
     'col.created': 'Created',
@@ -462,29 +468,34 @@ const I18N = {
     'verdict.yellow': 'на грани: близко к лимиту или мало замеров',
     'verdict.green': 'здорово: все измеренные лимиты в норме',
     'verdict.unknown': 'данных пока нет',
-    'verdict.listWork': 'работа p90 {value} мин при лимите {limit} мин',
-    'verdict.listFix': 'переделки {value}% при лимите {limit}%',
+    'verdict.listWork': 'время на задачу {value} мин при цели {limit} мин',
+    'verdict.listFix': 'на доработку вернулось {value}% задач при допустимых {limit}%',
     'verdict.listViol': 'нарушений {value} при цели 0',
     'verdict.allOk': 'работа p90, доля переделок и нарушения — все в пределах лимитов',
-    'verdict.limitsNote': 'Лимиты: {work} мин работы на задачу, {fix}% переделок, 0 нарушений. Это политика репозитория из AGENTS.md, зашитая в serve.py как WORK_LIMIT_MINUTES и FIX_SHARE_LIMIT_PCT; те же числа рисуют чипы.',
+    'verdict.limitsNote': 'Лимиты заданы политикой харнесса (AGENTS.md): {work} мин работы на задачу, не больше {fix}% задач на доработку, ноль нарушений. Те же числа подсвечивают чипы выше.',
+    'verdict.limitsSource': 'В коде: serve.py WORK_LIMIT_MINUTES = {work}, FIX_SHARE_LIMIT_PCT = {fix}.',
     'legend.red': 'выше лимита',
     'legend.yellow': 'близко к лимиту или меньше 5 замеров',
     'legend.green': 'в норме',
 
-    'overview.merged': 'Слито задач',
-    'overview.mergedSub': 'строк {rows} \u00b7 в работе {active} \u00b7 закрыто {closed}',
-    'overview.mergedTitle': 'Строки с outcome=merged в ledger',
-    'overview.workP90': 'Работа, p90',
-    'overview.workSub': 'лимит {limit} мин \u00b7 замеров {n} \u00b7 пусто {missing}',
-    'overview.workTitle': '90-й перцентиль времени работы над задачей. Пустое значение неизвестно, а не ноль.',
-    'overview.fixShare': 'Доля переделок',
-    'overview.fixSub': '{withFix} из {merged} слитых потребовали ещё раунд \u00b7 лимит {limit}%',
-    'overview.fixTitle': 'Слитые задачи, вернувшиеся после вердикта, делённые на все слитые',
-    'overview.violations': 'Нарушения',
-    'overview.violTitle': 'Сумма нарушений, которые ledger умеет считать',
-    'overview.cost': 'Стоимость',
-    'overview.costSub': 'задач с ценой {n} \u00b7 {avg} за слитую с ценой',
-    'overview.costTitle': 'Рубли по оценённому биллингу. Кредиты Kiro — другая единица, они сюда не складываются.',
+    'overview.merged': 'Слитые задачи',
+    'overview.mergedSub': 'всего строк {rows}: слито {merged} \u00b7 в работе {active} \u00b7 закрыто {closed}',
+    'overview.mergedTitle': 'Задачи, доведённые до основной ветки. Одна строка в ledger — одна задача.',
+    'overview.workP90': 'Время на задачу',
+    'overview.workSub': '90% задач закрылись быстрее \u00b7 цель {limit} мин \u00b7 замерено {n} из {rows}',
+    'overview.workTitle': 'p90: девять задач из десяти заняли меньше этого времени. Задачи без записанного времени пропускаются, а не считаются нулём.',
+    'overview.fixShare': 'Задачи на переделку',
+    'overview.fixSub': '{withFix} из {merged} слитых вернулись на доработку \u00b7 допустимо {limit}%',
+    'overview.fixTitle': 'Слитая задача, которую ревью вернуло на доработку и потребовался ещё один прогон',
+    'overview.violations': 'Нарушения правил',
+    'overview.violTitle': 'Задача нарушила правило харнесса: слишком долго работала, продолжила без нового разбора или долго ждала ревью',
+    'overview.cost': 'Потрачено денег',
+    'overview.costSub': '{avg} за слитую задачу \u00b7 цена известна у {n} из {rows}',
+    'overview.costTitle': 'Рубли — счёт провайдера за токены (PlusVibe). Кредиты Kiro — отдельная единица, сюда не входят.',
+    'kind.task-over-30min': 'работали дольше 30 мин',
+    'kind.continue-after-gate': 'продолжили без разбора',
+    'kind.over-90min-to-gate': 'ждали ревью дольше 90 мин',
+    'kind.experiment-no-tests': 'тесты в эксперименте',
 
     'eff.title': 'Эффективность',
     'eff.medianShort': 'медиана {value}%',
@@ -493,7 +504,8 @@ const I18N = {
     'eff.medianLine': 'медиана {value}%',
     'eff.hoverHint': 'наведите на день — появятся факты',
     'eff.vsMedian': 'к медиане',
-    'eff.scale': 'Эффективность = 100% минус взвешенная сумма пяти трений, каждое считается от уровня, на котором теряется весь день: доля переделок (×0,40), средняя работа на задачу (×0,25, ноль на 60 мин), продолжения после гейта (×0,15), нарушения правил (×0,10) и ожидание гейта дольше 90 мин (×0,10). Деньги и токены в индекс не входят: покрытие частичное, они в тултипе.',
+    'eff.scale': 'Как считается: 100% минус штрафы за переделки, долгую работу над задачей, продолжение без разбора, нарушения правил и долгое ожидание ревью. Деньги и токены в оценку не входят — покрытие частичное, они в подсказке. Наведите на подпись — будут точные веса.',
+    'eff.scaleWeights': 'Веса: переделки 40%, время работы 25% (ноль на 60 мин), продолжения 15%, нарушения 10%, ожидание ревью 10%. Штраф за время считается, если в дне есть хотя бы пять замеров.',
     'eff.aria': 'Эффективность харнесса в процентах по дням',
     'eff.pointAria': '{date}: эффективность {value}%',
     'eff.notEnough': 'Меньше двух дней несут достаточно данных для кривой эффективности.',
@@ -503,9 +515,9 @@ const I18N = {
     'eff.statLastNote': '{sign}{value} п. к медиане',
     'eff.statRework': 'доля переделок',
     'eff.statReworkNote': 'лимит {limit}%',
-    'eff.statCost': 'цена слияния',
+    'eff.statCostPerMerge': '\u20bd за слитую задачу',
     'eff.statCostNote': 'по {n} слитым с ценой',
-    'eff.statCoverage': 'покрытие ценой',
+    'eff.statPriced': 'цена известна',
     'eff.coverageNote': 'цена есть у {priced} из {rows} строк',
     'eff.points': 'п.',
     'eff.factorRework': 'переделки',
@@ -623,8 +635,8 @@ const I18N = {
     'col.tokensIn': 'Ток. вход',
     'col.tokensOut': 'Ток. выход',
     'col.cache': 'Кэш',
-    'col.workMax': 'Работа макс',
-    'col.toGate': '\u2192Ревью',
+    'col.workMax': 'Дольше всего',
+    'col.toGate': 'До ревью',
     'col.total': 'Всего',
     'col.verdict': 'Вердикт',
     'col.created': 'Создана',
@@ -801,6 +813,14 @@ function fieldLabel(key) {
   return t(`field.${key}`);
 }
 
+/* Rule kinds are internal ids ("task-over-30min"). A human reads the sentence;
+   the id stays in the tooltip. */
+function kindLabel(kind) {
+  const key = `kind.${kind}`;
+  const dict = I18N[state.lang] || I18N.en;
+  return dict[key] || I18N.en[key] || kind;
+}
+
 /* Static markup carries data-i18n keys, so a language switch is one pass. */
 function applyStaticLang() {
   document.documentElement.lang = state.lang;
@@ -916,7 +936,7 @@ function statusChip(status, label, title) {
 
 function warnMark(kinds) {
   if (!kinds || !kinds.length) return '';
-  const text = kinds.join(', ');
+  const text = kinds.map((kind) => kindLabel(kind)).join(', ');
   return `<svg class="warn-mark" width="10" height="10" viewBox="0 0 10 10" role="img" aria-label="${esc(text)}" style="vertical-align:baseline;margin-left:4px"><title>${esc(text)}</title><path d="M5 1 L9.4 9 L0.6 9 Z" fill="#e35b5f"/></svg>`;
 }
 
@@ -1295,7 +1315,7 @@ function renderOverview() {
     .filter((entry) => entry.count > 0)
     .sort((a, b) => b.count - a.count);
   const violationSub = kinds.length
-    ? kinds.map((entry) => `${esc(entry.kind)} <span class="mono">${entry.count}</span>`).join(' \u00b7 ')
+    ? kinds.map((entry) => `${esc(kindLabel(entry.kind))} <span class="mono">${entry.count}</span>`).join(' \u00b7 ')
     : t('viol.none');
 
   const cards = [
@@ -1303,7 +1323,9 @@ function renderOverview() {
       label: t('overview.merged'),
       value: int(counts.merged),
       status: 'neutral',
-      sub: t('overview.mergedSub', { rows: counts.rows, active: counts.active, closed: counts.closed }),
+      sub: t('overview.mergedSub', {
+        rows: counts.rows, merged: counts.merged, active: counts.active, closed: counts.closed,
+      }),
       title: t('overview.mergedTitle'),
     }),
     kpiCard({
@@ -1311,7 +1333,7 @@ function renderOverview() {
       value: num(work.value, 1),
       unit: t('unit.min'),
       status: work.status,
-      sub: t('overview.workSub', { limit: num(work.limit, 0), n: work.n, missing: work.missing }),
+      sub: t('overview.workSub', { limit: num(work.limit, 0), n: work.n, rows: counts.rows }),
       title: t('overview.workTitle'),
     }),
     kpiCard({
@@ -1335,7 +1357,9 @@ function renderOverview() {
       value: moneyCell(cost.totalRub),
       unit: t('unit.rub'),
       status: 'neutral',
-      sub: t('overview.costSub', { n: cost.pricedTasks, avg: money(cost.perMergedRub) }),
+      sub: t('overview.costSub', {
+        avg: money(cost.perMergedRub), n: cost.pricedTasks, rows: cost.rows,
+      }),
       title: t('overview.costTitle'),
     }),
   ];
@@ -1359,6 +1383,9 @@ function renderOverview() {
   $('verdict-line').innerHTML = chip(worst, t(`verdict.${worst}`)) +
     `<span class="verdict-detail">${detail}</span>`;
   $('verdict-limits').textContent = t('verdict.limitsNote', {
+    work: num(work.limit, 0), fix: num(fix.limit, 0),
+  });
+  $('verdict-limits').title = t('verdict.limitsSource', {
     work: num(work.limit, 0), fix: num(fix.limit, 0),
   });
   $('chip-legend').innerHTML = ['red', 'yellow', 'green'].map((status) =>
@@ -1544,9 +1571,10 @@ function renderViolationChart() {
     const barH = 12;
     const width = entry.computable ? Math.max(entry.count > 0 ? 2 : 0, (entry.count / max) * barSpace) : 0;
 
+    const label = kindLabel(entry.kind);
     svg.appendChild(svgEl('text', {
       x: 2, y: rowY + 16, class: 'label',
-    }, entry.kind.length > 30 ? entry.kind.slice(0, 29) + '\u2026' : entry.kind));
+    }, label.length > 32 ? label.slice(0, 31) + '\u2026' : label));
 
     if (!entry.computable) {
       svg.appendChild(svgEl('rect', {
@@ -1861,7 +1889,10 @@ function renderEfficiencyTrend() {
       `<span><i class="swatch swatch-line"></i>${esc(t('eff.medianLine', { value: num(median, 0) }))}</span>` +
       `<span class="legend-hint">${esc(t('eff.hoverHint'))}</span>`;
   }
-  if (scale) scale.innerHTML = esc(t('eff.scale'));
+  if (scale) {
+    scale.innerHTML = esc(t('eff.scale'));
+    scale.title = t('eff.scaleWeights');
+  }
 }
 
 const FACTOR_LABEL = {
@@ -1997,11 +2028,11 @@ function renderEfficiency() {
       delta === null ? DASH : t('eff.statLastNote', {
         sign: delta >= 0 ? '+' : '\u2212', value: num(Math.abs(delta), 1),
       })],
-    ['eff.statRework', num(state.data.summary.fixShare.value, 0) + '%',
+    ['overview.fixShare', num(state.data.summary.fixShare.value, 0) + '%',
       t('eff.statReworkNote', { limit: num(state.data.summary.fixShare.limit, 0) })],
-    ['eff.statCost', money(cost.perMergedRub),
+    ['eff.statCostPerMerge', money(cost.perMergedRub),
       t('eff.statCostNote', { n: cost.pricedMergedTasks })],
-    ['eff.statCoverage', covered,
+    ['eff.statPriced', covered,
       t('eff.coverageNote', { priced: cost.pricedTasks, rows: cost.tasksWithCostField })],
   ];
 
@@ -2425,7 +2456,7 @@ function openTask(key) {
   const kinds = row.violationKinds || [];
   const chips = [
     outcomeBadge(row.outcome),
-    ...kinds.map((kind) => chip('red', kind)),
+    ...kinds.map((kind) => chip('red', kindLabel(kind), kind)),
     row.tzUnknown ? chip('yellow', t('panel.tzUnknown')) : '',
     row.overCap ? chip('red', t('panel.overCap')) : '',
     /* Rubles were counted but the model was unknown, so the work/gate split is
@@ -2447,7 +2478,7 @@ function openTask(key) {
   }).join('');
 
   const violationNote = kinds.length
-    ? `<p class="revert-note">${esc(t('panel.breaks', { kinds: kinds.join(', ') }))}</p>`
+    ? `<p class="revert-note">${esc(t('panel.breaks', { kinds: kinds.map(kindLabel).join(', ') }))}</p>`
     : `<p class="caption">${esc(t('panel.noViolation'))}</p>`;
 
   panel.innerHTML = `
