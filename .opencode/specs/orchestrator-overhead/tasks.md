@@ -10,7 +10,7 @@ _Tests: mvp_
 
 ## Tasks
 
-- [ ] 1. Продюсер: сбор overhead в `harness-ledger.ps1`
+- [x] 1. Продюсер: сбор overhead в `harness-ledger.ps1`
   - Файл только один: `C:\Users\alex4\.config\opencode\scripts\harness-ledger.ps1`.
   - Добавить `Get-WorktreeSet`, `Get-OverheadRows`, `Get-ProviderDayResidual`, `Write-OverheadFile` по интерфейсам `design.md`; шаг вызывается после записи ledger, флаг `-NoOverhead` его отключает.
   - Остаток: `providerTotalRub` из `summary.totalPriceRub`; `dispatchesRub` только по `costSource = "plusvibe-window"` и только по `startedAt`; `count = 0` — измеренный ноль, остаток считается по формуле и может быть отрицательным.
@@ -22,7 +22,7 @@ _Tests: mvp_
   - Приёмка (воспроизводимые прогоны, не рассуждения): файл создаётся; повторный прогон даёт тот же набор `key`; прогон с `-Repo cinderhold` даёт тот же набор overhead-строк, что без флага; для суток `residual + dispatchesRub == providerTotalRub` с точностью 0.01; ни одна строка сессии или kiro не имеет `dir`, равного пути задачи; сутки до 17.11 — `priced=false` с причиной.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 1.11, 1.12, 1.13, 1.14, 1.15, 1.16, 5.3_
 
-- [ ] 2. Сервер: источник, агрегат и `--selftest`
+- [x] 2. Сервер: источник, агрегат и `--selftest`
   - Файлы только два: `serve.py`, новый `tests/fixtures/overhead/overhead.sample.jsonl`.
   - `resolve_paths` + `load_overhead` + `build_overhead`, поле `overhead` в `/api/state`, `sources.overhead`, `sources.overheadPresent`.
   - `taskBillRub`/`taskRub` по `startedAt` диспатчей в периоде overhead, `billTotalRub`, `shareOfBillPct` (null при сумме ≤ 0), `taskPricedRows`/`taskRows`, `perDay` с парами `providerTotalRub`/`taskRub`, `gaps`, `account`, `topSessions` с `tokensIn`/`tokensOut`/`cacheRead`/`hot` при `costRub >= OVERHEAD_HOT_RUB = 10`.
@@ -32,7 +32,7 @@ _Tests: mvp_
   - Приёмка: `py -3 serve.py --selftest` зелёный; свойства 3, 5, 6 и построчная часть свойства 2 проверены на фикстуре; `unpricedSessions + coveredSessions + pricedSessions == sessions`, `coveragePct == 100 * pricedSessions / (sessions - coveredSessions)`; `perMergedRub` и `costRub` задач не меняются при подсунутом overhead.
   - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 3.5, 4.1, 4.2, 4.3, 4.4, 4.6_
 
-- [ ] 3. UI: бакет, серия на графике, топ-сессий, разрывы, баланс
+- [x] 3. UI: бакет, серия на графике, топ-сессий, разрывы, баланс
   - Файлы только три: `app.js`, `index.html`, `styles.css`.
   - Money: карточка «оркестрация вне задач» с долей счёта «по измеренному» и покрытием (`pricedSessions/(sessions - coveredSessions)` и `pricedTaskRows/taskRows`); «не менее» только при полном покрытии задач.
   - Топ-сессий в `#money-overhead`: дата, агент, модель, репо, title, ₽, tokensIn, tokensOut, cacheRead, доля (считает UI); `>= 10 ₽` помечено `.hot`; `covered-by-residual` — «в остатке», прочие без цены — «не измерено».
@@ -43,7 +43,7 @@ _Tests: mvp_
   - Пустое состояние: «продюсер overhead не собирал» + команда; i18n RU/EN для всех новых подписей.
   - _Requirements: 2.1, 2.3, 2.4, 2.5, 2.6, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 4.5, 4.6, 5.1, 5.2_
 
-- [ ] 4. Контракт в README и живая сверка
+- [x] 4. Контракт в README и живая сверка
   - Файл только один: `README.md`.
   - Раздел контракта `harness-overhead.jsonl` (типы строк, обязательные поля, семантика `null`, `0` провайдера против `0` сессии, `PROVIDER_HISTORY_START`), метрика `overhead`, оговорка «вне `rubles per merge`», новый источник в таблице.
   - Живая сверка: прогнать продюсер на реальных данных, записать в отчёт сумму overhead, остаток по суткам, баланс и самую дорогую сессию; сверить `providerTotalRub` с динамикой `/v1/balance`.
