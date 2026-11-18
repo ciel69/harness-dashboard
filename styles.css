@@ -265,8 +265,9 @@ a { color: var(--blue); }
 .chart .grid-line { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 5; }
 .chart .bar-merged { fill: var(--accent); }
 .chart .bar-fix { fill: var(--warn); }
+.chart .bar-overhead { fill: #9b87f5; }
 .chart .bar-empty { fill: var(--line); }
-.chart .bar-merged:hover, .chart .bar-fix:hover { filter: brightness(1.2); }
+.chart .bar-merged:hover, .chart .bar-fix:hover, .chart .bar-overhead:hover { filter: brightness(1.2); }
 .chart .bar-track { fill: var(--panel-2); }
 .chart .bar-viol { fill: var(--red); }
 .chart .bar-viol.unregistered { fill: var(--warn); }
@@ -279,9 +280,13 @@ a { color: var(--blue); }
 .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 .swatch-merged { background: var(--accent); }
 .swatch-fix { background: var(--warn); }
+.swatch-overhead { background: #9b87f5; }
 .swatch-red { background: var(--red); }
 .swatch-yellow { background: var(--yellow); }
 .swatch-green { background: var(--green); }
+.swatch-line { width: 16px; height: 2px; background: var(--text); border-radius: 0; }
+
+.chip.hot { font-size: 9px; padding: 1px 4px; background: var(--red); color: white; }
 
 /* ---------- segmented control ---------- */
 
@@ -768,6 +773,7 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
    swallow the pointer and leave the chart without a tip. */
 .chart .bar-merged,
 .chart .bar-fix,
+.chart .bar-overhead,
 .chart .bar-viol,
 .chart .bar-track,
 .chart .bar-empty { pointer-events: none; }

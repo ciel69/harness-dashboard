@@ -235,6 +235,33 @@ const I18N = {
     'money.colSpent': 'Spent, \u20bd',
     'money.colPerMergeShort': '\u20bd / merge',
     'money.colTokensShort': 'Tokens',
+    'money.overhead': 'Orchestration outside tasks',
+    'money.overheadSub': '{share} of the bill \u00b7 coverage {sessionCov} \u00b7 {taskCov}',
+    'money.overheadTitle': 'Sessions not in a worktree and PlusVibe residual, by date measured',
+    'money.overheadCoverageSession': '{priced}/{measured}',
+    'money.overheadCoverageTask': '{priced}/{total}',
+    'money.overheadCoverageComplete': 'at least {priced}/{total}',
+    'money.overheadEmpty': 'The producer did not collect overhead',
+    'money.overheadEmptyCommand': 'Run: powershell -File %USERPROFILE%\\.config\\opencode\\scripts\\harness-ledger.ps1',
+    'money.overheadNote': 'Residual measured for {priced} day(s).',
+    'money.overheadAccount': 'Balance {balance} on {date} \u00b7 provider total {total} for the window',
+    'money.topSessionsTitle': 'Top overhead sessions',
+    'money.topSessionsCount': '{n} session(s)',
+    'money.colDate': 'Date',
+    'money.colAgent': 'Agent',
+    'money.colModel': 'Model',
+    'money.colTitle': 'Title',
+    'money.colShare': 'Share',
+    'money.coveredByResidual': 'in residual',
+    'money.notMeasured': 'not measured',
+    'money.hot': 'hot',
+    'money.gapsTitle': 'Gaps: provider vs tasks',
+    'money.gapsCount': '{n} day(s)',
+    'money.colProvider': 'Provider',
+    'money.colResidual': 'Residual',
+    'money.overheadAboveTasks': 'Outside tasks',
+    'money.overheadExcluded': 'Overhead not included',
+    'money.overheadLegend': 'overhead',
 
     'value.notPriced': 'not priced',
 
@@ -695,6 +722,33 @@ const I18N = {
     'money.colSpent': 'Потрачено, \u20bd',
     'money.colPerMergeShort': '\u20bd за слитую',
     'money.colTokensShort': 'Токены',
+    'money.overhead': 'Оркестрация вне задач',
+    'money.overheadSub': '{share} счёта \u00b7 покрытие {sessionCov} \u00b7 {taskCov}',
+    'money.overheadTitle': 'Сессии не в worktree и остаток PlusVibe, по измеренной дате',
+    'money.overheadCoverageSession': '{priced}/{measured}',
+    'money.overheadCoverageTask': '{priced}/{total}',
+    'money.overheadCoverageComplete': 'не менее {priced}/{total}',
+    'money.overheadEmpty': 'Продюсер overhead не собирал',
+    'money.overheadEmptyCommand': 'Запустите: powershell -File %USERPROFILE%\\.config\\opencode\\scripts\\harness-ledger.ps1',
+    'money.overheadNote': 'Остаток измерен за {priced} сут.',
+    'money.overheadAccount': 'Баланс {balance} на {date} \u00b7 провайдер за окно {total}',
+    'money.topSessionsTitle': 'Топ сессий overhead',
+    'money.topSessionsCount': 'сессий {n}',
+    'money.colDate': 'Дата',
+    'money.colAgent': 'Агент',
+    'money.colModel': 'Модель',
+    'money.colTitle': 'Название',
+    'money.colShare': 'Доля',
+    'money.coveredByResidual': 'в остатке',
+    'money.notMeasured': 'не измерено',
+    'money.hot': 'дорого',
+    'money.gapsTitle': 'Разрывы: провайдер vs задачи',
+    'money.gapsCount': 'дней {n}',
+    'money.colProvider': 'Провайдер',
+    'money.colResidual': 'Остаток',
+    'money.overheadAboveTasks': 'Над задачами',
+    'money.overheadExcluded': 'overhead не входит',
+    'money.overheadLegend': 'overhead',
 
     'value.notPriced': 'не оценено',
 
@@ -1564,17 +1618,44 @@ function renderOverview() {
       sub: violationSub,
       title: t('overview.violTitle'),
     }),
-    kpiCard({
-      label: t('overview.cost'),
-      value: moneyCell(cost.totalRub),
+  ];
+
+  // Add overhead card if present
+  const overhead = s.overhead || {};
+  if (overhead.totalRub !== null || (overhead.topSessions && overhead.topSessions.length > 0)) {
+    const measured = overhead.sessions - overhead.coveredSessions;
+    const sessionCov = measured > 0
+      ? `${overhead.pricedSessions}/${measured}`
+      : DASH;
+    const taskCovLabel = overhead.taskPricedRows === overhead.taskRows
+      ? t('money.overheadCoverageComplete', { priced: overhead.taskPricedRows, total: overhead.taskRows })
+      : t('money.overheadCoverageTask', { priced: overhead.taskPricedRows, total: overhead.taskRows });
+    
+    cards.push(kpiCard({
+      label: t('money.overheadAboveTasks'),
+      value: moneyCell(overhead.totalRub),
       unit: t('unit.rub'),
       status: 'neutral',
-      sub: t('overview.costSub', {
-        avg: money(cost.perMergedRub), n: cost.pricedTasks, rows: cost.rows,
+      sub: t('money.overheadSub', {
+        share: overhead.shareOfBillPct !== null ? `${num(overhead.shareOfBillPct, 1)}%` : DASH,
+        sessionCov: t('money.overheadCoverageSession', { priced: overhead.pricedSessions, measured }),
+        taskCov: taskCovLabel,
       }),
-      title: t('overview.costTitle'),
+      title: t('money.overheadTitle'),
+    }));
+  }
+
+  cards.push(kpiCard({
+    label: t('overview.cost'),
+    value: moneyCell(cost.totalRub),
+    unit: t('unit.rub'),
+    status: 'neutral',
+    sub: t('overview.costSub', {
+      avg: money(cost.perMergedRub), n: cost.pricedTasks, rows: cost.rows,
     }),
-  ];
+    title: t('overview.costTitle'),
+  }));
+
   $('kpis').innerHTML = cards.join('');
 
   const window = s.window || {};
@@ -1871,7 +1952,25 @@ function renderCostChart(opts) {
   const iw = W - M.l - M.r;
   const ih = H - M.t - M.b;
 
-  const maxCost = Math.max(...buckets.map((bucket) => bucket.cost || 0));
+  // Build overhead per bucket from perDay
+  const overhead = state.data.summary.overhead;
+  const overheadPerBucket = {};
+  if (overhead && overhead.perDay && overhead.perDay.length > 0) {
+    buckets.forEach((bucket) => {
+      const bucketStart = bucket.start;
+      const bucketEnd = bucket.end;
+      const daysInBucket = overhead.perDay.filter((day) => day.at >= bucketStart && day.at <= bucketEnd);
+      const overheadSum = daysInBucket.reduce((sum, day) => {
+        const sessionRub = day.sessionRub || 0;
+        const residualRub = day.residualRub || 0;
+        return sum + sessionRub + residualRub;
+      }, 0);
+      overheadPerBucket[bucket.key] = overheadSum;
+    });
+  }
+
+  const maxCost = Math.max(...buckets.map((bucket) => 
+    (bucket.cost || 0) + (overheadPerBucket[bucket.key] || 0)));
   const costStep = niceStep(maxCost, 1);
   const costMax = costStep * Math.max(1, Math.ceil(maxCost / costStep));
 
@@ -1908,15 +2007,23 @@ function renderCostChart(opts) {
     const center = M.l + index * groupWidth + groupWidth / 2;
     const work = bucket.costWork || 0;
     const gate = bucket.costGate || 0;
+    const overheadCost = overheadPerBucket[bucket.key] || 0;
+
+    const tipRows = [
+      [t('eff.legendWork'), `${moneyCell(work)} ${t('unit.rub')}`],
+      [t('eff.legendGate'), `${moneyCell(gate)} ${t('unit.rub')}`],
+    ];
+    
+    if (overheadCost > 0) {
+      tipRows.push([t('money.overheadLegend'), `${moneyCell(overheadCost)} ${t('unit.rub')}`]);
+    }
+    
+    tipRows.push([t('money.colPerMergeShort'), bucket.pricedMerged ? `${moneyCell((bucket.cost || 0) / bucket.pricedMerged)} ${t('unit.rub')}` : DASH]);
 
     chartBand(svg, { x: M.l + index * groupWidth, y: M.t, width: groupWidth, height: ih },
       tipCard(bucket.key,
         bucket.priced ? `${moneyCell(bucket.cost || 0)} ${t('unit.rub')}` : DASH,
-        t('chart.pricedSub', { priced: bucket.priced || 0, rows: bucket.total || 0 }), [
-        [t('eff.legendWork'), `${moneyCell(work)} ${t('unit.rub')}`],
-        [t('eff.legendGate'), `${moneyCell(gate)} ${t('unit.rub')}`],
-        [t('money.colPerMergeShort'), bucket.pricedMerged ? `${moneyCell((bucket.cost || 0) / bucket.pricedMerged)} ${t('unit.rub')}` : DASH],
-      ]));
+        t('chart.pricedSub', { priced: bucket.priced || 0, rows: bucket.total || 0 }), tipRows));
 
     if (work > 0) {
       const height = Math.max(1, (work / costMax) * ih);
@@ -1929,6 +2036,14 @@ function renderCostChart(opts) {
       const height = Math.max(1, (gate / costMax) * ih);
       svg.appendChild(svgEl('rect', {
         class: 'bar-fix', x: center - barWidth / 2, y: baseY - (work / costMax) * ih - height,
+        width: barWidth, height, rx: 2,
+      }));
+    }
+    if (overheadCost > 0) {
+      const stackedSoFar = (work + gate) / costMax * ih;
+      const height = Math.max(1, (overheadCost / costMax) * ih);
+      svg.appendChild(svgEl('rect', {
+        class: 'bar-overhead', x: center - barWidth / 2, y: baseY - stackedSoFar - height,
         width: barWidth, height, rx: 2,
       }));
     }
@@ -1966,10 +2081,13 @@ function renderCostChart(opts) {
 
   host.appendChild(svg);
 
+  const hasOverhead = Object.values(overheadPerBucket).some((val) => val > 0);
+
   if (legend) {
     legend.innerHTML =
       `<span><i class="swatch swatch-merged"></i>${esc(t('eff.legendWork'))}</span>` +
       `<span><i class="swatch swatch-fix"></i>${esc(t('eff.legendGate'))}</span>` +
+      (hasOverhead ? `<span><i class="swatch swatch-overhead"></i>${esc(t('money.overheadLegend'))}</span>` : '') +
       (showLine ? `<span><i class="swatch swatch-line"></i>${esc(t('eff.legendLine'))}</span>` : '');
   }
 
@@ -2550,6 +2668,7 @@ function renderMoney() {
   if (!state.data) return;
   const cost = summaryCost(state.data.summary);
   const credits = state.data.summary.credits;
+  const overhead = state.data.summary.overhead || {};
   const kpis = $('money-kpis');
   const note = $('money-note');
 
@@ -2564,13 +2683,14 @@ function renderMoney() {
     $('money-top-count').textContent = '';
     $('money-top-table').innerHTML = `<p class="empty-cell">${esc(t('money.empty'))}</p>`;
     note.textContent = '';
+    renderOverhead();
     return;
   }
 
   const pct = (value, total) => (total ? `${num((100 * value) / total, 0)}%` : DASH);
   const total = cost.totalRub;
 
-  kpis.innerHTML = [
+  const cards = [
     kpiCard({
       label: t('money.total'),
       value: moneyCell(total),
@@ -2604,9 +2724,47 @@ function renderMoney() {
       status: 'neutral',
       sub: t('money.deepSub', { pct: cost.deepSharePct === null ? DASH : `${num(cost.deepSharePct, 0)}%` }),
     }),
-  ].join('');
+  ];
 
-  note.textContent = [
+  // Overhead KPI card
+  if (overhead.totalRub !== null || (overhead.topSessions && overhead.topSessions.length > 0)) {
+    const measured = overhead.sessions - overhead.coveredSessions;
+    const sessionCov = measured > 0
+      ? `${overhead.pricedSessions}/${measured}`
+      : DASH;
+    const taskCovLabel = overhead.taskPricedRows === overhead.taskRows
+      ? t('money.overheadCoverageComplete', { priced: overhead.taskPricedRows, total: overhead.taskRows })
+      : t('money.overheadCoverageTask', { priced: overhead.taskPricedRows, total: overhead.taskRows });
+    
+    cards.push(kpiCard({
+      label: t('money.overhead'),
+      value: moneyCell(overhead.totalRub),
+      unit: t('unit.rub'),
+      status: 'neutral',
+      sub: t('money.overheadSub', {
+        share: overhead.shareOfBillPct !== null ? `${num(overhead.shareOfBillPct, 1)}%` : DASH,
+        sessionCov: t('money.overheadCoverageSession', { priced: overhead.pricedSessions, measured }),
+        taskCov: taskCovLabel,
+      }),
+      title: t('money.overheadTitle'),
+    }));
+  }
+
+  kpis.innerHTML = cards
+      unit: t('unit.rub'),
+      status: 'neutral',
+      sub: `${pct(cost.gateRoutineRub || 0, total)} \u00b7 ${t('eff.legendGate')}`,
+    }),
+    kpiCard({
+      label: t('money.gateDeep'),
+      value: moneyCell(cost.gateDeepRub),
+      unit: t('unit.rub'),
+      status: 'neutral',
+      sub: t('money.deepSub', { pct: cost.deepSharePct === null ? DASH : `${num(cost.deepSharePct, 0)}%` }),
+    }),
+  kpis.innerHTML = cards.join('');
+
+  const noteItems = [
     credits.tasksWithCredits
       ? t('money.creditsNote', { value: `${num(credits.total, 2)} ${t('unit.credits')}` })
       : '',
@@ -2616,7 +2774,21 @@ function renderMoney() {
         req: cost.unfilteredRequests === null ? DASH : int(cost.unfilteredRequests),
       })
       : '',
-  ].filter(Boolean).join(' ');
+  ];
+
+  // Overhead note
+  if (overhead.pricedDays > 0) {
+    noteItems.push(t('money.overheadNote', { priced: overhead.pricedDays }));
+  }
+  if (overhead.account) {
+    noteItems.push(t('money.overheadAccount', {
+      balance: moneyCell(overhead.account.balanceRub),
+      date: overhead.account.at,
+      total: moneyCell(overhead.account.providerTotalRub),
+    }));
+  }
+
+  note.textContent = noteItems.filter(Boolean).join(' ');
 
   $('money-permerge').textContent = cost.perMergedRub === null
     ? ''
@@ -2652,7 +2824,111 @@ function renderMoney() {
     ? t('money.foreign', { n: cost.foreignRequests })
     : t('money.foreignNone'))}`;
 
+  renderOverhead();
   renderSpecs();
+}
+
+/* Overhead: top sessions, gaps table. Shows empty state when no overhead data. */
+function renderOverhead() {
+  const overhead = state.data?.summary?.overhead;
+  const overheadPanel = $('money-overhead-panel');
+  const gapsPanel = $('money-gaps-panel');
+  const overheadHost = $('money-overhead');
+  const gapsHost = $('money-gaps');
+  const overheadCount = $('money-overhead-count');
+  const gapsCount = $('money-gaps-count');
+
+  if (!overhead || (overhead.totalRub === null && (!overhead.topSessions || overhead.topSessions.length === 0))) {
+    if (overheadPanel) overheadPanel.style.display = 'none';
+    if (gapsPanel) gapsPanel.style.display = 'none';
+    return;
+  }
+
+  // Show panels
+  if (overheadPanel) overheadPanel.style.display = '';
+  if (gapsPanel) gapsPanel.style.display = '';
+
+  // Top sessions table
+  if (overheadHost && overhead.topSessions && overhead.topSessions.length > 0) {
+    const sessions = overhead.topSessions;
+    if (overheadCount) {
+      overheadCount.textContent = t('money.topSessionsCount', { n: overhead.sessions });
+    }
+
+    overheadHost.innerHTML = `<table><thead><tr>
+        <th>${esc(t('money.colDate'))}</th>
+        <th>${esc(t('money.colAgent'))}</th>
+        <th>${esc(t('money.colModel'))}</th>
+        <th>${esc(t('money.colRepo'))}</th>
+        <th>${esc(t('money.colTitle'))}</th>
+        <th class="num">${esc(t('money.colTotal'))}</th>
+        <th class="num">${esc(t('col.tokensIn'))}</th>
+        <th class="num">${esc(t('col.tokensOut'))}</th>
+        <th class="num">${esc(t('col.cache'))}</th>
+        <th class="num">${esc(t('money.colShare'))}</th>
+      </tr></thead><tbody>
+      ${sessions.map((row) => {
+        const costDisplay = row.priced 
+          ? moneyCell(row.costRub) 
+          : (row.unpricedReason === 'covered-by-residual' 
+            ? `<span class="dim" title="${esc(row.unpricedReason)}">${esc(t('money.coveredByResidual'))}</span>`
+            : `<span class="dim" title="${esc(row.unpricedReason || '')}">${esc(t('money.notMeasured'))}</span>`);
+        
+        const share = row.priced && overhead.totalRub && overhead.totalRub > 0
+          ? num((100 * row.costRub) / overhead.totalRub, 1) + '%'
+          : DASH;
+        
+        const modelDisplay = row.model ? esc(row.model) : DASH;
+        const hotChip = row.hot ? ` <span class="chip chip-red hot">${esc(t('money.hot'))}</span>` : '';
+        
+        const tokensInDisplay = row.tokensIn === 0 && row.tokensOut > 0
+          ? `<span class="dim" title="${esc(t('field.tokensMissing'))}">${esc(t('money.notMeasured'))}</span>`
+          : (row.tokensIn !== null ? compactNum(row.tokensIn) : DASH);
+
+        return `<tr>
+          <td class="mono dim">${esc(row.at)}</td>
+          <td class="dim">${esc(row.agent || DASH)}</td>
+          <td class="dim">${modelDisplay}</td>
+          <td class="dim">${esc(row.repo || DASH)}</td>
+          <td style="max-width:300px;white-space:normal">${esc(row.title || DASH)}${hotChip}</td>
+          <td class="num">${costDisplay}</td>
+          <td class="num dim">${tokensInDisplay}</td>
+          <td class="num dim">${row.tokensOut !== null ? compactNum(row.tokensOut) : DASH}</td>
+          <td class="num dim">${row.cacheRead !== null ? compactNum(row.cacheRead) : DASH}</td>
+          <td class="num dim">${share}</td>
+        </tr>`;
+      }).join('')}
+      </tbody></table>`;
+  } else if (overheadHost) {
+    overheadHost.innerHTML = `<p class="empty-cell">${esc(t('money.overheadEmpty'))}</p>
+      <pre class="empty-cell" style="font-size:11px;background:#f8f8f8;padding:8px;border-radius:4px;margin-top:8px">${esc(t('money.overheadEmptyCommand'))}</pre>`;
+    if (overheadCount) overheadCount.textContent = '';
+  }
+
+  // Gaps table
+  if (gapsHost && overhead.gaps && overhead.gaps.length > 0) {
+    const gaps = overhead.gaps;
+    if (gapsCount) {
+      gapsCount.textContent = t('money.gapsCount', { n: gaps.length });
+    }
+
+    gapsHost.innerHTML = `<table><thead><tr>
+        <th>${esc(t('money.colDate'))}</th>
+        <th class="num">${esc(t('money.colProvider'))}</th>
+        <th class="num">${esc(t('money.colTask'))}</th>
+        <th class="num">${esc(t('money.colResidual'))}</th>
+      </tr></thead><tbody>
+      ${gaps.map((row) => `<tr>
+        <td class="mono dim">${esc(row.at)}</td>
+        <td class="num">${moneyCell(row.providerTotalRub)}</td>
+        <td class="num dim">${moneyCell(row.taskRub)}</td>
+        <td class="num ${(row.residualRub || 0) < 0 ? 'viol' : ''}">${moneyCell(row.residualRub)}</td>
+      </tr>`).join('')}
+      </tbody></table>`;
+  } else if (gapsHost) {
+    gapsHost.innerHTML = `<p class="empty-cell">${esc(t('money.overheadEmpty'))}</p>`;
+    if (gapsCount) gapsCount.textContent = '';
+  }
 }
 
 /* Cost per spec: the same honesty rules as the task list - sums only over priced
@@ -3043,6 +3319,10 @@ function openTask(key) {
     ? `<p class="revert-note">${esc(t('panel.breaks', { kinds: kinds.map(kindLabel).join(', ') }))}</p>`
     : `<p class="caption">${esc(t('panel.noViolation'))}</p>`;
 
+  const overheadNote = row.isPriced
+    ? `<p class="caption dim">${esc(t('money.overheadExcluded'))}</p>`
+    : '';
+
   panel.innerHTML = `
     <div class="panel-head">
       <h2>${esc(row.task)} <span class="mono dim">${esc(row.repo)}</span></h2>
@@ -3050,6 +3330,7 @@ function openTask(key) {
     </div>
     <div class="chips">${chips}</div>
     ${violationNote}
+    ${overheadNote}
     <p class="caption">${esc(t('panel.caption'))}</p>
     ${groups}`;
 
