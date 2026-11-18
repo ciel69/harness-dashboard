@@ -2750,18 +2750,6 @@ function renderMoney() {
     }));
   }
 
-  kpis.innerHTML = cards
-      unit: t('unit.rub'),
-      status: 'neutral',
-      sub: `${pct(cost.gateRoutineRub || 0, total)} \u00b7 ${t('eff.legendGate')}`,
-    }),
-    kpiCard({
-      label: t('money.gateDeep'),
-      value: moneyCell(cost.gateDeepRub),
-      unit: t('unit.rub'),
-      status: 'neutral',
-      sub: t('money.deepSub', { pct: cost.deepSharePct === null ? DASH : `${num(cost.deepSharePct, 0)}%` }),
-    }),
   kpis.innerHTML = cards.join('');
 
   const noteItems = [
