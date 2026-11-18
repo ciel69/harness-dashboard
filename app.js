@@ -1622,7 +1622,7 @@ function renderOverview() {
 
   // Add overhead card if present
   const overhead = s.overhead || {};
-  if (overhead.totalRub !== null || (overhead.topSessions && overhead.topSessions.length > 0)) {
+  if (overhead.totalRub != null || (overhead.topSessions && overhead.topSessions.length > 0)) {
     const measured = overhead.sessions - overhead.coveredSessions;
     const sessionCov = measured > 0
       ? `${overhead.pricedSessions}/${measured}`
@@ -1938,7 +1938,31 @@ function renderCostChart(opts) {
   const legend = $(opts.legend);
   const caption = $(opts.caption);
 
-  const pricedBuckets = buckets.filter((bucket) => (bucket.cost || 0) > 0);
+  // Build overhead per bucket from perDay
+  const overhead = state.data.summary.overhead;
+  const overheadPerBucket = {};
+  if (overhead && overhead.perDay && overhead.perDay.length > 0) {
+    buckets.forEach((bucket) => {
+      const bucketStart = bucket.start;
+      const bucketEnd = bucket.end || bucket.start;
+      const daysInBucket = overhead.perDay.filter((day) => {
+        if (state.costGrain === 'day') {
+          return day.at === bucketStart;
+        } else {
+          return day.at >= bucketStart && day.at <= bucketEnd;
+        }
+      });
+      const overheadSum = daysInBucket.reduce((sum, day) => {
+        const sessionRub = day.sessionRub || 0;
+        const residualRub = day.residualRub || 0;
+        return sum + sessionRub + residualRub;
+      }, 0);
+      overheadPerBucket[bucket.key] = overheadSum;
+    });
+  }
+
+  const hasAnyOverhead = Object.values(overheadPerBucket).some((val) => val > 0);
+  const pricedBuckets = buckets.filter((bucket) => (bucket.cost || 0) > 0 || (overheadPerBucket[bucket.key] || 0) > 0);
   if (!pricedBuckets.length) {
     host.innerHTML = `<p class="chart-empty">${esc(t('eff.noCost'))}</p>`;
     if (legend) legend.innerHTML = '';
@@ -1951,23 +1975,6 @@ function renderCostChart(opts) {
   const M = { l: 48, r: 54, t: 10, b: 26 };
   const iw = W - M.l - M.r;
   const ih = H - M.t - M.b;
-
-  // Build overhead per bucket from perDay
-  const overhead = state.data.summary.overhead;
-  const overheadPerBucket = {};
-  if (overhead && overhead.perDay && overhead.perDay.length > 0) {
-    buckets.forEach((bucket) => {
-      const bucketStart = bucket.start;
-      const bucketEnd = bucket.end;
-      const daysInBucket = overhead.perDay.filter((day) => day.at >= bucketStart && day.at <= bucketEnd);
-      const overheadSum = daysInBucket.reduce((sum, day) => {
-        const sessionRub = day.sessionRub || 0;
-        const residualRub = day.residualRub || 0;
-        return sum + sessionRub + residualRub;
-      }, 0);
-      overheadPerBucket[bucket.key] = overheadSum;
-    });
-  }
 
   const maxCost = Math.max(...buckets.map((bucket) => 
     (bucket.cost || 0) + (overheadPerBucket[bucket.key] || 0)));
@@ -2081,13 +2088,11 @@ function renderCostChart(opts) {
 
   host.appendChild(svg);
 
-  const hasOverhead = Object.values(overheadPerBucket).some((val) => val > 0);
-
   if (legend) {
     legend.innerHTML =
       `<span><i class="swatch swatch-merged"></i>${esc(t('eff.legendWork'))}</span>` +
       `<span><i class="swatch swatch-fix"></i>${esc(t('eff.legendGate'))}</span>` +
-      (hasOverhead ? `<span><i class="swatch swatch-overhead"></i>${esc(t('money.overheadLegend'))}</span>` : '') +
+      (hasAnyOverhead ? `<span><i class="swatch swatch-overhead"></i>${esc(t('money.overheadLegend'))}</span>` : '') +
       (showLine ? `<span><i class="swatch swatch-line"></i>${esc(t('eff.legendLine'))}</span>` : '');
   }
 
@@ -2727,7 +2732,7 @@ function renderMoney() {
   ];
 
   // Overhead KPI card
-  if (overhead.totalRub !== null || (overhead.topSessions && overhead.topSessions.length > 0)) {
+  if (overhead.totalRub != null || (overhead.topSessions && overhead.topSessions.length > 0)) {
     const measured = overhead.sessions - overhead.coveredSessions;
     const sessionCov = measured > 0
       ? `${overhead.pricedSessions}/${measured}`
@@ -2826,7 +2831,7 @@ function renderOverhead() {
   const overheadCount = $('money-overhead-count');
   const gapsCount = $('money-gaps-count');
 
-  if (!overhead || (overhead.totalRub === null && (!overhead.topSessions || overhead.topSessions.length === 0))) {
+  if (!overhead || (overhead.totalRub == null && (!overhead.topSessions || overhead.topSessions.length === 0))) {
     if (overheadPanel) overheadPanel.style.display = 'none';
     if (gapsPanel) gapsPanel.style.display = 'none';
     return;
