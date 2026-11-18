@@ -38,6 +38,8 @@ DEFAULT_EVALS = r"E:\my-projects\harness-lab\evals.jsonl"
 LEDGER_FILE = "harness-ledger.jsonl"
 RULES_FILE = "harness-rules.jsonl"
 REVIEWS_DIR = "harness-reviews"
+OVERHEAD_FILE = "harness-overhead.jsonl"
+ORCA_FILE = "orca-orch.json"
 EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
 ORCA_ORCH = os.path.join(os.path.expanduser("~"), ".config", "opencode", "scripts", "orca-orch.ps1")
 ORCA_STATE = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state", "orca-orch.json")
@@ -81,6 +83,19 @@ RULE_STATUSES = ("legacy", "proposed", "active", "reverted")
 
 EVALS_REQUIRED = ("run", "task", "result", "at")
 EVAL_RESULTS = ("pass", "fail")
+
+# Overhead: the money and credits the account paid outside a task worktree.
+OVERHEAD_REQUIRED = ("key", "kind", "at")
+OVERHEAD_KINDS = ("session", "residual", "kiro", "account")
+OVERHEAD_HOT_RUB = 10.0
+OVERHEAD_NUMERIC = (
+    "costRub", "tokensIn", "tokensOut", "cacheRead",
+    "providerTotalRub", "dispatchesRub", "requests",
+    "credits", "turns", "balanceRub",
+)
+# Reasons that are not defects: the money is measured in the residual bucket,
+# the unit is Kiro credits (never rubles), or the row is account metadata.
+OVERHEAD_BY_DESIGN = ("covered-by-residual", "credits-are-not-rubles", "informational")
 
 
 class DataError(Exception):
@@ -309,6 +324,10 @@ def resolve_paths(state_dir, evals_path):
         "rules": os.path.join(state_dir, RULES_FILE),
         "reviews_dir": os.path.join(state_dir, REVIEWS_DIR),
         "evals": evals_path,
+        # Overhead sits next to the ledger: the producer writes both in one run,
+        # and the dispatches it already subtracted come from the same state dir.
+        "overhead": os.path.join(state_dir, OVERHEAD_FILE),
+        "orca": os.path.join(state_dir, ORCA_FILE),
     }
 
 
@@ -465,6 +484,97 @@ def load_evals(cache, path, strict=False):
     if problems and strict:
         raise DataError("%s:\n  %s" % (path, "\n  ".join(problems[:10])))
     return rows, problems
+
+
+def load_overhead(cache, path, strict=False):
+    """The overhead source: one JSON object per line, read-only.
+
+    A missing file is an empty state, not a problem - the producer has simply
+    not run yet. A broken line is a problem, never a crash: --selftest exits 1
+    and names the line, the running server skips the row and keeps a warning.
+    """
+    text = cache.read_text(path)
+    if text is None:
+        return [], []
+    rows, problems = [], []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            value = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            problems.append("overhead row %d: %s" % (lineno, exc))
+            continue
+        if not isinstance(value, dict):
+            problems.append("overhead row %d: expected a JSON object" % lineno)
+            continue
+        missing = [name for name in OVERHEAD_REQUIRED if not str(value.get(name) or "").strip()]
+        if missing:
+            problems.append("overhead row %d: missing %s" % (lineno, ", ".join(missing)))
+            continue
+        kind = value.get("kind")
+        if kind not in OVERHEAD_KINDS:
+            problems.append("overhead row %d: unknown kind %r" % (lineno, kind))
+            continue
+        row = dict(value)
+        row["key"] = str(value.get("key")).strip()
+        row["at"] = str(value.get("at")).strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["at"]):
+            problems.append("overhead row %d: at is not YYYY-MM-DD (%r)" % (lineno, row["at"]))
+            continue
+        row["repo"] = str(value.get("repo") or "")
+        row["priced"] = bool(as_bool(value.get("priced")))
+        for field in OVERHEAD_NUMERIC:
+            row[field] = as_num(value.get(field))
+        reason = value.get("unpricedReason")
+        row["unpricedReason"] = str(reason).strip() if reason not in (None, "") else None
+        # A price that contradicts its own flag would turn "unknown" into a
+        # number in one direction and hide a measurement in the other.
+        if row["priced"] and row["costRub"] is None:
+            problems.append("overhead row %d: priced=true without a cost" % lineno)
+        if not row["priced"] and row["costRub"] is not None:
+            problems.append("overhead row %d: priced=false with costRub %r" % (lineno, row["costRub"]))
+        rows.append(row)
+    if problems and strict:
+        raise DataError("%s:\n  %s" % (path, "\n  ".join(problems[:10])))
+    return rows, problems
+
+
+def load_dispatches(cache, path):
+    """Flatten the dispatches of orca-orch.json: what the overhead residual has
+    already attributed to tasks. Missing state is an empty list, not an error."""
+    try:
+        state = cache.read_json(path)
+    except DataError as exc:
+        return [], ["orca state unreadable: %s" % exc]
+    if not isinstance(state, dict):
+        return [], []
+    records = list((state.get("tasks") or {}).values())
+    archive = state.get("archive")
+    if isinstance(archive, list):
+        records += archive
+    dispatches = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        for item in record.get("dispatches") or []:
+            if not isinstance(item, dict):
+                continue
+            stamp = parse_ts(item.get("startedAt"))
+            dispatches.append({
+                "repo": record.get("repo") or "",
+                "task": record.get("task") or "",
+                "role": item.get("role") or "",
+                "status": item.get("status") or "",
+                "startedAt": item.get("startedAt"),
+                # A dispatch belongs to the UTC day it started and is never
+                # split between days: the ledger's createdAt is a task date.
+                "day": stamp.date().isoformat() if stamp else None,
+                "costRub": as_num(item.get("costRub")),
+                "costSource": str(item.get("costSource") or ""),
+            })
+    return dispatches, []
 
 
 # --------------------------------------------------------------------------- #
@@ -1020,7 +1130,194 @@ def add_bucket_cost(bucket, row):
         bucket["pricedMerged"] += 1
 
 
-def build_summary(rows, rules, reviews, evals, warnings):
+def _sum_known(values):
+    """Sum of the measured values, None when nothing was measured. A missing
+    number is never coerced to zero: zero is a measurement of its own."""
+    known = [value for value in values if value is not None]
+    return sum(known) if known else None
+
+
+def build_overhead(rows, ledger_rows, dispatches):
+    """The overhead bucket, exactly the contract in design.md.
+
+    `ledger_rows` is accepted and deliberately not read: property 5 says an
+    overhead file must leave the task bill (`costRub`, `perMergedRub`) and every
+    existing summary field untouched, so this function cannot see them.
+
+    A duplicate `key` keeps the last row - the producer rewrites `account` in
+    place - and says so in a warning. Rubles and Kiro credits are summed apart:
+    an account bill in one unit and a subscription bill in another never meet.
+    """
+    by_key, duplicates = {}, []
+    for row in rows:
+        key = row.get("key")
+        if key in by_key and key not in duplicates:
+            duplicates.append(key)
+        by_key[key] = row
+    unique = list(by_key.values())
+
+    warnings = ["overhead-duplicate-key: %s" % key for key in duplicates]
+
+    def cost(row):
+        return row.get("costRub") if row.get("priced") else None
+
+    sessions = [row for row in unique if row.get("kind") == "session"]
+    residuals = [row for row in unique if row.get("kind") == "residual"]
+    kiro = [row for row in unique if row.get("kind") == "kiro"]
+    covered = [row for row in sessions if row.get("unpricedReason") == "covered-by-residual"]
+    priced_sessions = [row for row in sessions if row.get("priced")]
+    unpriced_sessions = [row for row in sessions
+                         if not row.get("priced")
+                         and row.get("unpricedReason") != "covered-by-residual"]
+
+    session_rub = _sum_known([cost(row) for row in sessions])
+    residual_rub = _sum_known([cost(row) for row in residuals])
+    total_rub = _sum_known([session_rub, residual_rub])
+    credits = _sum_known([row.get("credits") for row in kiro])
+
+    denominator = len(sessions) - len(covered)
+    coverage_pct = round2(100.0 * len(priced_sessions) / denominator) if denominator > 0 else None
+
+    residual_days = sorted({row["at"] for row in residuals})
+    priced_days = sorted({row["at"] for row in residuals if row.get("priced")})
+
+    # The period is every date that carries money or credits: a dispatch started
+    # on one of those days is already subtracted inside the residual, elsewhere
+    # it belongs to another period. The account row is a balance snapshot, not a
+    # day, so it neither appears in perDay nor widens the period to today.
+    dates = sorted({row["at"] for row in unique if row.get("kind") != "account"})
+    period = (dates[0], dates[-1]) if dates else None
+
+    def in_period(dispatch):
+        day = dispatch.get("day")
+        return bool(period and day and period[0] <= day <= period[1])
+
+    scoped = [dispatch for dispatch in dispatches if in_period(dispatch)]
+    window = [dispatch for dispatch in scoped
+              if dispatch.get("costSource") == "plusvibe-window"]
+    task_rub = _sum_known([dispatch.get("costRub") for dispatch in window])
+    task_bill_rub = _sum_known([dispatch.get("costRub") for dispatch in scoped])
+    task_priced_rows = sum(1 for dispatch in scoped if dispatch.get("costRub") is not None)
+
+    bill_total_rub = _sum_known([total_rub, task_bill_rub])
+    share_of_bill_pct = None
+    if total_rub is not None and bill_total_rub is not None and bill_total_rub > 0:
+        share_of_bill_pct = round2(100.0 * total_rub / bill_total_rub)
+
+    per_repo = {}
+    for row in sessions + kiro:
+        repo = row.get("repo") or "(unknown)"
+        bucket = per_repo.setdefault(repo, {"repo": repo, "sessions": 0, "pricedSessions": 0,
+                                            "cost": [], "credits": []})
+        if row.get("kind") == "session":
+            bucket["sessions"] += 1
+            if row.get("priced"):
+                bucket["pricedSessions"] += 1
+            bucket["cost"].append(cost(row))
+        else:
+            bucket["credits"].append(row.get("credits"))
+    per_repo_list = [{
+        "repo": bucket["repo"],
+        "sessions": bucket["sessions"],
+        "pricedSessions": bucket["pricedSessions"],
+        "costRub": round4(_sum_known(bucket["cost"])),
+        "credits": round2(_sum_known(bucket["credits"])),
+    } for bucket in per_repo.values()]
+    per_repo_list.sort(key=lambda item: (-(item["costRub"] or 0.0), -item["sessions"], item["repo"]))
+
+    per_day = []
+    for day in dates:
+        todays = [row for row in unique if row["at"] == day]
+        day_sessions = [row for row in todays if row.get("kind") == "session"]
+        day_residuals = [row for row in todays if row.get("kind") == "residual"]
+        day_kiro = [row for row in todays if row.get("kind") == "kiro"]
+        per_day.append({
+            "at": day,
+            "sessionRub": round4(_sum_known([cost(row) for row in day_sessions])),
+            "residualRub": round4(_sum_known([cost(row) for row in day_residuals])),
+            "kiroCredits": round2(_sum_known([row.get("credits") for row in day_kiro])),
+            "providerTotalRub": round4(_sum_known([
+                row.get("providerTotalRub") for row in day_residuals if row.get("priced")])),
+            "taskRub": round4(_sum_known([
+                dispatch.get("costRub") for dispatch in window if dispatch.get("day") == day])),
+        })
+
+    top = sorted(sessions, key=lambda row: (
+        row.get("costRub") is None, -(row.get("costRub") or 0.0)))[:10]
+    top_sessions = [{
+        "at": row["at"],
+        "agent": row.get("agent"),
+        "model": row.get("model"),
+        "repo": row.get("repo"),
+        "title": row.get("title"),
+        "costRub": round4(cost(row)),
+        "priced": bool(row.get("priced")),
+        "tokensIn": row.get("tokensIn"),
+        "tokensOut": row.get("tokensOut"),
+        "cacheRead": row.get("cacheRead"),
+        "hot": bool(cost(row) is not None and cost(row) >= OVERHEAD_HOT_RUB),
+        "unpricedReason": row.get("unpricedReason"),
+    } for row in top]
+
+    account_rows = [row for row in unique if row.get("kind") == "account"]
+    account = None
+    if account_rows:
+        row = account_rows[-1]
+        account = {"at": row["at"], "balanceRub": row.get("balanceRub"),
+                   "providerTotalRub": row.get("providerTotalRub")}
+
+    # A gap is a day whose provider total is measured: the difference between
+    # the provider and the tasks is exactly the residual, and it is shown as is.
+    gaps = [{"at": day["at"], "providerTotalRub": day["providerTotalRub"],
+             "taskRub": day["taskRub"], "residualRub": day["residualRub"]}
+            for day in per_day if day["providerTotalRub"] is not None]
+
+    for row in residuals:
+        if cost(row) is not None and cost(row) < 0:
+            warnings.append("overhead-negative-residual: %s" % row["at"])
+    reasons = []
+    for row in unique:
+        reason = row.get("unpricedReason")
+        if row.get("priced") or not reason or reason in OVERHEAD_BY_DESIGN:
+            continue
+        if reason not in reasons:
+            reasons.append(reason)
+    for reason in reasons:
+        count = sum(1 for row in unique
+                    if not row.get("priced") and row.get("unpricedReason") == reason)
+        warnings.append("overhead-unpriced: %s (%d row(s))" % (reason, count))
+
+    return {
+        "totalRub": round4(total_rub),
+        "sessionRub": round4(session_rub),
+        "residualRub": round4(residual_rub),
+        "credits": round2(credits),
+        "sessions": len(sessions),
+        "pricedSessions": len(priced_sessions),
+        "unpricedSessions": len(unpriced_sessions),
+        "coveredSessions": len(covered),
+        "coveragePct": coverage_pct,
+        "days": len(residual_days),
+        "pricedDays": len(priced_days),
+        "taskBillRub": round4(task_bill_rub),
+        "taskRub": round4(task_rub),
+        "billTotalRub": round4(bill_total_rub),
+        "shareOfBillPct": share_of_bill_pct,
+        "taskPricedRows": task_priced_rows,
+        "taskRows": len(scoped),
+        "perRepo": per_repo_list,
+        "perDay": per_day,
+        "topSessions": top_sessions,
+        "account": account,
+        "gaps": gaps,
+        "warnings": warnings,
+    }
+
+
+def build_summary(rows, rules, reviews, evals, overhead, warnings):
+    # The overhead block travels next to the task bill and never inside it: the
+    # four money fields below are copies, `perMergedRub` keeps its own inputs.
+    overhead = overhead if isinstance(overhead, dict) else build_overhead([], [], [])
     merged = [row for row in rows if row.get("outcome") == "merged"]
     work_values = [row.get("workMinutesMax") for row in rows if row.get("workMinutesMax") is not None]
     work_p90 = percentile(work_values, 0.9)
@@ -1274,7 +1571,14 @@ def build_summary(rows, rules, reviews, evals, warnings):
             "pricedMergedTasks": len(priced_merged),
             "perMergedRub": round4(cost_total / len(priced_merged))
             if cost_total is not None and priced_merged else None,
+            # The same period, the other half of the bill. Kept apart from the
+            # task sums so `rubles per merge` never absorbs the orchestrator.
+            "billTotalRub": overhead.get("billTotalRub"),
+            "shareOfBillPct": overhead.get("shareOfBillPct"),
+            "taskPricedRows": overhead.get("taskPricedRows"),
+            "taskRows": overhead.get("taskRows"),
         },
+        "overhead": overhead,
         "tokens": {
             "in": tokens_in,
             "out": tokens_out,
@@ -1309,8 +1613,12 @@ def build_state(paths, cache=None):
     rules, rule_problems = load_rules(cache, paths["rules"])
     reviews, review_problems = load_reviews(cache, paths["reviews_dir"])
     evals, eval_problems = load_evals(cache, paths["evals"])
+    overhead_rows, overhead_problems = load_overhead(cache, paths["overhead"])
+    dispatches, dispatch_problems = load_dispatches(cache, paths["orca"])
     warnings = ledger_problems + rule_problems + review_problems + eval_problems
-    summary = build_summary(ledger, rules, reviews, evals, ledger_problems)
+    warnings += overhead_problems + dispatch_problems
+    overhead = build_overhead(overhead_rows, ledger, dispatches)
+    summary = build_summary(ledger, rules, reviews, evals, overhead, ledger_problems)
     return {
         "generatedAt": summary["generatedAt"],
         # The page can offer a run button only when the server was started
@@ -1324,11 +1632,14 @@ def build_state(paths, cache=None):
             "reviews": paths["reviews_dir"],
             "evals": paths["evals"],
             "evalsPresent": os.path.exists(paths["evals"]),
+            "overhead": paths["overhead"],
+            "overheadPresent": os.path.exists(paths["overhead"]),
         },
         "ledger": ledger,
         "rules": rules,
         "reviews": reviews,
         "evals": evals,
+        "overhead": overhead_rows,
         "summary": summary,
         "warnings": warnings,
     }
@@ -1536,6 +1847,25 @@ def selftest(paths):
         report(False, "evals", str(exc), sys.stderr)
 
     try:
+        if os.path.exists(paths["overhead"]):
+            overhead_rows, _ = load_overhead(cache, paths["overhead"], strict=True)
+            overhead = build_overhead(overhead_rows, [], [])
+            report(True, "overhead",
+                   "%d row(s): %d session(s), %d priced, %d covered, %d unpriced; "
+                   "residual %s RUB over %d priced day(s) of %d; credits %s" % (
+                       len(overhead_rows), overhead["sessions"], overhead["pricedSessions"],
+                       overhead["coveredSessions"], overhead["unpricedSessions"],
+                       "n/a" if overhead["residualRub"] is None else "%.2f" % overhead["residualRub"],
+                       overhead["pricedDays"], overhead["days"],
+                       "n/a" if overhead["credits"] is None else "%.2f" % overhead["credits"]))
+            for warning in overhead["warnings"]:
+                print("       warning: %s" % warning)
+        else:
+            report(True, "overhead", "not found - empty state allowed (%s)" % paths["overhead"])
+    except DataError as exc:
+        report(False, "overhead", str(exc), sys.stderr)
+
+    try:
         state = build_state(paths, cache)
         summary = state["summary"]
         work = summary["workP90"]
@@ -1590,6 +1920,136 @@ def selftest(paths):
     return 0
 
 
+def selftest_overhead(path):
+    """Fixture checks for the overhead contract, one line per property.
+
+    The fixture is the owner test of tasks 1 and 2: it exercises the counting
+    rules the producer and the UI rely on, and any failing property exits 1.
+    """
+    cache = SourceCache()
+    failures = 0
+
+    def report(ok, name, text):
+        nonlocal failures
+        if not ok:
+            failures += 1
+        print("%s %-12s %s" % ("[ok]  " if ok else "[fail]", name, text))
+
+    try:
+        rows, _ = load_overhead(cache, path, strict=True)
+    except DataError as exc:
+        report(False, "load", str(exc))
+        print("SELFTEST-OVERHEAD failed", file=sys.stderr)
+        return 1
+    report(True, "load", "%d row(s) from %s" % (len(rows), os.path.basename(path)))
+
+    overhead = build_overhead(rows, [], [])
+
+    # Property 3: an unknown price stays unknown, and money measured inside the
+    # residual is covered, not missing. Kiro rows are credits, not sessions.
+    unpriced_honest = all(row.get("costRub") is None for row in rows if not row.get("priced"))
+    unique_sessions = {row["key"] for row in rows if row.get("kind") == "session"}
+    denominator = overhead["sessions"] - overhead["coveredSessions"]
+    expected_coverage = round(100.0 * overhead["pricedSessions"] / denominator, 2) \
+        if denominator > 0 else None
+    counts_close = (overhead["unpricedSessions"] + overhead["coveredSessions"]
+                    + overhead["pricedSessions"] == overhead["sessions"])
+    report(unpriced_honest and counts_close
+           and overhead["sessions"] == len(unique_sessions)
+           and overhead["coveragePct"] == expected_coverage, "property-3",
+           "priced=false => costRub null; unpriced %d + covered %d + priced %d == sessions %d; "
+           "coverage %s; kiro rows add no session" % (
+               overhead["unpricedSessions"], overhead["coveredSessions"],
+               overhead["pricedSessions"], overhead["sessions"],
+               "n/a" if overhead["coveragePct"] is None else "%.2f%%" % overhead["coveragePct"]))
+
+    # Property 6: a truncated page is not a sum, and its reason is visible.
+    paged = [row for row in rows if row.get("unpricedReason") == "paged-out"]
+    warnings_text = " | ".join(overhead["warnings"])
+    report(bool(paged) and all(row.get("costRub") is None for row in paged)
+           and "paged-out" in warnings_text, "property-6",
+           "%d paged-out row(s): costRub null and the reason is in warnings" % len(paged))
+
+    # Property 2 (row level): a priced residual closes its own day.
+    checked, identity_ok = [], True
+    for row in rows:
+        if row.get("kind") != "residual" or not row.get("priced"):
+            continue
+        cost_rub = row.get("costRub")
+        dispatches_rub = row.get("dispatchesRub")
+        provider_total = row.get("providerTotalRub")
+        if cost_rub is None or dispatches_rub is None or provider_total is None:
+            identity_ok = False
+            continue
+        checked.append(row["at"])
+        if abs(cost_rub + dispatches_rub - provider_total) > 0.01:
+            identity_ok = False
+    report(bool(checked) and identity_ok, "property-2",
+           "%d priced day(s): costRub + dispatchesRub == providerTotalRub within 0.01 (%s)" % (
+               len(checked), ", ".join(checked) or "none"))
+
+    # Property 5: passing the overhead block changes neither perMergedRub nor the
+    # task cost of a single ledger row.
+    ledger = [
+        {"key": "fixture/t1", "repo": "fixture", "task": "t1", "outcome": "merged",
+         "costReported": 1, "costRub": 5.0, "costWorkRub": 3.0,
+         "costGateRoutineRub": 1.0, "costGateDeepRub": 1.0,
+         "createdAt": "2026-11-17T10:00:00Z", "createdAtParsed": "2026-11-17T10:00:00+00:00"},
+        {"key": "fixture/t2", "repo": "fixture", "task": "t2", "outcome": "merged",
+         "costReported": 1, "costRub": 2.5, "costWorkRub": 2.5,
+         "costGateRoutineRub": 0.0, "costGateDeepRub": 0.0,
+         "createdAt": "2026-11-17T12:00:00Z", "createdAtParsed": "2026-11-17T12:00:00+00:00"},
+    ]
+    before = [(row["key"], row["costRub"]) for row in ledger]
+    without = build_summary(ledger, [], [], [], build_overhead([], [], []), [])
+    with_overhead = build_summary(ledger, [], [], [], overhead, [])
+    report(without["cost"]["perMergedRub"] == with_overhead["cost"]["perMergedRub"]
+           and without["cost"]["totalRub"] == with_overhead["cost"]["totalRub"]
+           and before == [(row["key"], row["costRub"]) for row in ledger], "property-5",
+           "perMergedRub stays %s and task costRub stays untouched" % (
+               with_overhead["cost"]["perMergedRub"],))
+
+    # Requirement 2.8/2.9: only plusvibe-window dispatches make taskRub, the
+    # bill takes every source, and the day comes from startedAt.
+    dispatches = [
+        {"repo": "fixture", "role": "work", "startedAt": "2026-11-17T08:00:00Z",
+         "day": "2026-11-17", "costRub": 10.0, "costSource": "plusvibe-window"},
+        {"repo": "fixture", "role": "work", "startedAt": "2026-11-16T23:55:00Z",
+         "day": "2026-11-16", "costRub": 2.5, "costSource": "direct"},
+        # Outside the overhead period: must not leak into the task bill.
+        {"repo": "fixture", "role": "work", "startedAt": "2026-11-10T09:00:00Z",
+         "day": "2026-11-10", "costRub": 99.0, "costSource": "plusvibe-window"},
+        {"repo": "fixture", "role": "gate:routine", "startedAt": "2026-11-17T09:00:00Z",
+         "day": "2026-11-17", "costRub": None, "costSource": "plusvibe-window"},
+    ]
+    priced = build_overhead(rows, ledger, dispatches)
+    day17 = [day for day in priced["perDay"] if day["at"] == "2026-11-17"]
+    report(priced["taskRub"] == 10.0 and priced["taskBillRub"] == 12.5
+           and priced["taskRows"] == 3 and priced["taskPricedRows"] == 2
+           and bool(day17) and day17[0]["taskRub"] == 10.0
+           and priced["billTotalRub"] is not None, "task-attribution",
+           "taskRub %s (plusvibe-window only), taskBillRub %s (all sources), %d/%d priced row(s), "
+           "perDay taskRub %s, bill %s, share %s" % (
+               priced["taskRub"], priced["taskBillRub"], priced["taskPricedRows"],
+               priced["taskRows"], day17[0]["taskRub"] if day17 else "n/a",
+               priced["billTotalRub"], priced["shareOfBillPct"]))
+
+    # The duplicate key case: the last row wins and the file says so.
+    keys = [row["key"] for row in rows]
+    duplicate_keys = sorted({key for key in keys if keys.count(key) > 1})
+    report(bool(duplicate_keys)
+           and all("overhead-duplicate-key: %s" % key in overhead["warnings"]
+                   for key in duplicate_keys)
+           and len(set(keys)) < len(rows), "duplicate-key",
+           "%d repeated key(s) kept the last row and are reported" % len(duplicate_keys))
+
+    if failures:
+        print("SELFTEST-OVERHEAD failed: %d propert(ies)" % failures, file=sys.stderr)
+        return 1
+    print("SELFTEST-OVERHEAD ok")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Read-only dashboard for the harness feedback loop (stdlib only).")
@@ -1604,7 +2064,13 @@ def main(argv=None):
                         help="disable eval runs from the page (POST /api/eval-run)")
     parser.add_argument("--selftest", action="store_true",
                         help="parse every source, print counts, exit non-zero on a problem")
+    parser.add_argument("--selftest-overhead", metavar="FIXTURE",
+                        help="check the overhead contract against a JSONL fixture "
+                             "(one line per property, exit non-zero on a failure)")
     args = parser.parse_args(argv)
+
+    if args.selftest_overhead:
+        return selftest_overhead(os.path.abspath(args.selftest_overhead))
 
     paths = resolve_paths(os.path.abspath(args.state_dir), os.path.abspath(args.evals))
 
