@@ -88,10 +88,14 @@ def build_summary(..., pricing, ...) -> dict                     # summary.credi
 
 ### Per-row estimate (serve.py)
 
-`build_valuation` дополнительно возвращает `rows[]` — по строке на задачу и на overhead-сессию, с
-`key`, `date`, `credits`, `rub`, `rateRef`, `estimateConfidence`. Значение берётся тем же `rate_at`, что и
-агрегат, поэтому оценка строки и агрегат не могут разойтись. Родительский объект состояния дополняется
-полем `creditsEstimate` на каждой ledger-строке (join по `key`), чтобы UI не пересчитывал курс.
+`build_valuation` дополнительно возвращает `rowEstimates[]` — по элементу на строку ledger с кредитами:
+`{key, date, credits, rub, rateRef, estimateConfidence, reason}`. `key` — `key` строки ledger; дубликат
+`key` недопустим (последняя строка побеждает, как в остальных источниках). Дата — тот же UTC-день
+(`createdAt`), нормализованный тем же кодом, что и для агрегата; строка с `no-date` не входит ни в
+агрегат, ни в `rowEstimates[]` как оценённая. `rub` округляется до копеек при отдаче, но
+`|Σ rowEstimates[].rub − estimatedRub| ≤ 0.005 × n` (агрегат считается из неокруглённых значений).
+Overhead-строки в `rowEstimates[]` не входят: агрегат берёт `kind=kiro`, и набор строк у них общий с
+ledger-строками по кредитам.
 
 ### UI (app.js)
 
@@ -168,6 +172,7 @@ def build_summary(..., pricing, ...) -> dict                     # summary.credi
 | Невалидный живой файл | `valuationStatus = "invalid"`, `--selftest` exit 1 с именем поля |
 | Невалидная фикстура | проверяется как ожидаемый отказ: selftest проходит, если ошибка названа тем полем, которое сломано |
 | Дата строки раньше первой записи | `rubEstimate = null`, `unpricedReason = "no-pricing-period"`, запись в `unpriced[]` |
+| У строки нет кредитов | `creditsEstimate.rub = null`, `reason = "no-credits"`, строка не входит в `rowEstimates[]` как оценённая |
 | Строка без даты | `rubEstimate = null`, `unpricedReason = "no-date"` |
 | `credits = 0` в строке | строка не попадает ни в `credits`, ни в покрытие |
 | Файл меняется во время чтения | кэш по `(mtime_ns, size)`, как у остальных источников |

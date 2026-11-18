@@ -43,11 +43,11 @@ _Tests: mvp_
   - _Requirements: 2.1, 3.6, 4.2, 5.1, 5.2_
 
 - [ ] 4. Кредиты в цене задачи
-  - Файлы: `serve.py`, `app.js`, `index.html`, `styles.css`.
-  - Сервер: `valuation.rows[]` и `creditsEstimate` на каждой ledger-строке (join по `key`), тем же `rate_at`; `null` с причиной, когда кредитов нет или нет периода.
+  - Файлы: `serve.py`, `app.js`, `index.html`, `styles.css`, `README.md`.
+  - Сервер: `valuation.rowEstimates[]` (`{key, date, credits, rub, rateRef, estimateConfidence, reason}`) и `creditsEstimate` на каждой ledger-строке (join по `key`), тем же `rate_at`; `reason` из `no-credits | no-pricing-period | no-date`, `rub = null` в этих случаях.
   - UI: в таблице задач сумма остаётся измеренной, рядом — «≈ {rub} ₽ · оценка» при наличии кредитов; в панели задачи строка «включая Kiro ≈ … (оценка)»; при кредитах без измеренных рублей вместо прочерка — оценка.
   - Сортировка по цене — по измеренной сумме, оценка в неё не входит.
-  - Приёмка: `py -3 serve.py --selftest` зелёный; `node --check app.js`; на живых данных `ra-2`/`ra-3` (кредиты есть, рублей нет) показывают оценку, а не прочерк; задача без кредитов не показывает пометку об оценке; `costRub`, `totalRub`, `perMergedRub` не изменились.
+  - Приёмка: `py -3 serve.py --selftest` зелёный, плюс свойство «оценка по строкам сходится с агрегатом» (`|Σ rowEstimates.rub − estimatedRub| ≤ 0.005 × n`) и снимок `summary.cost` до/после; `node --check app.js`; на живых данных `ra-2`/`ra-3` (кредиты есть, рублей нет) показывают оценку, а не прочерк; задача без кредитов не показывает пометку об оценке; `costRub`, `totalRub`, `perMergedRub` не изменились; `README.md` получает абзац про `creditsEstimate` и `rowEstimates`.
   - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7_
 
 ## Task Dependency Graph
