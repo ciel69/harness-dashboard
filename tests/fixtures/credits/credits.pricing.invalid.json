@@ -1,0 +1,13 @@
+{
+  "currency": "USD",
+  "tiers": [
+    { "id": "sub-1000", "credits": 1000, "usd": 20, "validFrom": "2026-10-01" },
+    { "id": "sub-2000", "credits": 2000, "usd": 40, "validFrom": "2026-10-01" },
+    { "id": "sub-5000", "credits": 5000, "usd": 100, "validFrom": "2026-10-01" }
+  ],
+  "overage": null,
+  "fx": [
+    { "rubPerUsd": 92.5, "validFrom": "2026-10-01" },
+    { "rubPerUsd": 95.0 }
+  ]
+}
