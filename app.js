@@ -1946,11 +1946,7 @@ function renderCostChart(opts) {
       const bucketStart = bucket.start;
       const bucketEnd = bucket.end || bucket.start;
       const daysInBucket = overhead.perDay.filter((day) => {
-        if (state.costGrain === 'day') {
-          return day.at === bucketStart;
-        } else {
-          return day.at >= bucketStart && day.at <= bucketEnd;
-        }
+        return day.at >= bucketStart && day.at <= bucketEnd;
       });
       const overheadSum = daysInBucket.reduce((sum, day) => {
         const sessionRub = day.sessionRub || 0;
@@ -1976,12 +1972,12 @@ function renderCostChart(opts) {
   const iw = W - M.l - M.r;
   const ih = H - M.t - M.b;
 
-  const maxCost = Math.max(...buckets.map((bucket) => 
+  const maxCost = Math.max(...pricedBuckets.map((bucket) => 
     (bucket.cost || 0) + (overheadPerBucket[bucket.key] || 0)));
   const costStep = niceStep(maxCost, 1);
   const costMax = costStep * Math.max(1, Math.ceil(maxCost / costStep));
 
-  const perMerge = buckets.map((bucket) => (
+  const perMerge = pricedBuckets.map((bucket) => (
     bucket.pricedMerged > 0 ? bucket.cost / bucket.pricedMerged : null));
   const perValues = perMerge.filter((value) => value !== null);
   const maxPer = perValues.length ? Math.max(...perValues) : 0;
@@ -2006,11 +2002,11 @@ function renderCostChart(opts) {
     svg.appendChild(svgEl('text', { x: M.l - 6, y: yy + 3.5, 'text-anchor': 'end' }, String(Math.round(value))));
   }
 
-  const groupWidth = iw / buckets.length;
+  const groupWidth = iw / pricedBuckets.length;
   const barWidth = Math.max(4, Math.min(26, groupWidth * 0.45));
   const baseY = M.t + ih;
 
-  buckets.forEach((bucket, index) => {
+  pricedBuckets.forEach((bucket, index) => {
     const center = M.l + index * groupWidth + groupWidth / 2;
     const work = bucket.costWork || 0;
     const gate = bucket.costGate || 0;
@@ -2060,7 +2056,7 @@ function renderCostChart(opts) {
     }, bucket.key));
   });
 
-  const points = buckets
+  const points = pricedBuckets
     .map((bucket, index) => ({ x: M.l + index * groupWidth + groupWidth / 2, value: perMerge[index] }))
     .filter((point) => point.value !== null);
   /* A single priced bucket is a number, not a trend: no line, no right axis. */
@@ -2079,7 +2075,7 @@ function renderCostChart(opts) {
       points: points.map((point) => `${point.x},${yPer(point.value)}`).join(' '),
     }));
     points.forEach((point, index) => {
-      const bucket = buckets.filter((item, i) => perMerge[i] !== null)[index];
+      const bucket = pricedBuckets.filter((item, i) => perMerge[i] !== null)[index];
       const dot = svgEl('circle', { class: 'cost-dot', cx: point.x, cy: yPer(point.value), r: 2.6 });
       dot.appendChild(svgEl('title', {}, `${bucket.key}: ${num(point.value, 2)} ${t('unit.rub')} \u00b7 ${bucket.pricedMerged}/${bucket.merged}`));
       svg.appendChild(dot);
@@ -2858,7 +2854,7 @@ function renderOverhead() {
         <th class="num">${esc(t('col.tokensIn'))}</th>
         <th class="num">${esc(t('col.tokensOut'))}</th>
         <th class="num">${esc(t('col.cache'))}</th>
-        <th class="num">${esc(t('money.colShare'))}</th>
+        <th class="num" title="доля от overhead-сессий; остаток провайдера в неё не входит">${esc(t('money.colShare'))}</th>
       </tr></thead><tbody>
       ${sessions.map((row) => {
         const costDisplay = row.priced 
@@ -2867,8 +2863,8 @@ function renderOverhead() {
             ? `<span class="dim" title="${esc(row.unpricedReason)}">${esc(t('money.coveredByResidual'))}</span>`
             : `<span class="dim" title="${esc(row.unpricedReason || '')}">${esc(t('money.notMeasured'))}</span>`);
         
-        const share = row.priced && overhead.totalRub && overhead.totalRub > 0
-          ? num((100 * row.costRub) / overhead.totalRub, 1) + '%'
+        const share = row.priced && overhead.sessionRub && overhead.sessionRub > 0
+          ? num((100 * row.costRub) / overhead.sessionRub, 1) + '%'
           : DASH;
         
         const modelDisplay = row.model ? esc(row.model) : DASH;
