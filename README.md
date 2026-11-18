@@ -55,6 +55,12 @@ carrying their own tier and FX numbers, and a tier appended at a later date leav
 unchanged to the kopeck. It also compares a snapshot of `summary.cost` and `summary.overhead.totalRub`
 with and without a price file: the estimate may not move measured money.
 
+Money the producer lost can be repaired without re-running a worker:
+
+| Command | What it does |
+|---|---|
+| `orca-orch.ps1 reprice [-Task <repo>/<task>]` | restores a dispatch's `model` from the OpenCode session of its worktree when the dispatch was started without `-Model`, then prices it once through the PlusVibe window; a dispatch that already has `costRub` is never touched, with or without `-Task` |
+
 Default sources:
 
 | Source | Path | Required |
