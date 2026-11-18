@@ -1373,6 +1373,260 @@ def build_projects(rows, specs):
     return out
 
 
+# --------------------------------------------------------------------------- #
+# spec directories on disk
+# --------------------------------------------------------------------------- #
+
+SPEC_TASK_LINE = re.compile(r"^- \[([ x~*])\]")
+SPEC_DIRS = (".kiro/specs", ".opencode/specs")
+SPEC_MODE_LINES = 40
+SPEC_STALE_DAYS = 30
+SPEC_FIXTURES = os.path.join(BASE_DIR, "tests", "fixtures", "specs")
+
+
+def _git_root(path):
+    """Repository root of a checkout or a worktree, without running git.
+
+    A worktree carries `.git` as a file pointing at `<repo>/.git/worktrees/<name>`,
+    so the real root is read from that pointer; a plain checkout owns a `.git`
+    directory and is the root itself.
+    """
+    if not path:
+        return None
+    root = os.path.normpath(path)
+    if not os.path.isdir(root):
+        return None
+    git = os.path.join(root, ".git")
+    if os.path.isdir(git):
+        return root
+    if not os.path.isfile(git):
+        return None
+    try:
+        with open(git, "r", encoding="utf-8-sig") as handle:
+            line = handle.readline().strip()
+    except OSError:
+        return None
+    if not line.lower().startswith("gitdir:"):
+        return None
+    target = os.path.normpath(line.split(":", 1)[1].strip().replace("/", os.sep))
+    parts = target.split(os.sep)
+    lowered = [part.lower() for part in parts]
+    if ".git" not in lowered:
+        return None
+    base = os.sep.join(parts[:lowered.index(".git")])
+    return base if base and os.path.isdir(base) else None
+
+
+def repo_root(path, repo):
+    """Repository root of an Orca task path.
+
+    The recorded worktree may already be gone: its parent is then the container
+    of this repo's worktrees, and any surviving sibling still points at the root
+    where the specs live.
+    """
+    root = _git_root(path)
+    if root:
+        return root
+    normalised = os.path.normpath(path) if path else ""
+    container = os.path.dirname(normalised)
+    if not container or os.path.basename(container).lower() != repo.lower():
+        return None
+    if not os.path.isdir(container):
+        return None
+    try:
+        names = sorted(os.listdir(container))
+    except OSError:
+        return None
+    for name in names:
+        root = _git_root(os.path.join(container, name))
+        if root:
+            return root
+    return None
+
+
+def load_orca_repos(cache, path):
+    """Repository roots from `orca-orch.json`: `tasks[].path` → the repo it belongs to.
+
+    Ten worktrees of one project are one repository, so the roots are deduplicated
+    by repo name; a repo whose directory is gone is a warning, never a failure.
+    """
+    try:
+        state = cache.read_json(path)
+    except DataError as exc:
+        return [], ["orca state unreadable: %s" % exc]
+    if not isinstance(state, dict):
+        return [], []
+    paths = {}
+    for record in (state.get("tasks") or {}).values():
+        if not isinstance(record, dict):
+            continue
+        repo = str(record.get("repo") or "").strip()
+        if not repo:
+            continue
+        paths.setdefault(repo, []).append(str(record.get("path") or "").strip())
+    repos, problems = [], []
+    for repo in sorted(paths, key=str.lower):
+        found = None
+        for item in paths[repo]:
+            found = repo_root(item, repo)
+            if found:
+                break
+        if found is None:
+            problems.append("repo-missing:%s" % repo)
+            continue
+        repos.append((repo, found))
+    return repos, problems
+
+
+def spec_stamp(moment):
+    """UTC datetime -> the ISO shape the rest of the payload uses."""
+    return moment.isoformat().replace("+00:00", "Z")
+
+
+def scan_spec_dir(cache, repo, root, name):
+    """One entry for `<root>/<name>/tasks.md`, plus the warnings it produced.
+
+    The file is read as text and never executed: only lines that start with a
+    checkbox are counted. A file that cannot be decoded still gets an entry with
+    zeros and a `spec-unreadable` warning instead of an exception, so one broken
+    plan never hides the rest of the board.
+    """
+    path = os.path.join(root, name, "tasks.md")
+    if not os.path.isfile(path):
+        return None, []
+    try:
+        mtime = spec_stamp(dt.datetime.fromtimestamp(os.stat(path).st_mtime, dt.timezone.utc))
+    except OSError:
+        mtime = None
+    problems = []
+    try:
+        text = cache.read_text(path)
+    except (OSError, UnicodeDecodeError):
+        text = None
+    if text is None:
+        problems.append("spec-unreadable:%s" % path)
+        text = ""
+    total = open_tasks = in_progress = done = optional = 0
+    mode = None
+    mode_seen = False
+    for index, line in enumerate(text.splitlines()):
+        if not mode_seen and index < SPEC_MODE_LINES and line.startswith("Mode:"):
+            mode_seen = True
+            mode = line[len("Mode:"):].strip() or None
+        match = SPEC_TASK_LINE.match(line)
+        if not match:
+            continue
+        mark = match.group(1)
+        total += 1
+        if mark == "x":
+            done += 1
+        elif mark == "~":
+            in_progress += 1
+        else:
+            # ` ` is open; `*` is the same state with the optional flag on it.
+            open_tasks += 1
+        rest = line[match.end():]
+        if mark == "*" or rest.lstrip().startswith("*") or "(optional)" in rest.lower():
+            optional += 1
+    entry = {
+        "repo": repo,
+        "spec": name,
+        "path": path,
+        "mtime": mtime,
+        "mode": mode,
+        "total": total,
+        "open": open_tasks,
+        "inProgress": in_progress,
+        "done": done,
+        "optional": optional,
+    }
+    return entry, problems
+
+
+def scan_specs(repos, spec_dirs=SPEC_DIRS, cache=None):
+    """Every `<repo>/<spec dir>/*/tasks.md` as (items, warnings).
+
+    A spec is a directory that holds `tasks.md`; a directory without the file is
+    not on the board yet. Items are sorted by repo and name so the payload and
+    the UI stay stable between requests.
+    """
+    cache = cache or SourceCache()
+    items, warnings = [], []
+    for repo, root in repos:
+        for relative in spec_dirs:
+            base = os.path.join(root, *relative.split("/"))
+            if not os.path.isdir(base):
+                continue
+            try:
+                names = sorted(os.listdir(base))
+            except OSError:
+                warnings.append("spec-unreadable:%s" % base)
+                continue
+            for name in names:
+                if not os.path.isdir(os.path.join(base, name)):
+                    continue
+                entry, problems = scan_spec_dir(cache, repo, base, name)
+                if entry is None:
+                    continue
+                items.append(entry)
+                warnings.extend(problems)
+    items.sort(key=lambda item: (item["repo"].lower(), item["spec"].lower()))
+    names_seen = {}
+    for item in items:
+        names_seen.setdefault(spec_name(item["path"])[0], set()).add(item["repo"].lower())
+    for key, owners in names_seen.items():
+        if len(owners) > 1:
+            label = next(item["spec"] for item in items if spec_name(item["path"])[0] == key)
+            warnings.append("spec-name-collision:%s" % label)
+    return items, warnings
+
+
+def build_specs_on_disk(items, rows, warnings=None):
+    """`summary.specsOnDisk`: the disk scan joined with the ledger by spec name.
+
+    The ledger keeps a spec as a path and a disk entry is a directory name, so
+    the join is the last path segment - the rule `spec_name` already applies to
+    the spec table. `dispatched` is simply "the ledger knows this name", and a
+    plan untouched for 30 days without a dispatch is marked stale.
+    """
+    counts = {}
+    for row in rows:
+        key = spec_name(row.get("spec"))[0]
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    now = dt.datetime.now(dt.timezone.utc)
+    out = []
+    for item in items:
+        key = spec_name(item["path"])[0]
+        ledger_rows = counts.get(key, 0)
+        dispatched = ledger_rows > 0
+        moment = parse_ts(item["mtime"])
+        stale = bool(moment and not dispatched
+                     and now - moment > dt.timedelta(days=SPEC_STALE_DAYS))
+        out.append({
+            "repo": item["repo"],
+            "spec": item["spec"],
+            "path": item["path"],
+            "mtime": item["mtime"],
+            "mode": item["mode"],
+            "total": item["total"],
+            "open": item["open"],
+            "inProgress": item["inProgress"],
+            "done": item["done"],
+            "optional": item["optional"],
+            "ledgerRows": ledger_rows,
+            "dispatched": dispatched,
+            "stale": stale,
+        })
+    return {
+        "items": out,
+        "count": len(out),
+        "undispatched": sum(1 for item in out if not item["dispatched"]),
+        "stale": sum(1 for item in out if item["stale"]),
+        "warnings": list(warnings or []),
+    }
+
+
 def iso_week_start(moment):
     day = moment.date() if isinstance(moment, dt.datetime) else moment
     return day - dt.timedelta(days=day.weekday())
@@ -1581,10 +1835,12 @@ def build_overhead(rows, ledger_rows, dispatches):
 
 
 def build_summary(rows, rules, reviews, evals, overhead, warnings,
-                  pricing=None, pricing_problems=None, overhead_rows=None):
+                  pricing=None, pricing_problems=None, overhead_rows=None,
+                  spec_items=None, spec_problems=None):
     # The overhead block travels next to the task bill and never inside it: the
     # four money fields below are copies, `perMergedRub` keeps its own inputs.
     overhead = overhead if isinstance(overhead, dict) else build_overhead([], [], [])
+    warnings = list(warnings or []) + list(spec_problems or [])
     merged = [row for row in rows if row.get("outcome") == "merged"]
     work_values = [row.get("workMinutesMax") for row in rows if row.get("workMinutesMax") is not None]
     work_p90 = percentile(work_values, 0.9)
@@ -1793,6 +2049,7 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
         "window": window,
         "specs": build_specs(rows),
         "projects": build_projects(rows, build_specs(rows)),
+        "specsOnDisk": build_specs_on_disk(spec_items or [], rows, spec_problems),
         "counts": counts,
         "workP90": {
             "value": round2(work_p90),
@@ -1898,14 +2155,18 @@ def build_state(paths, cache=None):
     evals, eval_problems = load_evals(cache, paths["evals"])
     overhead_rows, overhead_problems = load_overhead(cache, paths["overhead"])
     dispatches, dispatch_problems = load_dispatches(cache, paths["orca"])
+    repos, repo_problems = load_orca_repos(cache, paths["orca"])
+    spec_items, spec_problems = scan_specs(repos, cache=cache)
     pricing_path = paths.get("pricing") or os.path.join(paths["state_dir"], PRICING_FILE)
     pricing, pricing_problems = load_pricing(cache, pricing_path)
     warnings = ledger_problems + rule_problems + review_problems + eval_problems
     warnings += overhead_problems + dispatch_problems + pricing_problems
+    warnings += repo_problems + spec_problems
     overhead = build_overhead(overhead_rows, ledger, dispatches)
     summary = build_summary(ledger, rules, reviews, evals, overhead, ledger_problems,
                             pricing=pricing, pricing_problems=pricing_problems,
-                            overhead_rows=overhead_rows)
+                            overhead_rows=overhead_rows,
+                            spec_items=spec_items, spec_problems=repo_problems + spec_problems)
     return {
         "generatedAt": summary["generatedAt"],
         # The page can offer a run button only when the server was started
@@ -2310,6 +2571,109 @@ def selftest_pricing(paths):
     return failures
 
 
+def selftest_specs():
+    """Fixture checks for the disk source, one line per correctness property.
+
+    The fixtures are the owner test of this contract: `with-tasks` exercises the
+    counting rules (three closed, one in progress, three open with two optional,
+    a nested bullet, an upper-case marker and a plain bullet that are not tasks),
+    `empty` must give zeros without a warning, `broken` must give zeros WITH a
+    warning instead of an exception. No fixture carries `Mode:` on purpose, so
+    the mode of every entry must be null.
+    """
+    cache = SourceCache()
+    failures = 0
+
+    def report(ok, name, text):
+        nonlocal failures
+        if not ok:
+            failures += 1
+        print("%s %-13s %-9s %s" % ("[ok]  " if ok else "[fail]", "specs-on-disk", name, text))
+
+    fixture_root = os.path.dirname(SPEC_FIXTURES)
+    fixture_dir = os.path.basename(SPEC_FIXTURES)
+    fixture_repos = [("fixture", fixture_root)]
+    items, warnings = scan_specs(fixture_repos, spec_dirs=(fixture_dir,), cache=cache)
+    block = build_specs_on_disk(items, [], warnings)
+
+    expected_dirs = len([
+        name for name in os.listdir(SPEC_FIXTURES)
+        if os.path.isfile(os.path.join(SPEC_FIXTURES, name, "tasks.md"))
+    ]) if os.path.isdir(SPEC_FIXTURES) else 0
+    unreadable = [code for code in block["warnings"] if str(code).startswith("spec-unreadable:")]
+    report(expected_dirs > 0 and len(block["items"]) == expected_dirs and len(unreadable) == 1,
+           "fixture", "%d entr(ies) from %d dir(s), %d undispatched; warning: %s" % (
+               block["count"], expected_dirs, block["undispatched"],
+               unreadable[0] if unreadable else "none"))
+
+    # Property 2: the counters close. The closing total is what the UI prints as
+    # `done/total`, so a broken sum is a lie on the board, not a cosmetic bug.
+    by_name = {item["spec"]: item for item in block["items"]}
+    summed = all(
+        item["open"] + item["inProgress"] + item["done"] == item["total"]
+        and item["optional"] <= item["total"] for item in block["items"])
+    with_tasks = by_name.get("with-tasks") or {}
+    empty = by_name.get("empty") or {}
+    report(summed and with_tasks.get("total") == 7 and with_tasks.get("open") == 3
+           and with_tasks.get("inProgress") == 1 and with_tasks.get("done") == 3
+           and with_tasks.get("optional") == 2
+           and all(empty.get(key) == 0 for key in
+                   ("total", "open", "inProgress", "done", "optional"))
+           and all(item["mode"] is None for item in block["items"]),
+           "counters", "with-tasks %d/%d done (%d open, %d in progress, %d optional); "
+           "empty all zeros; open+inProgress+done == total everywhere; mode null" % (
+               with_tasks.get("done", -1), with_tasks.get("total", -1),
+               with_tasks.get("open", -1), with_tasks.get("inProgress", -1),
+               with_tasks.get("optional", -1)))
+
+    # Property 3: undispatched is exactly "the ledger has no row for this name".
+    ledger = [{"spec": "E:\\fixtures\\specs\\with-tasks\\tasks.md", "repo": "fixture"}]
+    joined = build_specs_on_disk(items, ledger, warnings)
+    joined_by_name = {item["spec"]: item for item in joined["items"]}
+    mismatched = [item["spec"] for item in joined["items"]
+                  if item["dispatched"] != (item["ledgerRows"] > 0)]
+    report(block["undispatched"] == len(block["items"])
+           and joined_by_name["with-tasks"]["dispatched"] is True
+           and joined_by_name["with-tasks"]["ledgerRows"] == 1
+           and joined["undispatched"] == block["undispatched"] - 1
+           and not mismatched,
+           "dispatched", "%d of %d undispatched without a ledger; one ledger row "
+           "flips with-tasks to dispatched (%d left)" % (
+               block["undispatched"], block["count"], joined["undispatched"]))
+
+    # Error handling: two repos may hold a spec with the same name. Both entries
+    # stay on the board, and the shared name is named in a warning.
+    twin_items, twin_warnings = scan_specs(
+        [("fixture", fixture_root), ("fixture-twin", fixture_root)],
+        spec_dirs=(fixture_dir,), cache=cache)
+    collisions = [code for code in twin_warnings if str(code).startswith("spec-name-collision:")]
+    report(len(twin_items) == 2 * block["count"]
+           and all(("spec-name-collision:%s" % item["spec"]) in collisions
+                   for item in block["items"]),
+           "collision", "%d entr(ies) for two repos, one warning per shared name: %s" % (
+               len(twin_items), ", ".join(collisions) or "none"))
+
+    # Property 4: a broken plan is data about a plan, never an exception, and the
+    # scanner is read-only: the bytes below are not UTF-8 at all.
+    broken = by_name.get("broken") or {}
+    broken_path = os.path.join(SPEC_FIXTURES, "broken", "tasks.md")
+    report(broken.get("total") == 0 and broken.get("done") == 0
+           and ("spec-unreadable:%s" % broken_path) in block["warnings"],
+           "read-only", "broken tasks.md -> entry with zeros + %s, no exception" % (
+               unreadable[0] if unreadable else "no warning"))
+
+    # Error handling: 30 days without a dispatch is stale, and a dispatch clears it.
+    aged = build_specs_on_disk([dict(empty, mtime="2020-01-01T00:00:00Z")], [])
+    aged_dispatched = build_specs_on_disk([dict(with_tasks, mtime="2020-01-01T00:00:00Z")], ledger)
+    report(aged["stale"] == 1 and aged["items"][0]["stale"] is True
+           and aged_dispatched["stale"] == 0,
+           "stale", "mtime 2020-01-01 without a dispatch -> stale; with one -> not stale")
+
+    if failures:
+        print("SELFTEST-SPECS-ON-DISK failed: %d propert(ies)" % failures, file=sys.stderr)
+    return failures
+
+
 def selftest(paths):
     cache = SourceCache()
     failures = 0
@@ -2383,6 +2747,7 @@ def selftest(paths):
         report(False, "overhead", str(exc), sys.stderr)
 
     failures += selftest_pricing(paths)
+    failures += selftest_specs()
 
     try:
         state = build_state(paths, cache)
