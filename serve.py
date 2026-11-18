@@ -100,7 +100,8 @@ OVERHEAD_BY_DESIGN = ("covered-by-residual", "credits-are-not-rubles", "informat
 # Kiro credits never become rubles: the price file only lets the summary show
 # what those credits would cost, always as an estimate and never inside cost.
 PRICING_FILE = "harness-credits-pricing.json"
-PRICING_MISSING = "credits-pricing-missing"
+# No `credits-pricing-missing` code: an absent file is an empty state, reported
+# only through `summary.credits.valuationStatus`. Only a broken file warns.
 PRICING_INVALID = "credits-pricing-invalid:"
 PRICING_REQUIRED = ("tiers", "fx")
 # The field the invalid fixture breaks; the selftest expects exactly this one.
@@ -679,9 +680,10 @@ def _validate_pricing(raw):
 def load_pricing(cache, path, strict=False):
     """The owner-authored price file, read-only and cached by (mtime_ns, size).
 
-    Problems are the exact codes the summary carries upstream: a missing file is
-    `credits-pricing-missing` (an empty state, not a fault), anything doubtful is
-    `credits-pricing-invalid:<field>`.
+    An absent file is a state, not a problem: `pricing` stays None, which the
+    summary reports as `valuationStatus = "missing"`, and nothing is added to
+    `warnings` - a warning is for a broken source, not an optional one. A file
+    that is there but doubtful is `credits-pricing-invalid:<field>`.
     """
     pricing, problems = None, None
     try:
@@ -690,7 +692,7 @@ def load_pricing(cache, path, strict=False):
         problems = [PRICING_INVALID + "json"]
     else:
         if raw is None:
-            problems = [PRICING_MISSING]
+            problems = []
         else:
             pricing, problems = _validate_pricing(raw)
     if problems and strict:
@@ -2101,7 +2103,7 @@ def selftest_pricing(paths):
 
     live_path = paths.get("pricing")
     live, live_problems = load_pricing(cache, live_path) if live_path \
-        else (None, [PRICING_MISSING])
+        else (None, [])
     live_invalid = any(str(code).startswith(PRICING_INVALID) for code in live_problems or ())
     if live:
         report(True, "live", "%d tier(s), %d fx rate(s) from %s" % (
