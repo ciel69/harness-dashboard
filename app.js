@@ -93,6 +93,7 @@ const I18N = {
     'projects.colMode': 'Mode',
     'projects.colMtime': 'Modified',
     'projects.colStatus': 'Status',
+    'projects.colSpent': 'Spent, \u20bd',
     'projects.specNotDispatched': 'not dispatched',
     'projects.specStale': 'stale',
     'projects.specInProgress': 'in progress',
@@ -632,6 +633,7 @@ const I18N = {
     'projects.colMode': 'Режим',
     'projects.colMtime': 'Изменена',
     'projects.colStatus': 'Статус',
+    'projects.colSpent': 'Потрачено, \u20bd',
     'projects.specNotDispatched': 'не диспатчена',
     'projects.specStale': 'устарела',
     'projects.specInProgress': 'в работе',
@@ -1795,7 +1797,7 @@ function renderAll() {
 /* ------------------------------------------------------------------ */
 
 function kpiCard(options) {
-  return `<div class="kpi" data-status="${esc(options.status || 'neutral')}">
+  return `<div class="kpi" data-status="${esc(options.status || 'neutral')}"${options.valueTitle ? ` title="${esc(options.valueTitle)}"` : ''}>
     <div class="kpi-head">
       <span class="kpi-label"${options.title ? ` title="${esc(options.title)}"` : ''}>${esc(options.label)}</span>
       ${statusChip(options.status || 'neutral', options.statusLabel, options.title)}
@@ -2951,14 +2953,39 @@ function projectRows(repo) {
 }
 
 function projectTotals(project) {
-  const spend = project.costRub;
+  const hasTotal = project.totalRub !== null && project.totalRub !== undefined;
+  const hasCost = project.costRub !== null && project.costRub !== undefined;
+  const hasCredits = project.creditsRub !== null && project.creditsRub !== undefined;
+  
+  let spend, spendTitle;
+  if (hasTotal) {
+    spend = `≈ ${moneyCell(project.totalRub)}`;
+    const parts = [];
+    if (hasCost) parts.push(`OpenCode ${moneyCell(project.costRub)} ₽`);
+    if (project.overheadRub !== null && project.overheadRub !== undefined) {
+      parts.push(`${t('projects.overheadLabel')} ${moneyCell(project.overheadRub)} ₽`);
+    }
+    if (hasCredits) parts.push(`Kiro ≈ ${moneyCell(project.creditsRub)} ₽`);
+    spendTitle = parts.join(' · ');
+  } else if (hasCost) {
+    spend = moneyCell(project.costRub);
+    spendTitle = undefined;
+  } else {
+    spend = null;
+    spendTitle = undefined;
+  }
+  
+  const hasPerMerge = project.perMergedRub !== null && project.perMergedRub !== undefined;
+  const perMerge = hasPerMerge && hasCredits ? `≈ ${moneyCell(project.perMergedRub)}` : 
+                  hasPerMerge ? moneyCell(project.perMergedRub) : null;
+  
   return [
-    [t('projects.total'), moneyCell(spend), t('unit.rub'), t('projects.totalSubOne', { specs: project.specs })],
-    [t('projects.perMerge'), moneyCell(project.perMergedRub), t('unit.rub'), t('projects.perMergeSub', { n: project.pricedMerged })],
-    [t('projects.tasksKpi'), int(project.tasks), '', t('projects.tasksSub', { merged: project.merged, specs: project.specs })],
-    [t('projects.pricedKpi'), int(project.priced), '', t('projects.pricedSub', { priced: project.priced, tasks: project.tasks })],
-  ].map(([label, value, unit, sub]) => kpiCard({
-    label, value, unit: unit || undefined, status: 'neutral', sub,
+    [t('projects.total'), spend, t('unit.rub'), t('projects.totalSubOne', { specs: project.specs }), spendTitle],
+    [t('projects.perMerge'), perMerge, t('unit.rub'), t('projects.perMergeSub', { n: project.pricedMerged }), undefined],
+    [t('projects.tasksKpi'), int(project.tasks), '', t('projects.tasksSub', { merged: project.merged, specs: project.specs }), undefined],
+    [t('projects.pricedKpi'), int(project.priced), '', t('projects.pricedSub', { priced: project.priced, tasks: project.tasks }), undefined],
+  ].map(([label, value, unit, sub, valueTitle]) => kpiCard({
+    label, value, unit: unit || undefined, status: 'neutral', sub, valueTitle,
   })).join('');
 }
 
@@ -3004,8 +3031,31 @@ function renderProjects() {
       ? `<p class="caption">${esc(t('projects.missing', { repo }))}</p>`
       : '';
     grid.innerHTML = missing + projects.map((item) => {
-      const spend = item.costRub === null ? DASH : `${moneyCell(item.costRub)} ${t('unit.rub')}`;
-      const per = item.perMergedRub === null ? DASH : `${moneyCell(item.perMergedRub)} ${t('unit.rub')}`;
+      const hasTotal = item.totalRub !== null && item.totalRub !== undefined;
+      const hasCost = item.costRub !== null && item.costRub !== undefined;
+      const hasCredits = item.creditsRub !== null && item.creditsRub !== undefined;
+      
+      let spend, spendTitle;
+      if (hasTotal) {
+        spend = `≈ ${moneyCell(item.totalRub)} ${t('unit.rub')}`;
+        const parts = [];
+        if (hasCost) parts.push(`OpenCode ${moneyCell(item.costRub)} ₽`);
+        if (item.overheadRub !== null && item.overheadRub !== undefined) {
+          parts.push(`${t('projects.overheadLabel')} ${moneyCell(item.overheadRub)} ₽`);
+        }
+        if (hasCredits) parts.push(`Kiro ≈ ${moneyCell(item.creditsRub)} ₽`);
+        spendTitle = parts.join(' · ');
+      } else if (hasCost) {
+        spend = `${moneyCell(item.costRub)} ${t('unit.rub')}`;
+        spendTitle = '';
+      } else {
+        spend = DASH;
+        spendTitle = '';
+      }
+      
+      const hasPerMerge = item.perMergedRub !== null && item.perMergedRub !== undefined;
+      const per = hasPerMerge && hasCredits ? `≈ ${moneyCell(item.perMergedRub)} ${t('unit.rub')}` : 
+                  hasPerMerge ? `${moneyCell(item.perMergedRub)} ${t('unit.rub')}` : DASH;
       
       /* Count specs on disk for this project */
       const specsOnDisk = state.data?.summary?.specsOnDisk;
@@ -3027,7 +3077,7 @@ function renderProjects() {
         }</span></div>`
         : '';
       
-      return `<a class="project-card" href="#projects/${encodeURIComponent(item.repo)}">
+      return `<a class="project-card" href="#projects/${encodeURIComponent(item.repo)}" ${spendTitle ? `title="${esc(spendTitle)}"` : ''}>
         <div class="pc-head">
           <span class="pc-name">${esc(item.repo)}</span>
           <span class="pc-go" aria-hidden="true">→</span>
@@ -3060,19 +3110,44 @@ function renderProjects() {
         <th class="num">${esc(t('money.colTasks'))}</th>
         <th class="num">${esc(t('money.colMerged'))}</th>
         <th class="num">${esc(t('money.colPricedShort'))}</th>
-        <th class="num">${esc(t('money.colSpent'))}</th>
+        <th class="num">${esc(t('projects.colSpent'))}</th>
         <th class="num">${esc(t('money.colPerMergeShort'))}</th>
         <th class="num">${esc(t('money.colTokensShort'))}</th>
       </tr></thead><tbody>
-      ${specs.map((spec) => `<tr>
-        <td class="strong">${esc(spec.name || t('money.noSpec'))}</td>
-        <td class="num">${int(spec.tasks)}</td>
-        <td class="num">${int(spec.merged)}</td>
-        <td class="num ${spec.priced ? '' : 'dim'}">${int(spec.priced)}</td>
-        <td class="num ${spec.costRub === null ? 'dim' : ''}">${spec.costRub === null ? DASH : moneyCell(spec.costRub)}</td>
-        <td class="num ${spec.perMergedRub === null ? 'dim' : ''}">${spec.perMergedRub === null ? DASH : moneyCell(spec.perMergedRub)}</td>
-        <td class="num dim">${spec.tokens === null ? DASH : compactNum(spec.tokens)}</td>
-      </tr>`).join('')}
+      ${specs.map((spec) => {
+        const hasTotal = spec.totalRub !== null && spec.totalRub !== undefined;
+        const hasCost = spec.costRub !== null && spec.costRub !== undefined;
+        const hasCredits = spec.creditsRub !== null && spec.creditsRub !== undefined;
+        
+        let spent, spentTitle;
+        if (hasTotal) {
+          spent = `≈ ${moneyCell(spec.totalRub)}`;
+          const parts = [];
+          if (hasCost) parts.push(`OpenCode ${moneyCell(spec.costRub)} ₽`);
+          if (hasCredits) parts.push(`Kiro ≈ ${moneyCell(spec.creditsRub)} ₽`);
+          spentTitle = parts.join(' · ');
+        } else if (hasCost) {
+          spent = moneyCell(spec.costRub);
+          spentTitle = '';
+        } else {
+          spent = `<span class="dim">${DASH}</span>`;
+          spentTitle = '';
+        }
+        
+        const hasPerMerge = spec.perMergedRub !== null && spec.perMergedRub !== undefined;
+        const perMerge = hasPerMerge && hasCredits ? `≈ ${moneyCell(spec.perMergedRub)}` : 
+                        hasPerMerge ? moneyCell(spec.perMergedRub) : `<span class="dim">${DASH}</span>`;
+        
+        return `<tr>
+          <td class="strong">${esc(spec.name || t('money.noSpec'))}</td>
+          <td class="num">${int(spec.tasks)}</td>
+          <td class="num">${int(spec.merged)}</td>
+          <td class="num ${spec.priced ? '' : 'dim'}">${int(spec.priced)}</td>
+          <td class="num ${hasTotal || hasCost ? '' : 'dim'}" ${spentTitle ? `title="${esc(spentTitle)}"` : ''}>${spent}</td>
+          <td class="num ${hasPerMerge ? '' : 'dim'}">${perMerge}</td>
+          <td class="num dim">${spec.tokens === null ? DASH : compactNum(spec.tokens)}</td>
+        </tr>`;
+      }).join('')}
       </tbody></table>`
     : `<p class="empty-cell">${esc(t('money.specsEmpty'))}</p>`;
 
