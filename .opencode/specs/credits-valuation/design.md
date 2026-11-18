@@ -80,7 +80,7 @@ def build_summary(..., pricing, ...) -> dict                     # summary.credi
 }
 ```
 
-`summary.credits.valuationStatus` — `ok | missing | invalid`; при `missing`/`invalid` `valuation = null`, а код ошибки идёт в верхнеуровневый `warnings` (`credits-pricing-missing` / `credits-pricing-invalid:<field>`).
+`summary.credits.valuationStatus` — `ok | missing | invalid`; при `missing`/`invalid` `valuation = null`, а код ошибки идёт в верхнеуровневый `warnings` (`credits-pricing-invalid:<field>`); у `missing` предупреждения нет — статус и путь в UI достаточно.
 
 Источник строк: `ledger[].credits` (только это поле, не `creditsWork + creditsGate`) и `overhead` строки `kind=kiro`. Дата строки — UTC-день из `createdAt` / `at`; нераспознанная — `unpricedReason = "no-date"`.
 
@@ -157,7 +157,7 @@ def build_summary(..., pricing, ...) -> dict                     # summary.credi
 
 | Отказ | Поведение |
 |---|---|
-| Файла нет | `valuationStatus = "missing"`, `valuation = null`, warning `credits-pricing-missing`; `--selftest` печатает empty state и зелёный |
+| Файла нет | `valuationStatus = "missing"`, `valuation = null`, без warning; `--selftest` печатает empty state и зелёный |
 | Невалидный живой файл | `valuationStatus = "invalid"`, `--selftest` exit 1 с именем поля |
 | Невалидная фикстура | проверяется как ожидаемый отказ: selftest проходит, если ошибка названа тем полем, которое сломано |
 | Дата строки раньше первой записи | `rubEstimate = null`, `unpricedReason = "no-pricing-period"`, запись в `unpriced[]` |
