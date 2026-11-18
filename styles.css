@@ -619,3 +619,5 @@ tbody tr:nth-child(even):hover td:first-child { background: #18222d; }
   line-height: 1.45;
 }
 #verdict-limits { margin-top: 6px; }
+
+#kpi-period { margin: -4px 0 14px; color: var(--muted); }

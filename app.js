@@ -118,8 +118,10 @@ const I18N = {
     'overview.violations': 'Rule breaks',
     'overview.violTitle': 'A task that broke a harness rule: ran too long, continued without a fresh brief, or waited too long for review',
     'overview.cost': 'Money spent',
-    'overview.costSub': '{avg} per merged task \u00b7 price known for {n} of {rows}',
-    'overview.costTitle': 'Rubles are the provider bill for tokens (PlusVibe). Kiro credits are a separate unit and are not included.',
+    'overview.costSub': 'the whole period \u00b7 {avg} per merged task \u00b7 price known for {n} of {rows}',
+    'overview.costTitle': 'Rubles are the provider bill for tokens (PlusVibe), summed over every priced task in the ledger. Kiro credits are a separate unit and are not included.',
+    'overview.period': 'Data covers {range}: {days} day(s), {rows} task(s). Every number above is for that whole window, not for today.',
+    'overview.periodEmpty': 'No data yet: the ledger has no task with a date.',
     'kind.task-over-30min': 'worked over 30 min',
     'kind.continue-after-gate': 'continued without a review',
     'kind.over-90min-to-gate': 'waited over 90 min for review',
@@ -490,8 +492,10 @@ const I18N = {
     'overview.violations': 'Нарушения правил',
     'overview.violTitle': 'Задача нарушила правило харнесса: слишком долго работала, продолжила без нового разбора или долго ждала ревью',
     'overview.cost': 'Потрачено денег',
-    'overview.costSub': '{avg} за слитую задачу \u00b7 цена известна у {n} из {rows}',
-    'overview.costTitle': 'Рубли — счёт провайдера за токены (PlusVibe). Кредиты Kiro — отдельная единица, сюда не входят.',
+    'overview.costSub': 'за весь период \u00b7 {avg} на слитую задачу \u00b7 цена у {n} из {rows}',
+    'overview.costTitle': 'Рубли — счёт провайдера за токены (PlusVibe), сумма по всем задачам с ценой в ledger. Кредиты Kiro — отдельная единица, сюда не входят.',
+    'overview.period': 'Данные за {range}: дней {days}, задач {rows}. Все числа выше — за это окно целиком, а не за сегодня.',
+    'overview.periodEmpty': 'Данных пока нет: в ledger нет ни одной задачи с датой.',
     'kind.task-over-30min': 'работали дольше 30 мин',
     'kind.continue-after-gate': 'продолжили без разбора',
     'kind.over-90min-to-gate': 'ждали ревью дольше 90 мин',
@@ -911,8 +915,16 @@ function cellClass(...parts) {
   return parts.filter(Boolean).join(' ');
 }
 
-function shortTime(isoValue) {
-  if (!isoValue) return DASH;
+/* "2026-11-13" and "2026-11-18" -> "13.11 – 18.11.2026": the year once. */
+function dayRange(from, to) {
+  const a = String(from || '').split('-');
+  const b = String(to || '').split('-');
+  if (a.length !== 3 || b.length !== 3) return `${from || DASH} \u2013 ${to || DASH}`;
+  const start = a[0] === b[0] ? `${a[2]}.${a[1]}` : `${a[2]}.${a[1]}.${a[0]}`;
+  return `${start} \u2013 ${b[2]}.${b[1]}.${b[0]}`;
+}
+
+function shortTime(isoValue) {  if (!isoValue) return DASH;
   const text = String(isoValue);
   const match = text.match(/^(\d{4})-(\d{2})-(\d{2})T?(\d{2}:\d{2})?/);
   if (!match) return esc(text);
@@ -1364,6 +1376,16 @@ function renderOverview() {
     }),
   ];
   $('kpis').innerHTML = cards.join('');
+
+  const window = s.window || {};
+  const period = $('kpi-period');
+  if (period) {
+    period.textContent = window.from && window.to
+      ? t('overview.period', {
+        range: dayRange(window.from, window.to), days: window.days, rows: window.rows,
+      })
+      : t('overview.periodEmpty');
+  }
 
   const worst = [work.status, fix.status, violations.status].includes('red') ? 'red'
     : [work.status, fix.status, violations.status].includes('yellow') ? 'yellow' : 'green';

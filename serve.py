@@ -607,6 +607,13 @@ def build_summary(rows, rules, reviews, evals, warnings):
 
     now = dt.datetime.now(dt.timezone.utc)
     stamps = [row.get("createdAtParsed") for row in rows if row.get("createdAtParsed")]
+    days_seen = sorted({stamp[:10] for stamp in stamps})
+    window = {
+        "from": days_seen[0] if days_seen else None,
+        "to": days_seen[-1] if days_seen else None,
+        "days": len(days_seen),
+        "rows": len(rows),
+    }
     reference = max([now.date()] + [dt.date.fromisoformat(stamp[:10]) for stamp in stamps])
 
     week_start = iso_week_start(reference)
@@ -750,6 +757,7 @@ def build_summary(rows, rules, reviews, evals, warnings):
 
     return {
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
+        "window": window,
         "counts": counts,
         "workP90": {
             "value": round2(work_p90),
