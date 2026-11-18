@@ -1,0 +1,26 @@
+diff --git a/.orca/overhead-fix/harness-ledger.before.ps1 b/.orca/overhead-fix/harness-ledger.after.ps1
+index 2ae8ee8..e487863 100644
+--- a/.orca/overhead-fix/harness-ledger.before.ps1
++++ b/.orca/overhead-fix/harness-ledger.after.ps1
+@@ -223,9 +223,18 @@ function Invoke-OpencodeApiText([string]$Path) {
+   $exe = Get-Command opencode -ErrorAction SilentlyContinue
+   if (-not $exe) { return $null }
+   $global:LASTEXITCODE = 0
+-  $text = (& $exe.Source 'api' 'get' $Path 2>$null) -join "`n"
+-  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($text)) { return $null }
+-  return $text
++  $savedOutputEncoding = $OutputEncoding
++  $savedConsoleEncoding = [Console]::OutputEncoding
++  try {
++    $OutputEncoding = [Text.Encoding]::UTF8
++    [Console]::OutputEncoding = [Text.Encoding]::UTF8
++    $text = (& $exe.Source 'api' 'get' $Path 2>$null) -join "`n"
++    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($text)) { return $null }
++    return $text
++  } finally {
++    $OutputEncoding = $savedOutputEncoding
++    [Console]::OutputEncoding = $savedConsoleEncoding
++  }
+ }
+ 
+ function Get-OpenCodeSessions {
