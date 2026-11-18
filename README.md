@@ -54,7 +54,7 @@ text instead of running it. Deleting or editing data stays a human action in the
 
 **Overview** - five KPI cards (merged tasks, work p90 against 30 min, fix-round share against 10%,
 violations against a target of 0, rubles spent) plus, when the overhead source carries data, a sixth
-card **Outside tasks** («Над задачами») with the same share and coverage, all with a red/yellow/green
+card **Not linked to tasks** (Не привязано к задачам) with the same share and coverage, all with a red/yellow/green
 border and a chip that only appears when something needs attention, a verdict line with the colour
 legend, an **efficiency trend** (harness efficiency in percent per day, its median as a dashed
 reference, teal above the median and amber below; hovering a day opens a tip with its facts and a
@@ -74,8 +74,7 @@ and red marks stay on `workMinutesMax > 30`, `continuations > 0`, `minutesToFirs
 Deep link: `#tasks/<repo>/<task>`.
 
 **Money** - the bill on its own screen, bucketed by day (toggle to weekly): total spent with worker
-time / routine gates / deep gates as four KPIs and a fifth card **Outside tasks** («Оркестрация вне
-задач») for the overhead bucket, the spend-per-bucket chart with the rubles-per-merge line when two
+time / routine gates / deep gates as four KPIs and a fifth card **Not linked to tasks** (Не привязано к задачам) for the overhead bucket, the spend-per-bucket chart with the rubles-per-merge line when two
 buckets carry a price, rubles per merged task in the panel head, the ten most expensive tasks (click
 a row to open it in Tasks), and **cost per spec** — tasks, merges, priced tasks, rubles spent,
 rubles per merge and tokens for every spec in the ledger, with the average per priced spec in the
@@ -208,10 +207,13 @@ Required: `run`, `task`, `result`, `at`. `result` is `pass | fail`. Optional num
 
 ### `harness-overhead.jsonl` - one JSON object per row
 
-The account bill outside task worktrees: sessions that ran somewhere other than a task worktree,
-plus the PlusVibe residual the provider billed beyond what the dispatches already carry. The
-producer writes it next to the ledger in the same run, so it is **required if present** - a missing
-file is an empty state, not an error.
+Sessions that no task record owns: sessions that ran somewhere other than a task worktree, plus the
+PlusVibe residual the provider billed beyond what the dispatches already carry. Measured on 2026-11-18,
+1582 of 1604 session rows (3 633 of 3 637 RUB) predate 2026-11-17, the day per-task money and tokens
+started being recorded, so the bucket is mostly ordinary worker and gate work from before that - the
+same work, without attribution, not a separate cost centre. The producer writes the file next to the
+ledger in the same run, so it is **required if present** - a missing file is an empty state, not an
+error.
 
 Required: `key`, `kind`, `at` (`YYYY-MM-DD`, UTC). `kind` is one of
 `session | residual | kiro | account`. Common optional: `repo`, `priced`, `costRub`,
@@ -264,7 +266,7 @@ Null rules:
 * `evals` - runs, rows, tasks, last run and its pass rate;
 * `limits`, `warnings`.
 
-`summary.overhead` is the account bill outside tasks, computed from the overhead source and never
+`summary.overhead` is the spend that no task record owns, computed from the overhead source and never
 from the ledger. Twenty-three keys, in five groups:
 
 * money and units - `totalRub` (`sessionRub` + `residualRub`), `sessionRub`, `residualRub`,
@@ -336,7 +338,10 @@ same denominator as the KPI: one merged task that actually has a value.
 split is a best effort, so the task panel carries the chip "role split is approximate" and the Money
 view repeats the count. `costPriced` / `costUnpriced` drive the coverage row ("8 of 9 dispatches").
 
-**Overhead is a separate bucket, not a task cost.** It is the money the account paid outside every
+**Overhead is a separate bucket, not a task cost.** It is spend that no task record owns: measured on
+2026-11-18, 1582 of 1604 session rows (3 633 of 3 637 RUB) predate 2026-11-17, the day per-task money
+and tokens started being recorded, so almost all of the bucket is ordinary worker and gate work from
+before that - the same work, without attribution. It is the money the account paid outside every
 task worktree — sessions that ran elsewhere plus the PlusVibe residual — and it is **never added to
 `rubles per merge`** or to any other per-task figure: the per-merge number is the task bill only.
 The bucket carries the same coverage rule as every other sum: rubles over priced sessions, the count
