@@ -1465,6 +1465,7 @@ def load_orca_repos(cache, path):
             continue
         paths.setdefault(repo, []).append(str(record.get("path") or "").strip())
     repos, problems = [], []
+    unresolved = []
     for repo in sorted(paths, key=str.lower):
         found = None
         for item in paths[repo]:
@@ -1472,9 +1473,24 @@ def load_orca_repos(cache, path):
             if found:
                 break
         if found is None:
+            unresolved.append(repo)
+            continue
+        repos.append((repo, found))
+    # A project whose worktrees are all gone cannot point at its own root, but Orca
+    # keeps repositories side by side. A sibling of a root we did resolve is the
+    # second chance; it still has to be a git repository to count.
+    for repo in unresolved:
+        found = None
+        for _, known in repos:
+            candidate = os.path.join(os.path.dirname(known), repo)
+            if os.path.isdir(candidate) and _git_root(candidate):
+                found = candidate
+                break
+        if found is None:
             problems.append("repo-missing:%s" % repo)
             continue
         repos.append((repo, found))
+    repos.sort(key=lambda item: item[0].lower())
     return repos, problems
 
 
