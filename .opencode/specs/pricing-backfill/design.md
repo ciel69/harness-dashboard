@@ -80,6 +80,7 @@ command 'reprice' [-Task <name>]
 | Несколько моделей | `ambiguous-model`, диспатч не оценён |
 | Окно без запросов | `no-requests-in-window`, `costRub` остаётся `null` |
 | Задача без бюджетного снимка | снимок создаётся из сохранённых `costRub` диспатчей |
+| Окно диспатча пересекается с оценённым | `overlapping-window`, диспатч не оценён |
 | Ключ PlusVibe отсутствует | ошибка `plusvibe-key` до первой записи, состояние не тронуто |
 
 ## Testing Strategy
