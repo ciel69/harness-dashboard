@@ -539,6 +539,82 @@ def bucket_efficiency(bucket):
     return score, factors
 
 
+def spec_name(spec):
+    """Turn a spec path into a stable, readable name.
+
+    The ledger stores the same spec as `E:\\...\\specs\\v3-room-pressure\\tasks.md`,
+    `e:/.../v3-room-pressure/tasks.md` and `.kiro/specs/v3-room-pressure/tasks.md`,
+    so grouping must ignore separators, case and the file name.
+    """
+    if not spec:
+        return "", ""
+    parts = [part for part in re.split(r"[\\/]+", str(spec).strip()) if part and part != "."]
+    if not parts:
+        return "", ""
+    if "." in parts[-1]:
+        parts = parts[:-1]
+    if not parts:
+        return "", ""
+    name = parts[-1]
+    return name.lower(), name
+
+
+def build_specs(rows):
+    """Per-spec totals. Rubles and tokens follow the same rules as everywhere:
+    only priced rows carry a price, and coverage is reported next to the sum."""
+    groups = {}
+    for row in rows:
+        key, name = spec_name(row.get("spec"))
+        bucket_key = f"{row.get('repo') or ''}/{key}"
+        bucket = groups.get(bucket_key)
+        if bucket is None:
+            bucket = {
+                "key": bucket_key,
+                "name": name,
+                "repo": row.get("repo") or "",
+                "tasks": 0,
+                "merged": 0,
+                "priced": 0,
+                "unpriced": 0,
+                "pricedMerged": 0,
+                "costRub": 0.0,
+                "workRub": 0.0,
+                "gateRub": 0.0,
+                "tokens": 0,
+                "tasksWithTokens": 0,
+            }
+            groups[bucket_key] = bucket
+        bucket["tasks"] += 1
+        if row.get("outcome") == "merged":
+            bucket["merged"] += 1
+        if row_is_priced(row):
+            bucket["priced"] += 1
+            bucket["costRub"] += row.get("costRub") or 0.0
+            bucket["workRub"] += row.get("costWorkRub") or 0.0
+            bucket["gateRub"] += (row.get("costGateRoutineRub") or 0.0) + (row.get("costGateDeepRub") or 0.0)
+            if row.get("outcome") == "merged":
+                bucket["pricedMerged"] += 1
+        elif row.get("costReported") is not None:
+            bucket["unpriced"] += 1
+        if (row.get("tokensIn") or 0) or (row.get("tokensOut") or 0):
+            bucket["tokens"] += (row.get("tokensIn") or 0) + (row.get("tokensOut") or 0) + (row.get("cacheRead") or 0)
+            bucket["tasksWithTokens"] += 1
+
+    specs = []
+    for bucket in groups.values():
+        bucket["costRub"] = round4(bucket["costRub"]) if bucket["priced"] else None
+        bucket["workRub"] = round4(bucket["workRub"]) if bucket["priced"] else None
+        bucket["gateRub"] = round4(bucket["gateRub"]) if bucket["priced"] else None
+        bucket["tokens"] = bucket["tokens"] if bucket["tasksWithTokens"] else None
+        bucket["perMergedRub"] = (
+            round4(bucket["costRub"] / bucket["pricedMerged"])
+            if bucket["costRub"] is not None and bucket["pricedMerged"] else None)
+        specs.append(bucket)
+
+    specs.sort(key=lambda item: (-(item["costRub"] or 0), -item["tasks"]))
+    return specs
+
+
 def iso_week_start(moment):
     day = moment.date() if isinstance(moment, dt.datetime) else moment
     return day - dt.timedelta(days=day.weekday())
@@ -758,6 +834,7 @@ def build_summary(rows, rules, reviews, evals, warnings):
     return {
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "window": window,
+        "specs": build_specs(rows),
         "counts": counts,
         "workP90": {
             "value": round2(work_p90),

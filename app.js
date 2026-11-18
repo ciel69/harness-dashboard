@@ -34,7 +34,7 @@ const state = {
   costGrain: 'day',
   lang: initialLang(),
   density: readStored(DENSITY_KEY, ['compact', 'full']) || 'compact',
-  filters: { q: '', repo: '', outcome: '', mode: '', runtime: '', minMax: '', maxMax: '' },
+  filters: { q: '', repo: '', outcome: '', mode: '', runtime: '', spec: '', minMax: '', maxMax: '' },
   sort: { key: 'createdAtParsed', dir: -1 },
   selected: null,
   pendingTask: null,
@@ -200,6 +200,18 @@ const I18N = {
     'money.colGate': 'Gates \u20bd',
     'money.colTokens': 'Tok in',
     'money.perMergeStat': '{value} per merge',
+    'money.specsTitle': 'Cost per spec',
+    'money.specsCaption': 'A spec is a group of tasks from one spec file. Price is known for {priced} of {specs} spec(s); the average per priced spec is {avg}. A spec with no priced task shows a dash, never 0.',
+    'money.specsCount': '{tasks} task(s) in {specs} spec(s)',
+    'money.specsEmpty': 'No spec in the ledger yet.',
+    'money.noSpec': '(no spec)',
+    'money.colSpec': 'Spec',
+    'money.colTasks': 'Tasks',
+    'money.colMerged': 'Merged',
+    'money.colPricedShort': 'Priced',
+    'money.colSpent': 'Spent, \u20bd',
+    'money.colPerMergeShort': '\u20bd / merge',
+    'money.colTokensShort': 'Tokens',
 
     'value.notPriced': 'not priced',
 
@@ -240,6 +252,7 @@ const I18N = {
     'filter.search': 'Search',
     'filter.searchHint': 'task, key, spec, agent, run',
     'filter.repo': 'Repo',
+    'filter.spec': 'Spec',
     'filter.outcome': 'Outcome',
     'filter.mode': 'Mode',
     'filter.runtime': 'Runtime',
@@ -574,6 +587,18 @@ const I18N = {
     'money.colGate': 'Гейты \u20bd',
     'money.colTokens': 'Ток. вход',
     'money.perMergeStat': '{value} за слияние',
+    'money.specsTitle': 'Стоимость по спекам',
+    'money.specsCaption': 'Спека — это группа задач из одного файла спеки. Цена известна у {priced} из {specs} спек; в среднем на спеку с ценой — {avg}. У спеки без оценённых задач стоит прочерк, а не ноль.',
+    'money.specsCount': 'задач {tasks} в {specs} спеках',
+    'money.specsEmpty': 'Спек в ledger пока нет.',
+    'money.noSpec': '(без спеки)',
+    'money.colSpec': 'Спека',
+    'money.colTasks': 'Задач',
+    'money.colMerged': 'Слито',
+    'money.colPricedShort': 'С ценой',
+    'money.colSpent': 'Потрачено, \u20bd',
+    'money.colPerMergeShort': '\u20bd за слитую',
+    'money.colTokensShort': 'Токены',
 
     'value.notPriced': 'не оценено',
 
@@ -614,6 +639,7 @@ const I18N = {
     'filter.search': 'Поиск',
     'filter.searchHint': 'задача, ключ, спека, агент, прогон',
     'filter.repo': 'Репозиторий',
+    'filter.spec': 'Спека',
     'filter.outcome': 'Итог',
     'filter.mode': 'Режим',
     'filter.runtime': 'Среда',
@@ -1053,7 +1079,7 @@ function init() {
   $('task-filters').addEventListener('change', onFilterInput);
   $('task-filters').addEventListener('click', (event) => {
     if (event.target.closest('[data-reset]')) {
-      state.filters = { q: '', repo: '', outcome: '', mode: '', runtime: '', minMax: '', maxMax: '' };
+      state.filters = { q: '', repo: '', outcome: '', mode: '', runtime: '', spec: '', minMax: '', maxMax: '' };
       renderTasks();
     }
   });
@@ -1193,10 +1219,22 @@ async function loadData() {
 
 /* Old ledger rows carry no cost fields at all; a row without a priced billing
    is unknown, not free. Everything money-related hangs off this one flag. */
+/* Same normalisation as serve.py: the ledger writes one spec three ways
+   (`E:\\...\\specs\\x\\tasks.md`, `e:/x/tasks.md`, `.kiro/specs/x/tasks.md`), so
+   the filter must group by the directory name, not the raw path. */
+function specName(spec) {
+  if (!spec) return '';
+  const parts = String(spec).trim().split(/[\\/]+/).filter((part) => part && part !== '.');
+  if (!parts.length) return '';
+  if (parts[parts.length - 1].indexOf('.') !== -1) parts.pop();
+  return parts.length ? parts[parts.length - 1] : '';
+}
+
 function decorateRows(rows) {
   rows.forEach((row) => {
     const priced = (row.costReported || 0) > 0;
     row.isPriced = priced;
+    row.specName = specName(row.spec);
     row.costGateRub = priced
       ? (row.costGateRoutineRub || 0) + (row.costGateDeepRub || 0)
       : null;
@@ -2174,6 +2212,66 @@ function renderMoney() {
   $('money-caption').innerHTML += ` \u00b7 ${esc(cost.foreignRequests
     ? t('money.foreign', { n: cost.foreignRequests })
     : t('money.foreignNone'))}`;
+
+  renderSpecs();
+}
+
+/* Cost per spec: the same honesty rules as the task list - sums only over priced
+   rows, coverage in the header, a dash where nothing was priced. */
+function renderSpecs() {
+  const host = $('money-specs');
+  if (!host) return;
+  const specs = state.data.summary.specs || [];
+  const count = $('money-specs-count');
+  const note = $('money-specs-note');
+
+  if (!specs.length) {
+    host.innerHTML = `<p class="empty-cell">${esc(t('money.specsEmpty'))}</p>`;
+    if (count) count.textContent = '';
+    if (note) note.textContent = '';
+    return;
+  }
+
+  const priced = specs.filter((spec) => spec.costRub !== null);
+  const totalPriced = priced.reduce((sum, spec) => sum + spec.costRub, 0);
+  const tasks = specs.reduce((sum, spec) => sum + spec.tasks, 0);
+
+  if (count) count.textContent = t('money.specsCount', { tasks, specs: specs.length });
+  if (note) {
+    note.textContent = t('money.specsCaption', {
+      priced: priced.length,
+      specs: specs.length,
+      avg: priced.length ? money(totalPriced / priced.length) : DASH,
+    });
+  }
+
+  host.innerHTML = `<table><thead><tr>
+      <th>${esc(t('money.colSpec'))}</th>
+      <th class="num">${esc(t('money.colTasks'))}</th>
+      <th class="num">${esc(t('money.colMerged'))}</th>
+      <th class="num">${esc(t('money.colPricedShort'))}</th>
+      <th class="num">${esc(t('money.colSpent'))}</th>
+      <th class="num">${esc(t('money.colPerMergeShort'))}</th>
+      <th class="num">${esc(t('money.colTokensShort'))}</th>
+    </tr></thead><tbody>
+    ${specs.map((spec) => {
+    const name = spec.name || t('money.noSpec');
+    const spent = spec.costRub === null ? `<span class="dim">${DASH}</span>` : moneyCell(spec.costRub);
+    const perMerge = spec.perMergedRub === null ? `<span class="dim">${DASH}</span>` : moneyCell(spec.perMergedRub);
+    return `<tr>
+        <td class="strong" style="white-space:normal;max-width:340px">
+          <div>${esc(name)}</div>
+          <div class="dim" style="font-size:11px">${esc(spec.repo)}</div>
+        </td>
+        <td class="num">${int(spec.tasks)}</td>
+        <td class="num">${int(spec.merged)}</td>
+        <td class="num ${spec.priced ? '' : 'dim'}">${int(spec.priced)}</td>
+        <td class="num" title="${esc(spec.costRub === null ? t('value.notPriced') : moneyExact(spec.costRub))}">${spent}</td>
+        <td class="num ${spec.perMergedRub === null ? 'dim' : ''}" title="${esc(t('money.colPerMergeShort'))}">${perMerge}</td>
+        <td class="num dim">${spec.tokens === null ? DASH : compactNum(spec.tokens)}</td>
+      </tr>`;
+  }).join('')}
+    </tbody></table>`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2294,6 +2392,7 @@ function filteredRows() {
   const maxMax = f.maxMax === '' ? null : Number(f.maxMax);
   return state.data.ledger.filter((row) => {
     if (f.repo && row.repo !== f.repo) return false;
+    if (f.spec && row.specName !== f.spec) return false;
     if (f.outcome && row.outcome !== f.outcome) return false;
     if (f.mode && row.mode !== f.mode) return false;
     if (f.runtime && row.runtime !== f.runtime) return false;
@@ -2354,10 +2453,12 @@ function renderTaskFilters() {
   const outcomeValues = uniqueValues('outcome');
   const modeValues = uniqueValues('mode');
   const runtimeValues = uniqueValues('runtime');
+  const specValues = uniqueValues('specName');
   /* A select with no values is a dead control; the ledger simply has no such field filled. */
   $('task-filters').innerHTML = [
     `<div class="field grow"><label for="f-q">${esc(t('filter.search'))}</label><input id="f-q" data-filter="q" type="search" placeholder="${esc(t('filter.searchHint'))}" value="${esc(state.filters.q)}"></div>`,
     repoValues.length > 1 ? selectField('repo', t('filter.repo'), repoValues) : '',
+    specValues.length ? selectField('spec', t('filter.spec'), specValues) : '',
     outcomeValues.length > 1 ? selectField('outcome', t('filter.outcome'), outcomeValues) : '',
     modeValues.length ? selectField('mode', t('filter.mode'), modeValues) : '',
     runtimeValues.length > 1 ? selectField('runtime', t('filter.runtime'), runtimeValues) : '',

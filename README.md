@@ -60,10 +60,10 @@ rework / cost-per-merge / priced-coverage stats under it, a weekly SVG bar chart
 tasks with a fix round (toggle to daily), and a violation bar list by rule.
 
 **Tasks** - every ledger row in a sortable table (click a header). The default *Compact* view is nine
-columns: task, repo, outcome, rubles, work max, time to first gate, fix rounds, verdict and creation
-date. **All fields** adds mode, runtime, attempts, continuations, gate rounds, work/gate rubles, Kiro
-credits, input/output/cached tokens and total minutes. Filters cover repo, outcome, mode, runtime,
-work-minutes range and free text; a filter with no values in the ledger is not rendered. Clicking a
+columns: task, repo, outcome, rubles, longest work, time to review, reworks, verdict and creation date.
+**All fields** adds mode, runtime, attempts, continuations, gate rounds, work/gate rubles, Kiro
+credits, input/output/cached tokens and total minutes. Filters cover repo, spec, outcome, mode,
+runtime, work-minutes range and free text; a filter with no values in the ledger is not rendered. Clicking a
 row opens a side panel with every field, labelled in plain language with the raw key as a tooltip:
 money split into worker time, routine gates and deep gates with a dispatch-coverage row, exact tokens,
 and Kiro credits in their own group. Nulls are marked "missing", an unpriced row says "not priced",
@@ -72,10 +72,13 @@ Deep link: `#tasks/<repo>/<task>`.
 
 **Money** - the bill on its own screen, bucketed by day (toggle to weekly): total spent with worker
 time / routine gates / deep gates as four KPIs, the spend-per-bucket chart with the rubles-per-merge
-line when two buckets carry a price, rubles per merged task in the panel head, and the ten most
-expensive tasks (click a row to open it in Tasks). With no priced row the whole view is one empty
-state that says so. Kiro credits and the count of tasks whose role split is approximate appear on one
-line above the chart, never added to rubles.
+line when two buckets carry a price, rubles per merged task in the panel head, the ten most expensive
+tasks (click a row to open it in Tasks), and **cost per spec** — tasks, merges, priced tasks, rubles
+spent, rubles per merge and tokens for every spec in the ledger, with the average per priced spec in
+the header. A spec is identified by its directory name, so the three ways the ledger spells the same
+path collapse into one row; a spec without a priced task shows a dash. With no priced row the whole
+view is one empty state that says so. Kiro credits and the count of tasks whose role split is
+approximate appear on one line above the chart, never added to rubles.
 
 **Rules** - the registry with status, metric, before -> after from the newest review's `decide`
 block, a verdict badge (keep / revert / gathering / unmeasured / awaiting-probe) with the reviewer's
