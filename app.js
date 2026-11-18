@@ -78,6 +78,9 @@ const I18N = {
     'app.copy': 'copy',
     'app.copied': 'copied',
     'app.selected': 'selected',
+    'app.freshness.behind': 'snapshot is behind: Orca has {orcaTasks} tasks, snapshot has {ledgerRows}',
+    'app.freshness.stale': 'snapshot from {ledgerAt}, Orca modified {orcaAt}',
+    'app.freshness.unknown': 'snapshot not read',
 
     'overview.specsOnDisk': 'specs on disk: {count}, undispatched {undispatched}',
     'overview.specsOnDiskStale': 'specs on disk: {count}, undispatched {undispatched}, stale {stale}',
@@ -596,6 +599,9 @@ const I18N = {
     'app.copy': 'копировать',
     'app.copied': 'скопировано',
     'app.selected': 'выделено',
+    'app.freshness.behind': 'снимок отстаёт: в Orca {orcaTasks} задач, в снимке {ledgerRows}',
+    'app.freshness.stale': 'снимок от {ledgerAt}, Orca менялась {orcaAt}',
+    'app.freshness.unknown': 'снимок не прочитан',
 
     'overview.specsOnDisk': 'спеки на диске: {count}, из них без задач {undispatched}',
     'overview.specsOnDiskStale': 'спеки на диске: {count}, из них без задач {undispatched}, из них устарели {stale}',
@@ -1216,6 +1222,16 @@ function shortTime(isoValue) {  if (!isoValue) return DASH;
   return match[4] ? `${match[1]}-${match[2]}-${match[3]} ${match[4]}` : `${match[1]}-${match[2]}-${match[3]}`;
 }
 
+/* "2026-11-18T15:23" -> "18.11 15:23" */
+function shortDateTime(isoValue) {
+  if (!isoValue) return DASH;
+  const text = String(isoValue);
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})T?(\d{2}:\d{2})?/);
+  if (!match) return text;
+  if (!match[4]) return `${match[3]}.${match[2]}`;
+  return `${match[3]}.${match[2]} ${match[4]}`;
+}
+
 function chip(status, label, title) {
   return `<span class="chip chip-${esc(status || 'neutral')}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</span>`;
 }
@@ -1575,12 +1591,74 @@ function hideBanner(id) {
 }
 
 /* ------------------------------------------------------------------ */
+/* freshness indicator (ledger vs Orca state)                         */
+/* ------------------------------------------------------------------ */
+
+function renderFreshnessLine(summary) {
+  const line = $('freshness-line');
+  if (!summary || !summary.freshness) {
+    line.hidden = true;
+    return;
+  }
+  
+  const fresh = summary.freshness;
+  if (!fresh.stale) {
+    line.hidden = true;
+    return;
+  }
+  
+  let text = '';
+  let titleText = '';
+  let severity = 'warn'; // 'warn' or 'quiet'
+  
+  if (fresh.status === 'unknown') {
+    text = t('app.freshness.unknown');
+    titleText = (fresh.warnings || []).join('; ');
+    severity = 'warn';
+  } else if (fresh.behind > 0) {
+    text = t('app.freshness.behind', { 
+      orcaTasks: fresh.orcaTasks, 
+      ledgerRows: fresh.ledgerRows 
+    });
+    titleText = fresh.command || '';
+    severity = 'warn';
+  } else {
+    text = t('app.freshness.stale', { 
+      ledgerAt: shortDateTime(fresh.ledgerAt),
+      orcaAt: shortDateTime(fresh.orcaAt)
+    });
+    titleText = fresh.command || '';
+    severity = 'quiet';
+  }
+  
+  line.textContent = text;
+  line.title = titleText;
+  line.className = 'freshness-line' + (severity === 'quiet' ? ' quiet' : '');
+  
+  if (fresh.command) {
+    line.classList.add('clickable');
+    line.dataset.copy = fresh.command;
+    line.style.cursor = 'pointer';
+  } else {
+    line.classList.remove('clickable');
+    delete line.dataset.copy;
+    line.style.cursor = 'default';
+  }
+  
+  line.hidden = false;
+}
+
+/* ------------------------------------------------------------------ */
 /* render the overhead bucket (spend no task record owns)              */
 /* ------------------------------------------------------------------ */
 
 function renderAll() {
   const data = state.data;
   $('generated').textContent = t('app.generated', { time: shortTime(data.generatedAt) });
+  
+  /* Freshness indicator next to generated-at date */
+  renderFreshnessLine(data.summary);
+  
   const sources = data.sources || {};
   const hint = $('source-hint');
   hint.textContent = t('app.sources', {
