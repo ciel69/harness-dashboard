@@ -163,7 +163,7 @@ sessions in a worktree are not counted", see *Known gap*). Hovering the line sho
 with its tier date and the RUB per USD with its FX date, taken from `valuation.rateRefs[]` and never
 recomputed in the client. When no rate covers the dates the line reads «Kiro: оценки нет · кредиты есть
 ({credits}), но ни один тариф не покрывает их даты» / "no estimate …". This line is **never** part of
-the hero value: `hero.value != hero.value + credits.valuation.estimatedRub` holds by construction.
+With an estimate present the headline becomes `hero.value = measured + estimatedRub` and carries the `≈` sign; without one it stays the measured number. `costRub`, `totalRub`, `billTotalRub`, `shareOfBillPct` and `perMergedRub` never include the estimate.
 
 A `<details>` block under the card carries the rest: what the bucket without a task record is, the full
 estimate scope, one line per rate group with the rate, both dates and the rubles that group produced,

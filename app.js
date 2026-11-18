@@ -286,6 +286,8 @@ const I18N = {
     'money.colModel': 'Model',
     'money.colTitle': 'Title',
     'money.colShare': 'Share',
+    'col.priceTitleBoth': 'exact OpenCode price {exact} \u00b7 Kiro \u2248 {est} ({credits} credits, {ref})',
+    'col.priceTitleEstimateOnly': 'only the Kiro estimate is known: \u2248 {est} ({credits} credits, {ref})',
     'money.colShareTitle': 'Share of the overhead sessions; the provider residual is not part of it',
     'money.coveredByResidual': 'in residual',
     'money.notMeasured': 'not measured',
@@ -807,6 +809,8 @@ const I18N = {
     'money.colModel': 'Модель',
     'money.colTitle': 'Название',
     'money.colShare': 'Доля',
+    'col.priceTitleBoth': 'точная цена OpenCode {exact} \u00b7 Kiro \u2248 {est} ({credits} кр., {ref})',
+    'col.priceTitleEstimateOnly': 'известна только оценка Kiro: \u2248 {est} ({credits} кр., {ref})',
     'money.colShareTitle': 'Доля от overhead-сессий; остаток провайдера в неё не входит',
     'money.coveredByResidual': 'в остатке',
     'money.notMeasured': 'не измерено',
@@ -3457,7 +3461,10 @@ const TASK_COLUMNS = [
         // Both known: show combined with ≈
         displayed = `≈ ${moneyCell(total)}`;
         cls = 'num';
-        title = `точная цена OpenCode ${money(costRub)} ₽ · Kiro ≈ ${money(creditsRub)} ₽ (${num(row.credits || 0, 2)} кр., ${esc(row.creditsEstimate.rateRef || '')})`;
+        title = t('col.priceTitleBoth', {
+          exact: money(costRub), est: money(creditsRub),
+          credits: num(row.credits || 0, 2), ref: row.creditsEstimate.rateRef || '',
+        });
       } else if (row.isPriced && !hasEstimate) {
         // Only measured known
         displayed = moneyCell(costRub);
@@ -3471,7 +3478,10 @@ const TASK_COLUMNS = [
         // Only estimate known
         displayed = `≈ ${moneyCell(creditsRub)}`;
         cls = 'num estimate';
-        title = `только оценка Kiro известна: ≈ ${money(creditsRub)} ₽ (${num(row.credits || 0, 2)} кр., ${esc(row.creditsEstimate.rateRef || '')})`;
+        title = t('col.priceTitleEstimateOnly', {
+          est: money(creditsRub), credits: num(row.credits || 0, 2),
+          ref: row.creditsEstimate.rateRef || '',
+        });
       } else {
         // Nothing known
         title = t('value.notPriced');

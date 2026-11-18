@@ -28,7 +28,7 @@ _Tests: mvp_
   - `valuationStatus = "missing"` → путь к файлу; `"invalid"` → путь и поле из кода ошибки; никогда `0 ₽`.
   - i18n RU/EN.
   - Приёмка: `node --check app.js`; на живом `/api/state` проверяется каждое из: `hero.value == cost.totalRub + overhead.totalRub` и
-  `hero.value != hero.value + credits.valuation.estimatedRub`; строка задач равна `cost.totalRub`;
+  `hero.value == measured + estimatedRub when an estimate exists, and the measured number alone otherwise`; строка задач равна `cost.totalRub`;
   доля равна `100*overhead.totalRub/hero.value` с точностью до 0.1; покрытие сессий равно
   `pricedSessions/(sessions-coveredSessions)`; строка оценки содержит `estimatedCredits/credits` и
   `estimatedRows/rows`; `valuationStatus`, `credits-pricing-invalid:<field>` и `sources.pricing` наблюдаемы
