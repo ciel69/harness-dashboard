@@ -1379,9 +1379,15 @@ function init() {
     if (!row) return;
     openChartTip(priceTipCard(row), event.clientX, event.clientY);
   }, true);
-  $('task-table-wrap').addEventListener('mouseleave', (event) => {
+  // mouseout, not mouseleave: leaving the cell for the tip itself must keep the card
+  // open, and the pointer has to cross other cells to reach it.
+  $('task-table-wrap').addEventListener('mouseout', (event) => {
     const priceCell = event.target.closest('td.price-cell');
-    if (priceCell) scheduleChartTipClose();
+    if (!priceCell) return;
+    const to = event.relatedTarget;
+    if (to && (to === priceCell || priceCell.contains(to))) return;
+    if (to && to.closest && to.closest('#chart-tip')) return;
+    scheduleChartTipClose();
   }, true);
   $('task-table-wrap').addEventListener('focusin', (event) => {
     const priceCell = event.target.closest('td.price-cell');
