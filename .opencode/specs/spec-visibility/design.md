@@ -100,6 +100,7 @@ def build_specs_on_disk(items, rows) -> dict            # summary.specsOnDisk
 | Нет `Mode:` | `mode = null`, не ошибка |
 | Имя спеки с не-ASCII | UTF-8 чтение, имя как есть |
 | Спека есть в ledger, нет на диске | показывается только из ledger (существующее поведение), в `specsOnDisk` не попадает |
+| Два репозитория с одинаковым именем спеки | последний сегмент неуникален: `ledgerRows` и `dispatched` могут относиться к соседнему репозиторию; запись всё равно показывается + warning `spec-name-collision:<name>` |
 | 30+ суток без диспатча | `stale = true`, UI помечает |
 
 ## Testing Strategy

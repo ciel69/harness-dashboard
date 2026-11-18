@@ -34,11 +34,12 @@ Scope: видимость спек, которые ещё не стали зад
 
 1. WHEN сервер собирает состояние THE он SHALL обойти для каждого репозитория из `orca-orch.json` каталоги `.kiro\specs\*\tasks.md` и `.opencode\specs\*\tasks.md`.
 2. WHEN каталог найден THE запись SHALL содержать `repo`, `spec` (имя каталога), `path`, `mtime`, `mode` (строка `Mode:` из `tasks.md`, `null` если нет), `total`, `open`, `inProgress`, `done`, `optional`, `ledgerRows`, `dispatched` (bool).
-3. WHEN в ledger есть строки с этим `spec` THE `ledgerRows` SHALL быть их числом, а `dispatched` — `true`; иначе `false`.
-4. IF `tasks.md` не читается или не содержит строк-задач THEN запись всё равно SHALL появиться с `total = 0` и warning `spec-unreadable:<path>`.
-5. WHEN репозиторий недоступен на диске THE он SHALL быть пропущен без падения, с warning `repo-missing:<repo>`.
-6. WHEN спека на диске старше 30 суток и не диспатчена THE она SHALL быть помечена `stale = true`.
-7. WHEN состояние отдано THE `summary.specsOnDisk` SHALL содержать `items[]`, `count`, `undispatched`, `stale`.
+3. WHEN задача помечена опциональной (`- [ ]*` или `(optional)`) THE она SHALL считаться одновременно в `optional` и в одном из `open`/`inProgress`/`done` по своему состоянию, чтобы тождество `open + inProgress + done == total` и `optional <= total` держались всегда.
+4. WHEN в ledger есть строки с этим `spec` THE `ledgerRows` SHALL быть их числом, а `dispatched` — `true`; иначе `false`.
+5. IF `tasks.md` не читается или не содержит строк-задач THEN запись всё равно SHALL появиться с `total = 0` и warning `spec-unreadable:<path>`.
+6. WHEN репозиторий недоступен на диске THE он SHALL быть пропущен без падения, с warning `repo-missing:<repo>`.
+7. WHEN спека на диске старше 30 суток и не диспатчена THE она SHALL быть помечена `stale = true`.
+8. WHEN состояние отдано THE `summary.specsOnDisk` SHALL содержать `items[]`, `count`, `undispatched`, `stale`, `warnings[]`.
 
 ### Requirement 2: Дашборд
 
