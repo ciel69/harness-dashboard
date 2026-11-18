@@ -120,9 +120,9 @@ const I18N = {
     'overview.fixTitle': 'A merged task that a review sent back and that needed another dispatch',
     'overview.violations': 'Rule breaks',
     'overview.violTitle': 'A task that broke a harness rule: ran too long, continued without a fresh brief, or waited too long for review',
-    'overview.cost': 'Task bill',
-    'overview.costSub': '{avg} per merged task \u00b7 priced {n} of {rows} \u00b7 spend without task attribution excluded',
-    'overview.costTitle': 'Rubles attributed to tasks: the provider bill for their tokens and their worktree sessions. Spend that no task record owns and Kiro credits are not included.',
+    'overview.perMerge': 'Per merged task',
+    'overview.perMergeSub': 'task bill over {n} merged task(s) with a price \u00b7 spend outside tasks excluded',
+    'overview.perMergeTitle': 'Task bill divided by the merged tasks that have a price. Spend that no task record owns is not part of it.',
     'overview.period': 'Data covers {range}: {days} day(s), {rows} task(s). Every number above is for that whole window, not for today.',
     'overview.periodEmpty': 'No data yet: the ledger has no task with a date.',
     'kind.task-over-30min': 'worked over 30 min',
@@ -181,9 +181,14 @@ const I18N = {
     'money.empty': 'No prices collected yet',
     'money.emptyBody': 'Every row has costReported = 0, so the bill is unknown rather than zero. As soon as the ledger producer records billing, this view fills itself.',
     'money.chartTitle': 'Spend per period',
-    'money.total': 'Task bill',
-    'money.totalSub': '{priced} of {rows} priced rows \u00b7 {unpriced} unpriced',
-    'money.totalTitle': 'Task rows only: worker time and gates. Spend that no task record owns has its own card and is not counted here.',
+    'money.heroLabel': 'Total spent',
+    'money.heroTitle': 'Measured provider bill: the task bill plus spend that no task record owns. The Kiro estimate is not part of this number.',
+    'money.heroPartTasks': 'tasks',
+    'money.unlinked': 'not linked to tasks',
+    'money.heroTasks': '{label} {value} \u00b7 priced {priced} of {rows} rows',
+    'money.heroOverhead': '{label} {value} \u00b7 sessions {sessions}',
+    'money.heroMissing': 'No data: {parts}',
+    'money.rolesCaption': 'Task bill by role: {total} \u00b7 priced {priced} of {rows} ledger rows \u00b7 {unpriced} unpriced',
     'money.creditsNote': 'Kiro credits: {value} \u2014 a separate unit, never added to rubles.',
     'money.work': 'Worker time',
     'money.gateRoutine': 'Routine gates',
@@ -203,14 +208,18 @@ const I18N = {
     'money.colGate': 'Gates \u20bd',
     'money.colTokens': 'Tok in',
     'money.perMergeStat': '{value} per merge',
-    'money.valuationLine': 'Kiro as rubles (estimate)',
-    'money.valuationAmount': '{amount}',
-    'money.valuationCoverage': '{credits} of {total} cr \u00b7 {rows} of {totalRows} rows',
-    'money.valuationTooltip': 'Rate: {usdPerCredit} USD/credit (from {tierDate}), FX: {rubPerUsd} RUB/USD (from {fxDate}). Scope: dispatches and Kiro sessions outside tasks. A Kiro session opened by hand inside a task worktree is not counted.',
+    'money.heroEstimate': 'Kiro \u2248 {value} \u00b7 estimate \u00b7 {estimated}/{credits} credits \u00b7 {estRows}/{rows} rows',
+    'money.heroEstimateNone': 'Kiro: no estimate \u00b7 {credits} credits exist, but no rate covers their dates',
+    'money.heroReason': '{reason}: {n} row(s)',
+    'money.reason.no-pricing-period': 'no rate for the date',
+    'money.reason.no-date': 'no date',
+    'money.detailSummary': 'Details',
+    'money.detailRate': 'Rate {usd} USD/credit (from {tierDate}) \u00d7 FX {fx} RUB/USD (from {fxDate}) \u00b7 {credits} cr \u2192 {rub}',
+    'money.detailUnpriced': 'Without a rate: {credits} cr in {n} row(s)',
+    'money.valuationScope': 'Estimate scope: dispatches and Kiro sessions outside tasks. A Kiro session opened by hand inside a task worktree is not counted.',
     'money.valuationMissing': 'Pricing file not found: {path}',
-    'money.valuationInvalid': 'Invalid pricing file: {path}, field: {field}',
-    'money.valuationNotEstimated': 'Not estimated',
-    'overview.valuationLine': 'Kiro as rubles (estimate)',
+    'money.valuationInvalid': 'Kiro: invalid pricing file {path}, field: {field}',
+    'money.valuationInvalidNoField': 'Kiro: invalid pricing file {path}, the field is not named',
     'projects.caption': 'One card per project. Rubles come from priced rows only; a project with nothing priced shows a dash, never 0. Open a project for its own page with its specs and daily chart.',
     'projects.empty': 'No project in the ledger yet.',
     'projects.total': 'Spent in total',
@@ -243,12 +252,7 @@ const I18N = {
     'money.colSpent': 'Spent, \u20bd',
     'money.colPerMergeShort': '\u20bd / merge',
     'money.colTokensShort': 'Tokens',
-    'money.overhead': 'Not linked to tasks',
-    'money.overheadSub': '{share} of the whole bill · sessions {sessionCov} · tasks {taskCov} · almost all before 2026-11-17, when per-task money was not recorded',
     'money.overheadTitle': 'Sessions that no task record owns: almost all predate 2026-11-17, when per-task money and tokens were not recorded yet (measured 2026-11-18). Not a separate cost centre - the same work, without attribution.',
-    'money.overheadCoverageSession': '{priced}/{measured}',
-    'money.overheadCoverageTask': '{priced}/{total}',
-    'money.overheadCoverageComplete': 'at least {priced}/{total}',
     'money.overheadEmpty': 'The producer did not collect overhead',
     'money.overheadEmptyCommand': 'Run: powershell -File %USERPROFILE%\\.config\\opencode\\scripts\\harness-ledger.ps1',
     'money.overheadNote': 'Residual measured for {priced} day(s).',
@@ -268,7 +272,6 @@ const I18N = {
     'money.gapsCount': '{n} day(s)',
     'money.colProvider': 'Provider',
     'money.colResidual': 'Residual',
-    'money.overheadAboveTasks': 'Not linked to tasks',
     'money.overheadExcluded': 'Overhead not included',
     'money.overheadLegend': 'overhead',
 
@@ -616,9 +619,9 @@ const I18N = {
     'overview.fixTitle': 'Слитая задача, которую ревью вернуло на доработку и потребовался ещё один прогон',
     'overview.violations': 'Нарушения правил',
     'overview.violTitle': 'Задача нарушила правило харнесса: слишком долго работала, продолжила без нового разбора или долго ждала ревью',
-    'overview.cost': 'Счёт задач',
-    'overview.costSub': '{avg} за слитую задачу \u00b7 цена известна у {n} из {rows} \u00b7 траты без привязки к задачам не входят',
-    'overview.costTitle': 'Рубли, приписанные задачам: провайдерский счёт за их токены и сессии в их worktree. Траты без привязки к задачам и кредиты Kiro сюда не входят.',
+    'overview.perMerge': 'За слитую задачу',
+    'overview.perMergeSub': 'счёт задач на {n} слитых задач с ценой \u00b7 траты вне задач не входят',
+    'overview.perMergeTitle': 'Счёт задач, делённый на слитые задачи, у которых известна цена. Траты без привязки к задачам сюда не входят.',
     'overview.period': 'Данные за {range}: дней {days}, задач {rows}. Все числа выше — за это окно целиком, а не за сегодня.',
     'overview.periodEmpty': 'Данных пока нет: в ledger нет ни одной задачи с датой.',
     'kind.task-over-30min': 'работали дольше 30 мин',
@@ -677,9 +680,14 @@ const I18N = {
     'money.empty': 'Цены ещё не собраны',
     'money.emptyBody': 'У всех строк costReported = 0, то есть счёт неизвестен, а не равен нулю. Как только ledger начнёт записывать биллинг, экран заполнится сам.',
     'money.chartTitle': 'Затраты по интервалам',
-    'money.total': 'Счёт задач',
-    'money.totalSub': 'оценено {priced} из {rows} строк с биллингом \u00b7 без цены {unpriced}',
-    'money.totalTitle': 'Сумма по задачам: работа воркеров и гейты. Траты без привязки к задачам показаны отдельной карточкой и здесь не учитываются.',
+    'money.heroLabel': 'Всего потрачено',
+    'money.heroTitle': 'Измеренный счёт провайдера: счёт задач плюс траты без привязки к задачам. Оценка Kiro в это число не входит.',
+    'money.heroPartTasks': 'задачи',
+    'money.unlinked': 'не привязано к задачам',
+    'money.heroTasks': '{label} {value} \u00b7 цена у {priced} из {rows} строк',
+    'money.heroOverhead': '{label} {value} \u00b7 сессии {sessions}',
+    'money.heroMissing': 'Нет данных: {parts}',
+    'money.rolesCaption': 'Счёт задач по ролям: {total} \u00b7 цена у {priced} из {rows} строк ledger \u00b7 без цены {unpriced}',
     'money.creditsNote': 'Кредиты Kiro: {value} \u2014 отдельная единица, с рублями не складываются.',
     'money.work': 'Работа воркеров',
     'money.gateRoutine': 'Рутинные гейты',
@@ -699,14 +707,18 @@ const I18N = {
     'money.colGate': 'Гейты \u20bd',
     'money.colTokens': 'Ток. вход',
     'money.perMergeStat': '{value} за слияние',
-    'money.valuationLine': 'Kiro в пересчёте (оценка)',
-    'money.valuationAmount': '{amount}',
-    'money.valuationCoverage': '{credits} из {total} кр \u00b7 {rows} из {totalRows} строк',
-    'money.valuationTooltip': 'Ставка: {usdPerCredit} USD/кредит (от {tierDate}), курс: {rubPerUsd} RUB/USD (от {fxDate}). Область: диспатчи и Kiro-сессии вне задач. Kiro-сессия, открытая вручную внутри task worktree, не учитывается.',
+    'money.heroEstimate': 'Kiro \u2248 {value} \u00b7 оценка \u00b7 {estimated}/{credits} кредитов \u00b7 {estRows}/{rows} строк',
+    'money.heroEstimateNone': 'Kiro: оценки нет \u00b7 кредиты есть ({credits}), но ни один тариф не покрывает их даты',
+    'money.heroReason': '{reason}: {n} строк',
+    'money.reason.no-pricing-period': 'нет тарифа на дату',
+    'money.reason.no-date': 'нет даты',
+    'money.detailSummary': 'Подробнее',
+    'money.detailRate': 'Ставка {usd} USD/кредит (с {tierDate}) \u00d7 курс {fx} RUB/USD (с {fxDate}) \u00b7 {credits} кр. \u2192 {rub}',
+    'money.detailUnpriced': 'Без тарифа: {credits} кр. в {n} строках',
+    'money.valuationScope': 'Область оценки: диспатчи и Kiro-сессии вне задач. Kiro-сессия, открытая вручную внутри task worktree, не учитывается.',
     'money.valuationMissing': 'Файл тарифов не найден: {path}',
-    'money.valuationInvalid': 'Невалидный файл тарифов: {path}, поле: {field}',
-    'money.valuationNotEstimated': 'Не оценено',
-    'overview.valuationLine': 'Kiro в пересчёте (оценка)',
+    'money.valuationInvalid': 'Kiro: невалидный файл тарифов {path}, поле: {field}',
+    'money.valuationInvalidNoField': 'Kiro: невалидный файл тарифов {path}, поле не указано',
     'projects.caption': 'Одна карточка — один проект. Рубли — только по оценённым задачам; где цены нет, стоит прочерк, а не ноль. Откройте проект — у него своя страница со спеками и графиком по дням.',
     'projects.empty': 'Проектов в ledger пока нет.',
     'projects.total': 'Потрачено всего',
@@ -739,12 +751,7 @@ const I18N = {
     'money.colSpent': 'Потрачено, \u20bd',
     'money.colPerMergeShort': '\u20bd за слитую',
     'money.colTokensShort': 'Токены',
-    'money.overhead': 'Не привязано к задачам',
-    'money.overheadSub': '{share} общего счёта \u00b7 сессии {sessionCov} \u00b7 задачи {taskCov} \u00b7 почти всё до 17.11, когда суммы по задачам не писались',
     'money.overheadTitle': 'Сессии, которые не принадлежат ни одной задаче: почти все — до 17.11.2026, когда суммы и токены по спекам ещё не записывались (замер 18.11.2026). Это не отдельная статья расходов, а та же работа без привязки.',
-    'money.overheadCoverageSession': '{priced}/{measured}',
-    'money.overheadCoverageTask': '{priced}/{total}',
-    'money.overheadCoverageComplete': 'не менее {priced}/{total}',
     'money.overheadEmpty': 'Продюсер overhead не собирал',
     'money.overheadEmptyCommand': 'Запустите: powershell -File %USERPROFILE%\\.config\\opencode\\scripts\\harness-ledger.ps1',
     'money.overheadNote': 'Остаток измерен за {priced} сут.',
@@ -764,7 +771,6 @@ const I18N = {
     'money.gapsCount': 'дней {n}',
     'money.colProvider': 'Провайдер',
     'money.colResidual': 'Остаток',
-    'money.overheadAboveTasks': 'Не привязано к задачам',
     'money.overheadExcluded': 'overhead не входит',
     'money.overheadLegend': 'overhead',
 
@@ -1587,6 +1593,157 @@ function kpiCard(options) {
   </div>`;
 }
 
+/* ------------------------------------------------------------------ */
+/* the money headline: one total, its split and the Kiro estimate      */
+/* ------------------------------------------------------------------ */
+
+const PRICING_FILE_HINT = '%USERPROFILE%\\.config\\opencode\\state\\harness-credits-pricing.json';
+const PRICING_INVALID_PREFIX = 'credits-pricing-invalid:';
+
+/* `credits-pricing-invalid:<field>` becomes { field }; the field is null when
+   the warning carries none, and the whole result is null without the warning. */
+function pricingInvalidWarning(warnings) {
+  const hit = (Array.isArray(warnings) ? warnings : [])
+    .find((item) => typeof item === 'string' && item.startsWith(PRICING_INVALID_PREFIX));
+  if (hit === undefined) return null;
+  return { field: hit.slice(PRICING_INVALID_PREFIX.length).trim() || null };
+}
+
+function unpricedReasonLabel(reason) {
+  const key = `money.reason.${reason}`;
+  const dict = I18N[state.lang] || I18N.en;
+  return dict[key] || I18N.en[key] || String(reason);
+}
+
+/* "no rate for the date: 12 row(s), no date: 1 row(s)" from valuation.unpriced. */
+function unpricedReasonList(valuation) {
+  const counts = new Map();
+  (valuation.unpriced || []).forEach((item) => {
+    const reason = item.unpricedReason || 'unknown';
+    counts.set(reason, (counts.get(reason) || 0) + 1);
+  });
+  return Array.from(counts, ([reason, n]) => t('money.heroReason', { reason: unpricedReasonLabel(reason), n }));
+}
+
+/* The estimate as the headline shows it. Everything it needs comes in as an
+   argument: the credits block and the top-level warnings.
+   Returns { line, kind, details }: `kind` is 'estimate' or 'problem' (or null
+   when there is nothing to say), `details` goes into the expandable part. */
+function valuationView(credits, warnings) {
+  const status = (credits && credits.valuationStatus) || 'missing';
+  const valuation = credits && credits.valuation;
+  const view = { line: null, kind: null, details: [] };
+
+  if (status === 'invalid') {
+    const problem = pricingInvalidWarning(warnings);
+    view.kind = 'problem';
+    view.line = problem && problem.field
+      ? t('money.valuationInvalid', { path: PRICING_FILE_HINT, field: problem.field })
+      : t('money.valuationInvalidNoField', { path: PRICING_FILE_HINT });
+    return view;
+  }
+  if (status !== 'ok') {
+    // A missing price file is an empty state, not a fault, but the line must still
+    // name the file the owner has to create.
+    view.kind = 'estimate';
+    view.line = t('money.valuationMissing', { path: PRICING_FILE_HINT });
+    return view;
+  }
+  if (!valuation || !(valuation.credits > 0)) return view;
+
+  view.kind = 'estimate';
+  view.details.push(t('money.valuationScope'));
+  const reasons = unpricedReasonList(valuation);
+
+  if (!Number.isFinite(valuation.estimatedRub)) {
+    view.line = t('money.heroEstimateNone', { credits: num(valuation.credits, 0) })
+      + (reasons.length ? ` \u00b7 ${reasons.join(', ')}` : '');
+    return view;
+  }
+
+  view.line = t('money.heroEstimate', {
+    value: money(valuation.estimatedRub),
+    estimated: num(valuation.estimatedCredits, 0),
+    credits: num(valuation.credits, 1),
+    estRows: int(valuation.estimatedRows),
+    rows: int(valuation.rows),
+  });
+  // Rates are shown only when the server sent them; nothing is reconstructed.
+  (valuation.rateRefs || []).forEach((ref) => {
+    if (!ref || !Number.isFinite(ref.usdPerCredit) || !Number.isFinite(ref.rubPerUsd)
+      || !ref.tierValidFrom || !ref.fxValidFrom) return;
+    view.details.push(t('money.detailRate', {
+      usd: String(ref.usdPerCredit),
+      tierDate: ref.tierValidFrom,
+      fx: String(ref.rubPerUsd),
+      fxDate: ref.fxValidFrom,
+      credits: num(ref.credits, 0),
+      rub: money(ref.rub),
+    }));
+  });
+  if (valuation.unpricedCredits > 0) {
+    view.details.push(t('money.detailUnpriced', {
+      credits: num(valuation.unpricedCredits, 0), n: (valuation.unpriced || []).length,
+    }) + (reasons.length ? ` \u00b7 ${reasons.join(', ')}` : ''));
+  }
+  return view;
+}
+
+let heroDetailsOpen = false;
+document.addEventListener('toggle', (event) => {
+  const node = event.target;
+  if (node && node.classList && node.classList.contains('kpi-detail')) heroDetailsOpen = node.open;
+}, true);
+
+/* One block for "how much was spent": the measured total (task bill plus spend
+   no task record owns), its two parts and, apart and marked, the Kiro estimate.
+   The estimate is never folded into the number. */
+function totalSpentCard(summary, warnings) {
+  const cost = summaryCost(summary);
+  const overhead = summary.overhead || {};
+  // One pipeline for every "task bill" number on the page: the ledger rollup.
+  // The server's overhead.taskBillRub is dispatch-window money and differs by
+  // construction, so it is not used here.
+  const taskRub = Number.isFinite(cost.totalRub) ? cost.totalRub : null;
+  const unlinkedRub = overhead.totalRub ?? null;
+  const total = (taskRub === null && unlinkedRub === null)
+    ? null
+    : (taskRub || 0) + (unlinkedRub || 0);
+  const measured = overhead.sessions - overhead.coveredSessions;
+  const sessions = measured > 0 ? `${overhead.pricedSessions}/${measured}` : DASH;
+  const view = valuationView(summary.credits, warnings);
+
+  const missing = [];
+  if (taskRub === null) missing.push(t('money.heroPartTasks'));
+  if (unlinkedRub === null) missing.push(t('money.unlinked'));
+
+  const lines = [
+    ['', t('money.heroTasks', {
+      label: t('money.heroPartTasks'), value: money(taskRub),
+      priced: int(overhead.taskPricedRows), rows: int(overhead.taskRows),
+    })],
+    ['', t('money.heroOverhead', { label: t('money.unlinked'), value: money(unlinkedRub), sessions })],
+  ];
+  if (missing.length) lines.push(['is-missing', t('money.heroMissing', { parts: missing.join(', ') })]);
+  if (view.line) lines.push([view.kind === 'problem' ? 'is-problem' : 'is-estimate', view.line]);
+
+  const details = (unlinkedRub === null ? [] : [t('money.overheadTitle')]).concat(view.details);
+
+  return `<div class="kpi kpi-hero" data-status="neutral">
+    <div class="kpi-head">
+      <span class="kpi-label" title="${esc(t('money.heroTitle'))}">${esc(t('money.heroLabel'))}</span>
+    </div>
+    <div class="kpi-hero-body">
+      <div class="kpi-value">${total === null ? DASH : `${moneyCell(total)}<small>${esc(t('unit.rub'))}</small>`}</div>
+      <ul class="kpi-lines">${lines.map(([cls, text]) => `<li${cls ? ` class="${cls}"` : ''}>${esc(text)}</li>`).join('')}</ul>
+    </div>
+    ${details.length ? `<details class="kpi-detail"${heroDetailsOpen ? ' open' : ''}>
+      <summary>${esc(t('money.detailSummary'))}</summary>
+      ${details.map((text) => `<p>${esc(text)}</p>`).join('')}
+    </details>` : ''}
+  </div>`;
+}
+
 function renderOverview() {
   const s = state.data.summary;
   const counts = s.counts;
@@ -1638,40 +1795,16 @@ function renderOverview() {
     }),
   ];
 
-  // Add overhead card if present
-  const overhead = s.overhead || {};
-  if (overhead.totalRub != null || (overhead.topSessions && overhead.topSessions.length > 0)) {
-    const measured = overhead.sessions - overhead.coveredSessions;
-    const sessionCov = measured > 0
-      ? `${overhead.pricedSessions}/${measured}`
-      : DASH;
-    const taskCovLabel = overhead.taskPricedRows === overhead.taskRows
-      ? t('money.overheadCoverageComplete', { priced: overhead.taskPricedRows, total: overhead.taskRows })
-      : t('money.overheadCoverageTask', { priced: overhead.taskPricedRows, total: overhead.taskRows });
-    
-    cards.push(kpiCard({
-      label: t('money.overheadAboveTasks'),
-      value: moneyCell(overhead.totalRub),
-      unit: t('unit.rub'),
-      status: 'neutral',
-      sub: t('money.overheadSub', {
-        share: overhead.shareOfBillPct !== null ? `${num(overhead.shareOfBillPct, 1)}%` : DASH,
-        sessionCov: t('money.overheadCoverageSession', { priced: overhead.pricedSessions, measured }),
-        taskCov: taskCovLabel,
-      }),
-      title: t('money.overheadTitle'),
-    }));
-  }
-
+  /* The one money headline goes first and spans the row; the per-merge average
+     stays a small card because it is a rate, not a second total. */
+  cards.unshift(totalSpentCard(s, state.data.warnings));
   cards.push(kpiCard({
-    label: t('overview.cost'),
-    value: moneyCell(cost.totalRub),
+    label: t('overview.perMerge'),
+    value: moneyCell(cost.perMergedRub),
     unit: t('unit.rub'),
     status: 'neutral',
-    sub: t('overview.costSub', {
-      avg: money(cost.perMergedRub), n: cost.pricedTasks, rows: cost.rows,
-    }),
-    title: t('overview.costTitle'),
+    sub: t('overview.perMergeSub', { n: cost.pricedMergedTasks }),
+    title: t('overview.perMergeTitle'),
   }));
 
   $('kpis').innerHTML = cards.join('');
@@ -1679,36 +1812,11 @@ function renderOverview() {
   const window = s.window || {};
   const period = $('kpi-period');
   if (period) {
-    const periodText = window.from && window.to
+    period.textContent = window.from && window.to
       ? t('overview.period', {
         range: dayRange(window.from, window.to), days: window.days, rows: window.rows,
       })
       : t('overview.periodEmpty');
-    
-    // Add valuation line if present
-    const credits = s.credits;
-    const valuation = credits?.valuation;
-    const valuationStatus = credits?.valuationStatus || 'missing';
-    const valuationResult = formatValuationLine(valuation, valuationStatus);
-    
-    let fullText = periodText;
-    if (valuationResult) {
-      if (typeof valuationResult === 'string') {
-        fullText += ' ' + valuationResult;
-      } else {
-        fullText += ' ' + valuationResult.line;
-        if (valuationResult.tooltip) {
-          period.title = valuationResult.tooltip;
-        }
-      }
-    }
-    
-    // Check if credits exist and add them
-    if (credits && credits.total > 0) {
-      fullText += ' ' + t('money.creditsNote', { value: `${num(credits.total, 2)} ${t('unit.credits')}` });
-    }
-    
-    period.textContent = fullText;
   }
 
   const worst = [work.status, fix.status, violations.status].includes('red') ? 'red'
@@ -2708,72 +2816,19 @@ function renderProjectChart(project) {
   }
 }
 
-/* Format valuation line for Money and Overview views. */
-function formatValuationLine(valuation, valuationStatus) {
-  if (valuationStatus === 'missing') {
-    const path = '%USERPROFILE%\\.config\\opencode\\state\\harness-credits-pricing.json';
-    return t('money.valuationMissing', { path });
-  }
-  
-  if (valuationStatus === 'invalid') {
-    const path = '%USERPROFILE%\\.config\\opencode\\state\\harness-credits-pricing.json';
-    const warningMatch = (state.data.warnings || []).find((w) => w.startsWith('credits-pricing-invalid:'));
-    const field = warningMatch ? warningMatch.split(':')[1] : 'unknown';
-    return t('money.valuationInvalid', { path, field });
-  }
-  
-  if (!valuation || valuation.estimatedRub === null) {
-    // Has credits but no estimate
-    if (valuation && valuation.credits > 0) {
-      return t('money.valuationNotEstimated');
-    }
-    // No credits at all - hide the line
-    return null;
-  }
-  
-  const amount = money(valuation.estimatedRub);
-  const coverage = t('money.valuationCoverage', {
-    credits: num(valuation.estimatedCredits, 2),
-    total: num(valuation.credits, 2),
-    rows: valuation.estimatedRows,
-    totalRows: valuation.rows,
-  });
-  
-  // Parse rateRef: "tier:sub-1000@2026-10-01/fx@2026-10-15"
-  let tooltip = '';
-  if (valuation.rateRefs && valuation.rateRefs.length > 0) {
-    const firstRef = valuation.rateRefs[0].rateRef;
-    const match = firstRef.match(/tier:[^@]+@([^/]+)\/fx@(.+)/);
-    if (match) {
-      const tierDate = match[1];
-      const fxDate = match[2];
-      // Calculate rates from the first rateRef
-      const ref = valuation.rateRefs[0];
-      // Extract FX rate from parsing: we need to reverse-engineer from rub/credits
-      // For now, use approximate values from the design
-      const usdPerCredit = '0.02'; // From design.md
-      const rubPerUsd = '92.5';     // From design.md
-      tooltip = t('money.valuationTooltip', {
-        usdPerCredit,
-        rubPerUsd,
-        tierDate,
-        fxDate,
-      });
-    }
-  }
-  
-  return { line: `${t('money.valuationLine')}: ${t('money.valuationAmount', { amount })}, ${coverage}`, tooltip };
-}
-
 function renderMoney() {
   if (!state.data) return;
-  const cost = summaryCost(state.data.summary);
-  const credits = state.data.summary.credits;
-  const overhead = state.data.summary.overhead || {};
+  const summary = state.data.summary;
+  const cost = summaryCost(summary);
+  const credits = summary.credits || {};
+  const overhead = summary.overhead || {};
   const kpis = $('money-kpis');
   const note = $('money-note');
 
+  $('money-total').innerHTML = totalSpentCard(summary, state.data.warnings);
+
   if (!cost.pricedTasks) {
+    $('money-roles-caption').textContent = '';
     kpis.innerHTML = `<div class="empty-state" style="grid-column:1/-1">
       <h3>${esc(t('money.empty'))}</h3>
       <p>${esc(t('money.emptyBody'))}</p>
@@ -2791,19 +2846,16 @@ function renderMoney() {
   const pct = (value, total) => (total ? `${num((100 * value) / total, 0)}%` : DASH);
   const total = cost.totalRub;
 
-  const cards = [
-    kpiCard({
-      label: t('money.total'),
-      value: moneyCell(total),
-      unit: t('unit.rub'),
-      status: 'neutral',
-      sub: t('money.totalSub', {
-        priced: cost.pricedTasks,
-        rows: cost.tasksWithCostField,
-        unpriced: cost.unpricedTasks,
-      }),
-      title: t('money.totalTitle'),
-    }),
+  /* The three role cards split the task part only. They sit under a caption that
+     says so, and none of them is a total of its own. */
+  $('money-roles-caption').textContent = t('money.rolesCaption', {
+    total: money(total),
+    priced: cost.pricedTasks,
+    rows: cost.tasksWithCostField,
+    unpriced: cost.unpricedTasks,
+  });
+
+  kpis.innerHTML = [
     kpiCard({
       label: t('money.work'),
       value: moneyCell(cost.workRub),
@@ -2825,33 +2877,7 @@ function renderMoney() {
       status: 'neutral',
       sub: t('money.deepSub', { pct: cost.deepSharePct === null ? DASH : `${num(cost.deepSharePct, 0)}%` }),
     }),
-  ];
-
-  // Overhead KPI card
-  if (overhead.totalRub != null || (overhead.topSessions && overhead.topSessions.length > 0)) {
-    const measured = overhead.sessions - overhead.coveredSessions;
-    const sessionCov = measured > 0
-      ? `${overhead.pricedSessions}/${measured}`
-      : DASH;
-    const taskCovLabel = overhead.taskPricedRows === overhead.taskRows
-      ? t('money.overheadCoverageComplete', { priced: overhead.taskPricedRows, total: overhead.taskRows })
-      : t('money.overheadCoverageTask', { priced: overhead.taskPricedRows, total: overhead.taskRows });
-    
-    cards.push(kpiCard({
-      label: t('money.overhead'),
-      value: moneyCell(overhead.totalRub),
-      unit: t('unit.rub'),
-      status: 'neutral',
-      sub: t('money.overheadSub', {
-        share: overhead.shareOfBillPct !== null ? `${num(overhead.shareOfBillPct, 1)}%` : DASH,
-        sessionCov: t('money.overheadCoverageSession', { priced: overhead.pricedSessions, measured }),
-        taskCov: taskCovLabel,
-      }),
-      title: t('money.overheadTitle'),
-    }));
-  }
-
-  kpis.innerHTML = cards.join('');
+  ].join('');
 
   const noteItems = [
     credits.tasksWithCredits
@@ -2878,34 +2904,6 @@ function renderMoney() {
   }
 
   note.textContent = noteItems.filter(Boolean).join(' ');
-
-  // Add or update valuation line
-  const valuation = state.data.summary.credits?.valuation;
-  const valuationStatus = state.data.summary.credits?.valuationStatus || 'missing';
-  const valuationResult = formatValuationLine(valuation, valuationStatus);
-  
-  // Remove existing valuation element if present
-  const existingValuation = $('money-valuation');
-  if (existingValuation) {
-    existingValuation.remove();
-  }
-  
-  if (valuationResult) {
-    const valuationEl = document.createElement('div');
-    valuationEl.id = 'money-valuation';
-    valuationEl.className = 'estimate';
-    valuationEl.style.marginTop = '6px';
-    valuationEl.style.fontSize = '12.5px';
-    if (typeof valuationResult === 'string') {
-      valuationEl.textContent = valuationResult;
-    } else {
-      valuationEl.textContent = valuationResult.line;
-      if (valuationResult.tooltip) {
-        valuationEl.title = valuationResult.tooltip;
-      }
-    }
-    note.parentNode.insertBefore(valuationEl, note.nextSibling);
-  }
 
   $('money-permerge').textContent = cost.perMergedRub === null
     ? ''
