@@ -201,7 +201,7 @@ const I18N = {
     'money.empty': 'No prices collected yet',
     'money.emptyBody': 'Every row has costReported = 0, so the bill is unknown rather than zero. As soon as the ledger producer records billing, this view fills itself.',
     'money.chartTitle': 'Spend per period',
-    'money.heroLabel': 'Total spent (measured)',
+    'money.heroLabel': 'Total spent',
     'money.heroTitle': 'Measured provider bill: the task bill plus spend that no task record owns. The Kiro estimate is not part of this number.',
     'money.heroPartTasks': 'tasks',
     'money.unlinked': 'not linked to tasks',
@@ -722,7 +722,7 @@ const I18N = {
     'money.empty': 'Цены ещё не собраны',
     'money.emptyBody': 'У всех строк costReported = 0, то есть счёт неизвестен, а не равен нулю. Как только ledger начнёт записывать биллинг, экран заполнится сам.',
     'money.chartTitle': 'Затраты по интервалам',
-    'money.heroLabel': 'Всего потрачено (измерено)',
+    'money.heroLabel': 'Всего потрачено',
     'money.heroTitle': 'Измеренный счёт провайдера: счёт задач плюс траты без привязки к задачам. Оценка Kiro в это число не входит.',
     'money.heroPartTasks': 'задачи',
     'money.unlinked': 'не привязано к задачам',
@@ -1893,7 +1893,7 @@ function totalSpentCard(summary, warnings) {
   
   let heroTitle = t('money.heroTitle');
   if (hasEstimate && measuredTotal !== null) {
-    heroTitle = `Измеренный счёт провайдера ${money(measuredTotal)} ₽ плюс оценка Kiro ${money(estimatedRub)} ₽`;
+    heroTitle = `Измеренный счёт провайдера ${money(measuredTotal)} плюс оценка Kiro ${money(estimatedRub)}`;
   }
 
   return `<div class="kpi kpi-hero" data-status="neutral">
