@@ -42,12 +42,14 @@ Scope: бюджет спеки — работа кондуктора по мет
 
 #### Acceptance Criteria
 
-1. WHEN выполняется `-Done` THE команда SHALL найти сессии OpenCode, у которых `location.directory` равен корню репозитория и чьё `time.created` попадает в окно `[startedAt - 120s, finishedAt]`; сессии, чей каталог равен пути какой-либо задачи из `orca-orch.json`, SHALL исключаться — работа задач живёт в worktree, кондуктор в корне, и эти множества не пересекаются.
-2. WHEN сессии найдены THE в запись SHALL попасть `sessionIds`, сумма `cost`, `tokensIn`, `tokensOut`, `cacheRead` и `credits` по этим сессиям.
-3. WHEN окно спека-прогона пересекается с окном другого завершённого прогона того же репозитория THE пересекающиеся сессии SHALL достаться более раннему прогону, а второй SHALL получить `sharedSessions: true` и предупреждение.
-4. WHEN `spec-run` запущен с `-Session <id>` THE эта сессия SHALL быть добавлена к найденным явно.
-5. WHEN сессии не найдены THE `conductorRub` SHALL быть `null`, `conductorStatus: "unknown"`, а не `0`.
-6. WHEN кредиты кондуктора получены THE они SHALL храниться отдельной единицей и SHALL NOT складываться с рублями.
+1. WHEN выполняется `-Start` THE команда SHALL взять id текущей сессии из `$env:OPENCODE_SESSION_ID`, если переменная задана, и записать его в `sessionId`.
+2. WHEN выполняется `-Done` и в записи есть `sessionId` THE метрики кондуктора SHALL читаться напрямую из `/api/session/<id>` (`cost`, `tokens.*`, `credits`), а `metricsSource` SHALL быть `"session-api"`; поиск по окну в этом случае SHALL NOT выполняться.
+3. WHEN `sessionId` нет THE команда SHALL искать сессии OpenCode, у которых `location.directory` равен корню репозитория и чьё `time.created` попадает в окно `[startedAt - 120s, finishedAt]`, с `metricsSource = "window"`; сессии, чей каталог равен пути задачи из `orca-orch.json`, исключаются — работа задач живёт в worktree, кондуктор в корне.
+4. WHEN сессии найдены THE в запись SHALL попасть `sessionIds`, сумма `cost`, `tokensIn`, `tokensOut`, `cacheRead` и `credits` по этим сессиям.
+5. WHEN окно спека-прогона пересекается с окном другого завершённого прогона того же репозитория THE пересекающиеся сессии SHALL достаться более раннему прогону, а второй SHALL получить `sharedSessions: true` и предупреждение.
+6. WHEN `spec-run` запущен с `-Session <id>` THE эта сессия SHALL быть добавлена к найденным явно.
+7. WHEN сессии не найдены THE `conductorRub` SHALL быть `null`, `conductorStatus: "unknown"`, а не `0`.
+8. WHEN кредиты кондуктора получены THE они SHALL храниться отдельной единицей и SHALL NOT складываться с рублями.
 
 ### Requirement 3: Борда показывает полную цену
 
@@ -68,9 +70,9 @@ Scope: бюджет спеки — работа кондуктора по мет
 
 #### Acceptance Criteria
 
-1. WHEN для спеки есть метка THE строка SHALL показывать длительность прогона и число гейтов, случившихся в этом окне.
-2. WHEN в прогоне было больше трёх гейтов THE строка SHALL помечаться как «дорогая петля» с `title`, называющим число гейтов.
-3. WHEN прогон ещё идёт THE строка SHALL показывать «в работе с {startedAt}» и SHALL NOT считать его завершённым.
+7. WHEN для спеки есть метка THE строка SHALL показывать длительность прогона и число гейтов, случившихся в этом окне.
+8. WHEN в прогоне было больше трёх гейтов THE строка SHALL помечаться как «дорогая петля» с `title`, называющим число гейтов.
+9. WHEN прогон ещё идёт THE строка SHALL показывать «в работе с {startedAt}» и SHALL NOT считать его завершённым.
 
 ## Correctness Properties (design)
 

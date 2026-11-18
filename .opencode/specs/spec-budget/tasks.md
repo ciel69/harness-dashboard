@@ -12,8 +12,8 @@ _Tests: mvp_
 
 - [ ] 1. `spec-run` в `orca-orch.ps1`
   - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git) + `.orca/spec-run/harness-before.ps1`, `harness-after.ps1`, `.opencode/specs/spec-budget/producer.patch`.
-  - `-Start` / `-Done` / `-Session` по Requirement 1 и 2; файл `harness-spec-runs.jsonl` рядом с ledger; запись атомарная; пересечения окон — более раннему прогону.
-  - Приёмка: `spec-run -Spec E:\my-projects\harness-dashboard\.opencode\specs\spec-budget\tasks.md -Start` создаёт строку `running`; повторный `-Start` даёт `already-running` и не создаёт вторую; `-Done` ставит `finishedAt`, находит сессии кондуктора в корне репозитория за окно и пишет `conductorRub`; `-Done` без старта — `not-running`; второй `-Done` файл не меняет.
+  - `-Start` берёт id сессии из `$env:OPENCODE_SESSION_ID`; `-Done` читает `/api/session/<id>` напрямую, окно — только фолбэк; файл `harness-spec-runs.jsonl` рядом с ledger; запись атомарная; пересечения окон — более раннему прогону.
+  - Приёмка: `spec-run -Spec E:\my-projects\harness-dashboard\.opencode\specs\spec-budget\tasks.md -Start` создаёт строку `running` с `sessionId` из среды; повторный `-Start` даёт `already-running` и не создаёт вторую; `-Done` ставит `finishedAt`, находит сессии кондуктора в корне репозитория за окно и пишет `conductorRub`; `-Done` без старта — `not-running`; второй `-Done` файл не меняет.
   - _Requirements: 1.1-1.6, 2.1-2.6_
 
 - [ ] 2. Сервер: `summary.specBudget`
