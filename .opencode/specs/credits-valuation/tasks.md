@@ -42,7 +42,7 @@ _Tests: mvp_
   - Приёмка: `git diff --stat` — только README; утверждения сверены с `serve.py`.
   - _Requirements: 2.1, 3.6, 4.2, 5.1, 5.2_
 
-- [~] 4. Кредиты в цене задачи
+- [x] 4. Кредиты в цене задачи
   - Файлы: `serve.py`, `app.js`, `index.html`, `styles.css`, `README.md`.
   - Сервер: `valuation.rowEstimates[]` (`{key, date, credits, rub, rateRef, estimateConfidence, reason}`) и `creditsEstimate` на каждой ledger-строке (join по `key`), тем же `rate_at`; `reason` из `no-credits | no-pricing-period | no-date`, `rub = null` в этих случаях.
   - UI: в таблице задач **одна** сумма «≈ {итого} ₽», где итого = измерено + оценка, а `title` раскрывает «точная цена OpenCode … ₽ · Kiro ≈ … ₽ (N кр.)»; при кредитах без измеренных рублей — та же пометка «≈» с пояснением в `title`.
@@ -52,6 +52,18 @@ _Tests: mvp_
   - Приёмка: `py -3 serve.py --selftest` зелёный, плюс свойство «оценка по строкам сходится с агрегатом» (`|Σ rowEstimates.rub − estimatedRub| ≤ 0.005 × n`) и снимок `summary.cost` до/после; `node --check app.js`; на живых данных `ra-2`/`ra-3` (кредиты есть, рублей нет) показывают оценку, а не прочерк; задача без кредитов не показывает пометку об оценке; `costRub`, `totalRub`, `perMergedRub` не изменились; `README.md` получает абзац про `creditsEstimate` и `rowEstimates`.
   - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7_
 
+- [ ] 5. Кредиты в итогах проектов и спек
+  - Файлы: `serve.py`.
+  - `build_overhead.perRepo` получает `creditsRub` (оценка по датам строк); `build_projects` — `creditsRub` и `totalRub`; `build_specs` — то же; `summary.cost` — `creditsRub` и `totalWithCreditsRub`; `totalRub` не меняется.
+  - Приёмка: на живых данных kanji-flow показывает `creditsRub ≈ 12 000 ₽` (7 415.97 кредитов), cinderhold ≈ 13 700 ₽; `py -3 serve.py --selftest` зелёный; свойство «`totalRub` проекта = `costRub` + `overheadRub` + `creditsRub`»; при отсутствии кредитов — `null`, не 0.
+  - _Requirements: 9.1-9.8_
+
+- [ ] 6. UI: полные суммы в проектах и спеках
+  - Файлы: `app.js`, `styles.css`.
+  - Индекс проектов, страница проекта, таблица спек: «≈ {totalRub}», подсказка с разбивкой; при `null` — только измеренное.
+  - Приёмка: `node --check app.js`; на живом `/api/state` kanji-flow показывает ≈12 000 ₽, а не 166.86 ₽.
+  - _Requirements: 9.5, 9.7_
+
 ## Task Dependency Graph
 
 ```json
@@ -60,7 +72,9 @@ _Tests: mvp_
     { "id": 0, "tasks": ["1"] },
     { "id": 1, "tasks": ["2"] },
     { "id": 2, "tasks": ["3"] },
-    { "id": 3, "tasks": ["4"] }
+    { "id": 3, "tasks": ["4"] },
+    { "id": 4, "tasks": ["5"] },
+    { "id": 5, "tasks": ["6"] }
   ]
 }
 ```

@@ -133,3 +133,18 @@ Scope: пересчёт Kiro-кредитов в рубли как **оценк�
 3. WHEN оценка недоступна (нет файла тарифов или покрытие 0) THE hero SHALL показывать только измеренную сумму, без «≈» и без выдуманных чисел.
 4. WHEN пользователь наводит на объединённую сумму THE подсказка SHALL называть обе части, ставку и `rateRef`.
 5. WHEN `rubles per merge` показаны THE они SHALL оставаться по измеренному счёту задач, а объединённая сумма SHALL NOT в них попадать.
+
+### Requirement 9: Кредиты во всех итогах
+
+**User Story:** как владелец, я хочу видеть в каждом итоге полную сумму с кредитами, а не только рубли OpenCode.
+
+#### Acceptance Criteria
+
+1. WHEN сервер собирает `summary.projects` THE запись SHALL содержать `costRub` (измеренные задачи), `overheadRub` (траты вне задач), `creditsRub` (оценка кредитов задач и трат вне задач этого проекта) и `totalRub` (сумма трёх, «≈» в UI).
+2. WHEN сервер собирает `summary.specs` THE запись SHALL содержать `creditsRub` и `totalRub` по тем же правилам.
+3. WHEN сервер собирает `summary.cost` THE он SHALL содержать `creditsRub` и `totalWithCreditsRub` за тот же период, не меняя `totalRub`.
+4. WHEN кредитов у проекта или спеки нет THE `creditsRub` SHALL быть `null`, а `totalRub` — сумма известных частей с пометкой неполноты.
+5. WHEN UI показывает любой итог THE он SHALL показывать `totalRub` с «≈», а в подсказке — разбивку «OpenCode {costRub} · вне задач {overheadRub} · Kiro ≈ {creditsRub}».
+6. WHEN кредиты Kiro для трат вне задач конвертируются THE ставка SHALL браться тем же `rate_at` по дате строки, что и у задач.
+7. WHEN `valuationStatus != ok` THE кредитная часть SHALL быть `null`, а итог SHALL показывать только измеренное, без «≈».
+8. WHEN считается `perMergeRub` THE он SHALL включать кредитную часть и помечаться «≈».
