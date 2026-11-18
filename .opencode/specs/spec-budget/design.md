@@ -28,7 +28,8 @@ command 'spec-run' [-Spec <path>] (-Start | -Done) [-Session <id>]
 
 `-Start`: `sessionId` — из `$env:OPENCODE_SESSION_ID` (переменная задана внутри любой сессии OpenCode; без неё поле остаётся пустым и работает оконный фолбэк). `repo` — из пути (`<repo>\.kiro\specs\<name>\tasks.md` → имя репозитория по каталогу выше `specs`), `spec` — имя каталога, `startedAt` — сейчас, `status="running"`. Открытая запись для той же спеки → предупреждение `already-running`, новая не создаётся.
 
-`-Done`: берёт открытую запись, ставит `finishedAt`. Если есть `sessionId` — читает `/api/session/<id>` и берёт `cost`, `tokens.*`, `credits` как есть (`metricsSource="session-api"`). Иначе ищет сессии `Get-Sessions` с `Normalize-Path(location.directory) == Normalize-Path(<repo root>)` и `time.created` в `[startedAt-120s, finishedAt]`; суммирует `cost`, `tokens.*`, `credits`; сессии, уже отнесённые к более раннему завершённому прогону того же репозитория, исключаются, флаг `sharedSessions=true`. Запись через temp + `Move-Item`.
+- `-Done` для Kiro: если `sessionId` не записан, ищется Kiro-сессия, у которой `workspacePaths` содержит корень репозитория, а `createdAt` попадает в окно прогона; её `usage_summary` идёт в `conductorCredits`, `runtime="kiro"`, `metricsSource="kiro-session"`. Если найдены обе разновидности — `runtime="mixed"`.
+- `-Done`: берёт открытую запись, ставит `finishedAt`. Если есть `sessionId` — читает `/api/session/<id>` и берёт `cost`, `tokens.*`, `credits` как есть (`metricsSource="session-api"`). Иначе ищет сессии `Get-Sessions` с `Normalize-Path(location.directory) == Normalize-Path(<repo root>)` и `time.created` в `[startedAt-120s, finishedAt]`; суммирует `cost`, `tokens.*`, `credits`; сессии, уже отнесённые к более раннему завершённому прогону того же репозитория, исключаются, флаг `sharedSessions=true`. Запись через temp + `Move-Item`.
 
 ### Сервер
 
