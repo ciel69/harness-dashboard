@@ -2962,14 +2962,14 @@ function projectTotals(project) {
     spend = `≈ ${moneyCell(project.totalRub)}`;
     const parts = [
       hasCost
-        ? `${t('projects.splitTasks')} ${moneyCell(project.costRub)} ${t('unit.rub')}`
-        : `${t('projects.splitTasks')} ${t('value.notMeasured')}`,
+        ? `${'OpenCode'} ${moneyCell(project.costRub)} ${t('unit.rub')}`
+        : `${'OpenCode'} ${t('money.notMeasured')}`,
       project.overheadRub !== null && project.overheadRub !== undefined
         ? `${t('projects.overheadLabel')} ${moneyCell(project.overheadRub)} ${t('unit.rub')}`
-        : `${t('projects.overheadLabel')} ${t('value.notMeasured')}`,
+        : `${t('projects.overheadLabel')} ${t('money.notMeasured')}`,
       hasCredits
-        ? `${t('projects.splitCredits')} ≈ ${moneyCell(project.creditsRub)} ${t('unit.rub')}`
-        : `${t('projects.splitCredits')} ${t('value.notMeasured')}`,
+        ? `${'Kiro'} ≈ ${moneyCell(project.creditsRub)} ${t('unit.rub')}`
+        : `${'Kiro'} ${t('money.notMeasured')}`,
     ];
     spendTitle = parts.join(' \u00b7 ');
   } else if (hasCost) {
@@ -2984,7 +2984,7 @@ function projectTotals(project) {
   const perMerge = hasPerMerge
     ? (hasCredits ? `≈ ${moneyCell(project.perMergedRub)}` : moneyCell(project.perMergedRub))
     : DASH;
-  const perMergeTitle = hasPerMerge ? t('projects.perMergeTitleFull') : t('value.notMeasured');
+  const perMergeTitle = hasPerMerge ? t('projects.perMergeTitleFull') : t('money.notMeasured');
   
   return [
     [t('projects.total'), spend, t('unit.rub'), t('projects.totalSubOne', { specs: project.specs }), spendTitle],
@@ -3047,14 +3047,14 @@ function renderProjects() {
         spend = `≈ ${moneyCell(item.totalRub)} ${t('unit.rub')}`;
         spendTitle = [
           hasCost
-            ? `${t('projects.splitTasks')} ${moneyCell(item.costRub)} ${t('unit.rub')}`
-            : `${t('projects.splitTasks')} ${t('value.notMeasured')}`,
+            ? `${'OpenCode'} ${moneyCell(item.costRub)} ${t('unit.rub')}`
+            : `${'OpenCode'} ${t('money.notMeasured')}`,
           item.overheadRub !== null && item.overheadRub !== undefined
             ? `${t('projects.overheadLabel')} ${moneyCell(item.overheadRub)} ${t('unit.rub')}`
-            : `${t('projects.overheadLabel')} ${t('value.notMeasured')}`,
+            : `${t('projects.overheadLabel')} ${t('money.notMeasured')}`,
           hasCredits
-            ? `${t('projects.splitCredits')} ≈ ${moneyCell(item.creditsRub)} ${t('unit.rub')}`
-            : `${t('projects.splitCredits')} ${t('value.notMeasured')}`,
+            ? `${'Kiro'} ≈ ${moneyCell(item.creditsRub)} ${t('unit.rub')}`
+            : `${'Kiro'} ${t('money.notMeasured')}`,
         ].join(' · ');
       } else if (hasCost) {
         spend = `${moneyCell(item.costRub)} ${t('unit.rub')}`;
