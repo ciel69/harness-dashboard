@@ -3588,21 +3588,21 @@ const TASK_COLUMNS = [
     cell: (row) => tokenCell(row, 'tokensOut') },
   { key: 'cacheRead', label: 'col.cache', type: 'num',
     cell: (row) => tokenCell(row, 'cacheRead') },
-  { key: 'workMinutesMax', label: 'col.workMax', type: 'num', compact: true, title: 'col.workMaxTitle',
+  { key: 'workMinutesMax', label: 'col.workMax', type: 'num', compact: false, title: 'col.workMaxTitle',
     cell: (row) => {
       const value = row.workMinutesMax;
       if (value === null || value === undefined) return `<td class="num dim">${DASH}</td>`;
       const hours = value >= 60 ? ` (${num(value / 60, 1)} ${t('unit.hour')})` : '';
       return `<td class="${cellClass('num', value > 30 ? 'viol' : '')}">${num(value, 1)} ${t('unit.min')}${hours}</td>`;
     } },
-  { key: 'minutesToFirstGate', label: 'col.toGate', type: 'num', compact: true,
+  { key: 'minutesToFirstGate', label: 'col.toGate', type: 'num', compact: false,
     cell: (row) => {
       const value = row.minutesToFirstGate;
       if (value === null || value === undefined) return `<td class="num dim">${DASH}</td>`;
       const hours = value >= 60 ? ` (${num(value / 60, 1)} ${t('unit.hour')})` : '';
       return `<td class="${cellClass('num', value > 90 ? 'viol' : '')}" title="Время от создания задачи до первого гейта">${num(value, 1)} ${t('unit.min')}${hours}</td>`;
     } },
-  { key: 'fixRounds', label: 'col.fixRounds', type: 'num', compact: true,
+  { key: 'fixRounds', label: 'col.fixRounds', type: 'num', compact: false,
     cell: (row) => `<td class="num">${int(row.fixRounds)}</td>` },
   { key: 'minutesTotal', label: 'col.total', type: 'num', title: 'col.totalTitle',
     cell: (row) => {
@@ -3611,7 +3611,7 @@ const TASK_COLUMNS = [
       const hours = value >= 60 ? ` (${num(value / 60, 1)} ${t('unit.hour')})` : '';
       return `<td class="num">${num(value, 1)} ${t('unit.min')}${hours}</td>`;
     } },
-  { key: 'finalVerdict', label: 'col.verdict', type: 'text', compact: true,
+  { key: 'finalVerdict', label: 'col.verdict', type: 'text', compact: false,
     cell: (row) => `<td>${verdictText(row.finalVerdict)}</td>` },
   { key: 'createdAtParsed', label: 'col.created', type: 'text', compact: true,
     cell: (row) => `<td class="mono dim">${shortTime(row.createdAtParsed)}</td>` },
@@ -3732,9 +3732,10 @@ function renderTaskTable() {
     const arrow = active ? `<span class="arrow">${state.sort.dir === 1 ? '\u25b2' : '\u25bc'}</span>` : '';
     const label = t(column.label);
     // A column may explain what it measures; the sort hint then follows it.
-    const hint = column.title ? `${t(column.title)} \u00b7 ` : '';
+    // What the column measures, when it needs saying; otherwise the sort hint alone.
+    const tip = column.title ? t(column.title) : t('tasks.sortBy', { label });
     return `<th class="sortable ${column.type === 'num' ? 'num' : ''}" data-sort="${column.key}" data-type="${column.type}"
-      title="${esc(hint + t('tasks.sortBy', { label }))}">${esc(label)}${arrow}</th>`;
+      title="${esc(tip)}">${esc(label)}${arrow}</th>`;
   }).join('');
 
   const body = rows.length
