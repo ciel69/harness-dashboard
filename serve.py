@@ -24,6 +24,7 @@ import math
 import os
 import re
 import statistics
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -31,7 +32,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 VERSION = "1.0.0"
 
@@ -43,6 +44,15 @@ RULES_FILE = "harness-rules.jsonl"
 REVIEWS_DIR = "harness-reviews"
 OVERHEAD_FILE = "harness-overhead.jsonl"
 ORCA_FILE = "orca-orch.json"
+# The orchestrator writes this SQLite journal at the moment of each event; the
+# server only ever opens it `mode=ro`. Missing is a state (the files fallback),
+# never an error - the hooks that create it land independently of this server.
+DB_FILE = "harness.db"
+DB_SCHEMA_VERSION = 1
+DB_TIMEOUT_SEC = 1.0
+# Requirement 2.3/2.5: a claim is stuck only past this many minutes of `[~]`
+# with no commit of its own. The journal being old is its own block (`sync`).
+CLAIM_STALE_MINUTES = 40.0
 EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
 ORCA_ORCH = os.path.join(os.path.expanduser("~"), ".config", "opencode", "scripts", "orca-orch.ps1")
 ORCA_STATE = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state", "orca-orch.json")
@@ -102,6 +112,14 @@ LEDGER_NUMERIC = (
 )
 LEDGER_BOOL = ("tzUnknown", "overCap")
 OUTCOMES = ("merged", "closed", "active", "open")
+# What a journal row borrows from its ledger row until `backfill` prices it in
+# `costs` (Requirement 3.1). Money only - the lifecycle stays the journal's.
+MONEY_FIELDS = (
+    "costRub", "costReported", "costWorkRub", "costGateRoutineRub", "costGateDeepRub",
+    "costPriced", "costUnpriced", "costForeign", "costUnfiltered",
+    "tokensIn", "tokensOut", "cacheRead", "credits", "creditsWork", "creditsGate",
+    "creditCap", "overCap",
+)
 
 RULES_REQUIRED = ("id", "status", "metric", "text")
 RULE_STATUSES = ("legacy", "proposed", "active", "reverted")
@@ -153,6 +171,45 @@ PRICING_INVALID_FIELD = "fx.validFrom"
 PRICING_FIXTURES = os.path.join(BASE_DIR, "tests", "fixtures", "credits")
 PRICING_SAMPLE = "credits.pricing.sample.json"
 PRICING_BROKEN = "credits.pricing.invalid.json"
+
+
+# The journal's DDL, mirrored from `scripts/harness-db.py` (schema_version 1).
+# The server never creates a table: this string is used by `--selftest` to build
+# a throwaway database, so a rename in the writer fails here instead of silently
+# producing a dashboard full of nulls.
+DB_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks (
+  key TEXT PRIMARY KEY, repo TEXT, task TEXT, spec TEXT, task_num TEXT,
+  base TEXT, base_commit TEXT, branch TEXT, parent TEXT, status TEXT,
+  created_at TEXT, closed_at TEXT, merged_at TEXT, merge_head TEXT,
+  last_commit_at TEXT, last_commit_sha TEXT, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dispatches (
+  id TEXT PRIMARY KEY, task_key TEXT NOT NULL, role TEXT, agent TEXT,
+  runtime TEXT, model TEXT, brief_path TEXT, started_at TEXT, finished_at TEXT,
+  exit_code INTEGER, status TEXT, credits REAL, cost_rub REAL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gates (
+  id TEXT PRIMARY KEY, task_key TEXT NOT NULL, kind TEXT, model TEXT,
+  verdict TEXT, started_at TEXT, finished_at TEXT, credits REAL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS spec_items (
+  repo TEXT NOT NULL, spec TEXT NOT NULL, num TEXT NOT NULL, marker TEXT NOT NULL,
+  updated_at TEXT NOT NULL, PRIMARY KEY (repo, spec, num)
+);
+CREATE TABLE IF NOT EXISTS costs (
+  key TEXT PRIMARY KEY, repo TEXT, spec TEXT, task TEXT, created_at TEXT,
+  runtime TEXT, model TEXT, cost_rub REAL, cost_work_rub REAL,
+  cost_gate_routine_rub REAL, cost_gate_deep_rub REAL,
+  credits REAL, tokens_in INTEGER, tokens_out INTEGER, cache_read INTEGER,
+  currency TEXT, parts_json TEXT, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL,
+  task_key TEXT, payload TEXT
+);
+"""
 
 
 class DataError(Exception):
@@ -397,6 +454,9 @@ def resolve_paths(state_dir, evals_path, pricing_path=None):
         # says "missing" and prints no ruble estimate at all.
         "pricing": os.path.abspath(pricing_path) if pricing_path
         else os.path.join(state_dir, PRICING_FILE),
+        # The orchestrator's journal. Read-only and optional: without it every
+        # task row comes from the ledger snapshot, exactly as before.
+        "db": os.path.join(state_dir, DB_FILE),
     }
 
 
@@ -2558,6 +2618,39 @@ def scan_specs(repos, spec_dirs=SPEC_DIRS, cache=None):
     return items, warnings
 
 
+def apply_journal_markers(items, spec_rows):
+    """Disk-scanned spec items with the journal's markers folded in.
+
+    `spec_items` holds `repo, spec, num, marker` - one row per task - while the
+    scan holds one entry per spec. Each journal row is counted into its owner
+    spec (`repo` + `spec_name`), and the scan's `inProgress`/`done` are raised to
+    at least that count: the marker is a floor, never a replacement, because the
+    file may hold completed items the journal has simply not been told about.
+    An item no journal row can be joined to is returned untouched.
+    """
+    if not spec_rows:
+        return items
+    counts = {}
+    for row in spec_rows:
+        key = _spec_key(row.get("repo"), row.get("spec"))
+        bucket = counts.setdefault(key, {"inProgress": 0, "done": 0})
+        marker = row.get("marker")
+        if marker == "~":
+            bucket["inProgress"] += 1
+        elif marker == "x":
+            bucket["done"] += 1
+    out = []
+    for item in items:
+        merged = dict(item)
+        bucket = counts.get(_spec_key(item.get("repo"), item.get("spec")))
+        if bucket:
+            merged["inProgress"] = max(int(item.get("inProgress") or 0),
+                                       bucket["inProgress"])
+            merged["done"] = max(int(item.get("done") or 0), bucket["done"])
+        out.append(merged)
+    return out
+
+
 def build_specs_on_disk(items, rows, warnings=None):
     """`summary.specsOnDisk`: the disk scan joined with the ledger by spec name.
 
@@ -2602,6 +2695,416 @@ def build_specs_on_disk(items, rows, warnings=None):
         "stale": sum(1 for item in out if item["stale"]),
         "warnings": list(warnings or []),
     }
+
+
+# --------------------------------------------------------------------------- #
+# the orchestrator's journal (SQLite, read-only)
+# --------------------------------------------------------------------------- #
+
+def db_uri(path):
+    """`file:` URI for SQLite. `mode=ro` is the whole read-only contract.
+
+    Every path part is percent-encoded, because a `?` or `#` in a folder name
+    would otherwise become a query string and open the wrong file.
+    """
+    full = os.path.abspath(path).replace(os.sep, "/")
+    if re.match(r"^[A-Za-z]:/", full):
+        full = "/" + full
+    return "file:%s?mode=ro" % quote(full, safe="/:")
+
+
+def open_db(path):
+    """Read-only connection to the journal, or None when there is nothing to read.
+
+    A missing file is a state (`source = "files"`), a locked or half-written
+    one is a warning: neither may ever raise into a request. `mode=ro` also
+    keeps the open from creating the file or a `-wal`/`-shm` pair next to it.
+    """
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        conn = sqlite3.connect(db_uri(path), uri=True, timeout=DB_TIMEOUT_SEC)
+        conn.row_factory = sqlite3.Row
+        return conn
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def db_rows(conn, sql, params=()):
+    """One SELECT as dicts; an exception is the caller's to turn into a warning."""
+    return [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+
+def db_available(path):
+    """`{path, present, schemaVersion, tasks, dispatches}` - is there a journal to read?
+
+    `tasks`/`dispatches` are row counts, so a fresh schema with nothing in it
+    reads as "present but empty" and the server keeps the files path.
+    """
+    info = {"path": path, "present": False, "schemaVersion": None,
+            "tasks": 0, "dispatches": 0, "error": None}
+    conn = open_db(path)
+    if conn is None:
+        return info
+    info["present"] = True
+    try:
+        row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
+        info["schemaVersion"] = int(row[0]) if row is not None else None
+        info["tasks"] = int(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
+        info["dispatches"] = int(
+            conn.execute("SELECT COUNT(*) FROM dispatches").fetchone()[0])
+    except sqlite3.Error as exc:
+        info["present"] = False
+        info["error"] = str(exc)
+    finally:
+        conn.close()
+    return info
+
+
+def db_outcome(task):
+    """The ledger vocabulary for one `tasks` row.
+
+    `merged_at` wins over `closed_at`, because a folded branch is still a merge
+    even though closing also stamped the close column. `status=active` is the
+    one live state; anything else is still open.
+    """
+    if task.get("merged_at"):
+        return "merged"
+    if task.get("closed_at"):
+        return "closed"
+    if str(task.get("status") or "").strip().lower() == "active":
+        return "active"
+    return "open"
+
+
+def _minutes_between(start, end):
+    """Whole minutes from `start` to `end`, or None when either is unknown."""
+    if start is None or end is None:
+        return None
+    return round2((end - start).total_seconds() / 60.0)
+
+
+def _spec_key(repo, spec):
+    """Join key for `spec_items`: repository plus the spec's last path segment."""
+    return ((repo or "").strip().lower(), spec_name(spec)[0])
+
+
+def build_claims(tasks, spec_map, starts=None):
+    """`key -> claim` for every task row, from the journal's columns only.
+
+    No git call: `last_commit_at` is written by the hook that takes or closes a
+    task (Requirement 1.1), so a page request never shells out. `stale` needs
+    all three conditions - `[~]`, more than 40 minutes since the dispatch
+    started, and no commit after it (an unknown commit is "no commit").
+    `starts` is the latest dispatch start per task; a task without a dispatch
+    has no started_at, so its minutes are `null` rather than 0.
+    """
+    starts = starts or {}
+    now = dt.datetime.now(dt.timezone.utc)
+    claims = {}
+    for task in tasks:
+        key = task.get("key")
+        started = parse_ts(starts.get(key))
+        last_commit = parse_ts(task.get("last_commit_at"))
+        minutes = _minutes_between(started, now)
+        if started is None or last_commit is None:
+            has_commit = None
+        else:
+            has_commit = last_commit > started
+        marker = spec_map.get(_spec_key(task.get("repo"), task.get("spec")))
+        stale = bool(marker == "~" and minutes is not None
+                     and minutes > CLAIM_STALE_MINUTES and has_commit is not True)
+        claims[key] = {
+            "specMarker": marker,
+            "startedAt": starts.get(key),
+            "minutesSinceStart": minutes,
+            "hasCommit": has_commit,
+            "stale": stale,
+            "orphan": False,
+        }
+    return claims
+
+
+def build_db_rows(tasks, dispatches, gates, costs, spec_map):
+    """Ledger-shaped rows from the journal (Requirement 2.1).
+
+    The field names are the ledger's, because the client and every summary
+    function below read them: `key`, `repo`, `task`, `spec`, `taskNum`,
+    `outcome`, `costRub`, `credits`, `attempts`, `minutesTotal`, `createdAt`,
+    `finalVerdict`. Fields the journal does not hold stay `None`/empty rather
+    than a plausible zero - the UI already prints a missing value as missing.
+    """
+    dispatches_of, gates_of = {}, {}
+    for row in dispatches:
+        dispatches_of.setdefault(row.get("task_key"), []).append(row)
+    for row in gates:
+        gates_of.setdefault(row.get("task_key"), []).append(row)
+    costs_of = {}
+    for row in costs:
+        # The journal may keep a cost row per repo or per task; both are keyed
+        # by the task key, and the last row wins as everywhere else.
+        costs_of[row.get("key")] = row
+
+    rows = []
+    for task in tasks:
+        key = task.get("key")
+        outcome = db_outcome(task)
+        mine = dispatches_of.get(key, [])
+        my_gates = gates_of.get(key, [])
+        cost = costs_of.get(key) or {}
+
+        created = parse_ts(task.get("created_at"))
+        finished = parse_ts(task.get("closed_at")) or parse_ts(task.get("merged_at"))
+        work_minutes = [m for m in (
+            _minutes_between(parse_ts(item.get("started_at")),
+                             parse_ts(item.get("finished_at")))
+            for item in mine) if m is not None]
+        first_gate = [_minutes_between(created, parse_ts(item.get("started_at")))
+                      for item in my_gates]
+        first_gate = [value for value in first_gate if value is not None]
+        verdicts = [str(item.get("verdict") or "").strip()
+                    for item in my_gates if str(item.get("verdict") or "").strip()]
+
+        row = {
+            "key": key,
+            "repo": task.get("repo") or "",
+            "task": task.get("task") or "",
+            "taskNum": str(task.get("task_num") or ""),
+            "spec": task.get("spec") or "",
+            "base": task.get("base") or "",
+            "baseCommit": task.get("base_commit") or "",
+            "mergeHead": task.get("merge_head") or "",
+            "parent": task.get("parent") or "",
+            "outcome": outcome,
+            "attempts": len(mine) or None,
+            "continuations": None,
+            "workFailed": sum(1 for item in mine
+                              if as_num(item.get("exit_code")) not in (None, 0)) or None,
+            "workWithExit": sum(1 for item in mine
+                                if as_num(item.get("exit_code")) is not None) or None,
+            "gateRounds": len(my_gates) or None,
+            "fixRounds": None,
+            "deepGates": sum(1 for item in my_gates
+                             if str(item.get("kind") or "").lower() == "deep") or None,
+            "finalVerdict": verdicts[-1] if verdicts else None,
+            "minutesToFirstGate": round2(min(first_gate)) if first_gate else None,
+            "minutesTotal": _minutes_between(created, finished),
+            "workMinutesSum": round2(sum(work_minutes)) if work_minutes else None,
+            "workMinutesMax": round2(max(work_minutes)) if work_minutes else None,
+            "tzUnknown": None,
+            # Money and credits come from `costs` only. A task without that row
+            # has no price - `null`, never a made-up zero.
+            "costRub": as_num(cost.get("cost_rub")),
+            "costReported": (1 if cost.get("cost_rub") is not None else None),
+            "costWorkRub": as_num(cost.get("cost_work_rub")),
+            "costGateRoutineRub": as_num(cost.get("cost_gate_routine_rub")),
+            "costGateDeepRub": as_num(cost.get("cost_gate_deep_rub")),
+            "costPriced": (1 if cost.get("cost_rub") is not None else None),
+            "costUnpriced": None,
+            "costForeign": None,
+            "costUnfiltered": None,
+            "tokensIn": as_num(cost.get("tokens_in")),
+            "tokensOut": as_num(cost.get("tokens_out")),
+            "cacheRead": as_num(cost.get("cache_read")),
+            "credits": as_num(cost.get("credits")),
+            "creditsWork": None,
+            "creditsGate": None,
+            "creditCap": None,
+            "overCap": None,
+            "createdAt": task.get("created_at") or "",
+            "source": "db",
+        }
+        # The raw ledger-only extras the client can render are absent here: the
+        # journal has no run id, model or effort per task. A copy that carried
+        # them would be a lie about where the number came from.
+        normalized = dict(row)
+        normalized["createdAtParsed"] = created.isoformat() if created else None
+        normalized["violationKinds"] = row_violations(normalized)
+        rows.append(normalized)
+    return rows
+
+
+def empty_claim():
+    """The claim of a row the journal does not know: every part is unknown."""
+    return {"specMarker": None, "startedAt": None, "minutesSinceStart": None,
+            "hasCommit": None, "stale": False, "orphan": False}
+
+
+def add_stale_claims(violations, rows):
+    """Requirement 2.4: one `stale-claim` entry per stuck row, in the summary.
+
+    The shape is the one every other kind uses, so the KPI counts it without a
+    second code path. A `[~]` marker alone is not a violation: it becomes one
+    only with the 40 minutes and the missing commit `claim.stale` already
+    decided. A row the journal does not know contributes nothing.
+    """
+    violations = dict(violations or {})
+    stale = [row for row in rows if (row.get("claim") or {}).get("stale")]
+    existing = list(violations.get("byKind") or [])
+    kinds = {entry.get("kind"): dict(entry) for entry in existing}
+    kinds["stale-claim"] = {
+        "kind": "stale-claim",
+        "label": "[~] over %d min without a commit" % int(CLAIM_STALE_MINUTES),
+        "count": len(stale),
+        "computable": True,
+        "limit": 0,
+        "ruleIds": [],
+        "registered": False,
+        "tasks": [row.get("key") for row in stale],
+    }
+    # Keep the registry's order and put the journal-only kind after it, so the
+    # bar list stays stable between a files request and a db request.
+    order = list(VIOLATION_KINDS) + ["stale-claim"]
+    by_kind = [kinds[name] for name in order if name in kinds]
+    total = sum(entry["count"] for entry in by_kind if entry.get("computable"))
+    violations["byKind"] = by_kind
+    violations["total"] = total
+    violations["status"] = "green" if total == 0 else "red"
+    return violations
+
+
+def load_orca_task_keys(cache, path):
+    """Orca's own task keys, for telling a claimed `[~]` from an orphan.
+
+    An absent or unreadable state file gives an empty set: nothing can be
+    proven to be missing from a list that was never read.
+    """
+    try:
+        state = cache.read_json(path)
+    except DataError:
+        return set()
+    if not isinstance(state, dict):
+        return set()
+    keys = set((state.get("tasks") or {}).keys())
+    archive = state.get("archive")
+    if isinstance(archive, list):
+        keys |= {item.get("key") for item in archive if isinstance(item, dict)}
+    return {key for key in keys if key}
+
+
+def build_sync(info, db_rows, rows, now=None, error=None):
+    """`summary.sync`: where the rows came from and how alive that source is.
+
+    `lastEventAt` is the newest thing the journal knows - its events or a task
+    update, whichever is later. `state` is `stale` only when that stamp is more
+    than two minutes old **and** a task is still open (Requirement 2.3): a
+    closed board has nothing left to be late about.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    source = "db" if db_rows else "files"
+    last = parse_ts(info.get("lastEventAt"))
+    lag = round2((max((now - last).total_seconds(), 0.0))) if last else None
+    state = "fresh"
+    if source == "db":
+        open_tasks = sum(1 for row in rows
+                         if row.get("outcome") not in ("merged", "closed"))
+        if lag is not None and lag > 120.0 and open_tasks > 0:
+            state = "stale"
+    return {
+        "source": source,
+        # The files path reports its own freshness in `summary.freshness`; here
+        # the block only has to name the source honestly.
+        "state": state,
+        "lastEventAt": info.get("lastEventAt"),
+        "lagSeconds": lag,
+        "tasks": len(db_rows) if source == "db" else len(rows),
+        "dispatches": int(info.get("dispatches") or 0),
+        "schemaVersion": info.get("schemaVersion"),
+        "schemaExpected": DB_SCHEMA_VERSION,
+        "warnings": [error] if error else [],
+    }
+
+
+def load_db_state(path, orca_keys=None, file_rows=None):
+    """Everything `/api/state` needs from the journal, or None when unavailable.
+
+    One call, one connection, one consistent read. `info` always comes back so
+    the freshness of the source can be reported even when reading a table
+    failed: the rows then fall back to the snapshot instead of disappearing.
+
+    `file_rows` is the ledger snapshot, keyed by `key`. The journal owns the
+    lifecycle; the ledger still owns the history and the money, so a task the
+    journal does not know yet is added from the file, and a journal row with no
+    `costs` entry borrows the file's money fields until `backfill` prices it.
+    """
+    info = db_available(path)
+    if not info.get("present") or not info.get("tasks"):
+        return {"info": info, "tasks": [], "rows": [], "dispatches": [],
+                "gates": [], "specItems": [], "events": [], "claims": {},
+                "warning": None}
+    conn = open_db(path)
+    if conn is None:  # raced with the writer removing the file
+        info["present"] = False
+        return {"info": info, "tasks": [], "rows": [], "dispatches": [],
+                "gates": [], "specItems": [], "events": [], "claims": {},
+                "warning": None}
+    try:
+        tasks = db_rows(conn, "SELECT * FROM tasks ORDER BY key")
+        dispatches = db_rows(
+            conn, "SELECT * FROM dispatches ORDER BY COALESCE(started_at, '')")
+        gates = db_rows(conn, "SELECT * FROM gates ORDER BY COALESCE(started_at, '')")
+        costs = db_rows(conn, "SELECT * FROM costs")
+        spec_items = db_rows(conn, "SELECT repo, spec, num, marker, updated_at FROM spec_items")
+        stamp = conn.execute(
+            "SELECT MAX(at) FROM events").fetchone()
+        last_event = stamp[0] if stamp is not None else None
+        updated = conn.execute("SELECT MAX(updated_at) FROM tasks").fetchone()
+        last_task = updated[0] if updated is not None else None
+        events = db_rows(conn, "SELECT id, at, kind, task_key, payload FROM events "
+                               "ORDER BY id")
+    except sqlite3.Error as exc:
+        return {"info": info, "tasks": [], "rows": [], "dispatches": [],
+                "gates": [], "specItems": [], "events": [], "claims": {},
+                "warning": "db-unreadable: %s" % exc}
+    finally:
+        conn.close()
+
+    newest = max([stamp for stamp in (parse_ts(last_event), parse_ts(last_task))
+                  if stamp is not None], default=None)
+    info["lastEventAt"] = spec_stamp(newest) if newest else None
+    spec_map = {_spec_key(row.get("repo"), row.get("spec")): row.get("marker")
+                for row in spec_items}
+    # `claim.startedAt` is the task's latest dispatch (Requirement 2.2): a task
+    # without one has no start at all, and its minutes stay null - never 0.
+    latest = {}
+    for item in dispatches:
+        started = parse_ts(item.get("started_at"))
+        if started is None:
+            continue
+        key = item.get("task_key")
+        if key not in latest or started > latest[key]:
+            latest[key] = started
+    starts = {key: spec_stamp(moment) for key, moment in latest.items()}
+    claims = build_claims(tasks, spec_map, starts)
+    rows = build_db_rows(tasks, dispatches, gates, costs, spec_map)
+    # `orphan` (Requirement 2.2): a task claimed in `spec_items` that Orca does
+    # not know at all. `orca_keys` is `orca-orch.json`'s own key set; with no
+    # state file every row would look orphaned, so an empty set claims nothing.
+    for key, claim in claims.items():
+        claim["orphan"] = bool(orca_keys) and claim["specMarker"] == "~" \
+            and key not in orca_keys
+    if file_rows:
+        # One task is one row: journal keys win, the rest of the history is
+        # appended from the snapshot with the empty claim (the journal never
+        # dispatched them, so there is nothing true to say about them).
+        known = {row.get("key") for row in rows}
+        journal_by_key = {row.get("key"): row for row in rows}
+        for key, file_row in file_rows.items():
+            if key not in known:
+                carried = dict(file_row)
+                carried["source"] = "files"
+                carried["claim"] = empty_claim()
+                rows.append(carried)
+                continue
+            row = journal_by_key[key]
+            if row.get("costReported") is not None:
+                continue
+            for field in MONEY_FIELDS:
+                if row.get(field) is None and file_row.get(field) is not None:
+                    row[field] = file_row.get(field)
+    return {"info": info, "tasks": tasks, "rows": rows, "dispatches": dispatches,
+            "gates": gates, "costs": costs, "specItems": spec_items,
+            "events": events, "claims": claims, "warning": None}
 
 
 def iso_week_start(moment):
@@ -3387,18 +3890,47 @@ def build_state(paths, cache=None):
     warnings = ledger_problems + rule_problems + review_problems + eval_problems
     warnings += overhead_problems + dispatch_problems + pricing_problems
     warnings += repo_problems + spec_problems
+
+    # Requirement 2.1/2.2: the journal is the source of "what is happening
+    # now"; the ledger file stays the money and history source and the fallback
+    # when the journal is missing or empty. One read, `mode=ro`, never a write.
+    db_path = paths.get("db") or os.path.join(paths["state_dir"], DB_FILE)
+    orca_keys = load_orca_task_keys(cache, paths["orca"])
+    journal = load_db_state(db_path, orca_keys,
+                            file_rows={row.get("key"): row for row in ledger})
+    if journal.get("warning"):
+        warnings.append(journal["warning"])
+    db_rows_by_key = journal["rows"]
+    # Every row carries a claim: the journal's for a task it knows, the empty
+    # one otherwise. `source` says where the lifecycle came from, so the page
+    # can never present a snapshot row as a live one by accident.
+    rows = journal["rows"] if db_rows_by_key else [dict(row) for row in ledger]
+    for row in rows:
+        row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
+        row.setdefault("source", "db" if db_rows_by_key else "files")
+    sync = build_sync(journal["info"], db_rows_by_key, rows)
+    # The disk scan stays the source of `specsOnDisk` (it carries `path`,
+    # `mtime` and the checkbox totals the journal does not have). Those same
+    # scanned items are re-marked from `spec_items` when the journal knows the
+    # task: a marker written at `start` beats a file mtime that the owner's
+    # editor has not touched yet. An item the journal never saw keeps the file.
+    summary_spec_items = apply_journal_markers(spec_items, journal["specItems"])
+
     overhead = build_overhead(overhead_rows, ledger, dispatches, pricing)
-    summary = build_summary(ledger, rules, reviews, evals, overhead, ledger_problems,
+    summary = build_summary(rows, rules, reviews, evals, overhead, ledger_problems,
                             pricing=pricing, pricing_problems=pricing_problems,
                             overhead_rows=overhead_rows,
-                            spec_items=spec_items, spec_problems=repo_problems + spec_problems)
+                            spec_items=summary_spec_items,
+                            spec_problems=repo_problems + spec_problems)
     # Sits next to the numbers it qualifies: every figure below was computed from
     # the snapshot, and the block says whether that snapshot is still current.
     summary["freshness"] = build_freshness(cache, paths)
+    summary["sync"] = sync
+    summary["violations"] = add_stale_claims(summary["violations"], rows)
     summary["build"] = build_status(BASE_DIR)
     # The row keeps its measured rubles; the estimate arrives as a labelled
     # sibling joined by `key`, never folded into `costRub`.
-    attach_credit_estimates(ledger, (summary.get("credits") or {}).get("valuation"))
+    attach_credit_estimates(rows, (summary.get("credits") or {}).get("valuation"))
     return {
         "generatedAt": summary["generatedAt"],
         # The page can offer a run button only when the server was started
@@ -3416,8 +3948,10 @@ def build_state(paths, cache=None):
             "overheadPresent": os.path.exists(paths["overhead"]),
             "pricing": pricing_path,
             "pricingPresent": os.path.exists(pricing_path),
+            "db": db_path,
+            "dbPresent": bool(journal["info"].get("present")),
         },
-        "ledger": ledger,
+        "ledger": rows,
         "rules": rules,
         "reviews": reviews,
         "evals": evals,
@@ -4219,6 +4753,165 @@ def selftest_freshness():
     return failures
 
 
+def selftest_sync():
+    """The five properties of the journal read path, one line each.
+
+    Every case uses its own temp SQLite file in a throwaway state dir: the
+    owner's real `harness.db` is never opened by `--selftest`. The schema is
+    created here with the same DDL the writer uses, so a column renamed in
+    `harness-db.py` fails this check too.
+    """
+    failures = 0
+
+    def report(ok, name, text):
+        nonlocal failures
+        if not ok:
+            failures += 1
+        print("%s %-12s %-16s %s" % ("[ok]  " if ok else "[fail]", "sync", name, text))
+
+    holders = []
+
+    def make_db(tasks=(), dispatches=(), costs=(), spec_items=(), last_event=None):
+        holder = tempfile.TemporaryDirectory(prefix="sync-")
+        holders.append(holder)
+        paths = resolve_paths(holder.name, os.path.join(holder.name, "evals.jsonl"))
+        conn = sqlite3.connect(paths["db"])
+        try:
+            conn.executescript(DB_SCHEMA_SQL)
+            conn.execute("INSERT INTO schema_meta (version) VALUES (1)")
+            for task in tasks:
+                values = dict({"base": "", "base_commit": "", "branch": "", "parent": "",
+                               "status": "active", "created_at": None, "closed_at": None,
+                               "merged_at": None, "merge_head": None,
+                               "last_commit_at": None, "last_commit_sha": None}, **task)
+                conn.execute(
+                    "INSERT INTO tasks (key, repo, task, spec, task_num, base, base_commit, "
+                    "branch, parent, status, created_at, closed_at, merged_at, merge_head, "
+                    "last_commit_at, last_commit_sha, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (values["key"], values.get("repo"), values.get("task"), values.get("spec"),
+                     values.get("task_num"), values["base"], values["base_commit"],
+                     values["branch"], values["parent"], values["status"],
+                     values["created_at"], values["closed_at"], values["merged_at"],
+                     values["merge_head"], values["last_commit_at"],
+                     values["last_commit_sha"], values.get("updated_at") or "2026-11-19T00:00:00Z"))
+            for item in dispatches:
+                conn.execute(
+                    "INSERT INTO dispatches (id, task_key, role, agent, runtime, model, "
+                    "brief_path, started_at, finished_at, exit_code, status, credits, "
+                    "cost_rub, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (item["id"], item["task_key"], None, None, None, None, None,
+                     item.get("started_at"), None, None, None, None, None,
+                     "2026-11-19T00:00:00Z"))
+            for item in costs:
+                conn.execute(
+                    "INSERT INTO costs (key, repo, spec, task, created_at, cost_rub, "
+                    "credits, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (item["key"], item.get("repo"), item.get("spec"), item.get("task"),
+                     None, item.get("cost_rub"), item.get("credits"),
+                     "2026-11-19T00:00:00Z"))
+            for item in spec_items:
+                conn.execute(
+                    "INSERT INTO spec_items (repo, spec, num, marker, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (item["repo"], item["spec"], item["num"], item["marker"],
+                     "2026-11-19T00:00:00Z"))
+            if last_event:
+                conn.execute("INSERT INTO events (at, kind, task_key, payload) "
+                             "VALUES (?, 'task-created', NULL, NULL)", (last_event,))
+            conn.commit()
+        finally:
+            conn.close()
+        return paths
+
+    def ago(minutes):
+        moment = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)
+        return moment.isoformat().replace("+00:00", "Z")
+
+    def state_of(paths):
+        journal = load_db_state(paths["db"], set())
+        rows = journal["rows"] or [dict(row, claim=empty_claim())
+                                   for row in load_ledger(SourceCache(), paths["ledger"])[0]]
+        for row in rows:
+            if "claim" not in row:
+                row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
+        return journal, rows, build_sync(journal["info"], journal["rows"], rows)
+
+    def claim_of(paths, key):
+        return load_db_state(paths["db"], set())["claims"].get(key) or {}
+
+    spec = ".kiro/specs/demo/tasks.md"
+    task = lambda key, **kw: dict({"key": key, "repo": "demo", "task": key.split("/")[-1],
+                                   "spec": spec, "task_num": key.split("/")[-1]}, **kw)
+    marker = lambda num: dict(repo="demo", spec=spec, num=num, marker="~")
+
+    # 1. `~` + > 40 min + no commit -> stale; each of the three alone is not.
+    stale_db = make_db(
+        tasks=[task("demo/a", last_commit_at=None), task("demo/b", last_commit_at=None),
+               task("demo/c", last_commit_at=None)],
+        dispatches=[{"id": "d-a", "task_key": "demo/a", "started_at": ago(75)},
+                    {"id": "d-b", "task_key": "demo/b", "started_at": ago(10)},
+                    {"id": "d-c", "task_key": "demo/c", "started_at": ago(75)}],
+        spec_items=[marker("a"), marker("b"), marker("c")])
+    # `demo/c` gets a commit *after* its dispatch: not stale.
+    conn = sqlite3.connect(stale_db["db"])
+    conn.execute("UPDATE tasks SET last_commit_at = ? WHERE key = 'demo/c'", (ago(5),))
+    conn.commit()
+    conn.close()
+    a = claim_of(stale_db, "demo/a")
+    b = claim_of(stale_db, "demo/b")
+    c = claim_of(stale_db, "demo/c")
+    report(a.get("stale") is True and b.get("stale") is False and c.get("stale") is False
+           and c.get("hasCommit") is True,
+           "claim-stale", "[~] 75 min no commit stale=True; 10 min False; commit after start False")
+
+    # 2. A task with no dispatch has `minutesSinceStart = null`, not 0.
+    no_start = make_db(tasks=[task("demo/n")], spec_items=[marker("n")])
+    n = claim_of(no_start, "demo/n")
+    report(n.get("minutesSinceStart") is None and n.get("startedAt") is None
+           and n.get("stale") is False,
+           "no-dispatch", "no dispatch row -> startedAt null, minutes null, stale False")
+
+    # 3. source: no DB -> files; a temp DB with one task -> db.
+    empty_paths = make_db()
+    os.remove(empty_paths["db"])
+    _, _, files_sync = state_of(empty_paths)
+    one = make_db(tasks=[task("demo/one")])
+    _, _, db_sync = state_of(one)
+    report(files_sync["source"] == "files" and db_sync["source"] == "db"
+           and db_sync["tasks"] == 1,
+           "source", "no harness.db -> files; one row -> db with tasks=1")
+
+    # 4. state: > 120 s with an open task -> stale; everything closed -> fresh.
+    stale_paths = make_db(tasks=[task("demo/s", status="active")],
+                          last_event=ago(5))
+    _, _, stale_sync = state_of(stale_paths)
+    closed_paths = make_db(
+        tasks=[task("demo/s", status="closed", closed_at=ago(10),
+                    merged_at=ago(10))],
+        last_event=ago(5))
+    _, _, closed_sync = state_of(closed_paths)
+    report(stale_sync["state"] == "stale" and stale_sync["lagSeconds"] > 120
+           and closed_sync["state"] == "fresh",
+           "state", "open task, event 5 min old -> stale (lag %ss); all closed -> fresh"
+           % stale_sync["lagSeconds"])
+
+    # 5. Money without a `costs` row is null, never 0.
+    money_paths = make_db(tasks=[task("demo/m")],
+                          costs=[{"key": "demo/p", "cost_rub": 4.5, "credits": 2.0}])
+    journal = load_db_state(money_paths["db"], set())
+    rows = {row["key"]: row for row in journal["rows"]}
+    report(rows["demo/m"]["costRub"] is None and rows["demo/m"]["credits"] is None
+           and rows["demo/m"]["costReported"] is None,
+           "money-null", "no costs row -> costRub None, credits None (not 0)")
+
+    for holder in holders:
+        holder.cleanup()
+    if failures:
+        print("SELFTEST-SYNC failed: %d propert(ies)" % failures, file=sys.stderr)
+    return failures
+
+
 def selftest_build_status():
     """Property checks for `summary.build`, one line per situation.
 
@@ -4406,6 +5099,7 @@ def selftest(paths):
     failures += selftest_pricing(paths)
     failures += selftest_specs()
     failures += selftest_freshness()
+    failures += selftest_sync()
     failures += selftest_build_status()
     failures += selftest_spend(load_pricing(cache, paths["pricing"])[0] if paths.get("pricing")
                                else None)
