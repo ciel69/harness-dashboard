@@ -5,36 +5,19 @@
 import { SVG_NS, LANG_KEY, DENSITY_KEY, METRIC_KEY, VIEWS, state, $, readStored, writeStored, initialLang, actions } from './state.js';
 import { ESCAPES, DASH, esc, num, int, money, moneyCell, moneyExact, compactNum, exactNum, cellClass, dayRange, shortTime, shortDateTime } from './format.js';
 import { I18N, t, fieldLabel, kindLabel, applyStaticLang } from './i18n.js';
+import { chip, statusWord, statusChip, warnMark, codeBlock, kpiCard, showBanner, hideBanner, setStatusDot, flash } from './dom.js';
+import { svgEl, niceStep, hostWidth, visibleBuckets } from './charts/svg.js';
+import { factorValue, medianOf, dayTipHtml, tipCard, priceTipCard, chartBand, openChartTip, placeChartTip, closeChartTip, scheduleChartTipClose, cancelChartTipClose, FACTOR_LABEL } from './tips.js';
 
 /* Tip close is deferred so the pointer can travel from a chart band into the
    tip itself (it carries the copy button). */
-let tipHideTimer = null;
 
-function chip(status, label, title) {
-  return `<span class="chip chip-${esc(status || 'neutral')}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</span>`;
-}
 
-function statusWord(status) {
-  return t(`status.${status || 'unknown'}`);
-}
 
 /* A green chip on every card is noise: the left border already carries the
    status, so only a problem or a missing number gets a word. */
-function statusChip(status, label, title) {
-  if (status === 'green' || status === 'neutral') return '';
-  return chip(status, label || statusWord(status), title);
-}
 
-function warnMark(kinds) {
-  if (!kinds || !kinds.length) return '';
-  const text = kinds.map((kind) => kindLabel(kind)).join(', ');
-  return `<svg class="warn-mark" width="10" height="10" viewBox="0 0 10 10" role="img" aria-label="${esc(text)}" style="vertical-align:baseline;margin-left:4px"><title>${esc(text)}</title><path d="M5 1 L9.4 9 L0.6 9 Z" fill="#e35b5f"/></svg>`;
-}
 
-function codeBlock(command) {
-  return `<div class="code-block"><code>${esc(command)}</code>` +
-    `<button type="button" class="copy-btn" data-copy="${esc(command)}">${esc(t('app.copy'))}</button></div>`;
-}
 
 /* ------------------------------------------------------------------ */
 /* boot                                                                */
@@ -88,10 +71,7 @@ function init() {
   const tip = $('chart-tip');
   if (tip) {
     tip.addEventListener('mouseenter', () => {
-      if (tipHideTimer) {
-        clearTimeout(tipHideTimer);
-        tipHideTimer = null;
-      }
+      cancelChartTipClose();
     });
     tip.addEventListener('mouseleave', closeChartTip);
   }
@@ -292,11 +272,6 @@ function syncDensityButtons() {
   });
 }
 
-function flash(button, text) {
-  const original = button.textContent;
-  button.textContent = text;
-  setTimeout(() => { button.textContent = original; }, 1100);
-}
 
 function setView(view, push = true) {
   state.view = view;
@@ -397,21 +372,8 @@ function summaryTokens(summary) {
   return (summary && summary.tokens) || EMPTY_TOKENS;
 }
 
-function setStatusDot(status) {
-  const dot = $('status-dot');
-  dot.dataset.status = status;
-  dot.title = t(`app.dot.${status}`) || status;
-}
 
-function showBanner(id, text) {
-  const banner = $(id);
-  banner.textContent = text;
-  banner.hidden = false;
-}
 
-function hideBanner(id) {
-  $(id).hidden = true;
-}
 
 /* ------------------------------------------------------------------ */
 /* freshness indicator (ledger vs Orca state) and build status         */
@@ -564,16 +526,6 @@ actions.refresh = renderAll;
 /* overview                                                            */
 /* ------------------------------------------------------------------ */
 
-function kpiCard(options) {
-  return `<div class="kpi" data-status="${esc(options.status || 'neutral')}"${options.valueTitle ? ` title="${esc(options.valueTitle)}"` : ''}>
-    <div class="kpi-head">
-      <span class="kpi-label"${options.title ? ` title="${esc(options.title)}"` : ''}>${esc(options.label)}</span>
-      ${statusChip(options.status || 'neutral', options.statusLabel, options.title)}
-    </div>
-    <div class="kpi-value">${options.value}${options.unit ? `<small>${esc(options.unit)}</small>` : ''}</div>
-    <div class="kpi-sub">${options.sub || ''}</div>
-  </div>`;
-}
 
 /* ------------------------------------------------------------------ */
 /* the money headline: one total, its split and the Kiro estimate      */
@@ -889,40 +841,12 @@ function renderOverview() {
 /* SVG charts                                                          */
 /* ------------------------------------------------------------------ */
 
-function svgEl(name, attrs, text) {
-  const node = document.createElementNS(SVG_NS, name);
-  if (attrs) {
-    Object.keys(attrs).forEach((key) => node.setAttribute(key, attrs[key]));
-  }
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
-function niceStep(max, floor = 1) {
-  const raw = Math.max(floor, max) / 4;
-  const power = Math.pow(10, Math.floor(Math.log10(raw)));
-  const scaled = raw / power;
-  const mult = scaled <= 1 ? 1 : scaled <= 2 ? 2 : scaled <= 5 ? 5 : 10;
-  return Math.max(floor, mult * power);
-}
 
-function hostWidth(host, fallback) {
-  const width = host.clientWidth || fallback;
-  return Math.max(280, width);
-}
 
 /* The summary always carries the full 12-week window. The chart trims leading
    and trailing empty buckets so a young ledger does not render as one bar in a
    field of nothing; the caption states how many buckets are shown. */
-function visibleBuckets(buckets) {
-  const first = buckets.findIndex((bucket) => bucket.total > 0);
-  if (first === -1) return { buckets, from: 0, trimmed: false };
-  let last = buckets.length - 1;
-  while (last > 0 && buckets[last].total === 0) last -= 1;
-  const from = Math.max(0, first - 1);
-  const to = Math.min(buckets.length - 1, last + 1);
-  return { buckets: buckets.slice(from, to + 1), from, trimmed: from > 0 || to < buckets.length - 1 };
-}
 
 function renderChart() {
   if (!state.data) return;
@@ -1295,12 +1219,6 @@ function renderCostChart(opts) {
    each saturating at half the bucket. Money and tokens are partial-coverage
    data, so they ride in the tooltip and the day card instead of moving the
    score. The median is the reference: above it the day was better than typical. */
-function medianOf(values) {
-  const sorted = [...values].sort((a, b) => a - b);
-  if (!sorted.length) return null;
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-}
 
 function efficiencyDays() {
   return (state.data.summary.days || []).filter((bucket) => bucket.eff !== null && bucket.eff !== undefined);
@@ -1501,176 +1419,25 @@ function renderEfficiencyTrend() {
   }
 }
 
-const FACTOR_LABEL = {
-  rework: 'eff.factorRework',
-  time: 'eff.factorTime',
-  cont: 'eff.factorCont',
-  viol: 'eff.factorViol',
-  gate: 'eff.factorGate',
-};
 
-function factorValue(key, raw) {
-  if (key === 'time') return t('eff.factorTimeValue', { n: num(raw, 0) });
-  return `${Math.round(raw * 100)}%`;
-}
 
-/* Hover tip: the day's facts in one card, plus the sentence for an agent brief. */
-function dayTipHtml(bucket, median) {
-  const delta = median === null ? null : bucket.eff - median;
-  const share = (part, whole) => (whole ? `${Math.round((100 * part) / whole)}%` : DASH);
-  const factors = Object.entries(bucket.effFactors || {})
-    .sort((a, b) => b[1].penalty - a[1].penalty);
-  const facts = [
-    [t('eff.detailMerged'), `${int(bucket.merged)} / ${int(bucket.total)}`],
-    [t('eff.detailRework'), `${int(bucket.fix)} \u00b7 ${share(bucket.fix, bucket.total)}`],
-    [t('eff.detailUnder30'), bucket.workCount >= 5 ? t('eff.factorTimeValue', { n: num(bucket.workSum / bucket.workCount, 0) }) : DASH],
-    [t('eff.detailCont'), `${int(bucket.contTasks)} \u00b7 ${share(bucket.contTasks, bucket.total)}`],
-    [t('eff.detailViol'), `${int(bucket.violationRows)} \u00b7 ${share(bucket.violationRows, bucket.total)}`],
-    [t('eff.detailCost'), bucket.pricedMerged > 0 ? money(bucket.cost) : DASH],
-    [t('eff.detailTokens'), bucket.tokensMerged > 0 ? compactNum(bucket.tokens) : DASH],
-  ];
-  const brief = t('eff.brief', {
-    date: bucket.start,
-    value: num(bucket.eff, 1),
-    median: median === null ? DASH : num(median, 0),
-    merged: int(bucket.merged),
-    total: int(bucket.total),
-    fix: int(bucket.fix),
-    over30: int(bucket.workCount >= 5 ? Math.round(bucket.workSum / bucket.workCount) : 0),
-    cont: int(bucket.contTasks),
-    viol: int(bucket.violationRows),
-    cost: bucket.pricedMerged > 0 ? money(bucket.cost) : DASH,
-    tokens: bucket.tokensMerged > 0 ? compactNum(bucket.tokens) : DASH,
-  });
 
-  const bars = factors.map(([key, factor]) => `
-    <div class="tip-factor">
-      <span class="tf-label">${esc(t(FACTOR_LABEL[key] || key))}</span>
-      <span class="tf-val mono">${esc(factorValue(key, factor.raw))}</span>
-      <span class="tf-bar"><i style="width:${Math.round(factor.penalty * 100)}%"></i></span>
-    </div>`).join('');
-
-  return `<div class="tip-head">
-      <span class="tip-date mono">${esc(bucket.start)}</span>
-      <span class="tip-score mono">${num(bucket.eff, 1)}<small>%</small></span>
-    </div>
-    ${delta === null ? '' : `<div class="tip-delta ${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '\u25b2' : '\u25bc'} ${num(Math.abs(delta), 1)} ${esc(t('eff.points'))} ${esc(t('eff.vsMedian'))}</div>`}
-    <div class="tip-factors-head">${esc(t('eff.factorsHead'))}</div>
-    <div class="tip-factors">${bars}</div>
-    <dl class="tip-facts">
-      ${facts.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd class="mono">${value}</dd></div>`).join('')}
-    </dl>
-    <button type="button" class="copy-btn" data-copy="${esc(brief)}">${esc(t('app.copy'))}</button>`;
-}
-
-/* One tip shape for every chart: a head line, an optional value, and rows. */
-function tipCard(title, value, sub, rows) {
-  return `<div class="tip-head">
-      <span class="tip-date mono">${esc(title)}</span>
-      ${value ? `<span class="tip-score mono">${value}</span>` : ''}
-    </div>
-    ${sub ? `<div class="tip-delta">${esc(sub)}</div>` : ''}
-    ${rows && rows.length ? `<dl class="tip-facts">
-      ${rows.map(([label, text]) => `<div><dt>${esc(label)}</dt><dd class="mono">${text}</dd></div>`).join('')}
-    </dl>` : ''}`;
-}
 
 /* Price cell tooltip: breaks down the combined ≈ total into OpenCode exact and
    Kiro estimate with rate ref, or shows the reason when one or both are missing. */
-function priceTipCard(row) {
-  const costRub = row.costRub || 0;
-  const creditsRub = (row.creditsEstimate && row.creditsEstimate.rub) || 0;
-  const total = costRub + creditsRub;
-  const hasEstimate = row.creditsEstimate && row.creditsEstimate.rub !== null;
-  const hasCost = row.isPriced;
-  const hasReason = row.creditsEstimate && row.creditsEstimate.reason;
-  const reasonText = (code) => t('money.reason.' + code);
-  const rub = (value) => `${moneyCell(value)} ${t('unit.rub')}`;
-
-  const rows = [];
-  if (hasCost && hasEstimate) {
-    rows.push(['', `\u2248 ${rub(total)}`]);
-    rows.push([t('money.tipExact'), rub(costRub)]);
-    rows.push([t('money.tipEstimate'), rub(creditsRub)]);
-    rows.push(['', `${num(row.credits || 0, 2)} ${t('unit.credits')}, ${row.creditsEstimate.rateRef || ''}`]);
-  } else if (hasCost) {
-    rows.push([t('money.tipExact'), rub(costRub)]);
-    rows.push([t('money.tipEstimate'), hasReason ? reasonText(row.creditsEstimate.reason) : t('money.tipNoEstimate')]);
-  } else if (hasEstimate) {
-    rows.push([t('money.tipExact'), t('money.tipUnknownExact')]);
-    rows.push([t('money.tipEstimate'), rub(creditsRub)]);
-    rows.push(['', `${num(row.credits || 0, 2)} ${t('unit.credits')}, ${row.creditsEstimate.rateRef || ''}`]);
-  } else {
-    rows.push(['', hasReason ? reasonText(row.creditsEstimate.reason) : t('value.notPriced')]);
-  }
-
-  // The native title used to carry the role split; the card carries it now.
-  if (hasCost) {
-    rows.push([t('money.tipWork'), rub(row.costWorkRub)]);
-    rows.push([t('money.tipGates'), rub(row.costGateRub)]);
-  }
-
-  return tipCard(t('money.tipPriceTitle'), null, null, rows);
-}
 
 
 /* A column that carries a tip: the whole slice is the target, not the bar. The
    tip is pinned next to the pointer once, so it never chases the hand. */
-function chartBand(svg, box, html) {
-  const band = svgEl('rect', {
-    class: 'col-hover',
-    x: box.x, y: box.y, width: Math.max(8, box.width), height: Math.max(8, box.height),
-  });
-  const open = (event) => openChartTip(html, event.clientX, event.clientY);
-  band.addEventListener('mouseenter', open);
-  band.addEventListener('click', open);
-  band.addEventListener('mouseleave', scheduleChartTipClose);
-  svg.appendChild(band);
-  return band;
-}
 
 /* The tip is pinned next to the pointer, not to the column: a card anchored to
    a wide band sits a whole column away from the hand, and the close delay runs
    out before the pointer arrives. 16px away is always one short move. */
-function openChartTip(html, x, y) {
-  if (tipHideTimer) {
-    clearTimeout(tipHideTimer);
-    tipHideTimer = null;
-  }
-  const tip = $('chart-tip');
-  tip.innerHTML = html;
-  tip.hidden = false;
-  placeChartTip(x, y);
-}
 
-function placeChartTip(x, y) {
-  const tip = $('chart-tip');
-  if (tip.hidden) return;
-  const box = tip.getBoundingClientRect();
-  const gap = 16;
-  let left = x + gap;
-  let top = y + gap;
-  if (left + box.width > window.innerWidth - 8) left = x - box.width - gap;
-  if (top + box.height > window.innerHeight - 8) top = y - box.height - gap;
-  tip.style.left = `${Math.round(Math.max(8, left))}px`;
-  tip.style.top = `${Math.round(Math.max(8, top))}px`;
-}
 
-function closeChartTip() {
-  if (tipHideTimer) {
-    clearTimeout(tipHideTimer);
-    tipHideTimer = null;
-  }
-  const tip = $('chart-tip');
-  if (tip) tip.hidden = true;
-}
 
 /* The tip holds a copy button, so it must survive the trip from the band to the
    card: leaving a band schedules a close, entering the tip cancels it. */
-function scheduleChartTipClose() {
-  if (tipHideTimer) clearTimeout(tipHideTimer);
-  tipHideTimer = setTimeout(closeChartTip, 260);
-}
 
 function renderEfficiency() {
   if (!state.data) return;
