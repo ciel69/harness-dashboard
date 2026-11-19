@@ -5,6 +5,7 @@
     "Several tiers may share one validFrom only if they cost the same (1000/$20, 2000/$40, 5000/$100 = 0.02 USD/credit).",
     "rateRef names the alphabetically first id on that date: tier:sub-1000@2026-10-01/fx@2026-10-01.",
     "fx: rubPerUsd per date; a repeated validFrom is always an error.",
+    "subscriptions: a manual owner record of flat monthly bills no API reports (Codex CLI, ChatGPT, Cursor). Each one is charged per day as usd * rubPerUsd / days in that month, with the fx of that day.",
     "Rows are priced with the last validFrom not after the row's own UTC day, rate and FX independently.",
     "Keep the earliest validFrom at or before your first credit row: a later start prices nothing and coverage reads 0%.",
     "Edit before the run you want to revalue; the summary is read-only and never writes this file."
@@ -18,5 +19,8 @@
   "overage": null,
   "fx": [
     { "rubPerUsd": 92.5, "validFrom": "2026-10-01" }
+  ],
+  "subscriptions": [
+    { "id": "codex", "name": "Codex CLI", "usd": 20, "period": "month", "validFrom": "2026-01-01" }
   ]
 }
