@@ -3089,8 +3089,10 @@ def running_dispatch_keys(dispatches, rows, now=None):
     4. the row's task outcome is neither `merged` nor `closed`.
 
     A row with no `started_at` is not counted: an unknown start cannot prove the
-    work is alive. The resulting list keeps the journal's order and repeats a key
-    once per counted dispatch, so its length is `runningDispatches`.
+    work is alive. The resulting list repeats a key once per counted dispatch, so
+    its length is `runningDispatches` - a worker and its gate can be live on one
+    task at the same time, and that is two dispatches over one task. A caller
+    that wants the task names wants `distinct_keys()` below, never this list.
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     outcomes = {row.get("key"): row.get("outcome") for row in rows or []}
@@ -3115,6 +3117,24 @@ def count_running_dispatches(dispatches, rows, now=None):
     return len(running_dispatch_keys(dispatches, rows, now))
 
 
+def distinct_keys(keys):
+    """`keys` without repeats, in order of first appearance.
+
+    Two readings of the same rows, and both are wanted: how many dispatches are
+    on the wire (`len(keys)`) and which tasks they belong to (`len(distinct)`).
+    A worker plus its gate on one task is four dispatch rows over two names, and
+    a board that prints the task names must not print a task twice.
+    """
+    seen = set()
+    ordered = []
+    for key in keys or []:
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append(key)
+    return ordered
+
+
 def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
                dispatches=None):
     """`summary.sync`: where the rows came from and how alive that source is.
@@ -3133,7 +3153,11 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
     `runningDispatches` counts only dispatches that are alive by
     `running_dispatch_keys`: `status='running'`, no `finished_at`, a `started_at`
     within the last 60 minutes, and a task outcome still open. `runningKeys`
-    lists the same rows' `task_key`s, in order, one entry per counted dispatch.
+    lists the same rows' `task_key`s as a set of tasks - distinct, in order of
+    first appearance - so one live worker plus its live gate on one task shows
+    one name and a count of two. The two numbers answer two questions: how many
+    dispatches are on the wire, and which tasks are busy. Neither is derived
+    from the other.
 
     `historyFromFiles` is the honesty flag of the friction numbers: how many rows
     took at least one friction field from the ledger snapshot instead of the
@@ -3146,15 +3170,15 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
     lag = round2((max((now - last).total_seconds(), 0.0))) if last else None
     state = "fresh"
     running = 0
-    running_keys = []
+    running_rows = []
     open_tasks = 0
     if source == "db":
         stale_after = SYNC_STALE_LAG_SECONDS
         idle_after = SYNC_IDLE_LAG_SECONDS
-        running_keys = running_dispatch_keys(dispatches, rows, now)
+        running_rows = running_dispatch_keys(dispatches, rows, now)
         open_tasks = sum(1 for row in rows
                          if row.get("outcome") not in ("merged", "closed"))
-        running = len(running_keys)
+        running = len(running_rows)
         # Red needs a dispatch in flight and two minutes of silence; a board that
         # is merely quiet for ten minutes is `idle`, never red. `lag` is already
         # rounded to two decimals, so both cuts compare against it as it is.
@@ -3174,9 +3198,10 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
         # Work in flight, and what `idle` is idle about. On the files path there
         # is no dispatch table to read, so both are 0 there.
         "runningDispatches": running,
-        # The keys behind that number, so the page can name what is in flight.
-        # Empty on the files path for the same reason.
-        "runningKeys": running_keys,
+        # The keys behind that number, name per task: a task with a worker and a
+        # gate in flight appears once here and twice above. Empty on the files
+        # path for the same reason.
+        "runningKeys": distinct_keys(running_rows),
         "openTasks": open_tasks,
         "tasks": len(db_rows) if source == "db" else len(rows),
         "dispatches": int(info.get("dispatches") or 0),
@@ -4019,7 +4044,7 @@ def build_status(repo_root=None):
     return result("ok", [], built_at)
 
 
-def build_freshness(cache, paths):
+def build_freshness(cache, paths, source="files"):
     """`summary.freshness`: does the snapshot still describe the live Orca state?
 
     Two files and no thresholds: a snapshot older than the task state, or one
@@ -4027,7 +4052,23 @@ def build_freshness(cache, paths):
     grace period is exactly the lie the owner complained about. Absent or
     unreadable data is `unknown`, never `fresh`: the numbers on the page would
     otherwise look as if they described today.
+
+    `source` is the row source of the board, and it decides what this block
+    claims. In `files` mode the snapshot *is* the lifecycle, so a lagging
+    snapshot is stale and the command that rebuilds it is the fix. In `db` mode
+    the journal owns the lifecycle and the snapshot is only the producer's
+    money-and-history dump: `mode` says `history`, `usedFor` says
+    `["money", "history"]`, and `stale` is always `false` - a snapshot that
+    lagged cannot make a database-backed board stale. The real numbers
+    (`ledgerAt`, `orcaAt`, `ledgerRows`, `orcaTasks`, `behind`, `warnings`) stay
+    in place so nothing is hidden, and `command` stays the producer's command
+    line, because the history is still worth refreshing.
+
+    The client hides its warning line when `stale` is false
+    (`renderFreshnessLine`), and that is intended here: a missing producer run
+    now costs money accuracy only, never lifecycle truth.
     """
+    db_mode = source == "db"
     ledger_stat = cache.stat(paths["ledger"])
     orca_stat = cache.stat(paths["orca"])
     warnings = []
@@ -4056,22 +4097,32 @@ def build_freshness(cache, paths):
     ledger_rows = len(rows or [])
     orca_tasks = tasks or 0
     known = rows is not None and tasks is not None
-    stale = True
+    lagging = True
     behind = None
     if known:
         behind = max(orca_tasks - ledger_rows, 0)
-        stale = ledger_stat[0] < orca_stat[0] or orca_tasks > ledger_rows
-        if stale and behind > 0:
+        lagging = ledger_stat[0] < orca_stat[0] or orca_tasks > ledger_rows
+        if lagging and behind > 0:
             warnings.append("ledger-stale:%d" % behind)
+    # The measured lag is what `warnings` reports in both modes; `stale` is the
+    # claim about the board, and on the db path the snapshot cannot make one.
+    stale = False if db_mode else lagging
+    if known:
+        status = "fresh" if db_mode else ("stale" if lagging else "fresh")
+    else:
+        status = "unknown"
     return {
-        "status": ("stale" if stale else "fresh") if known else "unknown",
+        "status": status,
+        # What the board runs on, and what the snapshot is still good for.
+        "mode": "history" if db_mode else "lifecycle",
+        "usedFor": ["money", "history"] if db_mode else ["lifecycle"],
         "ledgerAt": source_stamp(ledger_stat),
         "orcaAt": source_stamp(orca_stat),
         "ledgerRows": ledger_rows,
         "orcaTasks": orca_tasks,
         "behind": behind,
         "stale": stale,
-        "command": FRESHNESS_COMMAND if stale else None,
+        "command": FRESHNESS_COMMAND if lagging else None,
         "warnings": warnings,
     }
 
@@ -4126,8 +4177,10 @@ def build_state(paths, cache=None):
                             spec_items=summary_spec_items,
                             spec_problems=repo_problems + spec_problems)
     # Sits next to the numbers it qualifies: every figure below was computed from
-    # the snapshot, and the block says whether that snapshot is still current.
-    summary["freshness"] = build_freshness(cache, paths)
+    # the snapshot, and the block says whether that snapshot is still current -
+    # and, on the db path, that it is no longer what the lifecycle runs on.
+    summary["freshness"] = build_freshness(
+        cache, paths, source="db" if db_rows_by_key else "files")
     summary["sync"] = sync
     summary["violations"] = add_stale_claims(summary["violations"], rows)
     summary["build"] = build_status(BASE_DIR)
@@ -4914,13 +4967,15 @@ def selftest_freshness():
     report(fresh["status"] == "fresh" and fresh["stale"] is False
            and fresh["behind"] == 0 and fresh["command"] is None
            and fresh["ledgerRows"] == 2 and fresh["orcaTasks"] == 2
+           and fresh["mode"] == "lifecycle" and fresh["usedFor"] == ["lifecycle"]
            and not fresh["warnings"],
            "fresh", "ledger newer than orca, 2 rows / 2 tasks -> fresh, behind 0, no command")
 
     behind = build_freshness(SourceCache(), state_dir(2, 5))
     report(behind["status"] == "stale" and behind["stale"] is True and behind["behind"] == 3
            and "ledger-stale:3" in behind["warnings"]
-           and behind["command"] == FRESHNESS_COMMAND,
+           and behind["command"] == FRESHNESS_COMMAND
+           and behind["mode"] == "lifecycle",
            "behind", "5 tasks / 2 rows -> stale, behind 3, ledger-stale:3, command present")
 
     aged = build_freshness(SourceCache(), state_dir(2, 2, ledger_age=120.0))
@@ -4948,6 +5003,29 @@ def selftest_freshness():
     report(no_orca["status"] == "unknown" and no_orca["stale"] is True
            and no_orca["ledgerRows"] == 2 and "orca-missing" in no_orca["warnings"],
            "no-orca", "ledger reads, orca state gone -> unknown, stale, orca-missing")
+
+    # 7. `freshness db-history`: on a database-backed board the snapshot is the
+    # money-and-history dump, never the lifecycle, so a lagging snapshot may not
+    # claim the board is stale. The lag itself stays visible: `behind`, the
+    # `ledger-stale:N` warning and the producer's command are all still there,
+    # which is what makes "stale is false" a claim about the board and not a
+    # cover-up. The files case on the same data is the control: it must still
+    # say stale, so a mistake that always forces `stale` false fails here too.
+    lagging_paths = state_dir(2, 5)
+    db_fresh = build_freshness(SourceCache(), lagging_paths, source="db")
+    files_same = build_freshness(SourceCache(), lagging_paths, source="files")
+    report(db_fresh["stale"] is False and db_fresh["status"] == "fresh"
+           and db_fresh["mode"] == "history"
+           and db_fresh["usedFor"] == ["money", "history"]
+           and db_fresh["behind"] == 3
+           and "ledger-stale:3" in db_fresh["warnings"]
+           and db_fresh["command"] == FRESHNESS_COMMAND
+           and db_fresh["ledgerRows"] == 2 and db_fresh["orcaTasks"] == 5
+           and files_same["stale"] is True and files_same["status"] == "stale"
+           and files_same["mode"] == "lifecycle"
+           and files_same["usedFor"] == ["lifecycle"],
+           "db-history", "5 tasks / 2 rows: db -> stale false, status fresh, behind 3 "
+           "still reported, command present; files on the same data -> stale")
 
     for holder in holders:
         holder.cleanup()
@@ -5162,11 +5240,16 @@ def selftest_sync():
              "no started_at": sync_for(15, dispatches=[violators[4]])}
 
     running_stale = sync_for(5, dispatches=[live("stale")])
+    # One task, two dispatches: a worker plus its gate. The names are one, the
+    # count is two - the case that showed `runningKeys` as ["k", "k"].
+    same_task = sync_for(5, dispatches=[live("worker"), live("gate", role="gate")])
     quiet_idle = sync_for(15)
     fresh_sync2 = sync_for(0.5, dispatches=[live("fresh", started=0.1)])
     crashed = sync_for(15, dispatches=[live("crashed", started=13 * 60)])
     keys_ok = (running_stale["runningKeys"] == ["demo/s"]
                and mixed_keys == ["demo/s"]
+               and same_task["runningKeys"] == ["demo/s"]
+               and same_task["runningDispatches"] == 2
                and quiet_idle["runningKeys"] == []
                and crashed["runningKeys"] == [])
     live_ok = (running_stale["state"] == "stale"
@@ -5189,7 +5272,9 @@ def selftest_sync():
                ("running + 300 s lag -> stale; no running -> idle; ",
                 "30 s lag -> fresh; started 13 h ago -> not counted; ",
                 "1 live + 5 rows breaking status, finished_at, 60 min, task outcome, ",
-                "no started_at -> 1, not 6; each alone -> 0; runningKeys names the live one")))
+                "no started_at -> 1, not 6; each alone -> 0; ",
+                "runningKeys names the live one once, even when a worker and a gate "
+                "are both live on it (two dispatches, one name)")))
 
     # 5. Money without a `costs` row is null, never 0.
     money_paths = make_db(tasks=[task("demo/m")],
