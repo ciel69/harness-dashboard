@@ -1274,8 +1274,19 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
     unverified_by_day = {}
 
     def blank():
-        return {"rub": 0.0, "plusvibe": 0.0, "usd": 0.0,
+        return {"rub": 0.0, "plusvibe": 0.0, "usd": 0.0, "rubRows": 0,
                 "credits": 0.0, "kiro": 0.0, "unpricedRows": 0}
+
+    def add_rub(bucket, amount):
+        """A ruble part exists only when a row actually contributed one.
+
+        `rub` is rounded and reported on the strength of this counter, not of
+        the sum: no ruble row and ruble rows that happen to cancel out to zero
+        are different answers, and only the first one is `null`.
+        """
+        bucket["rub"] += amount
+        if amount:
+            bucket["rubRows"] += 1
 
     def unverify(day, amount):
         """Count an amount the split could not attribute to a currency."""
@@ -1298,7 +1309,7 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
             if not evidence or evidence == "gate-default-rub":
                 defaulted_gates += 1
         bucket = parts.setdefault(day, blank())
-        bucket["rub"] += rub
+        add_rub(bucket, rub)
         bucket["usd"] += usd
         bucket["credits"] += credits
         bucket["unpricedRows"] += unpriced
@@ -1320,7 +1331,7 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
             split = session_parts(row)
             if split is not None:
                 part_rub, part_usd, remainder = split
-                bucket["rub"] += part_rub
+                add_rub(bucket, part_rub)
                 provider = str(row.get("provider") or "").strip().lower()
                 if provider in ("", RESIDUAL_PROVIDER):
                     bucket["plusvibe"] += part_rub
@@ -1346,7 +1357,7 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
                 provider = str(row.get("provider") or "").strip().lower()
                 if provider in ("", RESIDUAL_PROVIDER):
                     bucket["plusvibe"] += row["costRub"]
-                bucket["rub"] += row["costRub"]
+                add_rub(bucket, row["costRub"])
             else:
                 bucket["unpricedRows"] += 1
                 unpriced_rows += 1
@@ -1371,10 +1382,11 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
     days = {}
     for day, bucket in parts.items():
         credits = max(bucket["kiro"], bucket["credits"])
-        # Requirement 10.4: a day whose only money is unverified keeps `rub` at
-        # `null` - `unverified` is a remainder, and it never makes a day measured.
-        rub = round4(bucket["rub"]) if bucket["rub"] or bucket.get("basis") == "provider" \
-            else None
+        # Requirement 10.4: a ruble part exists only when a row contributed a
+        # ruble amount. A day whose only money is unverified has `rub: null`,
+        # never a rounded 0.0, and `unverified` never makes a day `measured`.
+        known_rub = bucket["rubRows"] or bucket.get("basis") == "provider"
+        rub = round4(bucket["rub"]) if known_rub else None
         unverified_day = round4(unverified_by_day.get(day, 0.0))
         usd_rub = rub_from_usd(bucket["usd"], day, pricing) if bucket["usd"] else None
         credits_rub = None
@@ -4557,6 +4569,51 @@ def selftest_spend(live_pricing=None):
            "rub %.4f + usd %.4f + unverified %.4f = %.4f == rows' cost %.4f (%d row(s))" % (
                day11["rub"] or 0.0, (day11["usdRub"] or 0.0) / fx,
                spend11["unverified"]["units"], conserved, pre_fx, currency_rows))
+
+    # Property 10.11: unverified money is not a ruble part. One old row priced
+    # 50x off its model's median leaves the day with `rub: null` and unmeasured.
+    guard_day = "2026-11-18"
+    dates12 = dates + ["2026-11-20"]
+
+    def old_split(key, day):
+        """A row the paged split figured up cleanly: its `parts` only."""
+        row = session(key, day, 0.5, "deepseek", "USD")
+        row["model"] = "deepseek/v4"
+        row["tokensIn"] = 1000000
+        row["parts"] = {"rub": 0.0, "usd": 0.5}
+        row["unreconciled"] = 0.0
+        return row
+
+    def old_plain(key, day, cost):
+        """A row from before the split: priced by its currency, no `parts`."""
+        row = session(key, day, cost, "deepseek", "USD")
+        row["model"] = "deepseek/v4"
+        row["tokensIn"] = 1000000
+        return row
+
+    baseline = [old_split("p11/median%d" % index, guard_day) for index in range(6)]
+    outlier = old_plain("p11/outlier", guard_day, 25.0)
+    # The day carries the six clean 0.50 USD rows and the 50x outlier: the guard
+    # is what prices it, and `rub` must start at null the moment it fires.
+    spend12 = build_spend([], baseline + [outlier], no_subs, True, dates12)
+    day12 = [item for item in spend12["days"] if item["date"] == guard_day][0]
+    # The same median, then the outlier alone on a day of its own, where nothing
+    # else can price it: `unverified` is its only content and it stays unmeasured.
+    only = build_spend([], [old_plain("p11/alone", "2026-11-16", 25.0)]
+                       + [old_split("p11/b%d" % index, "2026-11-15")
+                          for index in range(6)], no_subs, True, dates12)
+    day_only = [item for item in only["days"] if item["date"] == "2026-11-16"][0]
+    report(day12["rub"] is None and close(day12["usdRub"], 3.0 * fx)
+           and day12["measured"] is True and close(day12["totalRub"], 3.0 * fx)
+           and day_only["rub"] is None and day_only["measured"] is False
+           and day_only["totalRub"] is None
+           and close(spend12["unverified"]["units"], 25.0)
+           and close(only["unverified"]["units"], 25.0), "property-10.11",
+           "50x outlier 25.00 -> unverified %.2f, rub %s, measured %s, totalRub %.2f "
+           "= its six clean rows; alone on its day: rub %s, measured %s, totalRub %s" % (
+               spend12["unverified"]["units"], day12["rub"], day12["measured"],
+               day12["totalRub"] or 0.0, day_only["rub"], day_only["measured"],
+               day_only["totalRub"]))
 
     if failures:
         print("SELFTEST-SPEND failed: %d propert(ies)" % failures, file=sys.stderr)
