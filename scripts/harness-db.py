@@ -23,7 +23,7 @@ Commands:
     harness-db.py gate       --id G --task K --kind routine|deep [--model --verdict
                                       --started-at --finished-at --credits]
     harness-db.py spec-item  --repo R --spec S --num N --marker " "|"~"|"x"
-    harness-db.py event      --kind K [--task KEY] [--payload-json JSON]
+    harness-db.py event      --kind K [--task KEY] [--payload-json JSON | --payload-file PATH]
     harness-db.py backfill   --ledger PATH --overhead PATH --state PATH
     harness-db.py query      --sql SQL | --name tasks-active|dispatching|gates-recent
     harness-db.py <command>  [--db PATH] [--dry-run]
@@ -418,7 +418,12 @@ def build_parser():
     event = sub.add_parser("event", parents=[common], help="append one event")
     event.add_argument("--kind", required=True)
     event.add_argument("--task", dest="task_key")
-    event.add_argument("--payload-json")
+    # A file on purpose: PowerShell 5.1 splits an inline `--payload-json` value on
+    # spaces, so `"verdict": "CHANGES REQUESTED"` silently lost the whole event.
+    source = event.add_mutually_exclusive_group()
+    source.add_argument("--payload-json")
+    source.add_argument("--payload-file", metavar="PATH",
+                        help="read the JSON payload from PATH (UTF-8, BOM tolerated)")
 
     backfill = sub.add_parser("backfill", parents=[common],
                               help="import ledger, overhead and state rows")
@@ -791,6 +796,29 @@ def cmd_spec_item(conn, args):
     return {"ok": True, "table": "spec_items", "key": key}
 
 
+def _payload_from_file(path):
+    """The stored payload string for `--payload-file PATH`.
+
+    Read as UTF-8 with a BOM tolerated (`utf-8-sig`): a hook that writes the file
+    with PowerShell's `Out-File -Encoding utf8` leaves one on the front. Anything
+    that is not a JSON object is bad arguments, exactly like `--payload-json`.
+    """
+    if not os.path.isfile(path):
+        raise BadQuery("payload file not found: %s" % path)
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise BadQuery("payload file unreadable: %s: %s" % (path, exc))
+    try:
+        value = json.loads(text)
+    except ValueError:
+        raise BadQuery("--payload-file %s is not valid JSON" % path)
+    if not isinstance(value, dict):
+        raise BadQuery("--payload-file %s is not a JSON object" % path)
+    return json.dumps(value, sort_keys=True)
+
+
 def cmd_event(conn, args):
     payload = args.payload_json
     if payload is not None:
@@ -798,6 +826,10 @@ def cmd_event(conn, args):
             json.loads(payload)
         except ValueError:
             raise BadQuery("--payload-json is not valid JSON")
+    else:
+        payload_file = getattr(args, "payload_file", None)
+        if payload_file is not None:
+            payload = _payload_from_file(payload_file)
     if args.dry_run:
         return {"ok": True, "dryRun": True, "table": "events", "key": "",
                 "tables": ["events"], "columns": COLUMNS["events"],

@@ -184,6 +184,93 @@ class EventTests(DbTestCase):
         self.assertEqual(sql(self.db, "SELECT COUNT(*) AS n FROM events")[0]["n"], 0)
 
 
+class PayloadFileTests(DbTestCase):
+    """`--payload-file`: PowerShell 5.1 splits an inline two-word JSON value."""
+
+    def write(self, name, content, encoding="utf-8"):
+        path = os.path.join(self.dir, name)
+        with open(path, "w", encoding=encoding) as handle:
+            handle.write(content)
+        return path
+
+    def payloads(self):
+        return [row["payload"] for row in sql(self.db, "SELECT payload FROM events "
+                                                      "ORDER BY id")]
+
+    # The defect: a two-word verdict in `--payload-json` loses the event.
+    def test_a_two_word_value_survives_from_a_file(self):
+        path = self.write("verdict.json",
+                          '{"gate":"g-1","verdict":"CHANGES REQUESTED","kind":"deep"}')
+        _, payload, _ = self.cli("event", "--kind", "gate-verdict", "--task", "demo/t1",
+                                 "--payload-file", path)
+        self.assertEqual(payload["table"], "events")
+        rows = sql(self.db, "SELECT * FROM events")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["kind"], "gate-verdict")
+        self.assertEqual(rows[0]["task_key"], "demo/t1")
+        self.assertEqual(json.loads(rows[0]["payload"])["verdict"], "CHANGES REQUESTED")
+        # byte-identical to what `--payload-json` stores for the same object
+        _, _, _ = self.cli("event", "--kind", "gate-verdict",
+                           "--payload-json", rows[0]["payload"])
+        first, second = self.payloads()
+        self.assertEqual(first, second)
+        self.assertEqual(first, '{"gate": "g-1", "kind": "deep", '
+                                '"verdict": "CHANGES REQUESTED"}')
+
+    def test_a_byte_order_mark_is_tolerated(self):
+        path = self.write("bom.json", '{"verdict":"APPROVED"}', encoding="utf-8-sig")
+        self.cli("event", "--kind", "gate-verdict", "--payload-file", path)
+        self.assertEqual(self.payloads(), ['{"verdict": "APPROVED"}'])
+
+    def test_a_missing_file_is_bad_arguments(self):
+        missing = os.path.join(self.dir, "nope.json")
+        code, payload, stderr = self.cli("event", "--kind", "x", "--payload-file",
+                                         missing, expect=2)
+        self.assertEqual(code, 2)
+        self.assertIsNone(payload)
+        self.assertIn("payload file not found: %s" % missing, stderr)
+        self.assertEqual(self.payloads(), [])
+
+    def test_invalid_json_in_the_file_is_bad_arguments(self):
+        path = self.write("broken.json", "{oops")
+        code, _, stderr = self.cli("event", "--kind", "x", "--payload-file", path,
+                                   expect=2)
+        self.assertEqual(code, 2)
+        self.assertIn("bad arguments:", stderr)
+        self.assertEqual(self.payloads(), [])
+
+    def test_a_non_object_payload_is_bad_arguments(self):
+        for index, content in enumerate(("[1, 2]", '"text"', "null", "42")):
+            path = self.write("scalar-%d.json" % index, content)
+            code, _, stderr = self.cli("event", "--kind", "x", "--payload-file", path,
+                                       expect=2)
+            self.assertEqual(code, 2, content)
+            self.assertIn("not a JSON object", stderr)
+        self.assertEqual(self.payloads(), [])
+
+    def test_both_flags_is_bad_arguments_naming_both(self):
+        path = self.write("both.json", '{"a":1}')
+        code, _, stderr = self.cli("event", "--kind", "x", "--payload-json", '{"a":1}',
+                                   "--payload-file", path, expect=2)
+        self.assertEqual(code, 2)
+        self.assertIn("--payload-json", stderr)
+        self.assertIn("--payload-file", stderr)
+        self.assertEqual(self.payloads(), [])
+
+    def test_neither_flag_still_stores_a_null_payload(self):
+        self.cli("event", "--kind", "plain")
+        self.assertEqual(self.payloads(), [None])
+
+    def test_a_dry_run_prints_the_file_payload_and_writes_nothing(self):
+        path = self.write("dry.json", '{"verdict":"CHANGES REQUESTED"}')
+        _, payload, _ = self.cli("--dry-run", "event", "--kind", "gate-verdict",
+                                 "--payload-file", path)
+        self.assertTrue(payload["dryRun"])
+        self.assertEqual(payload["params"]["payload"],
+                         '{"verdict": "CHANGES REQUESTED"}')
+        self.assertEqual(self.payloads(), [])
+
+
 class BackfillTests(DbTestCase):
     def backfill(self, **kw):
         return self.cli("backfill",
