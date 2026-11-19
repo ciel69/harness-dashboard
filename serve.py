@@ -5020,6 +5020,20 @@ def selftest_sync():
                for key in ("demo/p", "demo/abs", "demo/bare")),
            "marker-by-name", "spec path + spec name -> x for .kiro/, absolute and bare")
 
+    # 8b. The live cinderhold shape, pinned: the marker rows are keyed by the
+    # PARENT number (`1`) while the tasks carry the sub-task number (`1.1`), so
+    # an exact `(repo, name, num)` join still finds nothing. This is not the
+    # spec-path problem case 8 fixes - the path normalises correctly and only
+    # the number disagrees - so the marker stays None here until the number
+    # fallback is decided. Pinned as a known gap, not as desired behaviour.
+    sub = make_db(
+        tasks=[task("demo/sub", spec=".kiro/specs/%s/tasks.md" % named, task_num="1.1")],
+        spec_items=[dict(repo="demo", spec=named, num="1", marker="x")])
+    sub_claim = load_db_state(sub["db"], set())["claims"].get("demo/sub") or {}
+    report(sub_claim.get("specMarker") is None,
+           "marker-sub-num", "task 1.1 vs marker row 1 -> None (known gap: num shape, "
+           "the path half of the join is correct)")
+
     # 9. `status` is the lifecycle: `merged` with an empty `merged_at` is merged,
     # `closed` is closed, `running` is active, and an empty status falls back to
     # the timestamps.
