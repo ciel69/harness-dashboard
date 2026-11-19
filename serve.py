@@ -23,6 +23,7 @@ import json
 import math
 import os
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,12 @@ WORK_LIMIT_MINUTES = 30.0        # "no dispatch over 30 minutes"
 FIX_SHARE_LIMIT_PCT = 10.0       # fix-round share ceiling
 FIRST_GATE_LIMIT_MINUTES = 90.0  # time box to the first gate
 MIN_SAMPLE = 5                   # below this a percentage is not trustworthy
+# Requirement 10.5: a `(provider, model)` pair is checked once it has this many
+# usable rows in the window, and a row more than 5x - or less than 1/5 - off the
+# pair's median implied price is flagged `costInconsistent`.
+MIN_CHECKED_SESSION_ROWS = 5
+INCONSISTENT_HIGH = 5.0
+INCONSISTENT_LOW = 0.2
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -1161,6 +1168,87 @@ def work_breakdown(row):
     return rub, usd, row.get("credits") or 0.0, 0
 
 
+def session_parts(row):
+    """`(rub, usd, unreconciled)` of a session row split per message, or None.
+
+    The producer writes `parts = {rub, usd}` and the remainder `unreconciled`
+    when a session switched providers mid-flight; a row without a well-formed
+    `parts` object has no split and returns None. `unreconciled` is a unit-less
+    remainder, not money: it never enters either currency part.
+    """
+    parts = row.get("parts")
+    if not isinstance(parts, dict):
+        return None
+    rub = as_num(parts.get("rub")) or 0.0
+    usd = as_num(parts.get("usd")) or 0.0
+    remainder = as_num(row.get("unreconciled")) or 0.0
+    if remainder < 0:
+        remainder = 0.0
+    return rub, usd, remainder
+
+
+def implied_price(row):
+    """`costRub / ((tokensIn + cacheRead) / 1e6)`, or None when it has no scale."""
+    tokens = (as_num(row.get("tokensIn")) or 0.0) + (as_num(row.get("cacheRead")) or 0.0)
+    cost = as_num(row.get("costRub"))
+    if tokens <= 0 or not cost or cost <= 0:
+        return None
+    return cost / (tokens / 1e6)
+
+
+def median_price_index(overhead):
+    """The median implied price per `(provider, model)` over the window.
+
+    Only rows that the split paged could be trusted go in: a row with `parts`
+    and nothing left unreconciled. A historical row without `parts` cannot be
+    used to judge its own kind, and an empty pair or a row with no price scale
+    says nothing about the pair. The list stays a list, so `len` of it is the
+    pair's sample count when a `(provider, model)` pair is checked.
+    """
+    samples = {}
+    for row in overhead or ():
+        if row.get("kind") != "session":
+            continue
+        parts = session_parts(row)
+        if parts is None or parts[2]:
+            continue
+        provider = str(row.get("provider") or "").strip()
+        model = str(row.get("model") or "").strip()
+        if not provider or not model:
+            continue
+        price = implied_price(row)
+        if price is None:
+            continue
+        samples.setdefault((provider, model), []).append(price)
+    return samples
+
+
+def price_flag(row, medians):
+    """`(flag, verdict)` for one session row that has no `parts`.
+
+    `flag` is `"inconsistent"` when the implied price is more than 5x off its
+    pair's median or less than a fifth of it, else None. `verdict` explains a
+    skip - "unpriced" for a row or pair that cannot be judged at all, "thin"
+    for a pair below `MIN_CHECKED_SESSION_ROWS` - and is "clean" otherwise.
+    """
+    provider = str(row.get("provider") or "").strip()
+    model = str(row.get("model") or "").strip()
+    if not provider or not model:
+        return None, "unpriced"
+    samples = medians.get((provider, model))
+    if not samples:
+        return None, "unpriced"
+    if len(samples) < MIN_CHECKED_SESSION_ROWS:
+        return None, "thin"
+    price = implied_price(row)
+    if price is None:
+        return None, "clean"
+    ratio = price / statistics.median(samples)
+    if ratio > INCONSISTENT_HIGH or ratio < INCONSISTENT_LOW:
+        return "inconsistent", "clean"
+    return None, "clean"
+
+
 def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
     """The parts of every day of the window, unrounded, plus what could not be priced.
 
@@ -1177,9 +1265,35 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
         if row.get("kind") == "residual" and row.get("providerTotalRub") is not None:
             provider_day[row["at"]] = row["providerTotalRub"]
 
+    # Requirement 10.5: the median implied price is built once, before any row
+    # is summed, from the rows that the paged split already reconciled.
+    medians = median_price_index(overhead)
+    thin_pairs = 0
+    unverified_units = 0.0
+    unverified_sessions = 0
+    unverified_by_day = {}
+
     def blank():
-        return {"rub": 0.0, "plusvibe": 0.0, "usd": 0.0,
+        return {"rub": 0.0, "plusvibe": 0.0, "usd": 0.0, "rubRows": 0,
                 "credits": 0.0, "kiro": 0.0, "unpricedRows": 0}
+
+    def add_rub(bucket, amount):
+        """A ruble part exists only when a row actually contributed one.
+
+        `rub` is rounded and reported on the strength of this counter, not of
+        the sum: no ruble row and ruble rows that happen to cancel out to zero
+        are different answers, and only the first one is `null`.
+        """
+        bucket["rub"] += amount
+        if amount:
+            bucket["rubRows"] += 1
+
+    def unverify(day, amount):
+        """Count an amount the split could not attribute to a currency."""
+        nonlocal unverified_units, unverified_sessions
+        unverified_units += amount
+        unverified_sessions += 1
+        unverified_by_day[day] = unverified_by_day.get(day, 0.0) + amount
 
     parts, unpriced_rows, defaulted_gates = {}, 0, 0
     for row in rows:
@@ -1195,7 +1309,7 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
             if not evidence or evidence == "gate-default-rub":
                 defaulted_gates += 1
         bucket = parts.setdefault(day, blank())
-        bucket["rub"] += rub
+        add_rub(bucket, rub)
         bucket["usd"] += usd
         bucket["credits"] += credits
         bucket["unpricedRows"] += unpriced
@@ -1212,6 +1326,27 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
                     bucket["unpricedRows"] += 1
                     unpriced_rows += 1
                 continue
+            # Requirement 10.4: the per-message split wins over `currency`. The
+            # row's remainder is not money and is counted apart from both sums.
+            split = session_parts(row)
+            if split is not None:
+                part_rub, part_usd, remainder = split
+                add_rub(bucket, part_rub)
+                provider = str(row.get("provider") or "").strip().lower()
+                if provider in ("", RESIDUAL_PROVIDER):
+                    bucket["plusvibe"] += part_rub
+                bucket["usd"] += part_usd
+                if remainder:
+                    unverify(day, remainder)
+                continue
+            flag, verdict = price_flag(row, medians)
+            if verdict == "thin":
+                thin_pairs += 1
+            if flag == "inconsistent":
+                # Requirement 10.5: a row whose price is off its pair's median
+                # is not folded into a currency - its whole cost is unverified.
+                unverify(day, row["costRub"])
+                continue
             currency = session_currency(row)
             if currency == "USD":
                 bucket["usd"] += row["costRub"]
@@ -1222,7 +1357,7 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
                 provider = str(row.get("provider") or "").strip().lower()
                 if provider in ("", RESIDUAL_PROVIDER):
                     bucket["plusvibe"] += row["costRub"]
-                bucket["rub"] += row["costRub"]
+                add_rub(bucket, row["costRub"])
             else:
                 bucket["unpricedRows"] += 1
                 unpriced_rows += 1
@@ -1247,8 +1382,12 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
     days = {}
     for day, bucket in parts.items():
         credits = max(bucket["kiro"], bucket["credits"])
-        rub = round4(bucket["rub"]) if bucket["rub"] or bucket.get("basis") == "provider" \
-            else None
+        # Requirement 10.4: a ruble part exists only when a row contributed a
+        # ruble amount. A day whose only money is unverified has `rub: null`,
+        # never a rounded 0.0, and `unverified` never makes a day `measured`.
+        known_rub = bucket["rubRows"] or bucket.get("basis") == "provider"
+        rub = round4(bucket["rub"]) if known_rub else None
+        unverified_day = round4(unverified_by_day.get(day, 0.0))
         usd_rub = rub_from_usd(bucket["usd"], day, pricing) if bucket["usd"] else None
         credits_rub = None
         if credits and valuation_ok:
@@ -1261,13 +1400,17 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
             "usdRub": round4(usd_rub),
             "creditsRub": round4(credits_rub),
             "subscriptionsRub": subs_rub,
+            "unverified": unverified_day or None,
             "basis": bucket.get("basis", "rows"),
             "unpricedRows": bucket["unpricedRows"],
             "parts": {"rub": rub, "usd": round4(usd_rub), "credits": round4(credits_rub),
                       "subscriptions": [{"id": item["id"], "usd": item["usd"],
                                          "rub": round4(item["rub"])} for item in subs]},
         }
-    return days, {"rows": unpriced_rows, "gateDefaulted": defaulted_gates}
+    return days, {"rows": unpriced_rows, "gateDefaulted": defaulted_gates,
+                  "unverified": {"units": round4(unverified_units),
+                                 "sessions": unverified_sessions},
+                  "thinPairs": thin_pairs}
 
 
 def build_spend(rows, overhead, pricing, valuation_ok, dates):
@@ -1288,7 +1431,8 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates):
     known_total = None
     for day in dates:
         entry = by_day.get(day) or {"rub": None, "usdRub": None, "creditsRub": None,
-                                    "subscriptionsRub": None, "basis": "rows",
+                                    "subscriptionsRub": None, "unverified": None,
+                                    "basis": "rows",
                                     "unpricedRows": 0,
                                     "parts": {"rub": None, "usd": None, "credits": None,
                                               "subscriptions": []}}
@@ -1304,6 +1448,7 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates):
                      "subscriptionsRub": entry["subscriptionsRub"],
                      "totalRub": round4(total), "measured": measured,
                      "estimated": estimated, "basis": entry["basis"],
+                     "unverified": entry.get("unverified"),
                      "unpricedRows": entry["unpricedRows"], "parts": entry["parts"]}
         days.append(day_entry)
         if total is not None:
@@ -1318,6 +1463,13 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates):
         warnings.append("gate-currency-defaulted:%d" % meta["gateDefaulted"])
     if meta["rows"]:
         warnings.append("currency-unknown:%d rows" % meta["rows"])
+    # Requirement 10.4: what the split could not attribute is not money. It is
+    # counted apart, with a warning that names how many sessions carry it.
+    unverified = meta.get("unverified") or {"units": 0.0, "sessions": 0}
+    if unverified["sessions"]:
+        warnings.append("mixed-unreconciled:%d" % unverified["sessions"])
+    if meta.get("thinPairs"):
+        warnings.append("median-thin:%d" % meta["thinPairs"])
 
     return {
         "days": days,
@@ -1329,6 +1481,10 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates):
                   "unpricedDays": totals["unpriced"]},
         "totalRub": round4(known_total),
         "estimated": bool(totals["estimated"]),
+        # Requirement 10.4: `units` is a unit-less remainder, not money, and it
+        # is deliberately outside `totalRub`.
+        "unverified": {"units": round4(unverified["units"]),
+                       "sessions": unverified["sessions"]},
         # The field exists so the UI never tries to price it: a sum we could
         # know would already be in rubles.
         "unpricedCurrency": {"rows": meta["rows"], "rubIfKnown": None},
@@ -4248,6 +4404,13 @@ def selftest_spend(live_pricing=None):
                 "currency": currency, "priced": True, "costRub": cost,
                 "requests": requests}
 
+    def split_session(key, day, cost, provider, currency, parts, unreconciled=0.0):
+        row = session(key, day, cost, provider, currency)
+        row["parts"] = parts
+        row["unreconciled"] = unreconciled
+        row["mixed"] = bool(unreconciled)
+        return row
+
     # Property 1: the account total is the sum of the known day totals.
     rows = [task("p1/a", "2026-11-17", 10.0, 1.0, model="plusvibe/x"),
             task("p1/b", "2026-11-18", 0.0, 2.0, credits=5.0, model="claude-sonnet-4.5")]
@@ -4371,6 +4534,86 @@ def selftest_spend(live_pricing=None):
     report(aligned, "property-10",
            "summary.days = spend.days = activity.days: %s..%s, %d date(s)" % (
                first, summary_dates[-1] if summary_dates else "n/a", len(summary_dates)))
+
+    # Property 10.7: a split row's parts win over `currency`, and the remainder
+    # is counted in `unverified` instead of either currency.
+    mixed_day = "2026-11-17"
+    overhead11 = [
+        split_session("p11/mixed", mixed_day, 168.4, "deepseek", "USD",
+                      {"rub": 167.5, "usd": 0.9}),
+        split_session("p11/gap", mixed_day, 168.13, "deepseek", "USD",
+                      {"rub": 0.0, "usd": 0.0}, unreconciled=168.13),
+    ]
+    spend11 = build_spend([], overhead11, no_subs, True, dates)
+    day11 = [item for item in spend11["days"] if item["date"] == mixed_day][0]
+    report(close(day11["rub"], 167.5) and close(day11["usdRub"], 0.9 * fx)
+           and close(spend11["unverified"]["units"], 168.13)
+           and spend11["unverified"]["sessions"] == 1
+           and "mixed-unreconciled:1" in spend11["warnings"], "property-10.7",
+           "parts rub %.2f + usd %.4f -> rub %.2f, usdRub %.4f; unreconciled 168.13 -> "
+           "unverified %.2f over %d session(s)" % (
+               day11["rub"] or 0.0, day11["usdRub"] or 0.0, day11["rub"] or 0.0,
+               day11["usdRub"] or 0.0, spend11["unverified"]["units"],
+               spend11["unverified"]["sessions"]))
+
+    # Property 10.9: nothing a session paid disappears between the parts.
+    pre_fx = 0.0
+    currency_rows = 0
+    for row in overhead11:
+        parts = session_parts(row)
+        pre_fx += parts[0] + parts[1] + parts[2]
+        currency_rows += 1
+    conserved = (day11["rub"] or 0.0) + (day11["usdRub"] or 0.0) / fx \
+        + spend11["unverified"]["units"]
+    report(close(conserved, pre_fx) and currency_rows == len(overhead11), "property-10.9",
+           "rub %.4f + usd %.4f + unverified %.4f = %.4f == rows' cost %.4f (%d row(s))" % (
+               day11["rub"] or 0.0, (day11["usdRub"] or 0.0) / fx,
+               spend11["unverified"]["units"], conserved, pre_fx, currency_rows))
+
+    # Property 10.11: unverified money is not a ruble part. One old row priced
+    # 50x off its model's median leaves the day with `rub: null` and unmeasured.
+    guard_day = "2026-11-18"
+    dates12 = dates + ["2026-11-20"]
+
+    def old_split(key, day):
+        """A row the paged split figured up cleanly: its `parts` only."""
+        row = session(key, day, 0.5, "deepseek", "USD")
+        row["model"] = "deepseek/v4"
+        row["tokensIn"] = 1000000
+        row["parts"] = {"rub": 0.0, "usd": 0.5}
+        row["unreconciled"] = 0.0
+        return row
+
+    def old_plain(key, day, cost):
+        """A row from before the split: priced by its currency, no `parts`."""
+        row = session(key, day, cost, "deepseek", "USD")
+        row["model"] = "deepseek/v4"
+        row["tokensIn"] = 1000000
+        return row
+
+    baseline = [old_split("p11/median%d" % index, guard_day) for index in range(6)]
+    outlier = old_plain("p11/outlier", guard_day, 25.0)
+    # The day carries the six clean 0.50 USD rows and the 50x outlier: the guard
+    # is what prices it, and `rub` must start at null the moment it fires.
+    spend12 = build_spend([], baseline + [outlier], no_subs, True, dates12)
+    day12 = [item for item in spend12["days"] if item["date"] == guard_day][0]
+    # The same median, then the outlier alone on a day of its own, where nothing
+    # else can price it: `unverified` is its only content and it stays unmeasured.
+    only = build_spend([], [old_plain("p11/alone", "2026-11-16", 25.0)]
+                       + [old_split("p11/b%d" % index, "2026-11-15")
+                          for index in range(6)], no_subs, True, dates12)
+    day_only = [item for item in only["days"] if item["date"] == "2026-11-16"][0]
+    report(day12["rub"] is None and close(day12["usdRub"], 3.0 * fx)
+           and day12["measured"] is True and close(day12["totalRub"], 3.0 * fx)
+           and day_only["rub"] is None and day_only["measured"] is False
+           and day_only["totalRub"] is None
+           and close(spend12["unverified"]["units"], 25.0)
+           and close(only["unverified"]["units"], 25.0), "property-10.11",
+           "50x outlier 25.00 -> unverified %.2f, rub %s, measured %s, totalRub %.2f "
+           "= its six clean rows; alone on its day: rub %s, measured %s, totalRub %s" % (
+               spend12["unverified"]["units"], day12["rub"], day12["measured"],
+               day12["totalRub"] or 0.0, day_only["rub"], day_only["measured"],
+               day_only["totalRub"]))
 
     if failures:
         print("SELFTEST-SPEND failed: %d propert(ies)" % failures, file=sys.stderr)

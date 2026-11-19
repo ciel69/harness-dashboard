@@ -736,6 +736,20 @@ its currency from the provider name instead. Nothing is converted at a rate the 
 when the price file is invalid or missing, `usdRub`, `creditsRub` and `subscriptionsRub` are `null` and
 the day shows only the rubles it measured.
 
+**A session can switch providers mid-flight, so its cost is split per message.** The producer pages
+each session's messages and writes `parts: {rub, usd}` next to the row, and those parts win over the
+row's `currency` and `provider`: a session that starts on DeepSeek and ends on PlusVibe contributes
+its ruble messages to `rub` and its dollar messages to `usdRub`, converted at the rate of that day.
+Whatever the split cannot attribute is not money and is not guessed into either currency - it lands in
+`summary.spend.unverified = {units, sessions}` and raises a `mixed-unreconciled:<n>` warning, where
+`units` is a unit-less remainder, not rubles, and is deliberately outside `totalRub`. A historical row
+that carries no `parts` is checked against the median implied price (`costRub` per million of
+`tokensIn + cacheRead`) of its own `(provider, model)` pair, built only from the rows that figure up
+cleanly: a pair with fewer than five such rows is skipped with a `median-thin:<n>` warning, and a row
+more than five times off the median - or below a fifth of it - keeps its whole `costRub` in
+`unverified` instead of in `rub`. A day whose only money is unverified has `rub: null` and is not
+`measured`, because a remainder is not a measurement.
+
 ## Efficiency index
 
 `days[].eff` and `weeks[].eff` are computed server-side (`bucket_efficiency`): **100% minus a weighted
