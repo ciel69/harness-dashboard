@@ -77,7 +77,7 @@ function activityTipHtml(day) {
   }
   
   const value = day.measured && rub !== null
-    ? `${day.estimated ? '\u2198 ' : ''}${moneyCell(rub)} ${t('unit.rub')}`
+    ? `${day.estimated ? '\u2248 ' : ''}${moneyCell(rub)} ${t('unit.rub')}`
     : null;
   
   return tipCard(date, value, null, rows);
