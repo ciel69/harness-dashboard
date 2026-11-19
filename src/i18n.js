@@ -170,6 +170,7 @@ export const I18N = {
     'spend.estimated': 'estimated',
     'spend.caption': '{days} day(s) \u00b7 {measured} measured \u00b7 {estimated} with estimate',
     'spend.captionEstimated': 'dollars, credits and subscriptions converted at the day\'s rate',
+    'spend.range': '{from} – {to} \u00b7 {days} day(s)',
     'money.recordedVsSpend': 'Sum of recorded rows; may differ from spend where a row mixed currencies',
 
     'money.empty': 'No prices collected yet',
@@ -732,6 +733,7 @@ export const I18N = {
     'spend.estimated': 'оценочно',
     'spend.caption': '{days} дн. \u00b7 {measured} измерено \u00b7 {estimated} с оценкой',
     'spend.captionEstimated': 'доллары, кредиты и подписки конвертированы по курсу даты',
+    'spend.range': '{from} – {to} \u00b7 {days} дн.',
     'money.recordedVsSpend': 'Сумма по записанным строкам; может отличаться от трат там, где строка смешала валюты',
 
     'money.empty': 'Цены ещё не собраны',

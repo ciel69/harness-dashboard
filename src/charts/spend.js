@@ -1,7 +1,7 @@
 'use strict';
 
 import { SVG_NS } from '../state.js';
-import { DASH, esc, num, moneyCell } from '../format.js';
+import { DASH, esc, num, moneyCell, money } from '../format.js';
 import { t } from '../i18n.js';
 import { svgEl, niceStep } from './svg.js';
 import { tipCard, openChartTip, scheduleChartTipClose } from '../tips.js';
@@ -26,11 +26,11 @@ export function renderSpendChart(summary) {
   const iw = W - M.l - M.r;
   const ih = H - M.t - M.b;
 
-  /* Y-axis: max of totalRub where measured = true */
-  const measuredValues = days
-    .filter((day) => day.measured && day.totalRub !== null)
+  /* Y-axis: max of totalRub (measured or not, as long as it's not null) */
+  const allValues = days
+    .filter((day) => day.totalRub !== null)
     .map((day) => day.totalRub);
-  const maxSpend = measuredValues.length ? Math.max(...measuredValues) : 100;
+  const maxSpend = allValues.length ? Math.max(...allValues) : 100;
   const step = niceStep(maxSpend, 1);
   const yMax = Math.ceil(maxSpend / step) * step;
   const y = (value) => M.t + ih - (value / yMax) * ih;
@@ -101,23 +101,42 @@ export function renderSpendChart(summary) {
     const bandX = M.l + index * spacing;
 
     if (!day.measured) {
-      /* Unmeasured day: hollow outline */
-      const outlineHeight = 16;
-      const outlineY = baseY - outlineHeight;
-      svg.appendChild(svgEl('rect', {
-        class: 'bar-unmeasured',
-        x: center - barWidth / 2,
-        y: outlineY,
-        width: barWidth,
-        height: outlineHeight,
-        rx: 1,
-      }));
-      svg.appendChild(svgEl('text', {
-        class: 'label-unmeasured',
-        x: center,
-        y: outlineY - 4,
-        'text-anchor': 'middle',
-      }, t('spend.notMeasured')));
+      /* Unmeasured day with known totalRub: hollow outline at true height */
+      if (day.totalRub !== null && day.totalRub > 0) {
+        const height = Math.max(1, (day.totalRub / yMax) * ih);
+        svg.appendChild(svgEl('rect', {
+          class: 'bar-unmeasured',
+          x: center - barWidth / 2,
+          y: baseY - height,
+          width: barWidth,
+          height,
+          rx: 1,
+        }));
+        svg.appendChild(svgEl('text', {
+          class: 'label-unmeasured',
+          x: center,
+          y: baseY - height - 4,
+          'text-anchor': 'middle',
+        }, t('spend.notMeasured')));
+      } else {
+        /* Unmeasured day with null totalRub: hollow marker with no height */
+        const outlineHeight = 16;
+        const outlineY = baseY - outlineHeight;
+        svg.appendChild(svgEl('rect', {
+          class: 'bar-unmeasured',
+          x: center - barWidth / 2,
+          y: outlineY,
+          width: barWidth,
+          height: outlineHeight,
+          rx: 1,
+        }));
+        svg.appendChild(svgEl('text', {
+          class: 'label-unmeasured',
+          x: center,
+          y: outlineY - 4,
+          'text-anchor': 'middle',
+        }, t('spend.notMeasured')));
+      }
     } else if (day.totalRub !== null && day.totalRub > 0) {
       /* Stacked bars: rub (solid), usdRub (mid), creditsRub (light), subscriptionsRub (hatched) */
       const parts = [
@@ -166,11 +185,16 @@ export function renderSpendChart(summary) {
         rows.push([t('spend.unpriced'), `${day.unpricedRows}`]);
       }
     } else {
+      /* Unmeasured: show value if known, else DASH */
+      const valueText = day.totalRub !== null
+        ? `${approx}${moneyCell(day.totalRub)} ${t('unit.rub')}`
+        : DASH;
+      rows.push([t('spend.totalRub'), valueText]);
       rows.push(['', t('spend.notMeasured')]);
     }
 
     const tipHtml = tipCard(day.date,
-      day.measured && day.totalRub !== null ? `${approx}${moneyCell(day.totalRub)} ${t('unit.rub')}` : null,
+      day.totalRub !== null ? `${approx}${moneyCell(day.totalRub)} ${t('unit.rub')}` : null,
       day.basis === 'provider' ? t('spend.basisProvider') : null,
       rows);
 
@@ -239,10 +263,13 @@ export function renderSpendChart(summary) {
 
   /* Range summary */
   const rangeEl = document.getElementById('spend-range');
-  if (rangeEl && summary.spend) {
-    rangeEl.textContent = t('money.heroEstimate', {
-      value: money(summary.spend.totalRub || 0),
-    }).split('\u00b7')[0].trim();
+  if (rangeEl && summary.spend && summary.spend.range) {
+    const range = summary.spend.range;
+    rangeEl.textContent = t('spend.range', {
+      from: range.from.slice(5), // MM-DD
+      to: range.to.slice(5),     // MM-DD
+      days: range.days,
+    });
   }
 
   /* Keyboard navigation */
