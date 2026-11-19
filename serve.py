@@ -3070,35 +3070,49 @@ def load_orca_task_keys(cache, path):
 
 SYNC_STALE_LAG_SECONDS = 120.0
 SYNC_IDLE_LAG_SECONDS = 600.0
-SYNC_CRASHED_DISPATCH_AGE_SECONDS = 12 * 3600.0
+SYNC_LIVE_DISPATCH_AGE_SECONDS = 60 * 60.0
+SYNC_FINISHED_OUTCOMES = ("merged", "closed")
 
 
-def count_running_dispatches(dispatches, now=None):
-    """How many dispatches are in flight right now, in the journal's sense.
+def running_dispatch_keys(dispatches, rows, now=None):
+    """The task keys of the dispatches that are in flight right now.
 
-    A row counts when its `status` is `running`, or - for a row whose status the
-    hooks never wrote - when it has a `started_at` and no `finished_at`. One
-    exception: a `running` row that started more than twelve hours ago and never
-    finished is a crashed worker left behind, not work in flight, so it is
-    ignored. The twelve-hour cut is the whole rule; the journal has no better
-    signal, and without it one dead row would keep the board red forever.
+    The journal keeps `status='running'` on rows the producer's backfill inserted
+    and never updated when the dispatch ended (`harness-db.py` inserts with
+    `INSERT OR IGNORE`, and the hook only writes a finished row when the row was
+    absent). So `status` alone counts phantom rows, and a dispatch counts only
+    when all four hold:
+
+    1. `status` is `running` (a row the hooks never touched is not proven live);
+    2. `finished_at` is empty;
+    3. `started_at` is within the last `SYNC_LIVE_DISPATCH_AGE_SECONDS` (60 min);
+    4. the row's task outcome is neither `merged` nor `closed`.
+
+    A row with no `started_at` is not counted: an unknown start cannot prove the
+    work is alive. The resulting list keeps the journal's order and repeats a key
+    once per counted dispatch, so its length is `runningDispatches`.
     """
     now = now or dt.datetime.now(dt.timezone.utc)
-    counted = 0
+    outcomes = {row.get("key"): row.get("outcome") for row in rows or []}
+    keys = []
     for item in dispatches or []:
-        status = str(item.get("status") or "").strip().lower()
+        if str(item.get("status") or "").strip().lower() != "running":
+            continue
         started = parse_ts(item.get("started_at"))
-        finished = parse_ts(item.get("finished_at"))
-        if status != "running" and not (status == "" and started is not None
-                                        and finished is None):
+        if started is None or parse_ts(item.get("finished_at")) is not None:
             continue
-        if finished is not None:
+        if (now - started).total_seconds() > SYNC_LIVE_DISPATCH_AGE_SECONDS:
             continue
-        if started is not None and (now - started).total_seconds() \
-                > SYNC_CRASHED_DISPATCH_AGE_SECONDS:
+        key = item.get("task_key")
+        if outcomes.get(key) in SYNC_FINISHED_OUTCOMES:
             continue
-        counted += 1
-    return counted
+        keys.append(key)
+    return keys
+
+
+def count_running_dispatches(dispatches, rows, now=None):
+    """How many dispatches are in flight right now: `len(running_dispatch_keys)`."""
+    return len(running_dispatch_keys(dispatches, rows, now))
 
 
 def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
@@ -3116,6 +3130,11 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
       render quietly, never red.
     - `fresh` - anything else.
 
+    `runningDispatches` counts only dispatches that are alive by
+    `running_dispatch_keys`: `status='running'`, no `finished_at`, a `started_at`
+    within the last 60 minutes, and a task outcome still open. `runningKeys`
+    lists the same rows' `task_key`s, in order, one entry per counted dispatch.
+
     `historyFromFiles` is the honesty flag of the friction numbers: how many rows
     took at least one friction field from the ledger snapshot instead of the
     journal (a row that borrowed three facts still counts once, so the number
@@ -3127,13 +3146,15 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
     lag = round2((max((now - last).total_seconds(), 0.0))) if last else None
     state = "fresh"
     running = 0
+    running_keys = []
     open_tasks = 0
     if source == "db":
         stale_after = SYNC_STALE_LAG_SECONDS
         idle_after = SYNC_IDLE_LAG_SECONDS
-        running = count_running_dispatches(dispatches, now)
+        running_keys = running_dispatch_keys(dispatches, rows, now)
         open_tasks = sum(1 for row in rows
                          if row.get("outcome") not in ("merged", "closed"))
+        running = len(running_keys)
         # Red needs a dispatch in flight and two minutes of silence; a board that
         # is merely quiet for ten minutes is `idle`, never red. `lag` is already
         # rounded to two decimals, so both cuts compare against it as it is.
@@ -3153,6 +3174,9 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
         # Work in flight, and what `idle` is idle about. On the files path there
         # is no dispatch table to read, so both are 0 there.
         "runningDispatches": running,
+        # The keys behind that number, so the page can name what is in flight.
+        # Empty on the files path for the same reason.
+        "runningKeys": running_keys,
         "openTasks": open_tasks,
         "tasks": len(db_rows) if source == "db" else len(rows),
         "dispatches": int(info.get("dispatches") or 0),
@@ -5079,36 +5103,75 @@ def selftest_sync():
            "1 min ago -> fresh")
 
     # 4b. `sync idle-vs-stale`: a quiet night is not a dead writer. Red needs a
-    # dispatch still in flight; work is in flight only while one is `running`,
-    # and a `running` row left behind 13 h ago is a crashed worker, not work.
-    def sync_for(minutes, dispatch_age=None):
-        dispatches = []
+    # dispatch still in flight, and a dispatch is in flight only when all four
+    # hold: `status='running'`, no `finished_at`, a `started_at` within the last
+    # hour, and a task that is not finished. A phantom row the backfill left
+    # `running` on a merged task, a row started 61 min ago and a row with no
+    # `started_at` are all ignored.
+    def sync_for(minutes, dispatch_age=None, extra=()):
+        dispatches = list(extra)
         if dispatch_age is not None:
             dispatches.append({"id": "d-live", "task_key": "demo/s",
                                "started_at": ago(dispatch_age), "status": "running"})
         journal = load_db_state(
-            make_db(tasks=[task("demo/s", status="active")], dispatches=dispatches,
-                    last_event=ago(minutes))["db"], set())
+            make_db(tasks=[task("demo/s", status="active"),
+                           task("demo/m", status="merged")],
+                    dispatches=dispatches, last_event=ago(minutes))["db"], set())
         rows = journal["rows"]
         for row in rows:
             row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
         # A snapshot the test controls: `state_of` reads through a cache the live
         # request fills, and this case must judge `build_sync`, not that cache.
-        return build_sync(journal["info"], journal["rows"], rows,
+        # `now` is passed by keyword: passing `None` positionally would land in
+        # it anyway, but keeping the shape explicit stops a future argument from
+        # shifting into the clock.
+        return build_sync(journal["info"], journal["rows"], rows, now=None,
                           dispatches=journal["dispatches"])
 
     running_stale = sync_for(5, dispatch_age=10)
     quiet_idle = sync_for(15)
     fresh_sync2 = sync_for(0.5, dispatch_age=0.1)
     crashed = sync_for(15, dispatch_age=13 * 60)
-    report(running_stale["state"] == "stale" and running_stale["runningDispatches"] == 1
-           and running_stale["openTasks"] == 1
-           and quiet_idle["state"] == "idle" and quiet_idle["runningDispatches"] == 0
-           and fresh_sync2["state"] == "fresh" and fresh_sync2["runningDispatches"] == 1
-           and crashed["state"] == "idle" and crashed["runningDispatches"] == 0
-           and crashed["lagSeconds"] > 600,
-           "sync idle-vs-stale", "running + 300 s lag -> stale; no running -> idle; "
-           "30 s lag -> fresh; running started 13 h ago -> not counted, idle")
+    # The backfill's phantom, the 61-minute row and the row with no start, mixed
+    # together and judged as one journal.
+    phantom = sync_for(15, dispatch_age=10, extra=[
+        {"id": "d-merged", "task_key": "demo/m", "started_at": ago(5),
+         "status": "running"},
+        {"id": "d-old", "task_key": "demo/s", "started_at": ago(61),
+         "status": "running"},
+        {"id": "d-nostart", "task_key": "demo/s", "started_at": None,
+         "status": "running"},
+    ])
+    # A merged task's running row is the live-data shape: it must not be counted,
+    # and it must not paint a quiet night red on its own.
+    on_merged = sync_for(15, extra=[
+        {"id": "d-merged", "task_key": "demo/m", "started_at": ago(5),
+         "status": "running"}])
+    keys_ok = (running_stale["runningKeys"] == ["demo/s"]
+               and phantom["runningKeys"] == ["demo/s"]
+               and on_merged["runningKeys"] == []
+               and quiet_idle["runningKeys"] == [])
+    live_ok = (running_stale["state"] == "stale"
+               and running_stale["runningDispatches"] == 1
+               and running_stale["openTasks"] == 1
+               and quiet_idle["state"] == "idle" and quiet_idle["runningDispatches"] == 0
+               and fresh_sync2["state"] == "fresh"
+               and fresh_sync2["runningDispatches"] == 1
+               and crashed["state"] == "idle" and crashed["runningDispatches"] == 0
+               and crashed["lagSeconds"] > 600)
+    # Three rows that only look running next to one live row: the backfill's
+    # phantom on a merged task, one started 61 min ago, and one whose start was
+    # never written. Only the live row is counted, so the count is 1 - without
+    # the three filters it would be 4 and the board would stay red on lulls.
+    phantom_ok = (phantom["state"] == "stale" and phantom["runningDispatches"] == 1
+                  and on_merged["state"] == "idle"
+                  and on_merged["runningDispatches"] == 0)
+    report(live_ok and phantom_ok and keys_ok,
+           "sync idle-vs-stale", "".join(
+               ("running + 300 s lag -> stale; no running -> idle; ",
+                "30 s lag -> fresh; started 13 h ago -> not counted",
+                "; merged-task row, 61 min row, no-started_at row -> not counted",
+                " (4 done + 1 live -> 1, not 4); runningKeys names it")))
 
     # 5. Money without a `costs` row is null, never 0.
     money_paths = make_db(tasks=[task("demo/m")],
