@@ -120,6 +120,13 @@ MONEY_FIELDS = (
     "tokensIn", "tokensOut", "cacheRead", "credits", "creditsWork", "creditsGate",
     "creditCap", "overCap",
 )
+# What a journal row borrows from its ledger row: the journal owns the
+# lifecycle, the producer owns the friction measurements. Money has its own
+# list because it is borrowed under its own condition.
+HISTORY_FIELDS = (
+    "fixRounds", "continuations", "workMinutesMax", "workMinutesSum",
+    "minutesToFirstGate", "minutesTotal", "tzUnknown",
+)
 
 RULES_REQUIRED = ("id", "status", "metric", "text")
 RULE_STATUSES = ("legacy", "proposed", "active", "reverted")
@@ -3061,13 +3068,17 @@ def load_orca_task_keys(cache, path):
     return {key for key in keys if key}
 
 
-def build_sync(info, db_rows, rows, now=None, error=None):
+def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0):
     """`summary.sync`: where the rows came from and how alive that source is.
 
     `lastEventAt` is the newest thing the journal knows - its events or a task
     update, whichever is later. `state` is `stale` only when that stamp is more
     than two minutes old **and** a task is still open (Requirement 2.3): a
-    closed board has nothing left to be late about.
+    closed board has nothing left to be late about. `historyFromFiles` is the
+    honesty flag of the friction numbers: how many field values a journal row
+    took from the ledger snapshot instead of the journal (a row that borrowed
+    three facts counts three, so it rises with the number of live rows even
+    when their measurement is absent on the file side too).
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     source = "db" if db_rows else "files"
@@ -3090,6 +3101,9 @@ def build_sync(info, db_rows, rows, now=None, error=None):
         "dispatches": int(info.get("dispatches") or 0),
         "schemaVersion": info.get("schemaVersion"),
         "schemaExpected": DB_SCHEMA_VERSION,
+        # Values whose friction came from the snapshot, not from the journal.
+        # On the files path there is nothing to borrow from, so it is 0 there.
+        "historyFromFiles": int(history_from_files or 0) if source == "db" else 0,
         "warnings": [error] if error else [],
     }
 
@@ -3110,13 +3124,13 @@ def load_db_state(path, orca_keys=None, file_rows=None):
     if not info.get("present") or not info.get("tasks"):
         return {"info": info, "tasks": [], "rows": [], "dispatches": [],
                 "gates": [], "specItems": [], "events": [], "claims": {},
-                "warning": None}
+                "warning": None, "historyFromFiles": 0}
     conn = open_db(path)
     if conn is None:  # raced with the writer removing the file
         info["present"] = False
         return {"info": info, "tasks": [], "rows": [], "dispatches": [],
                 "gates": [], "specItems": [], "events": [], "claims": {},
-                "warning": None}
+                "warning": None, "historyFromFiles": 0}
     try:
         tasks = db_rows(conn, "SELECT * FROM tasks ORDER BY key")
         dispatches = db_rows(
@@ -3134,7 +3148,7 @@ def load_db_state(path, orca_keys=None, file_rows=None):
     except sqlite3.Error as exc:
         return {"info": info, "tasks": [], "rows": [], "dispatches": [],
                 "gates": [], "specItems": [], "events": [], "claims": {},
-                "warning": "db-unreadable: %s" % exc}
+                "warning": "db-unreadable: %s" % exc, "historyFromFiles": 0}
     finally:
         conn.close()
 
@@ -3172,6 +3186,7 @@ def load_db_state(path, orca_keys=None, file_rows=None):
         # One task is one row: journal keys win, the rest of the history is
         # appended from the snapshot with the empty claim (the journal never
         # dispatched them, so there is nothing true to say about them).
+        borrowed = 0
         known = {row.get("key") for row in rows}
         journal_by_key = {row.get("key"): row for row in rows}
         for key, file_row in file_rows.items():
@@ -3182,14 +3197,29 @@ def load_db_state(path, orca_keys=None, file_rows=None):
                 rows.append(carried)
                 continue
             row = journal_by_key[key]
-            if row.get("costReported") is not None:
-                continue
-            for field in MONEY_FIELDS:
+            if row.get("costReported") is None:
+                for field in MONEY_FIELDS:
+                    if row.get(field) is None and file_row.get(field) is not None:
+                        row[field] = file_row.get(field)
+            # Friction is borrowed under its own condition, outside the money
+            # `continue`: a row whose cost the journal already knows still has
+            # no rework, continuation or gate latency of its own. A value that
+            # is not None wins, and `0` is a value - a measured zero is never
+            # replaced by a remembered two.
+            for field in HISTORY_FIELDS:
                 if row.get(field) is None and file_row.get(field) is not None:
                     row[field] = file_row.get(field)
+                    borrowed += 1
+            # `violationKinds` is derived from the row, so it is only true after
+            # the borrow: recompute it once the friction fields are in place.
+            row["violationKinds"] = row_violations(row)
+    else:
+        borrowed = 0
+    info["historyFromFiles"] = borrowed
     return {"info": info, "tasks": tasks, "rows": rows, "dispatches": dispatches,
             "gates": gates, "costs": costs, "specItems": spec_items,
-            "events": events, "claims": claims, "warning": None}
+            "events": events, "claims": claims, "warning": None,
+            "historyFromFiles": borrowed}
 
 
 def iso_week_start(moment):
@@ -3993,7 +4023,8 @@ def build_state(paths, cache=None):
     for row in rows:
         row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
         row.setdefault("source", "db" if db_rows_by_key else "files")
-    sync = build_sync(journal["info"], db_rows_by_key, rows)
+    sync = build_sync(journal["info"], db_rows_by_key, rows,
+                      history_from_files=journal.get("historyFromFiles"))
     # The disk scan stays the source of `specsOnDisk` (it carries `path`,
     # `mtime` and the checkbox totals the journal does not have). Those same
     # scanned items are re-marked from `spec_items` when the journal knows the
@@ -4913,14 +4944,15 @@ def selftest_sync():
         moment = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)
         return moment.isoformat().replace("+00:00", "Z")
 
-    def state_of(paths):
-        journal = load_db_state(paths["db"], set())
+    def state_of(paths, file_rows=None):
+        journal = load_db_state(paths["db"], set(), file_rows=file_rows)
         rows = journal["rows"] or [dict(row, claim=empty_claim())
                                    for row in load_ledger(SourceCache(), paths["ledger"])[0]]
         for row in rows:
             if "claim" not in row:
                 row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
-        return journal, rows, build_sync(journal["info"], journal["rows"], rows)
+        return journal, rows, build_sync(journal["info"], journal["rows"], rows,
+                                         history_from_files=journal.get("historyFromFiles"))
 
     def claim_of(paths, key):
         return load_db_state(paths["db"], set())["claims"].get(key) or {}
@@ -5051,6 +5083,40 @@ def selftest_sync():
            and by_key["demo/t"]["outcome"] == "merged",
            "outcome-status", "merged -> merged (no merged_at); closed -> closed; "
            "running -> active; other -> open; empty status -> merged_at fallback")
+
+    # 10. The journal has no friction of its own, so a journal row borrows
+    # `fixRounds`, `continuations`, the minutes and `tzUnknown` from its ledger
+    # row - and only where it has nothing: a measured `0` is a value, not
+    # absence, and the borrowed `continuations` must show up as the violation it
+    # is (`violationKinds` is derived, so it has to be recomputed after the
+    # borrow). `costReported` is set on both file rows: that is the condition the
+    # money borrow used to skip, and friction must be borrowed regardless.
+    history_db = make_db(tasks=[task("demo/a"), task("demo/b")])
+    history_files = {
+        "demo/a": dict(task("demo/a"), fixRounds=2, continuations=1,
+                       workMinutesMax=45.0, minutesToFirstGate=12.0,
+                       minutesTotal=70.0, tzUnknown=True, costReported=1),
+        "demo/b": dict(task("demo/b"), fixRounds=0, continuations=None,
+                       workMinutesMax=20.0, minutesToFirstGate=5.0,
+                       minutesTotal=30.0, tzUnknown=False, costReported=1),
+    }
+    history_state = load_db_state(history_db["db"], set(), file_rows=history_files)
+    history_rows = {row["key"]: row for row in history_state["rows"]}
+    a_row = history_rows["demo/a"]
+    b_row = history_rows["demo/b"]
+    report(a_row["fixRounds"] == 2 and a_row["continuations"] == 1
+           and "continue-after-gate" in (a_row.get("violationKinds") or [])
+           and b_row["fixRounds"] == 0 and b_row["workMinutesMax"] == 20.0
+           and b_row["continuations"] is None
+           and not (b_row.get("violationKinds") or [])
+           and history_state["historyFromFiles"] == 11,
+           "history-borrow", "None fixRounds borrows 2, continuation 1 -> "
+           "continue-after-gate; measured 0 stays 0; 11 values borrowed")
+    _, _, history_sync = state_of(history_db, file_rows=history_files)
+    _, _, no_files_sync = state_of(history_db)
+    report(history_sync["historyFromFiles"] == 11
+           and no_files_sync["historyFromFiles"] == 0,
+           "history-sync", "borrowed values -> sync.historyFromFiles=11; no snapshot -> 0")
 
     for holder in holders:
         holder.cleanup()
