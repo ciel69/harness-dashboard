@@ -952,7 +952,7 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 /* ---------- heatmap (GitHub-style activity calendar) ---------- */
 
 .heatmap-panel .panel-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
-.heatmap-svg { display: block; max-width: 100%; }
+.heatmap-svg { display: block; width: 100%; height: auto; }
 .heatmap-svg text.label { font-size: 9px; fill: var(--muted); }
 .heatmap-svg text.heat-month { font-size: 10px; }
 .heatmap-svg text.heat-weekday { font-size: 9px; }

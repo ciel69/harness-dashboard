@@ -200,7 +200,7 @@ export function renderHeatmap(summary) {
   const H = monthBandHeight + 7 * (cellSize + gap) - gap;
   
   const svg = svgEl('svg', {
-    width: W, height: H, viewBox: `0 0 ${W} ${H}`,
+    viewBox: `0 0 ${W} ${H}`,
     class: 'heatmap-svg', role: 'img',
     'aria-label': t('heat.aria'),
   });
@@ -348,7 +348,9 @@ export function renderHeatmap(summary) {
       const button = event.target.closest('button[data-metric]');
       if (!button) return;
       const newMetric = button.dataset.metric;
-      if (newMetric === metric) return;
+      // Read current metric from storage at click time (do not capture in closure)
+      const current = readStored(HEAT_KEY, ['spend', 'actions']) || 'spend';
+      if (newMetric === current) return;
       writeStored(HEAT_KEY, newMetric);
       renderHeatmap(summary);
     });
