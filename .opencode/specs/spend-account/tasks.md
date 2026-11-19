@@ -13,7 +13,7 @@ _Tests: mvp_
 
 ## Tasks
 
-- [~] 1. Продюсер: валюта строки, подписки в файле тарифов
+- [x] 1. Продюсер: валюта строки, подписки в файле тарифов
   - Файлы: `~/.config/opencode/scripts/harness-ledger.ps1` (вне git, правка
     атомарная: temp + rename), `.opencode/specs/spend-account/producer-snippet.ps1`
     (новый, снимок изменённого фрагмента), `harness-credits-pricing.example.json`.
@@ -27,7 +27,7 @@ _Tests: mvp_
     (`Select-String` по `currency` в обоих).
   - _Requirements: 1.1, 3.1, 3.5_
 
-- [ ] 2. Сервер: `summary.spend`, `summary.activity`, загрузчик подписок, свойства
+- [x] 2. Сервер: `summary.spend`, `summary.activity`, загрузчик подписок, свойства
   - Файлы: `serve.py`, `README.md`.
   - `currency_for_provider`, `is_kiro_model`, `currency_for_work`, `rub_from_usd`,
     `subscriptions_for_day`, `build_spend`, `build_activity` по контракту
@@ -46,6 +46,30 @@ _Tests: mvp_
     `runtime=kiro` не попали в `rub` (показать выборку).
   - _Requirements: 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.1, 2.2, 2.3, 2.4,_
     _3.2, 3.3, 3.4, 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 5.1, 5.2, 5.3, 8.4, 8.6_
+
+- [ ] 5. Продюсер: разложение стоимости сессии по валютам
+  - Файлы: `~/.config/opencode/scripts/harness-ledger.ps1` (вне git, правка атомарная),
+    `.opencode/specs/spend-account/producer-snippet.ps1`.
+  - Сообщения сессии тянутся постранично через `opencode api get`, агрегируются по
+    `model.providerID` в `parts = {rub, usd}`; разница с `session.cost` выше
+    `max(0.5, 5%)` уходит в `unreconciled` и помечает строку `mixed`.
+  - Кэш по `session.id + updated` в отдельном файле состояния; повторная сборка не
+    перезапрашивает неизменённые сессии.
+  - Приёмка: на живых данных строка `ses_e349c053…` даёт `parts.usd ≈ 0.2759`,
+    `unreconciled ≈ 168.13`, `mixed = true`; чистая сессия (`ses_fa6617127…`) даёт
+    `unreconciled = 0` и `parts` равный `session.cost`; повторный запуск не делает
+    HTTP-запросов к неизменённым сессиям (счётчик в логе).
+  - _Requirements: 10.1, 10.2, 10.3, 10.6_
+
+- [ ] 6. Сервер: `parts`, `unverified`, проверка сходимости
+  - Файлы: `serve.py`, `README.md`.
+  - Строки с `parts` раскладываются по валютам; `unreconciled` и строки
+    `costInconsistent` (история без `parts`) идут в `summary.spend.unverified`
+    с предупреждением `mixed-unreconciled:<n>`; в `rub`/`usdRub` они не входят.
+  - selftest: свойства 10.7 и 10.8 из `requirements.md`.
+  - Приёмка: `py -3 serve.py --selftest` зелёный; на живых данных 11 ноября < 1700 ₽,
+    `unverified.units ≥ 150`, и сумма дней по-прежнему равна `spend.totalRub`.
+  - _Requirements: 10.4, 10.5, 10.7, 10.8_
 
 - [ ] 3. UI: график трат под графиком эффективности, общий курсор
   - Файлы: `src/charts/spend.js`, `src/charts/cursor.js`, `src/charts/efficiency.js`,
@@ -82,8 +106,10 @@ _Tests: mvp_
   "waves": [
     { "id": 0, "tasks": ["1"] },
     { "id": 1, "tasks": ["2"] },
-    { "id": 2, "tasks": ["3"] },
-    { "id": 3, "tasks": ["4"] }
+    { "id": 2, "tasks": ["5"] },
+    { "id": 3, "tasks": ["6"] },
+    { "id": 4, "tasks": ["3"] },
+    { "id": 5, "tasks": ["4"] }
   ]
 }
 ```
@@ -96,3 +122,5 @@ _Tests: mvp_
   `frontend-build` целиком.
 - Строка без поля `currency` — это старый продюсер: валюта выводится из провайдера
   (правило 1.9). В `unpricedCurrency` попадают только строки без провайдера.
+- Смешанные сессии (Requirement 10) важнее порядка волн: волны 5–6 идут до графиков,
+  иначе столбик 11 ноября нарисует ~15 тыс. ₽ там, где потрачено ~1.5 тыс.
