@@ -150,8 +150,8 @@ export function renderHeatmap(summary) {
     let value = 0;
     if (metric === 'spend') {
       const sd = spendByDate.get(day.date);
-      if (sd && sd.measured && sd.spendRub !== null && sd.spendRub > 0) {
-        value = sd.spendRub;
+      if (sd && sd.measured && sd.totalRub !== null && sd.totalRub > 0) {
+        value = sd.totalRub;
       }
     } else {
       // actions metric
@@ -164,7 +164,7 @@ export function renderHeatmap(summary) {
   
   // Determine color for a value
   const colorForValue = (value) => {
-    if (value === 0) return 'heat-empty';
+    if (!Number.isFinite(value) || value <= 0) return 'heat-empty';
     if (value <= steps[0]) return 'heat-1';
     if (value <= steps[1]) return 'heat-2';
     if (value <= steps[2]) return 'heat-3';
@@ -240,8 +240,8 @@ export function renderHeatmap(summary) {
       
       if (inRange && day) {
         if (metric === 'spend') {
-          if (spendDay && spendDay.measured && spendDay.spendRub !== null) {
-            value = spendDay.spendRub;
+          if (spendDay && spendDay.measured && spendDay.totalRub !== null) {
+            value = spendDay.totalRub;
           }
         } else {
           value = (day.dispatches || 0) + (day.sessions || 0) + (day.merged || 0);
