@@ -8,7 +8,7 @@ import { tipCard, openChartTip, scheduleChartTipClose } from '../tips.js';
 import { setCursorDay } from '../charts/cursor.js';
 import { readStored, writeStored } from '../state.js';
 
-const METRIC_KEY = 'harness.heat';
+const HEAT_KEY = 'harness.heat';
 
 /**
  * Quantile boundaries for non-zero values.
@@ -68,7 +68,8 @@ function activityTipHtml(day, spendDay) {
   // Top repos
   if (day.topRepos && day.topRepos.length > 0) {
     rows.push(['', '']); // separator
-    rows.push([t('heat.topRepos'), day.topRepos.slice(0, 3).join(', ')]);
+    const escapedRepos = day.topRepos.slice(0, 3).map((repo) => esc(repo)).join(', ');
+    rows.push([t('heat.topRepos'), escapedRepos]);
   }
   
   const value = spendDay && spendDay.measured && spendDay.totalRub !== null
@@ -100,7 +101,7 @@ export function renderHeatmap(summary) {
   }
   
   // Load metric preference
-  let metric = readStored(METRIC_KEY) || 'spend';
+  let metric = readStored(HEAT_KEY, ['spend', 'actions']) || 'spend';
   if (metric !== 'spend' && metric !== 'actions') metric = 'spend';
   
   // Sync toggle buttons
@@ -315,69 +316,72 @@ export function renderHeatmap(summary) {
       if (!button) return;
       const newMetric = button.dataset.metric;
       if (newMetric === metric) return;
-      writeStored(METRIC_KEY, newMetric);
+      writeStored(HEAT_KEY, newMetric);
       renderHeatmap(summary);
     });
   }
   
-  // Keyboard navigation
-  host.setAttribute('tabindex', '0');
-  host.addEventListener('keydown', (event) => {
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) return;
-    event.preventDefault();
-    
-    if (!selectedCell) {
-      // Select first cell
-      const firstCell = svg.querySelector('.heat-cell[data-in-range="1"]');
-      if (firstCell) {
-        firstCell.classList.add('heat-selected');
-        selectedCell = firstCell;
-        const date = firstCell.getAttribute('data-date');
-        setCursorDay(date);
-      }
-      return;
-    }
-    
-    if (event.key === 'Enter') {
-      const date = selectedCell.getAttribute('data-date');
-      setCursorDay(date);
-      return;
-    }
-    
-    // Navigate
-    const allCells = Array.from(svg.querySelectorAll('.heat-cell[data-in-range="1"]'));
-    const currentIdx = allCells.indexOf(selectedCell);
-    if (currentIdx === -1) return;
-    
-    const currentDate = new Date(selectedCell.getAttribute('data-date') + 'T00:00:00Z');
-    let targetDate = new Date(currentDate);
-    
-    if (event.key === 'ArrowLeft') {
-      targetDate.setUTCDate(currentDate.getUTCDate() - 7);
-    } else if (event.key === 'ArrowRight') {
-      targetDate.setUTCDate(currentDate.getUTCDate() + 7);
-    } else if (event.key === 'ArrowUp') {
-      targetDate.setUTCDate(currentDate.getUTCDate() - 1);
-    } else if (event.key === 'ArrowDown') {
-      targetDate.setUTCDate(currentDate.getUTCDate() + 1);
-    }
-    
-    const targetDateStr = targetDate.toISOString().slice(0, 10);
-    const targetCell = svg.querySelector(`.heat-cell[data-date="${targetDateStr}"][data-in-range="1"]`);
-    
-    if (targetCell) {
-      selectedCell.classList.remove('heat-selected');
-      targetCell.classList.add('heat-selected');
-      selectedCell = targetCell;
-      setCursorDay(targetDateStr);
+  // Keyboard navigation (attach once)
+  if (!host.dataset.keyboardAttached) {
+    host.dataset.keyboardAttached = 'true';
+    host.setAttribute('tabindex', '0');
+    host.addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) return;
+      event.preventDefault();
       
-      const day = dayByDate.get(targetDateStr);
-      const spendDay = spendByDate.get(targetDateStr);
-      if (day) {
-        const rect = host.getBoundingClientRect();
-        const tipHtml = activityTipHtml(day, spendDay);
-        openChartTip(tipHtml, rect.left + rect.width / 2, rect.top + 20);
+      const currentSvg = host.querySelector('.heatmap-svg');
+      if (!currentSvg) return;
+      
+      const selectedCell = currentSvg.querySelector('.heat-cell.heat-selected');
+      
+      if (!selectedCell) {
+        // Select first cell
+        const firstCell = currentSvg.querySelector('.heat-cell[data-in-range="1"]');
+        if (firstCell) {
+          firstCell.classList.add('heat-selected');
+          const date = firstCell.getAttribute('data-date');
+          setCursorDay(date);
+        }
+        return;
       }
-    }
-  });
+      
+      if (event.key === 'Enter') {
+        const date = selectedCell.getAttribute('data-date');
+        setCursorDay(date);
+        return;
+      }
+      
+      // Navigate
+      const allCells = Array.from(currentSvg.querySelectorAll('.heat-cell[data-in-range="1"]'));
+      const currentDate = new Date(selectedCell.getAttribute('data-date') + 'T00:00:00Z');
+      let targetDate = new Date(currentDate);
+      
+      if (event.key === 'ArrowLeft') {
+        targetDate.setUTCDate(currentDate.getUTCDate() - 7);
+      } else if (event.key === 'ArrowRight') {
+        targetDate.setUTCDate(currentDate.getUTCDate() + 7);
+      } else if (event.key === 'ArrowUp') {
+        targetDate.setUTCDate(currentDate.getUTCDate() - 1);
+      } else if (event.key === 'ArrowDown') {
+        targetDate.setUTCDate(currentDate.getUTCDate() + 1);
+      }
+      
+      const targetDateStr = targetDate.toISOString().slice(0, 10);
+      const targetCell = currentSvg.querySelector(`.heat-cell[data-date="${targetDateStr}"][data-in-range="1"]`);
+      
+      if (targetCell) {
+        selectedCell.classList.remove('heat-selected');
+        targetCell.classList.add('heat-selected');
+        setCursorDay(targetDateStr);
+        
+        const day = dayByDate.get(targetDateStr);
+        const spendDay = spendByDate.get(targetDateStr);
+        if (day) {
+          const rect = host.getBoundingClientRect();
+          const tipHtml = activityTipHtml(day, spendDay);
+          openChartTip(tipHtml, rect.left + rect.width / 2, rect.top + 20);
+        }
+      }
+    });
+  }
 }

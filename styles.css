@@ -949,16 +949,6 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
   );
 }
 
-.chart .label-unmeasured {
-  fill: var(--dim);
-  font-size: 9px;
-}
-
-.swatch-spend-rub { background: var(--accent); }
-.swatch-spend-usd { background: var(--teal); opacity: 0.8; }
-.swatch-spend-credits { background: var(--pos); opacity: 0.6; }
-.swatch-spend-subs { background: var(--warn); opacity: 0.5; }
-
 /* ---------- heatmap (GitHub-style activity calendar) ---------- */
 
 .heatmap-panel .panel-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
