@@ -195,6 +195,7 @@ export const I18N = {
     'heat.toggleMetric': 'Metric',
     'heat.metricSpendLabel': 'Spend',
     'heat.metricActionsLabel': 'Actions',
+    'heat.yearTitle': 'Active days this year: {days} · actions: {actions}',
 
     'money.empty': 'No prices collected yet',
     'money.emptyBody': 'Every row has costReported = 0, so the bill is unknown rather than zero. As soon as the ledger producer records billing, this view fills itself.',
@@ -781,6 +782,7 @@ export const I18N = {
     'heat.toggleMetric': 'Метрика',
     'heat.metricSpendLabel': 'Траты',
     'heat.metricActionsLabel': 'Действия',
+    'heat.yearTitle': 'Активных дней за год: {days} · действий: {actions}',
 
     'money.empty': 'Цены ещё не собраны',
     'money.emptyBody': 'У всех строк costReported = 0, то есть счёт неизвестен, а не равен нулю. Как только ledger начнёт записывать биллинг, экран заполнится сам.',
