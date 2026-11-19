@@ -8,6 +8,8 @@ import { I18N, t, fieldLabel, kindLabel, applyStaticLang } from './i18n.js';
 import { chip, statusWord, statusChip, warnMark, codeBlock, kpiCard, showBanner, hideBanner, setStatusDot, flash } from './dom.js';
 import { svgEl, niceStep, hostWidth, visibleBuckets } from './charts/svg.js';
 import { factorValue, medianOf, dayTipHtml, tipCard, priceTipCard, chartBand, openChartTip, placeChartTip, closeChartTip, scheduleChartTipClose, cancelChartTipClose, FACTOR_LABEL } from './tips.js';
+import { renderSpendChart } from './charts/spend.js';
+import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
 
 /* Tip close is deferred so the pointer can travel from a chart band into the
    tip itself (it carries the copy button). */
@@ -681,7 +683,7 @@ function totalSpentCard(summary, warnings) {
     ['', t('money.heroTasks', {
       label: t('money.heroPartTasks'), value: money(taskRub),
       priced: int(overhead.taskPricedRows), rows: int(overhead.taskRows),
-    })],
+    }) + ` \u2014 ${t('money.recordedVsSpend')}`],
     ['', t('money.heroOverhead', {
       label: t('money.unlinked'), value: money(unlinkedRub), sessions,
       share: sharePct,
@@ -832,6 +834,7 @@ function renderOverview() {
     `<span class="legend-item"><i class="swatch swatch-${status}"></i>${esc(t(`legend.${status}`))}</span>`).join('');
 
   renderEfficiency();
+  renderSpendChart(s);
 
   renderChart();
   renderViolationChart();
@@ -1221,7 +1224,27 @@ function renderCostChart(opts) {
    score. The median is the reference: above it the day was better than typical. */
 
 function efficiencyDays() {
-  return (state.data.summary.days || []).filter((bucket) => bucket.eff !== null && bucket.eff !== undefined);
+  /* Use spend.days as the date axis source: both charts share the same dates */
+  const spendDays = (state.data.summary.spend && state.data.summary.spend.days) || [];
+  const summaryDays = state.data.summary.days || [];
+  
+  if (!spendDays.length) {
+    /* Fallback to old behavior if spend data is not available */
+    return summaryDays.filter((bucket) => bucket.eff !== null && bucket.eff !== undefined);
+  }
+  
+  /* Map spend days to efficiency days, keeping nulls for gaps */
+  const effMap = new Map();
+  summaryDays.forEach((bucket) => {
+    if (bucket.eff !== null && bucket.eff !== undefined) {
+      effMap.set(bucket.start, bucket);
+    }
+  });
+  
+  return spendDays.map((spendDay) => {
+    const effDay = effMap.get(spendDay.date);
+    return effDay || { start: spendDay.date, eff: null };
+  });
 }
 
 function renderEfficiencyTrend() {
@@ -1231,7 +1254,9 @@ function renderEfficiencyTrend() {
   host.innerHTML = '';
   host.classList.remove('ready');
 
-  const days = efficiencyDays();
+  const allDays = efficiencyDays();
+  const days = allDays.filter((d) => d.eff !== null && d.eff !== undefined);
+  
   if (days.length < 2) {
     host.innerHTML = `<p class="chart-empty">${esc(t('eff.notEnough'))}</p>`;
     if (legend) legend.innerHTML = '';
@@ -1288,47 +1313,72 @@ function renderEfficiencyTrend() {
   }
   svg.appendChild(ticks);
 
-  const step = iw / Math.max(1, days.length - 1);
-  const points = days.map((bucket, index) => ({
-    bucket,
-    x: M.l + index * step,
-    y: y(bucket.eff),
-  }));
+  /* Use allDays for spacing to match spend chart */
+  const step = iw / Math.max(1, allDays.length - 1);
+  
+  /* Build segments: break line on nulls */
+  const segments = [];
+  let currentSegment = [];
+  
+  allDays.forEach((dayData, index) => {
+    if (dayData.eff !== null && dayData.eff !== undefined) {
+      currentSegment.push({
+        bucket: dayData,
+        x: M.l + index * step,
+        y: y(dayData.eff),
+        index,
+      });
+    } else {
+      if (currentSegment.length > 0) {
+        segments.push(currentSegment);
+        currentSegment = [];
+      }
+    }
+  });
+  if (currentSegment.length > 0) {
+    segments.push(currentSegment);
+  }
 
   const series = svgEl('g', { class: 'series series-in' });
-  /* Fill from the median up and down, so "better than typical" has a colour. */
-  if (points.length > 1) {
-    const base = points.map((point) => `${point.x},${point.y}`).join('L');
-    const areaPath = `M${points[0].x},${zeroY}L${base}L${points[points.length - 1].x},${zeroY}Z`;
-    const areaPos = svgEl('path', { class: 'eff-area pos', d: areaPath });
-    areaPos.setAttribute('clip-path', `url(#${clipPos.getAttribute('id')})`);
-    const areaNeg = svgEl('path', { class: 'eff-area neg', d: areaPath });
-    areaNeg.setAttribute('clip-path', `url(#${clipNeg.getAttribute('id')})`);
-    series.appendChild(areaPos);
-    series.appendChild(areaNeg);
-  }
+  
+  /* Draw each segment separately */
+  segments.forEach((segment) => {
+    if (segment.length > 1) {
+      const base = segment.map((point) => `${point.x},${point.y}`).join('L');
+      const areaPath = `M${segment[0].x},${zeroY}L${base}L${segment[segment.length - 1].x},${zeroY}Z`;
+      const areaPos = svgEl('path', { class: 'eff-area pos', d: areaPath });
+      areaPos.setAttribute('clip-path', `url(#${clipPos.getAttribute('id')})`);
+      const areaNeg = svgEl('path', { class: 'eff-area neg', d: areaPath });
+      areaNeg.setAttribute('clip-path', `url(#${clipNeg.getAttribute('id')})`);
+      series.appendChild(areaPos);
+      series.appendChild(areaNeg);
+      
+      series.appendChild(svgEl('polyline', {
+        class: 'eff-line',
+        points: segment.map((point) => `${point.x},${point.y}`).join(' '),
+      }));
+    }
+  });
 
   svg.appendChild(svgEl('line', {
     class: 'eff-zero', x1: M.l, x2: W - M.r, y1: zeroY, y2: zeroY,
   }));
 
-  if (points.length > 1) {
-    series.appendChild(svgEl('polyline', {
-      class: 'eff-line',
-      points: points.map((point) => `${point.x},${point.y}`).join(' '),
-    }));
-  }
-
-  const last = points[points.length - 1];
-  series.appendChild(svgEl('circle', { class: 'eff-last-ring', cx: last.x, cy: last.y, r: 5 }));
-  series.appendChild(svgEl('circle', { class: 'eff-last-dot', cx: last.x, cy: last.y, r: 2.5 }));
-  series.appendChild(svgEl('text', {
-    class: 'eff-last-label', x: Math.min(W - M.r + 8, last.x + 10),
-    y: Math.max(M.t + 8, last.y - 9), 'text-anchor': 'start',
-  }, `${num(last.bucket.eff, 0)}%`));
   svg.appendChild(series);
 
-  /* Crosshair: hairline + ring on the hovered day, keyboard included. */
+  const allPoints = segments.flat();
+  const last = allPoints.length ? allPoints[allPoints.length - 1] : null;
+  
+  if (last) {
+    series.appendChild(svgEl('circle', { class: 'eff-last-ring', cx: last.x, cy: last.y, r: 5 }));
+    series.appendChild(svgEl('circle', { class: 'eff-last-dot', cx: last.x, cy: last.y, r: 2.5 }));
+    series.appendChild(svgEl('text', {
+      class: 'eff-last-label', x: Math.min(W - M.r + 8, last.x + 10),
+      y: Math.max(M.t + 8, last.y - 9), 'text-anchor': 'start',
+    }, `${num(last.bucket.eff, 0)}%`));
+  }
+
+  /* Shared cursor */
   const cursor = svgEl('g', { class: 'cursor' });
   const curLine = svgEl('line', { class: 'cur-line', y1: M.t, y2: M.t + ih, x1: 0, x2: 0 });
   const curRing = svgEl('circle', { class: 'cur-ring', r: 5, cx: 0, cy: 0 });
@@ -1351,56 +1401,107 @@ function renderEfficiencyTrend() {
     cursor.classList.remove('show');
   }
 
+  /* Register cursor handler for efficiency chart */
+  registerCursor('efficiency', (date) => {
+    if (!date) {
+      hideCursor();
+      return;
+    }
+    const dayIndex = allDays.findIndex((d) => d.start === date);
+    if (dayIndex === -1) {
+      hideCursor();
+      return;
+    }
+    const dayData = allDays[dayIndex];
+    if (dayData.eff === null || dayData.eff === undefined) {
+      hideCursor();
+      return;
+    }
+    const x = M.l + dayIndex * step;
+    const yPos = y(dayData.eff);
+    showCursor({ x, y: yPos });
+  });
+
   const bandWidth = Math.max(20, step);
-  points.forEach((point) => {
-    const tip = dayTipHtml(point.bucket, median);
+  
+  allDays.forEach((dayData, index) => {
+    const hasEff = dayData.eff !== null && dayData.eff !== undefined;
+    const x = M.l + index * step;
+    
+    const tip = hasEff ? dayTipHtml(dayData, median) : tipCard(dayData.start, null, null, [[t('eff.detailMerged'), DASH]]);
 
     const band = svgEl('rect', {
       class: 'eff-band',
-      x: Math.max(M.l, point.x - bandWidth / 2), y: M.t,
-      width: Math.min(bandWidth, W - M.r - Math.max(M.l, point.x - bandWidth / 2)),
+      x: Math.max(M.l, x - bandWidth / 2), y: M.t,
+      width: Math.min(bandWidth, W - M.r - Math.max(M.l, x - bandWidth / 2)),
       height: ih,
-      'data-day': point.bucket.start,
+      'data-day': dayData.start,
     });
     band.addEventListener('mouseenter', (event) => {
-      showCursor(point);
+      setCursorDay(dayData.start);
       openChartTip(tip, event.clientX, event.clientY);
     });
     band.addEventListener('mouseleave', () => {
-      hideCursor();
+      setCursorDay(null);
       scheduleChartTipClose();
     });
     band.addEventListener('click', (event) => {
-      showCursor(point);
+      setCursorDay(dayData.start);
       openChartTip(tip, event.clientX, event.clientY);
     });
     svg.appendChild(band);
 
-    const group = svgEl('g', {
-      class: 'eff-point',
-      tabindex: '0',
-      role: 'button',
-      'aria-label': t('eff.pointAria', {
-        date: point.bucket.start, value: num(point.bucket.eff, 1),
-      }),
-    });
-    group.appendChild(svgEl('circle', {
-      cx: point.x, cy: point.y, r: 3, class: 'eff-dot',
-      fill: point.bucket.eff >= median ? 'var(--pos)' : 'var(--neg)',
-    }));
-    group.appendChild(svgEl('text', {
-      x: point.x, y: H - 8, 'text-anchor': 'middle', class: 'label',
-    }, point.bucket.key));
-    group.addEventListener('focus', () => {
-      showCursor(point);
-      const box = band.getBoundingClientRect();
-      openChartTip(tip, box.left + box.width / 2, box.top + 20);
-    });
-    group.addEventListener('blur', () => {
-      hideCursor();
-      closeChartTip();
-    });
-    svg.appendChild(group);
+    if (hasEff) {
+      const yPos = y(dayData.eff);
+      const group = svgEl('g', {
+        class: 'eff-point',
+        tabindex: '0',
+        role: 'button',
+        'aria-label': t('eff.pointAria', {
+          date: dayData.start, value: num(dayData.eff, 1),
+        }),
+      });
+      group.appendChild(svgEl('circle', {
+        cx: x, cy: yPos, r: 3, class: 'eff-dot',
+        fill: dayData.eff >= median ? 'var(--pos)' : 'var(--neg)',
+      }));
+      group.appendChild(svgEl('text', {
+        x, y: H - 8, 'text-anchor': 'middle', class: 'label',
+      }, dayData.start.slice(5))); // MM-DD
+      group.addEventListener('focus', () => {
+        setCursorDay(dayData.start);
+        const box = band.getBoundingClientRect();
+        openChartTip(tip, box.left + box.width / 2, box.top + 20);
+      });
+      group.addEventListener('blur', () => {
+        setCursorDay(null);
+        closeChartTip();
+      });
+      svg.appendChild(group);
+    }
+  });
+  
+  /* Keyboard navigation */
+  host.setAttribute('tabindex', '0');
+  host.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    
+    const currentDay = getCursorDay();
+    const currentIndex = currentDay ? allDays.findIndex((d) => d.start === currentDay) : -1;
+    let nextIndex = currentIndex;
+    
+    if (event.key === 'ArrowLeft' && nextIndex > 0) nextIndex -= 1;
+    if (event.key === 'ArrowRight' && nextIndex < allDays.length - 1) nextIndex += 1;
+    
+    if (nextIndex !== currentIndex && nextIndex >= 0) {
+      const nextDay = allDays[nextIndex];
+      setCursorDay(nextDay.start);
+      const tip = nextDay.eff !== null ? dayTipHtml(nextDay, median) : tipCard(nextDay.start, null, null, [[t('eff.detailMerged'), DASH]]);
+      const box = host.getBoundingClientRect();
+      const x = M.l + nextIndex * step;
+      openChartTip(tip, box.left + x, box.top + 20);
+    }
   });
 
   host.appendChild(svg);
@@ -1443,7 +1544,9 @@ function renderEfficiency() {
   if (!state.data) return;
   const cost = summaryCost(state.data.summary);
   const tokens = summaryTokens(state.data.summary);
-  const days = efficiencyDays();
+  const allDays = efficiencyDays();
+  /* Filter out days without eff for median and last */
+  const days = allDays.filter((bucket) => bucket.eff !== null && bucket.eff !== undefined);
   const median = medianOf(days.map((bucket) => bucket.eff));
   const last = days.length ? days[days.length - 1] : null;
   const delta = median !== null && last ? last.eff - median : null;
@@ -1891,7 +1994,7 @@ function renderMoney() {
     priced: cost.pricedTasks,
     rows: cost.tasksWithCostField,
     unpriced: cost.unpricedTasks,
-  });
+  }) + ` — ${t('money.recordedVsSpend')}`;
 
   kpis.innerHTML = [
     kpiCard({
