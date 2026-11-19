@@ -293,8 +293,8 @@ export function renderHeatmap(summary) {
   // Title with stats
   if (titleHost) {
     const titleText = state.lang === 'ru'
-      ? `${activeDays} дней с активностью за год · ${totalActions} действий`
-      : `${activeDays} days with activity in the year · ${totalActions} actions`;
+      ? `Активных дней за год: ${activeDays} · действий: ${totalActions}`
+      : `Active days this year: ${activeDays} · actions: ${totalActions}`;
     titleHost.textContent = titleText;
   }
   
