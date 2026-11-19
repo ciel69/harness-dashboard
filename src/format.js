@@ -1,6 +1,8 @@
 'use strict';
 
-/* Formatting helpers. No imports. */
+import { t } from './i18n.js';
+
+/* Formatting helpers. money/moneyExact append the ruble through t('unit.rub'). */
 
 export const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
@@ -31,7 +33,7 @@ export function money(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return DASH;
   const digits = Math.abs(n) < 1 && n !== 0 ? 3 : 2;
-  return n.toFixed(digits);
+  return `${n.toFixed(digits)} ${t('unit.rub')}`;
 }
 
 export function moneyCell(value) {
@@ -47,7 +49,7 @@ export function moneyExact(value) {
   if (value === null || value === undefined) return DASH;
   const n = Number(value);
   if (!Number.isFinite(n)) return DASH;
-  return n.toFixed(4);
+  return `${n.toFixed(4)} ${t('unit.rub')}`;
 }
 
 /* Tokens are read in millions; the exact figure lives in the task panel. */
