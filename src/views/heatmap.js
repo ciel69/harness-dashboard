@@ -36,10 +36,12 @@ function activityTipHtml(day) {
   const rows = [];
   const date = day.date;
   
+  const rub = day.spendRub !== null && day.spendRub !== undefined ? day.spendRub : day.totalRub;
+  
   // Spend summary with parts breakdown
-  if (day.measured && day.totalRub !== null) {
+  if (day.measured && rub !== null) {
     const approx = day.estimated ? '\u2248 ' : '';
-    rows.push([t('spend.totalRub'), `${approx}${moneyCell(day.totalRub)} ${t('unit.rub')}`]);
+    rows.push([t('spend.totalRub'), `${approx}${moneyCell(rub)} ${t('unit.rub')}`]);
     
     // Parts breakdown (each with ≈ when estimated, only if > 0)
     if (day.rub !== null && day.rub > 0) {
@@ -74,8 +76,8 @@ function activityTipHtml(day) {
     rows.push([t('heat.topRepos'), escapedRepos]);
   }
   
-  const value = day.measured && day.totalRub !== null
-    ? `${day.estimated ? '\u2248 ' : ''}${moneyCell(day.totalRub)} ${t('unit.rub')}`
+  const value = day.measured && rub !== null
+    ? `${day.estimated ? '\u2248 ' : ''}${moneyCell(rub)} ${t('unit.rub')}`
     : null;
   
   return tipCard(date, value, null, rows);
@@ -158,8 +160,9 @@ export function renderHeatmap(summary) {
   days.forEach((day) => {
     let value = 0;
     if (metric === 'spend') {
-      if (day.measured && day.totalRub !== null && day.totalRub > 0) {
-        value = day.totalRub;
+      const rub = day.spendRub !== null && day.spendRub !== undefined ? day.spendRub : day.totalRub;
+      if (day.measured && rub !== null && rub > 0) {
+        value = rub;
       }
     } else {
       // actions metric
@@ -262,8 +265,9 @@ export function renderHeatmap(summary) {
       
       if (day) {
         if (metric === 'spend') {
-          if (day.measured && day.totalRub !== null) {
-            value = day.totalRub;
+          const rub = day.spendRub !== null && day.spendRub !== undefined ? day.spendRub : day.totalRub;
+          if (day.measured && rub !== null) {
+            value = rub;
           }
         } else {
           value = day.actions || 0;
