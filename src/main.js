@@ -9,6 +9,7 @@ import { chip, statusWord, statusChip, warnMark, codeBlock, kpiCard, showBanner,
 import { svgEl, niceStep, hostWidth, visibleBuckets } from './charts/svg.js';
 import { factorValue, medianOf, dayTipHtml, tipCard, priceTipCard, chartBand, openChartTip, placeChartTip, closeChartTip, scheduleChartTipClose, cancelChartTipClose, FACTOR_LABEL } from './tips.js';
 import { renderSpendChart } from './charts/spend.js';
+import { renderHeatmap } from './views/heatmap.js';
 import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
 
 /* Tip close is deferred so the pointer can travel from a chart band into the
@@ -835,6 +836,7 @@ function renderOverview() {
 
   renderEfficiency();
   renderSpendChart(s);
+  renderHeatmap(s);
 
   renderChart();
   renderViolationChart();

@@ -75,6 +75,18 @@
       <p class="caption" id="spend-caption"></p>
     </div>
 
+    <div class="panel heatmap-panel">
+      <div class="panel-head">
+        <h2 id="heatmap-title" data-i18n="heat.title">Activity calendar</h2>
+        <div class="seg" id="heatmap-metric" role="group" data-i18n-aria="heat.toggleMetric" aria-label="Metric">
+          <button type="button" data-metric="spend" class="on" data-i18n="heat.metricSpendLabel">Spend</button>
+          <button type="button" data-metric="actions" data-i18n="heat.metricActionsLabel">Actions</button>
+        </div>
+      </div>
+      <div id="heatmap-grid"></div>
+      <div id="heatmap-legend"></div>
+    </div>
+
     <div class="panel-grid">
       <div class="panel">
         <div class="panel-head">
