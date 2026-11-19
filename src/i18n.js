@@ -397,6 +397,9 @@ export const I18N = {
     'claim.noCommit': 'no commit',
     'claim.orphan': 'claim without record',
     'sync.line': 'synchronized {n}s ago · {source}',
+    'sync.idle': 'harness quiet for {n} min · {source}',
+    'sync.stale': 'no journal write for {n} min while work is in flight · {source}',
+    'sync.history': 'friction (rework, minutes, violations) for {n} rows came from the producer snapshot, not the journal',
     'sync.files': 'files',
 
     'panel.aria': 'Task detail',
@@ -989,6 +992,9 @@ export const I18N = {
     'claim.noCommit': 'нет коммита',
     'claim.orphan': 'заявка без записи',
     'sync.line': 'синхронизировано {n}с назад · {source}',
+    'sync.idle': 'харнесс молчит {n} мин · {source}',
+    'sync.stale': 'нет записи {n} мин при работе в полёте · {source}',
+    'sync.history': 'трение (переделки, минуты, нарушения) для {n} строк взято из снимка продюсера, а не из журнала',
     'sync.files': 'файлы',
 
     'panel.aria': 'Детали задачи',

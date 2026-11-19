@@ -508,10 +508,22 @@ function renderSyncLine(summary) {
   }
   
   let source = sync.source === 'files' ? t('sync.files') : 'db';
-  const stale = sync.state === 'stale';
+  const syncState = sync.state;
+  const minutes = Math.max(1, Math.round(lag / 60));
   
-  line.textContent = t('sync.line', { n: int(lag), source });
-  line.className = 'sync-line' + (stale ? ' stale' : '');
+  if (syncState === 'stale') {
+    line.textContent = t('sync.stale', { n: minutes, source });
+    line.className = 'sync-line stale';
+  } else if (syncState === 'idle') {
+    line.textContent = t('sync.idle', { n: minutes, source });
+    line.className = 'sync-line quiet';
+  } else {
+    line.textContent = t('sync.line', { n: int(lag), source });
+    line.className = 'sync-line';
+  }
+  
+  const historyFromFiles = sync.historyFromFiles;
+  line.title = historyFromFiles > 0 ? t('sync.history', { n: int(historyFromFiles) }) : '';
   line.hidden = false;
 }
 
