@@ -1,6 +1,6 @@
 # Implementation Plan: spend-account
 
-Mode: feature
+Mode: stabilize
 
 _Tests: mvp_
 
