@@ -1,0 +1,35 @@
+{
+  "version": 3,
+  "tasks": {
+    "demo-repo/task-1.1": {
+      "task": "task-1.1",
+      "repo": "demo-repo",
+      "branch": "refs/heads/task-1.1",
+      "spec": ".kiro/specs/demo/tasks.md",
+      "taskNum": "1.1",
+      "createdAt": "2026-11-19T10:00:00",
+      "closedAt": "2026-11-19T10:41:00",
+      "mergedAt": "2026-11-19T10:41:00",
+      "mergeHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "lastCommitAt": "2026-11-19T10:38:00",
+      "lastCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "parent": null,
+      "status": "closed"
+    },
+    "demo-repo/task-9.9": {
+      "task": "task-9.9",
+      "repo": "demo-repo",
+      "branch": "refs/heads/task-9.9",
+      "spec": ".kiro/specs/demo/tasks.md",
+      "taskNum": "9.9",
+      "createdAt": "2026-11-19T13:00:00",
+      "closedAt": null,
+      "mergedAt": null,
+      "mergeHead": null,
+      "parent": null,
+      "status": "active"
+    }
+  },
+  "runs": {},
+  "archive": {}
+}
