@@ -24,8 +24,21 @@ estimate when present (≈ sign appears), while sub-lines keep the measured spli
 line. The estimate is also shown in the task price column when available. See *The money block* and *Kiro
 credit valuation* for details.
 
-No frameworks, no npm, no CDN. Python 3 standard library server + vanilla HTML/CSS/JS, hand-built
-inline SVG charts. Works fully offline.
+No frameworks, no CDN. Python 3 standard library server + vanilla HTML/CSS/JS, hand-built
+inline SVG charts. Works fully offline. The client is bundled with esbuild (see *Build the client*).
+
+## Build the client
+
+```powershell
+npm install      # once: esbuild only
+npm run build    # app.js -> dist/app.js (+ .map) and dist/build.json
+npm run watch    # rebuild on every source change
+```
+
+`dist/` is **not committed**: it is a generated bundle, the gate reviews sources rather than a
+single 250 KB artefact, and a commit that only re-bundles would bury the real change. The page shows
+a banner instead when the bundle is missing or older than its sources, and `/app.js` answers 503 with
+the command to run.
 
 ## Run
 
@@ -82,7 +95,7 @@ Default sources:
 | Kiro price file | `%USERPROFILE%\.config\opencode\state\harness-credits-pricing.json` (override: `--credits-pricing <path>`) | no - read-only, absent means `valuationStatus = "missing"`, which is an empty state |
 | Spec directories | `<repo>\.kiro\specs\<name>\tasks.md` and `<repo>\.opencode\specs\<name>\tasks.md` for every repository in `%USERPROFILE%\.config\opencode\state\orca-orch.json` | no - read-only and derived, nothing is written (see *Spec directories on disk*) |
 
-Endpoints: `GET /`, `/index.html`, `/app.js`, `/styles.css`, `/README.md`, `/api/state`, `/health`.
+Endpoints: `GET /`, `/index.html`, `/app.js` (the bundle in `dist/`), `/app.js.map`, `/styles.css`, `/README.md`, `/api/state`, `/health`.
 `/api/state` caches each file by `(mtime_ns, size)`, so pressing **Refresh** re-parses only what moved.
 
 ## Read-only by construction

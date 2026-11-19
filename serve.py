@@ -65,10 +65,20 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 STATIC_FILES = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
-    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/app.js": (os.path.join("dist", "app.js"), "text/javascript; charset=utf-8"),
+    "/app.js.map": (os.path.join("dist", "app.js.map"), "application/json; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/README.md": ("README.md", "text/plain; charset=utf-8"),
 }
+
+# The client is a bundle now, so the page has to say when it is absent or older
+# than its sources. `dist/` is generated and never committed.
+BUILD_DIR = os.path.join(BASE_DIR, "dist")
+BUILD_MANIFEST = "build.json"
+BUILD_BUNDLE = "app.js"
+BUILD_COMMAND = "npm run build"
+BUILD_MTIME_TOLERANCE_MS = 2000.0   # file systems round mtimes; 2 s covers it
+BUILD_MISSING_BODY = "app.js is not built: run npm run build\n"
 
 LEDGER_REQUIRED = ("key", "repo", "task", "outcome", "createdAt")
 LEDGER_NUMERIC = (
@@ -2525,6 +2535,92 @@ def source_stamp(signature):
     return spec_stamp(dt.datetime.fromtimestamp(signature[0] / 1e9, dt.timezone.utc))
 
 
+def build_status(repo_root=None):
+    """`summary.build`: is the client bundle on disk built from these sources?
+
+    `dist/` is generated and never committed, so the page must say out loud
+    when the bundle is absent (`missing`) or older than an input (`stale`).
+    A manifest that cannot be trusted is `missing`, never `ok`: a quiet "fresh"
+    over a broken build.json is the one lie this block exists to prevent.
+    """
+    root = repo_root or BASE_DIR
+    dist = os.path.join(root, "dist")
+    bundle = os.path.join(dist, BUILD_BUNDLE)
+    manifest_path = os.path.join(dist, BUILD_MANIFEST)
+
+    def result(status, changed, built_at):
+        return {
+            "status": status,
+            "changed": sorted(changed),
+            "command": BUILD_COMMAND,
+            "builtAt": built_at,
+        }
+
+    missing = [name for name, path in (
+        (BUILD_MANIFEST, manifest_path), (BUILD_BUNDLE, bundle))
+        if not os.path.isfile(path)]
+    if missing:
+        return result("missing", ["dist/%s" % name for name in missing], None)
+
+    built_at = None
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return result("missing", ["dist/%s" % BUILD_MANIFEST], None)
+    if not isinstance(manifest, dict):
+        return result("missing", ["dist/%s" % BUILD_MANIFEST], None)
+    built_at = manifest.get("builtAt") if isinstance(manifest.get("builtAt"), str) else None
+    files = manifest.get("files")
+    if not isinstance(files, list) or not manifest.get("entry"):
+        return result("missing", ["dist/%s" % BUILD_MANIFEST], built_at)
+
+    listed = set()
+    changed = []
+    broken = False
+    for entry in files:
+        if not isinstance(entry, dict) or not all(
+                name in entry for name in ("path", "size", "mtimeMs")):
+            broken = True
+            break
+        rel = str(entry["path"]).replace("\\", "/")
+        listed.add(rel)
+        source = os.path.join(root, rel)
+        try:
+            stat = os.stat(source)
+        except OSError:
+            changed.append(rel)
+            continue
+        if not isinstance(entry["size"], (int, float)) \
+                or not isinstance(entry["mtimeMs"], (int, float)):
+            broken = True
+            break
+        # A file resized after the build, or written after it beyond the mtime
+        # rounding tolerance, is a source the bundle does not carry.
+        if stat.st_size != entry["size"] \
+                or stat.st_mtime * 1000.0 - entry["mtimeMs"] > BUILD_MTIME_TOLERANCE_MS:
+            changed.append(rel)
+    if broken:
+        return result("missing", ["dist/%s" % BUILD_MANIFEST], built_at)
+
+    # A module that was never built is stale too, not absent from the contract:
+    # add src/foo.js, forget to rebuild, and the status still says `ok`.
+    src_root = os.path.join(root, "src")
+    if os.path.isdir(src_root):
+        for dirpath, _dirnames, filenames in os.walk(src_root):
+            for filename in filenames:
+                if not filename.endswith(".js"):
+                    continue
+                rel = os.path.relpath(os.path.join(dirpath, filename), root)
+                rel = rel.replace("\\", "/")
+                if rel not in listed:
+                    changed.append(rel)
+
+    if changed:
+        return result("stale", changed, built_at)
+    return result("ok", [], built_at)
+
+
 def build_freshness(cache, paths):
     """`summary.freshness`: does the snapshot still describe the live Orca state?
 
@@ -2605,6 +2701,7 @@ def build_state(paths, cache=None):
     # Sits next to the numbers it qualifies: every figure below was computed from
     # the snapshot, and the block says whether that snapshot is still current.
     summary["freshness"] = build_freshness(cache, paths)
+    summary["build"] = build_status(BASE_DIR)
     # The row keeps its measured rubles; the estimate arrives as a labelled
     # sibling joined by `key`, never folded into `costRub`.
     attach_credit_estimates(ledger, (summary.get("credits") or {}).get("valuation"))
@@ -2669,8 +2766,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(payload, ensure_ascii=False, default=str),
                    "application/json; charset=utf-8")
 
-    def _read_static(self, name):
-        path = os.path.join(BASE_DIR, name)
+    def _read_static(self, name, root=None):
+        path = os.path.join(root or BASE_DIR, name)
         if not os.path.isfile(path):
             return None
         with open(path, "rb") as handle:
@@ -2761,6 +2858,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             if route in STATIC_FILES:
                 name, content_type = STATIC_FILES[route]
+                if route == "/app.js" and build_status(BASE_DIR)["status"] == "missing":
+                    # The page told the owner to run the build; the bundle
+                    # itself answers with the same command instead of a 404.
+                    self._send(503, BUILD_MISSING_BODY, "text/plain; charset=utf-8")
+                    return
                 body = self._read_static(name)
                 if body is None:
                     self._json(404, {"error": "not found: %s" % route})
@@ -2768,7 +2870,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send(200, body, content_type)
                 return
             self._json(404, {"error": "not found: %s" % route,
-                             "routes": ["/", "/api/state", "/health", "/styles.css", "/app.js", "/README.md"]})
+                             "routes": ["/", "/api/state", "/health", "/styles.css", "/app.js",
+                                        "/app.js.map", "/README.md"]})
         except DataError as exc:
             self._json(500, {"error": str(exc), "kind": "data"})
         except Exception as exc:  # noqa: BLE001 - never kill the server on one request
@@ -3422,6 +3525,88 @@ def selftest_freshness():
     return failures
 
 
+def selftest_build_status():
+    """Property checks for `summary.build`, one line per situation.
+
+    Three synthetic repositories in temp dirs, so the repo's own `dist/` is
+    irrelevant: a manifest that matches its input is `ok`, a source resized
+    after the build is `stale` and named, and a directory without `dist/` is
+    `missing`. A module in `src/` that the manifest never listed is stale too.
+    """
+    failures = 0
+
+    def report(ok, name, text):
+        nonlocal failures
+        if not ok:
+            failures += 1
+        print("%s %-12s %-9s %s" % ("[ok]  " if ok else "[fail]", "build-status", name, text))
+
+    holders = []
+
+    def repo(files, manifest=None, built=True):
+        holder = tempfile.TemporaryDirectory(prefix="build-status-")
+        holders.append(holder)
+        root = holder.name
+        for rel, body in files.items():
+            path = os.path.join(root, rel.replace("/", os.sep))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(body)
+        if built:
+            os.makedirs(os.path.join(root, "dist"), exist_ok=True)
+            with open(os.path.join(root, "dist", "app.js"), "w", encoding="utf-8") as handle:
+                handle.write("var app = 1;\n")
+            entries = []
+            for rel in files:
+                stat = os.stat(os.path.join(root, rel.replace("/", os.sep)))
+                entries.append({"path": rel, "size": stat.st_size,
+                                "mtimeMs": stat.st_mtime * 1000.0})
+            payload = manifest if manifest is not None else {
+                "builtAt": "2026-11-19T10:00:00.000Z",
+                "entry": "app.js",
+                "esbuild": "0.28.2",
+                "files": entries,
+            }
+            with open(os.path.join(root, "dist", "build.json"), "w", encoding="utf-8") as handle:
+                handle.write(payload if isinstance(payload, str) else json.dumps(payload))
+        return root
+
+    fresh = build_status(repo({"app.js": "var app = 1;\n"}))
+    report(fresh["status"] == "ok" and fresh["changed"] == []
+           and fresh["command"] == BUILD_COMMAND
+           and fresh["builtAt"] == "2026-11-19T10:00:00.000Z"
+           and set(fresh) == {"status", "changed", "command", "builtAt"},
+           "fresh", "matched manifest -> ok, no changed paths, command present")
+
+    resized_root = repo({"app.js": "var app = 1;\n"})
+    with open(os.path.join(resized_root, "app.js"), "w", encoding="utf-8") as handle:
+        handle.write("var app = 1;\nvar later = 2;\n")
+    resized = build_status(resized_root)
+    report(resized["status"] == "stale" and resized["changed"] == ["app.js"],
+           "stale", "source resized after the build -> stale, changed ['app.js']")
+
+    unbuilt = build_status(repo({"src/main.js": "export const a = 1;\n"},
+                                manifest={"builtAt": None, "entry": "src/main.js",
+                                          "esbuild": "0.28.2", "files": []}))
+    report(unbuilt["status"] == "stale" and unbuilt["changed"] == ["src/main.js"],
+           "unlisted", "a src module the manifest never listed -> stale")
+
+    missing = build_status(repo({"app.js": "var app = 1;\n"}, built=False))
+    report(missing["status"] == "missing" and missing["builtAt"] is None
+           and "dist/build.json" in missing["changed"] and "dist/app.js" in missing["changed"],
+           "missing", "no dist/ -> missing, both artefacts named, builtAt null")
+
+    broken = build_status(repo({"app.js": "var app = 1;\n"}, manifest='{"files": '))
+    report(broken["status"] == "missing" and broken["changed"] == ["dist/build.json"],
+           "broken", "unparsable build.json -> missing, never a crash")
+
+    for holder in holders:
+        holder.cleanup()
+    if failures:
+        print("SELFTEST-BUILD-STATUS failed: %d propert(ies)" % failures, file=sys.stderr)
+    return failures
+
+
 def selftest(paths):
     cache = SourceCache()
     failures = 0
@@ -3527,6 +3712,7 @@ def selftest(paths):
     failures += selftest_pricing(paths)
     failures += selftest_specs()
     failures += selftest_freshness()
+    failures += selftest_build_status()
 
     try:
         state = build_state(paths, cache)
