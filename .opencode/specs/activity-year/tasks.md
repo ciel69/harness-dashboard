@@ -11,7 +11,7 @@ _Tests: mvp_
 
 ## Tasks
 
-- [ ] 1. Сервер: `summary.activity.year`
+- [x] 1. Сервер: `summary.activity.year`
   - Файлы: `serve.py`, `README.md`.
   - `year_window`, `build_activity_year`; годовой `build_spend` вызывается один раз и
     маппится по дате; `summary.activity.year` по контракту `design.md`.
@@ -24,7 +24,7 @@ _Tests: mvp_
     (показать оба числа до и после).
   - _Requirements: 1.1–1.7_
 
-- [ ] 2. UI: годовая сетка как в GitHub
+- [x] 2. UI: годовая сетка как в GitHub
   - Файлы: `src/views/heatmap.js`, `index.html`, `styles.css`, `src/i18n.js`.
   - Сетка 53 × 7, клетка 12 px, зазор 3 px, месяцы над колонками, `Пн/Ср/Пт` слева,
     заголовок `{activeDays} дней с активностью за год · {totalActions} действий`,

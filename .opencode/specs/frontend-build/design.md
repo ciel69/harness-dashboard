@@ -74,8 +74,8 @@ esbuild как единственный инструмент сборки. Ис�
 | Модуль | Содержимое |
 |---|---|
 | `src/state.js` | `SVG_NS`, `LANG_KEY`, `DENSITY_KEY`, `METRIC_KEY`, `VIEWS`, `state`, `$`, `readStored`, `writeStored`, `initialLang` |
-| `src/i18n.js` | `I18N`, `t`, `fieldLabel`, `kindLabel`, `applyStaticLang` |
-| `src/format.js` | `ESCAPES`, `DASH`, `esc`, `num`, `int`, `money`, `moneyCell`, `moneyExact`, `compactNum`, `exactNum`, `cellClass`, `dayRange`, `shortTime`, `shortDateTime` |
+| `src/i18n.js` | `I18N`, `t`, `fieldLabel`, `kindLabel`, `applyStaticLang` — импортирует `state` из `./state.js`: `t` и `applyStaticLang` читают `state.lang` |
+| `src/format.js` | `ESCAPES`, `DASH`, `esc`, `num`, `int`, `money`, `moneyCell`, `moneyExact`, `compactNum`, `exactNum`, `cellClass`, `dayRange`, `shortTime`, `shortDateTime` — импортирует `t` из `./i18n.js`: `money` и `moneyExact` дописывают рубль через `t('unit.rub')` |
 | `src/dom.js` | `chip`, `statusWord`, `statusChip`, `warnMark`, `codeBlock`, `kpiCard`, `showBanner`, `hideBanner`, `setStatusDot`, `flash` |
 | `src/tips.js` | `tipHideTimer`, `tipCard`, `priceTipCard`, `chartBand`, `openChartTip`, `placeChartTip`, `closeChartTip`, `scheduleChartTipClose`, `dayTipHtml`, `factorValue`, `FACTOR_LABEL`, `medianOf` |
 | `src/charts/svg.js` | `svgEl`, `niceStep`, `hostWidth`, `visibleBuckets` |
@@ -93,8 +93,12 @@ esbuild как единственный инструмент сборки. Ис�
 
 Правила зависимостей: `state` ← `format` ← `i18n` ← `dom`/`tips` ← `charts` ←
 `views` ← `app`. `charts/*` не импортирует `views/*`; `views/*` не импортирует
-`app.js` и `main.js`; `state.js` не импортирует ничего, кроме `i18n` (для `initialLang`).
-Цикл допустим только через `state` (объект мутируется, не пересоздаётся).
+`app.js` и `main.js`; `state.js` не импортирует ничего. Два исключения, оба
+вынужденные и оба ведут только вниз по этой же цепочке: `i18n.js` импортирует
+`state` (иначе `t` не видит `state.lang`), `format.js` импортирует `t` из
+`i18n.js` (иначе `money` и `moneyExact` теряют знак рубля — первая версия карты
+этого не учла, и обе функции молча изменились). Цикл допустим только через
+`state` (объект мутируется, не пересоздаётся).
 
 ## Как доказывается неизменность поведения
 

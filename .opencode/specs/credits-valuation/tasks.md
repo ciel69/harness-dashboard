@@ -52,13 +52,13 @@ _Tests: mvp_
   - Приёмка: `py -3 serve.py --selftest` зелёный, плюс свойство «оценка по строкам сходится с агрегатом» (`|Σ rowEstimates.rub − estimatedRub| ≤ 0.005 × n`) и снимок `summary.cost` до/после; `node --check app.js`; на живых данных `ra-2`/`ra-3` (кредиты есть, рублей нет) показывают оценку, а не прочерк; задача без кредитов не показывает пометку об оценке; `costRub`, `totalRub`, `perMergedRub` не изменились; `README.md` получает абзац про `creditsEstimate` и `rowEstimates`.
   - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7_
 
-- [ ] 5. Кредиты в итогах проектов и спек
+- [x] 5. Кредиты в итогах проектов и спек
   - Файлы: `serve.py`.
   - `build_overhead.perRepo` получает `creditsRub` (оценка по датам строк); `build_projects` — новые `creditsRub` и `totalRub` (= costRub + overheadRub + creditsRub) плюс `perMergedRub` с кредитами; `build_specs` — новые `creditsRub` (только задачи спеки) и `totalRub` (= costRub + creditsRub); `summary.cost` — `creditsRub`, `totalWithCreditsRub` и `perMergedRub` с кредитами; существующие измеренные поля не меняются.
   - Приёмка: на живых данных kanji-flow показывает `creditsRub ≈ 12 000 ₽` (7 415.97 кредитов), cinderhold ≈ 13 700 ₽; `py -3 serve.py --selftest` зелёный; свойство «`totalRub` проекта = `costRub` + `overheadRub` + `creditsRub`»; при отсутствии кредитов — `null`, не 0.
   - _Requirements: 9.1-9.8_
 
-- [ ] 6. UI: полные суммы в проектах и спеках
+- [x] 6. UI: полные суммы в проектах и спеках
   - Файлы: `app.js`, `styles.css`.
   - Индекс проектов, страница проекта, таблица спек: «≈ {totalRub}», подсказка с разбивкой; при `null` — только измеренное.
   - Приёмка: `node --check app.js`; на живом `/api/state` kanji-flow показывает ≈12 000 ₽, а не 166.86 ₽.

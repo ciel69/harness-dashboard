@@ -12,7 +12,7 @@ _Tests: mvp_
 
 ## Tasks
 
-- [ ] 1. Писатель `harness-db.py` и схема
+- [x] 1. Писатель `harness-db.py` и схема
   - Файлы: `scripts/harness-db.py` (новый), `tests/fixtures/harness-db/` (фикстуры).
   - Схема версии 1 из `design.md`; подкоманды `init`, `task`, `dispatch`, `gate`,
     `spec-item`, `event`, `backfill`, `query`.
@@ -22,7 +22,7 @@ _Tests: mvp_
     отдаёт JSON; база в несуществующей папке даёт код 3 и строку в outbox; `--dry-run` ничего не пишет.
   - _Requirements: 1.1, 1.2, 1.4, 1.6, 3.1, 3.2_
 
-- [ ] 2. Хуки оркестратора
+- [~] 2. Хуки оркестратора
   - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git — снимок
     фрагмента в `.opencode/specs/live-sync/orca-hooks-snippet.ps1`).
   - По таблице хуков из `design.md`: `new-task`, `start`, фиксация выхода, `gate`, `close`,
@@ -34,7 +34,7 @@ _Tests: mvp_
     при недоступной базе оркестратор выполняет команду и пишет предупреждение.
   - _Requirements: 1.1–1.7, 2.4_
 
-- [ ] 3. Сервер читает базу
+- [x] 3. Сервер читает базу
   - Файлы: `serve.py`, `README.md`.
   - `summary.sync = {source, lastEventAt, lagSeconds, tasks, dispatches}`; строки задач из БД,
     деньги из `costs`; `claim` (маркер, минуты, коммит, `stale`); фолбэк на файлы, когда базы нет.
@@ -43,14 +43,14 @@ _Tests: mvp_
     `source = "files"` и те же задачи видны по старому пути.
   - _Requirements: 2.1–2.5, 1.5_
 
-- [ ] 4. Наполнение истории и денег
+- [x] 4. Наполнение истории и денег
   - Файлы: `harness-ledger.ps1` (`-ToDb`), `harness-db.py` (подкоманда `backfill`).
   - Перенос леджера и overhead в `costs`/`dispatches` идемпотентно.
   - Приёмка: после `-ToDb` число строк в `costs` равно числу строк леджера; повторный прогон
     не меняет число строк; `summary.sync.tasks` не падает.
   - _Requirements: 3.1–3.3_
 
-- [ ] 5. Экран: «В работе» и строка синхронизации
+- [x] 5. Экран: «В работе» и строка синхронизации
   - Файлы: `src/views/tasks.js`, `src/main.js`, `src/i18n.js`, `styles.css`.
   - Колонка `○ / ◐ / ●` + минуты + «нет коммита»; строка «синхронизировано N с назад · db»;
     перезапрос раз в 15 с при видимой вкладке.

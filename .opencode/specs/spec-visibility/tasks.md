@@ -10,7 +10,7 @@ _Tests: mvp_
 
 ## Tasks
 
-- [ ] 1. Сервер: скан каталогов спек и `summary.specsOnDisk`
+- [x] 1. Сервер: скан каталогов спек и `summary.specsOnDisk`
   - Файлы: `serve.py`, новые `tests/fixtures/specs/with-tasks/tasks.md`, `tests/fixtures/specs/empty/tasks.md`, `tests/fixtures/specs/broken/tasks.md`.
   - `scan_spec_dir`, `scan_specs`, `build_specs_on_disk` по контракту `design.md`; пути репозиториев из `orca-orch.json`, дедупликация.
   - Счётчики: только строки `- [x]`/`- [ ]`/`- [~]`; `optional` при `*` после чекбокса или `(optional)` в тексте; `Mode:` из первых 40 строк.
@@ -19,7 +19,7 @@ _Tests: mvp_
   - Приёмка: `py -3 serve.py --selftest` зелёный; на живых данных в `summary.specsOnDisk.items` есть `v3-room-assault` (cinderhold) с `dispatched=false`, `total>0`; свойства 1–4 на фикстуре; `summary.cost` и `summary.overhead` не изменились.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 3.1, 3.2, 3.3, 3.4_
 
-- [ ] 2. UI: строка на Overview и блок спек на Projects
+- [x] 2. UI: строка на Overview и блок спек на Projects
   - Файлы: `app.js`, `index.html`, `styles.css`.
   - Overview: «спеки на диске: N, из них без задач M» со ссылкой; скрыть при нуле.
   - Projects и страница проекта: блок спек с именем, `done/total`, `Mode`, датой, метками «не диспатчена» и «устарела»; `inProgress` выделен.
@@ -28,7 +28,7 @@ _Tests: mvp_
   - Приёмка: `node --check app.js`; на живом `/api/state` строка Overview показывает `v3-room-assault`; переход по deep link подсвечивает строку.
   - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 3.4_
 
-- [ ] 3. README: контракт `summary.specsOnDisk`
+- [x] 3. README: контракт `summary.specsOnDisk`
   - Файл: `README.md`.
   - Раздел про третий источник: какие каталоги, какие счётчики, что значит `stale` и `dispatched`, почему спека может быть видна без задач; строка в таблице источников и в `--selftest`.
   - Приёмка: `git diff --stat` — только README; утверждения сверены с `serve.py`.

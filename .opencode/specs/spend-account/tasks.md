@@ -72,7 +72,7 @@ _Tests: mvp_
     выгрузка сообщений даёт точное разложение, и `unverified` для этой сессии не нужен.
   - _Requirements: 10.1, 10.2, 10.3, 10.6_
 
-- [~] 6. Сервер: `parts`, `unverified`, проверка сходимости
+- [x] 6. Сервер: `parts`, `unverified`, проверка сходимости
   - Файлы: `serve.py`, `README.md`.
   - Строки с `parts` раскладываются по валютам; `unreconciled` и строки
     `costInconsistent` (история без `parts`) идут в `summary.spend.unverified`
@@ -86,7 +86,7 @@ _Tests: mvp_
     `spend.totalRub` (сама по себе денег не охраняет — охраняет 10.9).
   - _Requirements: 10.4, 10.5, 10.7, 10.8, 10.9_
 
-- [~] 3. UI: график трат под графиком эффективности, общий курсор
+- [x] 3. UI: график трат под графиком эффективности, общий курсор
   - Файлы: `src/charts/spend.js`, `src/charts/cursor.js`, `src/charts/efficiency.js`,
     `src/views/overview.js`, `index.html`, `i18n` (в `src/i18n.js`), `styles.css`.
   - Оба графика получают одну ось — `summary.spend.days`; линия эффективности
@@ -104,7 +104,7 @@ _Tests: mvp_
     пояснение `money.recordedVsSpend` видно на Overview и на Money в RU и EN.
   - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 8.1, 8.2, 8.3, 8.5, 10.10_
 
-- [ ] 4. UI: календарь активности
+- [x] 4. UI: календарь активности
   - Файлы: `src/views/heatmap.js`, `src/views/overview.js`, `index.html`,
     `src/i18n.js`, `styles.css`.
   - Сетка «недели × дни», от понедельника недели первой даты окна до воскресенья

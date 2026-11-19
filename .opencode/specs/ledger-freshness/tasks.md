@@ -10,7 +10,7 @@ _Tests: mvp_
 
 ## Tasks
 
-- [ ] 1. Сервер: `summary.freshness`
+- [x] 1. Сервер: `summary.freshness`
   - Файлы: `serve.py`.
   - Сравнение mtime `harness-ledger.jsonl` и `orca-orch.json` (путь уже есть в `paths`), счётчики `ledgerRows`/`orcaTasks` (`tasks` в orca-состоянии), флаг `status` (`fresh | stale | unknown`) по требованиям 1.2–1.5, `behind`, `command`, `warnings`.
   - Read-only, кэш по `(mtime_ns, size)`; отсутствие или нечитаемость любого из файлов — `status = "unknown"`, `stale = true` и warning, не падение.
@@ -18,7 +18,7 @@ _Tests: mvp_
   - Приёмка: `py -3 serve.py --selftest` зелёный; на живых данных после пересборки `stale = false`; после искусственного сдвига mtime снимка (или при `orcaTasks > ledgerRows`) `stale = true` и warning `ledger-stale:<behind>`; `summary.cost` и `summary.overhead` не изменились.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 3.1, 3.2, 3.3_
 
-- [ ] 2. UI: строка в шапке
+- [x] 2. UI: строка в шапке
   - Файлы: `app.js`, `index.html`, `styles.css`.
   - Строка «снимок отстаёт: в Orca {orcaTasks} задач, в снимке {ledgerRows}» рядом с датой генерации; `title` и копирование команды по клику; скрыта при `stale = false`; i18n RU/EN; видна на всех вкладках.
   - Приёмка: `node --check app.js`; на живом `/api/state` со `stale = true` строка видна и копирует команду, при `stale = false` — отсутствует.

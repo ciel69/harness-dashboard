@@ -332,11 +332,12 @@ class OutboxTests(unittest.TestCase):
 
     # Property 10
     def test_that_queued_line_drains_into_a_good_db_and_the_queue_is_emptied(self):
+        good = os.path.join(self.state, "harness.db")
+        self.cli("--db", good, "init")
         lost = self.missing_db()
         self.cli("--db", lost, "task", "--key", "demo/lost", "--status", "active",
                  expect=None)
         self.assertEqual(len(self.read_outbox()), 1)
-        good = os.path.join(self.state, "harness.db")
         _, payload, _ = self.cli("--db", good, "task", "--key", "demo/fresh",
                                  "--status", "active")
         self.assertEqual(payload["key"], "demo/fresh")
@@ -357,12 +358,13 @@ class OutboxTests(unittest.TestCase):
         self.assertIn("outbox-failed:", stderr)
 
     def test_the_queue_is_ordered_and_keeps_every_line(self):
+        good = os.path.join(self.state, "harness.db")
+        self.cli("--db", good, "init")
         lost = self.missing_db()
         for index in range(3):
             self.cli("--db", lost, "event", "--kind", "step-%d" % index, expect=None)
         kinds = [entry["argv"][-1] for entry in self.read_outbox()]
         self.assertEqual(kinds, ["step-0", "step-1", "step-2"])
-        good = os.path.join(self.state, "harness.db")
         self.cli("--db", good, "event", "--kind", "after")
         kinds = [row["kind"] for row in sql(good, "SELECT kind FROM events ORDER BY id")]
         self.assertEqual(kinds, ["step-0", "step-1", "step-2", "after"])
