@@ -2789,6 +2789,27 @@ def _spec_key(repo, spec):
     return ((repo or "").strip().lower(), spec_name(spec)[0])
 
 
+def _spec_item_number(value):
+    """A task number in the one shape `spec_items.num` uses: trimmed text."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _spec_item_key(repo, spec, num):
+    """Primary key of `spec_items`: `(repo, spec, num)`, never a spec alone.
+
+    One spec holds many items, so keying by `(repo, spec)` made every task of a
+    spec read the last marker written for that spec. The number is the task's
+    own `task_num`; a row without one has no join target.
+    """
+    number = _spec_item_number(num)
+    if number is None:
+        return None
+    return ((repo or "").strip().lower(), spec_name(spec)[0], number)
+
+
 def build_claims(tasks, spec_map, starts=None):
     """`key -> claim` for every task row, from the journal's columns only.
 
@@ -2797,7 +2818,9 @@ def build_claims(tasks, spec_map, starts=None):
     all three conditions - `[~]`, more than 40 minutes since the dispatch
     started, and no commit after it (an unknown commit is "no commit").
     `starts` is the latest dispatch start per task; a task without a dispatch
-    has no started_at, so its minutes are `null` rather than 0.
+    has no started_at, so its minutes are `null` rather than 0. The marker is
+    the task's own `spec_items` row, looked up by `(repo, spec, task_num)`; a
+    task without a number or without a row has no marker at all.
     """
     starts = starts or {}
     now = dt.datetime.now(dt.timezone.utc)
@@ -2811,7 +2834,9 @@ def build_claims(tasks, spec_map, starts=None):
             has_commit = None
         else:
             has_commit = last_commit > started
-        marker = spec_map.get(_spec_key(task.get("repo"), task.get("spec")))
+        item_key = _spec_item_key(task.get("repo"), task.get("spec"),
+                                  task.get("task_num"))
+        marker = spec_map.get(item_key) if item_key else None
         stale = bool(marker == "~" and minutes is not None
                      and minutes > CLAIM_STALE_MINUTES and has_commit is not True)
         claims[key] = {
@@ -3062,8 +3087,14 @@ def load_db_state(path, orca_keys=None, file_rows=None):
     newest = max([stamp for stamp in (parse_ts(last_event), parse_ts(last_task))
                   if stamp is not None], default=None)
     info["lastEventAt"] = spec_stamp(newest) if newest else None
-    spec_map = {_spec_key(row.get("repo"), row.get("spec")): row.get("marker")
-                for row in spec_items}
+    # One row per task item, so the map is keyed by all three columns of the
+    # `spec_items` primary key; a spec alone would hand every task of that spec
+    # the last marker written for it.
+    spec_map = {}
+    for row in spec_items:
+        item_key = _spec_item_key(row.get("repo"), row.get("spec"), row.get("num"))
+        if item_key is not None:
+            spec_map[item_key] = row.get("marker")
     # `claim.startedAt` is the task's latest dispatch (Requirement 2.2): a task
     # without one has no start at all, and its minutes stay null - never 0.
     latest = {}
@@ -4904,6 +4935,18 @@ def selftest_sync():
     report(rows["demo/m"]["costRub"] is None and rows["demo/m"]["credits"] is None
            and rows["demo/m"]["costReported"] is None,
            "money-null", "no costs row -> costRub None, credits None (not 0)")
+
+    # 7. Two tasks of one spec each read their OWN `spec_items` row, not the
+    # last marker written for the spec; a task without a number gets None.
+    split_db = make_db(
+        tasks=[task("demo/3"), task("demo/4"), task("demo/x", task_num=None)],
+        spec_items=[dict(repo="demo", spec=spec, num="3", marker="x"),
+                    dict(repo="demo", spec=spec, num="4", marker="~")])
+    split = load_db_state(split_db["db"], set())["claims"]
+    report((split.get("demo/3") or {}).get("specMarker") == "x"
+           and (split.get("demo/4") or {}).get("specMarker") == "~"
+           and (split.get("demo/x") or {}).get("specMarker") is None,
+           "marker-per-num", "num 3 -> x, num 4 -> ~, no num -> None")
 
     for holder in holders:
         holder.cleanup()
