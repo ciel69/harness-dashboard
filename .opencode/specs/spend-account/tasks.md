@@ -51,8 +51,10 @@ _Tests: mvp_
   - Файлы: `~/.config/opencode/scripts/harness-ledger.ps1` (вне git, правка атомарная),
     `.opencode/specs/spend-account/producer-snippet.ps1`.
   - Сообщения сессии тянутся постранично через `opencode api get`, агрегируются по
-    `model.providerID` в `parts = {rub, usd}`; разница с `session.cost` выше
-    `max(0.5, 5%)` уходит в `unreconciled` и помечает строку `mixed`.
+    `model.providerID` в `parts = {rub, usd}`; разница с `session.cost` по формуле
+    требования 10.2 — `|diff| > max(0.01, 0.05 × session.cost)` — уходит в
+    `unreconciled` и помечает строку `mixed`. Никакого второго порога в коде быть не
+    должно: формула одна и та же, что в спеке.
   - Кэш — `C:\Users\alex4\.config\opencode\state\harness-session-parts.json`,
     ключ `session.id`, значение `{updated, parts, unreconciled}`; повторная сборка
     печатает счётчик `parts-fetched:<n> cached:<m>` и не перезапрашивает неизменённые
@@ -68,13 +70,14 @@ _Tests: mvp_
   - Строки с `parts` раскладываются по валютам; `unreconciled` и строки
     `costInconsistent` (история без `parts`) идут в `summary.spend.unverified`
     с предупреждением `mixed-unreconciled:<n>`; в `rub`/`usdRub` они не входят.
-  - selftest: свойства 10.7 и 10.8 из `requirements.md`.
+  - selftest: свойства 10.7 и 10.9 из `requirements.md` (10.8 — проверка живых
+    данных, она в приёмке ниже, а не в синтетическом кейсе).
   - Приёмка: `py -3 serve.py --selftest` зелёный, включая свойство сохранности
     (10.9); на живых данных 11 ноября в диапазоне 1300–1700 ₽, его `usdRub` не выше
     `0.9 × курс`, `unverified.units ≥ 150` и `unverified.sessions ≤ 20`; сумма дней
     равна `spend.totalRub` (последнее проверяется, но само по себе денег не
     охраняет — охраняет свойство 10.9).
-  - _Requirements: 10.4, 10.5, 10.7, 10.8_
+  - _Requirements: 10.4, 10.5, 10.7, 10.8, 10.9_
 
 - [ ] 3. UI: график трат под графиком эффективности, общий курсор
   - Файлы: `src/charts/spend.js`, `src/charts/cursor.js`, `src/charts/efficiency.js`,
@@ -84,10 +87,15 @@ _Tests: mvp_
     день и содержит и эффективность, и разбивку трат.
   - Столбик составной (рубли / доллары / кредиты / подписки), различим стилем;
     неизмеренный день — контур с подписью «не измерено»; оценки с «≈».
+  - Рядом с `cost.totalRub` (в подписи героя и на вкладке Money) появляется
+    пояснение: это сумма по записанным строкам, она может отличаться от
+    `spend.totalRub` там, где строка смешала валюты; i18n-ключ `money.recordedVsSpend`
+    в обеих локалях.
   - Приёмка: `npm run build` зелёный; на живых данных под графиком эффективности
     стоит график трат; наведение на любой из них двигает курсор в обоих;
-    число столбиков равно числу дней окна; консоль чистая; клавиатура двигает курсор.
-  - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 8.1, 8.2, 8.3, 8.5_
+    число столбиков равно числу дней окна; консоль чистая; клавиатура двигает курсор;
+    пояснение `money.recordedVsSpend` видно на Overview и на Money в RU и EN.
+  - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 8.1, 8.2, 8.3, 8.5, 10.10_
 
 - [ ] 4. UI: календарь активности
   - Файлы: `src/views/heatmap.js`, `src/views/overview.js`, `index.html`,
