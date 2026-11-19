@@ -1544,7 +1544,9 @@ function renderEfficiency() {
   if (!state.data) return;
   const cost = summaryCost(state.data.summary);
   const tokens = summaryTokens(state.data.summary);
-  const days = efficiencyDays();
+  const allDays = efficiencyDays();
+  /* Filter out days without eff for median and last */
+  const days = allDays.filter((bucket) => bucket.eff !== null && bucket.eff !== undefined);
   const median = medianOf(days.map((bucket) => bucket.eff));
   const last = days.length ? days[days.length - 1] : null;
   const delta = median !== null && last ? last.eff - median : null;
@@ -1992,7 +1994,7 @@ function renderMoney() {
     priced: cost.pricedTasks,
     rows: cost.tasksWithCostField,
     unpriced: cost.unpricedTasks,
-  });
+  }) + ` — ${t('money.recordedVsSpend')}`;
 
   kpis.innerHTML = [
     kpiCard({

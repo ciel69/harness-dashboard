@@ -31,7 +31,7 @@ export function renderSpendChart(summary) {
     .filter((day) => day.totalRub !== null)
     .map((day) => day.totalRub);
   const maxSpend = allValues.length ? Math.max(...allValues) : 100;
-  const step = niceStep(maxSpend, 1);
+  const step = niceStep(maxSpend, 0.01);
   const yMax = Math.ceil(maxSpend / step) * step;
   const y = (value) => M.t + ih - (value / yMax) * ih;
 
@@ -67,21 +67,18 @@ export function renderSpendChart(summary) {
   cursor.appendChild(curLine);
   svg.appendChild(cursor);
 
-  let cursorVisible = false;
-
   function showCursor(x) {
     curLine.setAttribute('x1', x);
     curLine.setAttribute('x2', x);
     cursor.classList.add('show');
-    cursorVisible = true;
   }
 
   function hideCursor() {
     cursor.classList.remove('show');
-    cursorVisible = false;
   }
 
-  /* Register this chart's cursor handler */
+  /* Register this chart's cursor handler (drop stale registration first) */
+  registerCursor('spend', null);
   registerCursor('spend', (date) => {
     if (!date) {
       hideCursor();
@@ -172,8 +169,7 @@ export function renderSpendChart(summary) {
         rows.push([t('spend.rub'), `${moneyCell(day.rub)} ${t('unit.rub')}`]);
       }
       if (day.usdRub !== null && day.usdRub > 0) {
-        const usdAmount = day.parts && day.parts.usd !== null ? num(day.parts.usd, 2) : '?';
-        rows.push([t('spend.usdRub'), `${moneyCell(day.usdRub)} ${t('unit.rub')} (${usdAmount} USD)`]);
+        rows.push([t('spend.usdRub'), `${moneyCell(day.usdRub)} ${t('unit.rub')}`]);
       }
       if (day.creditsRub !== null && day.creditsRub > 0) {
         rows.push([t('spend.creditsRub'), `${moneyCell(day.creditsRub)} ${t('unit.rub')}`]);
@@ -283,10 +279,45 @@ export function renderSpendChart(summary) {
     if (event.key === 'ArrowLeft' && nextIndex > 0) nextIndex -= 1;
     if (event.key === 'ArrowRight' && nextIndex < days.length - 1) nextIndex += 1;
     if (nextIndex !== currentIndex && nextIndex >= 0) {
-      setCursorDay(days[nextIndex].date);
+      const nextDay = days[nextIndex];
+      setCursorDay(nextDay.date);
       const center = M.l + nextIndex * spacing + spacing / 2;
       const box = host.getBoundingClientRect();
-      openChartTip(days[nextIndex].date, box.left + center, box.top + 20);
+      
+      /* Build the same HTML as hover */
+      const approx = nextDay.estimated ? '\u2248 ' : '';
+      const rows = [];
+      if (nextDay.measured) {
+        rows.push([t('spend.totalRub'), `${approx}${moneyCell(nextDay.totalRub)} ${t('unit.rub')}`]);
+        if (nextDay.rub !== null && nextDay.rub > 0) {
+          rows.push([t('spend.rub'), `${moneyCell(nextDay.rub)} ${t('unit.rub')}`]);
+        }
+        if (nextDay.usdRub !== null && nextDay.usdRub > 0) {
+          rows.push([t('spend.usdRub'), `${moneyCell(nextDay.usdRub)} ${t('unit.rub')}`]);
+        }
+        if (nextDay.creditsRub !== null && nextDay.creditsRub > 0) {
+          rows.push([t('spend.creditsRub'), `${moneyCell(nextDay.creditsRub)} ${t('unit.rub')}`]);
+        }
+        if (nextDay.subscriptionsRub !== null && nextDay.subscriptionsRub > 0) {
+          rows.push([t('spend.subscriptionsRub'), `${moneyCell(nextDay.subscriptionsRub)} ${t('unit.rub')}`]);
+        }
+        if (nextDay.unpricedRows > 0) {
+          rows.push([t('spend.unpriced'), `${nextDay.unpricedRows}`]);
+        }
+      } else {
+        const valueText = nextDay.totalRub !== null
+          ? `${approx}${moneyCell(nextDay.totalRub)} ${t('unit.rub')}`
+          : DASH;
+        rows.push([t('spend.totalRub'), valueText]);
+        rows.push(['', t('spend.notMeasured')]);
+      }
+      
+      const tipHtml = tipCard(nextDay.date,
+        nextDay.totalRub !== null ? `${approx}${moneyCell(nextDay.totalRub)} ${t('unit.rub')}` : null,
+        nextDay.basis === 'provider' ? t('spend.basisProvider') : null,
+        rows);
+      
+      openChartTip(tipHtml, box.left + center, box.top + 20);
     }
   });
 }

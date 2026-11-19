@@ -23,8 +23,9 @@ export function factorValue(key, raw) {
 }
 
 export function medianOf(values) {
-  const sorted = [...values].sort((a, b) => a - b);
-  if (!sorted.length) return null;
+  const filtered = values.filter((v) => v !== null && v !== undefined && !isNaN(v));
+  if (!filtered.length) return null;
+  const sorted = [...filtered].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
