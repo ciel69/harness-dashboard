@@ -5105,18 +5105,18 @@ def selftest_sync():
     # 4b. `sync idle-vs-stale`: a quiet night is not a dead writer. Red needs a
     # dispatch still in flight, and a dispatch is in flight only when all four
     # hold: `status='running'`, no `finished_at`, a `started_at` within the last
-    # hour, and a task that is not finished. A phantom row the backfill left
-    # `running` on a merged task, a row started 61 min ago and a row with no
-    # `started_at` are all ignored.
-    def sync_for(minutes, dispatch_age=None, extra=()):
-        dispatches = list(extra)
-        if dispatch_age is not None:
-            dispatches.append({"id": "d-live", "task_key": "demo/s",
-                               "started_at": ago(dispatch_age), "status": "running"})
+    # hour, and a task that is not finished.
+    #
+    # Mutation coverage: one live row plus four rows that each break exactly one
+    # condition (and one row with no `started_at`). Dropping any single condition
+    # lets its own row through, so the count becomes 2 instead of 1 and this case
+    # fails - the expected `1` below is the only thing standing between a dropped
+    # filter and a silent regression.
+    def sync_for(minutes, dispatches=()):
         journal = load_db_state(
             make_db(tasks=[task("demo/s", status="active"),
                            task("demo/m", status="merged")],
-                    dispatches=dispatches, last_event=ago(minutes))["db"], set())
+                    dispatches=list(dispatches), last_event=ago(minutes))["db"], set())
         rows = journal["rows"]
         for row in rows:
             row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
@@ -5128,29 +5128,47 @@ def selftest_sync():
         return build_sync(journal["info"], journal["rows"], rows, now=None,
                           dispatches=journal["dispatches"])
 
-    running_stale = sync_for(5, dispatch_age=10)
+    def live(name, key="demo/s", started=5, **kw):
+        """One dispatch row on an open task, live unless `kw` breaks it."""
+        item = {"id": "d-" + name, "task_key": key,
+                "started_at": ago(started) if started is not None else None,
+                "status": "running"}
+        item.update(kw)
+        return item
+
+    # The one live row.
+    live_row = live("live")
+    # Condition 1: `status` is not `running` - the row the hooks never touched.
+    # Condition 2: `finished_at` is set - the dispatch already ended.
+    # Condition 3: started 61 min ago - past the 60-minute cutoff.
+    # Condition 4: the task is merged - a finished outcome, never in flight.
+    # Plus the row whose start was never written, which proves nothing and so is
+    # not counted either.
+    violators = [
+        live("exited", **{"status": "exited"}),
+        live("finished", finished_at=ago(1)),
+        live("old", started=61),
+        live("merged", key="demo/m"),
+        live("nostart", started=None),
+    ]
+    mixed = sync_for(15, dispatches=[live_row] + violators)
+    mixed_keys = mixed["runningKeys"]
+    # Each violator on its own, so a condition that stops working names itself
+    # instead of hiding inside the mixed journal.
+    alone = {"condition 1 (status)": sync_for(15, dispatches=[violators[0]]),
+             "condition 2 (finished_at)": sync_for(15, dispatches=[violators[1]]),
+             "condition 3 (60 min)": sync_for(15, dispatches=[violators[2]]),
+             "condition 4 (task outcome)": sync_for(15, dispatches=[violators[3]]),
+             "no started_at": sync_for(15, dispatches=[violators[4]])}
+
+    running_stale = sync_for(5, dispatches=[live("stale")])
     quiet_idle = sync_for(15)
-    fresh_sync2 = sync_for(0.5, dispatch_age=0.1)
-    crashed = sync_for(15, dispatch_age=13 * 60)
-    # The backfill's phantom, the 61-minute row and the row with no start, mixed
-    # together and judged as one journal.
-    phantom = sync_for(15, dispatch_age=10, extra=[
-        {"id": "d-merged", "task_key": "demo/m", "started_at": ago(5),
-         "status": "running"},
-        {"id": "d-old", "task_key": "demo/s", "started_at": ago(61),
-         "status": "running"},
-        {"id": "d-nostart", "task_key": "demo/s", "started_at": None,
-         "status": "running"},
-    ])
-    # A merged task's running row is the live-data shape: it must not be counted,
-    # and it must not paint a quiet night red on its own.
-    on_merged = sync_for(15, extra=[
-        {"id": "d-merged", "task_key": "demo/m", "started_at": ago(5),
-         "status": "running"}])
+    fresh_sync2 = sync_for(0.5, dispatches=[live("fresh", started=0.1)])
+    crashed = sync_for(15, dispatches=[live("crashed", started=13 * 60)])
     keys_ok = (running_stale["runningKeys"] == ["demo/s"]
-               and phantom["runningKeys"] == ["demo/s"]
-               and on_merged["runningKeys"] == []
-               and quiet_idle["runningKeys"] == [])
+               and mixed_keys == ["demo/s"]
+               and quiet_idle["runningKeys"] == []
+               and crashed["runningKeys"] == [])
     live_ok = (running_stale["state"] == "stale"
                and running_stale["runningDispatches"] == 1
                and running_stale["openTasks"] == 1
@@ -5159,19 +5177,19 @@ def selftest_sync():
                and fresh_sync2["runningDispatches"] == 1
                and crashed["state"] == "idle" and crashed["runningDispatches"] == 0
                and crashed["lagSeconds"] > 600)
-    # Three rows that only look running next to one live row: the backfill's
-    # phantom on a merged task, one started 61 min ago, and one whose start was
-    # never written. Only the live row is counted, so the count is 1 - without
-    # the three filters it would be 4 and the board would stay red on lulls.
-    phantom_ok = (phantom["state"] == "stale" and phantom["runningDispatches"] == 1
-                  and on_merged["state"] == "idle"
-                  and on_merged["runningDispatches"] == 0)
-    report(live_ok and phantom_ok and keys_ok,
+    # One live row and one row per broken condition: only the live row is
+    # counted, so the count stays 1 - drop any condition and its row joins it,
+    # the count becomes 2 and this fails.
+    mixed_ok = (mixed["state"] == "stale" and mixed["runningDispatches"] == 1
+                and mixed["openTasks"] == 1)
+    alone_ok = all(case["runningDispatches"] == 0 and case["runningKeys"] == []
+                   and case["state"] == "idle" for case in alone.values())
+    report(live_ok and mixed_ok and alone_ok and keys_ok,
            "sync idle-vs-stale", "".join(
                ("running + 300 s lag -> stale; no running -> idle; ",
-                "30 s lag -> fresh; started 13 h ago -> not counted",
-                "; merged-task row, 61 min row, no-started_at row -> not counted",
-                " (4 done + 1 live -> 1, not 4); runningKeys names it")))
+                "30 s lag -> fresh; started 13 h ago -> not counted; ",
+                "1 live + 5 rows breaking status, finished_at, 60 min, task outcome, ",
+                "no started_at -> 1, not 6; each alone -> 0; runningKeys names the live one")))
 
     # 5. Money without a `costs` row is null, never 0.
     money_paths = make_db(tasks=[task("demo/m")],
