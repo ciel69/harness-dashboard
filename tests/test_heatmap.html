@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Heatmap Test</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 20px; }
+    .test { margin-bottom: 30px; padding: 15px; border: 1px solid #ddd; border-radius: 4px; }
+    .test h2 { margin-top: 0; }
+    .pass { background: #d4edda; border-color: #c3e6cb; }
+    .fail { background: #f8d7da; border-color: #f5c6cb; }
+    .result { margin-top: 10px; font-weight: bold; }
+    #heatmap-grid { margin-top: 20px; }
+    #heatmap-legend { margin-top: 10px; }
+    
+    .heat-cell { transition: opacity 0.15s ease-out, stroke-width 0.15s ease-out; }
+    .heat-empty { fill: none; stroke: #e1e4e8; stroke-width: 1; }
+    .heat-1 { fill: rgba(95, 211, 141, 0.20); }
+    .heat-2 { fill: rgba(95, 211, 141, 0.40); }
+    .heat-3 { fill: rgba(95, 211, 141, 0.60); }
+    .heat-4 { fill: rgba(95, 211, 141, 0.80); }
+    .heat-5 { fill: rgba(95, 211, 141, 1.00); }
+    .heat-cell.heat-selected { stroke: #0366d6; stroke-width: 2; }
+    .heatmap-svg { display: block; max-width: 100%; }
+    .heatmap-svg text.label { font-size: 9px; fill: #586069; }
+    .heatmap-svg text.heat-month { font-size: 10px; }
+    .heatmap-svg text.heat-weekday { font-size: 9px; }
+  </style>
+</head>
+<body>
+  <h1>Heatmap Year Grid Tests</h1>
+  
+  <div id="test-results"></div>
+  
+  <div id="heatmap-container" style="margin-top: 40px;">
+    <h2 id="heatmap-title">Activity calendar</h2>
+    <div id="heatmap-grid"></div>
+    <div id="heatmap-legend"></div>
+  </div>
+
+  <script type="module">
+    import { renderHeatmap } from '../src/views/heatmap.js';
+    
+    // Mock state
+    window.state = { lang: 'en' };
+    
+    // Mock localStorage
+    if (!window.localStorage) {
+      const storage = {};
+      window.localStorage = {
+        getItem: (key) => storage[key] || null,
+        setItem: (key, val) => { storage[key] = val; },
+      };
+    }
+    
+    // Create mock year data (53 weeks)
+    function createMockYearData() {
+      const days = [];
+      const from = '2025-11-17'; // Monday
+      const to = '2026-11-19';
+      
+      let activeDays = 0;
+      let totalActions = 0;
+      let maxActions = 0;
+      let maxSpendRub = 0;
+      
+      const firstMonday = new Date(from + 'T00:00:00Z');
+      
+      // Generate 371 days (53 weeks)
+      for (let i = 0; i < 371; i++) {
+        const date = new Date(firstMonday);
+        date.setUTCDate(firstMonday.getUTCDate() + i);
+        const dateStr = date.toISOString().slice(0, 10);
+        
+        // Create varied activity
+        const hasActivity = Math.random() > 0.3;
+        const actions = hasActivity ? Math.floor(Math.random() * 200) + 10 : 0;
+        const dispatches = hasActivity ? Math.floor(actions * 0.2) : 0;
+        const merged = hasActivity ? Math.floor(actions * 0.15) : 0;
+        const sessions = hasActivity ? Math.floor(actions * 0.65) : 0;
+        const spendRub = hasActivity ? Math.random() * 1500 + 100 : null;
+        
+        if (hasActivity) {
+          activeDays++;
+          totalActions += actions;
+          maxActions = Math.max(maxActions, actions);
+          if (spendRub) maxSpendRub = Math.max(maxSpendRub, spendRub);
+        }
+        
+        days.push({
+          date: dateStr,
+          actions,
+          dispatches,
+          merged,
+          sessions,
+          requests: hasActivity ? Math.floor(Math.random() * 5000) : null,
+          gates: hasActivity ? Math.floor(Math.random() * 10) : 0,
+          fixRounds: hasActivity ? Math.floor(Math.random() * 3) : 0,
+          credits: hasActivity ? Math.random() * 100 : 0,
+          spendRub,
+          measured: hasActivity,
+          topRepos: hasActivity ? ['test-repo', 'another-repo'] : [],
+        });
+      }
+      
+      return {
+        from,
+        to,
+        days,
+        activeDays,
+        totalActions,
+        maxActions,
+        maxSpendRub,
+      };
+    }
+    
+    function runTests() {
+      const results = document.getElementById('test-results');
+      const tests = [];
+      
+      // Test 1: Render with year data
+      {
+        const yearData = createMockYearData();
+        const summary = {
+          activity: { year: yearData },
+          spend: { days: [] },
+        };
+        
+        try {
+          renderHeatmap(summary);
+          
+          const svg = document.querySelector('.heatmap-svg');
+          const cells = document.querySelectorAll('.heat-cell');
+          const title = document.getElementById('heatmap-title');
+          
+          const passed = 
+            svg !== null &&
+            cells.length === 53 * 7 && // 371 cells
+            title.textContent.includes(String(yearData.activeDays)) &&
+            title.textContent.includes(String(yearData.totalActions));
+          
+          tests.push({
+            name: 'Render year grid (53 weeks × 7 days)',
+            passed,
+            details: `SVG: ${svg ? 'yes' : 'no'}, Cells: ${cells.length}, Title includes stats: ${passed}`,
+          });
+        } catch (error) {
+          tests.push({
+            name: 'Render year grid (53 weeks × 7 days)',
+            passed: false,
+            details: `Error: ${error.message}`,
+          });
+        }
+      }
+      
+      // Test 2: Check grid geometry
+      {
+        const svg = document.querySelector('.heatmap-svg');
+        if (svg) {
+          const width = parseInt(svg.getAttribute('width'));
+          const cells = document.querySelectorAll('.heat-cell');
+          const firstCell = cells[0];
+          
+          const cellWidth = firstCell ? parseFloat(firstCell.getAttribute('width')) : 0;
+          
+          const passed = width > 780 && cellWidth >= 10;
+          
+          tests.push({
+            name: 'Grid geometry (width > 780px, cell ≥ 10px)',
+            passed,
+            details: `Grid width: ${width}px, Cell size: ${cellWidth}px`,
+          });
+        }
+      }
+      
+      // Test 3: Check month labels
+      {
+        const monthLabels = Array.from(document.querySelectorAll('.heat-month'));
+        const monthTexts = monthLabels.map(el => el.textContent);
+        const uniqueMonths = new Set(monthTexts);
+        
+        const passed = monthLabels.length >= 12 && monthLabels.length <= 13;
+        
+        tests.push({
+          name: 'Month labels (12-13 unique months)',
+          passed,
+          details: `Found ${monthLabels.length} month labels: ${monthTexts.join(', ')}`,
+        });
+      }
+      
+      // Test 4: Check weekday labels
+      {
+        const weekdayLabels = Array.from(document.querySelectorAll('.heat-weekday'));
+        const passed = weekdayLabels.length === 3;
+        
+        tests.push({
+          name: 'Weekday labels (Mon, Wed, Fri)',
+          passed,
+          details: `Found ${weekdayLabels.length} weekday labels: ${weekdayLabels.map(el => el.textContent).join(', ')}`,
+        });
+      }
+      
+      // Test 5: Check legend
+      {
+        const legend = document.getElementById('heatmap-legend');
+        const legendCells = legend.querySelectorAll('.heat-cell');
+        const passed = legendCells.length === 6; // empty + 5 levels
+        
+        tests.push({
+          name: 'Legend (6 color steps)',
+          passed,
+          details: `Found ${legendCells.length} legend cells`,
+        });
+      }
+      
+      // Render results
+      results.innerHTML = tests.map(test => `
+        <div class="test ${test.passed ? 'pass' : 'fail'}">
+          <h2>${test.name}</h2>
+          <p>${test.details}</p>
+          <div class="result">${test.passed ? '✓ PASS' : '✗ FAIL'}</div>
+        </div>
+      `).join('');
+      
+      const allPassed = tests.every(t => t.passed);
+      document.title = allPassed ? '✓ All tests passed' : '✗ Some tests failed';
+    }
+    
+    // Run tests on load
+    runTests();
+  </script>
+</body>
+</html>

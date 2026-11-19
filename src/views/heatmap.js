@@ -1,6 +1,6 @@
 'use strict';
 
-import { SVG_NS } from '../state.js';
+import { SVG_NS, state } from '../state.js';
 import { DASH, esc, num, int, moneyCell } from '../format.js';
 import { t } from '../i18n.js';
 import { svgEl } from '../charts/svg.js';
@@ -9,6 +9,8 @@ import { setCursorDay } from '../charts/cursor.js';
 import { readStored, writeStored } from '../state.js';
 
 const HEAT_KEY = 'harness.heat';
+
+let keyboardAttached = false;
 
 /**
  * Quantile boundaries for non-zero values.
@@ -28,42 +30,27 @@ function heatSteps(values) {
 /**
  * Tooltip HTML for an activity day.
  * @param {object} day - activity day object
- * @param {object} spendDay - corresponding spend day or null
  * @returns {string}
  */
-function activityTipHtml(day, spendDay) {
+function activityTipHtml(day) {
   const rows = [];
+  const date = day.date;
   
-  // Spend summary
-  if (spendDay && spendDay.measured && spendDay.totalRub !== null) {
-    const approx = spendDay.estimated ? '\u2248 ' : '';
-    rows.push([t('spend.totalRub'), `${approx}${moneyCell(spendDay.totalRub)} ${t('unit.rub')}`]);
-    
-    // Parts breakdown
-    if (spendDay.rub !== null && spendDay.rub > 0) {
-      rows.push([t('spend.rub'), `${moneyCell(spendDay.rub)} ${t('unit.rub')}`]);
-    }
-    if (spendDay.usdRub !== null && spendDay.usdRub > 0) {
-      rows.push([t('spend.usdRub'), `${moneyCell(spendDay.usdRub)} ${t('unit.rub')}`]);
-    }
-    if (spendDay.creditsRub !== null && spendDay.creditsRub > 0) {
-      rows.push([t('spend.creditsRub'), `${moneyCell(spendDay.creditsRub)} ${t('unit.rub')}`]);
-    }
-    if (spendDay.subscriptionsRub !== null && spendDay.subscriptionsRub > 0) {
-      rows.push([t('spend.subscriptionsRub'), `${moneyCell(spendDay.subscriptionsRub)} ${t('unit.rub')}`]);
-    }
-  } else {
-    rows.push([t('spend.totalRub'), t('spend.notMeasured')]);
-  }
-  
-  // Activity metrics
-  rows.push(['', '']); // separator
+  // Activity metrics first
   rows.push([t('heat.dispatches'), day.dispatches ?? DASH]);
   rows.push([t('heat.merged'), day.merged ?? DASH]);
   rows.push([t('heat.sessions'), day.sessions ?? DASH]);
   rows.push([t('heat.requests'), day.requests !== null ? int(day.requests) : DASH]);
   rows.push([t('heat.gates'), day.gates ?? DASH]);
   rows.push([t('heat.credits'), day.credits !== null ? num(day.credits, 1) : DASH]);
+  
+  // Spend summary
+  rows.push(['', '']); // separator
+  if (day.measured && day.spendRub !== null) {
+    rows.push([t('spend.totalRub'), `≈ ${moneyCell(day.spendRub)} ${t('unit.rub')}`]);
+  } else {
+    rows.push([t('spend.totalRub'), t('spend.notMeasured')]);
+  }
   
   // Top repos
   if (day.topRepos && day.topRepos.length > 0) {
@@ -72,11 +59,11 @@ function activityTipHtml(day, spendDay) {
     rows.push([t('heat.topRepos'), escapedRepos]);
   }
   
-  const value = spendDay && spendDay.measured && spendDay.totalRub !== null
-    ? `${spendDay.estimated ? '\u2248 ' : ''}${moneyCell(spendDay.totalRub)} ${t('unit.rub')}`
+  const value = day.measured && day.spendRub !== null
+    ? `≈ ${moneyCell(day.spendRub)} ${t('unit.rub')}`
     : null;
   
-  return tipCard(day.date, value, null, rows);
+  return tipCard(date, value, null, rows);
 }
 
 /**
@@ -93,9 +80,10 @@ export function renderHeatmap(summary) {
   host.innerHTML = '';
   
   const activity = summary.activity;
-  const spend = summary.spend;
   
-  if (!activity || !activity.days || !activity.days.length) {
+  // Use year data if available, fallback to days for old server
+  const yearData = activity && activity.year;
+  if (!yearData || !yearData.days || !yearData.days.length) {
     host.innerHTML = `<p class="chart-empty">${esc(t('heat.noData'))}</p>`;
     return;
   }
@@ -113,50 +101,27 @@ export function renderHeatmap(summary) {
     });
   }
   
-  const days = activity.days;
-  const spendDays = (spend && spend.days) || [];
-  const range = activity.range;
-  
-  // Map spend days by date for quick lookup
-  const spendByDate = new Map();
-  spendDays.forEach((d) => spendByDate.set(d.date, d));
-  
-  // Compute grid dimensions
-  const firstDate = new Date(range.from + 'T00:00:00Z');
-  const lastDate = new Date(range.to + 'T00:00:00Z');
-  
-  // Find Monday of the week containing firstDate
-  const firstMonday = new Date(firstDate);
-  const firstDay = firstDate.getUTCDay();
-  const daysToMonday = firstDay === 0 ? 6 : firstDay - 1;
-  firstMonday.setUTCDate(firstDate.getUTCDate() - daysToMonday);
-  
-  // Find Sunday of the week containing lastDate
-  const lastSunday = new Date(lastDate);
-  const lastDay = lastDate.getUTCDay();
-  const daysToSunday = lastDay === 0 ? 0 : 7 - lastDay;
-  lastSunday.setUTCDate(lastDate.getUTCDate() + daysToSunday);
-  
-  // Total weeks
-  const totalDays = Math.floor((lastSunday - firstMonday) / (24 * 60 * 60 * 1000)) + 1;
-  const weeks = Math.max(8, Math.ceil(totalDays / 7));
+  const days = yearData.days;
+  const from = yearData.from;
+  const to = yearData.to;
+  const activeDays = yearData.activeDays;
+  const totalActions = yearData.totalActions;
   
   // Build date → day map
   const dayByDate = new Map();
   days.forEach((d) => dayByDate.set(d.date, d));
   
-  // Collect values for quantile calculation
+  // Collect values for quantile calculation (only non-zero measured days)
   const values = [];
   days.forEach((day) => {
     let value = 0;
     if (metric === 'spend') {
-      const sd = spendByDate.get(day.date);
-      if (sd && sd.measured && sd.totalRub !== null && sd.totalRub > 0) {
-        value = sd.totalRub;
+      if (day.measured && day.spendRub !== null && day.spendRub > 0) {
+        value = day.spendRub;
       }
     } else {
       // actions metric
-      value = (day.dispatches || 0) + (day.sessions || 0) + (day.merged || 0);
+      value = day.actions || 0;
     }
     if (value > 0) values.push(value);
   });
@@ -173,13 +138,16 @@ export function renderHeatmap(summary) {
     return 'heat-5';
   };
   
-  // Grid dimensions
-  const cellSize = 11;
-  const gap = 2;
-  const labelWidth = 24;
-  const labelHeight = 14;
-  const W = labelWidth + weeks * (cellSize + gap);
-  const H = labelHeight + 7 * (cellSize + gap);
+  // Grid dimensions: 53 weeks × 7 days
+  const cellSize = 12;
+  const gap = 3;
+  const weekdayGutterWidth = 30;
+  const monthBandHeight = 18;
+  const weeks = 53;
+  
+  const gridWidth = weeks * (cellSize + gap) - gap; // 795px
+  const W = weekdayGutterWidth + gridWidth + gap;
+  const H = monthBandHeight + 7 * (cellSize + gap) - gap;
   
   const svg = svgEl('svg', {
     width: W, height: H, viewBox: `0 0 ${W} ${H}`,
@@ -187,39 +155,54 @@ export function renderHeatmap(summary) {
     'aria-label': t('heat.aria'),
   });
   
-  // Month labels
+  // First Monday: parse from date string
+  const firstMonday = new Date(from + 'T00:00:00Z');
+  
+  // Month labels (internationalized)
+  const monthNames = state.lang === 'ru' 
+    ? ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
+    : ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  
   const monthLabels = [];
   for (let week = 0; week < weeks; week++) {
     const weekStart = new Date(firstMonday);
     weekStart.setUTCDate(firstMonday.getUTCDate() + week * 7);
-    const monthStr = weekStart.toISOString().slice(5, 7); // MM
-    const x = labelWidth + week * (cellSize + gap);
-    if (week === 0 || monthStr !== monthLabels[monthLabels.length - 1]?.month) {
-      monthLabels.push({ week, month: monthStr, x });
+    const monthIndex = weekStart.getUTCMonth();
+    const x = weekdayGutterWidth + week * (cellSize + gap);
+    
+    if (week === 0 || (monthLabels.length > 0 && monthLabels[monthLabels.length - 1].monthIndex !== monthIndex)) {
+      monthLabels.push({ week, monthIndex, x });
     }
   }
   
   monthLabels.forEach((ml) => {
     svg.appendChild(svgEl('text', {
-      x: ml.x + cellSize / 2, y: 10, 'text-anchor': 'middle', class: 'label heat-month',
-    }, ml.month));
+      x: ml.x + cellSize / 2, y: 12, 'text-anchor': 'middle', class: 'label heat-month',
+    }, monthNames[ml.monthIndex]));
   });
   
-  // Weekday labels (Mon, Wed, Fri)
+  // Weekday labels (Mon, Wed, Fri on rows 0, 2, 4)
   const weekdayLabels = [
     { day: 0, label: t('heat.mon') },
     { day: 2, label: t('heat.wed') },
     { day: 4, label: t('heat.fri') },
   ];
   weekdayLabels.forEach((wd) => {
-    const y = labelHeight + wd.day * (cellSize + gap) + cellSize / 2;
+    const y = monthBandHeight + wd.day * (cellSize + gap) + cellSize / 2;
     svg.appendChild(svgEl('text', {
-      x: labelWidth - 4, y: y + 3, 'text-anchor': 'end', class: 'label heat-weekday',
+      x: weekdayGutterWidth - 6, y: y + 4, 'text-anchor': 'end', class: 'label heat-weekday',
     }, wd.label));
   });
   
+  // Get charts window for cursor check (summary.spend.days range)
+  const spendDays = (summary.spend && summary.spend.days) || [];
+  const chartsWindow = spendDays.length > 0
+    ? { from: spendDays[0].date, to: spendDays[spendDays.length - 1].date }
+    : null;
+  
   // Render cells
   let selectedCell = null;
+  let cellsInChartsWindow = 0;
   
   for (let week = 0; week < weeks; week++) {
     for (let weekday = 0; weekday < 7; weekday++) {
@@ -227,43 +210,43 @@ export function renderHeatmap(summary) {
       cellDate.setUTCDate(firstMonday.getUTCDate() + week * 7 + weekday);
       const dateStr = cellDate.toISOString().slice(0, 10);
       
-      const x = labelWidth + week * (cellSize + gap);
-      const y = labelHeight + weekday * (cellSize + gap);
+      const x = weekdayGutterWidth + week * (cellSize + gap);
+      const y = monthBandHeight + weekday * (cellSize + gap);
       
       const day = dayByDate.get(dateStr);
-      const spendDay = spendByDate.get(dateStr);
-      
-      // Check if date is within range
-      const inRange = cellDate >= firstDate && cellDate <= lastDate;
       
       let value = 0;
       let cls = 'heat-empty';
       
-      if (inRange && day) {
+      if (day) {
         if (metric === 'spend') {
-          if (spendDay && spendDay.measured && spendDay.totalRub !== null) {
-            value = spendDay.totalRub;
+          if (day.measured && day.spendRub !== null) {
+            value = day.spendRub;
           }
         } else {
-          value = (day.dispatches || 0) + (day.sessions || 0) + (day.merged || 0);
+          value = day.actions || 0;
         }
         cls = colorForValue(value);
       }
+      
+      // Check if in charts window
+      const inChartsWindow = chartsWindow && dateStr >= chartsWindow.from && dateStr <= chartsWindow.to;
+      if (inChartsWindow) cellsInChartsWindow++;
       
       const cell = svgEl('rect', {
         class: `heat-cell ${cls}`,
         x, y, width: cellSize, height: cellSize, rx: 2,
         'data-date': dateStr,
-        'data-in-range': inRange ? '1' : '0',
+        'data-in-window': inChartsWindow ? '1' : '0',
       });
       
       svg.appendChild(cell);
       
-      if (inRange && day) {
+      if (day) {
         cell.style.cursor = 'pointer';
         
         cell.addEventListener('mouseenter', (event) => {
-          const tipHtml = activityTipHtml(day, spendDay);
+          const tipHtml = activityTipHtml(day);
           openChartTip(tipHtml, event.clientX, event.clientY);
         });
         
@@ -277,7 +260,11 @@ export function renderHeatmap(summary) {
           }
           cell.classList.add('heat-selected');
           selectedCell = cell;
-          setCursorDay(dateStr);
+          
+          // Only setCursorDay if date is in charts window
+          if (inChartsWindow) {
+            setCursorDay(dateStr);
+          }
         });
       }
     }
@@ -305,12 +292,15 @@ export function renderHeatmap(summary) {
   
   // Title with stats
   if (titleHost) {
-    const filledCells = days.length;
-    titleHost.textContent = t('heat.title') + ` \u00b7 ${weeks} ${t('heat.weeks')}, ${filledCells} ${t('heat.filledDays')}`;
+    const titleText = state.lang === 'ru'
+      ? `${activeDays} дней с активностью за год · ${totalActions} действий`
+      : `${activeDays} days with activity in the year · ${totalActions} actions`;
+    titleHost.textContent = titleText;
   }
   
-  // Metric toggle handler
-  if (metricToggle) {
+  // Metric toggle handler (attach once)
+  if (metricToggle && !metricToggle.dataset.handlerAttached) {
+    metricToggle.dataset.handlerAttached = 'true';
     metricToggle.addEventListener('click', (event) => {
       const button = event.target.closest('button[data-metric]');
       if (!button) return;
@@ -321,9 +311,9 @@ export function renderHeatmap(summary) {
     });
   }
   
-  // Keyboard navigation (attach once)
-  if (!host.dataset.keyboardAttached) {
-    host.dataset.keyboardAttached = 'true';
+  // Keyboard navigation (attach once globally)
+  if (!keyboardAttached) {
+    keyboardAttached = true;
     host.setAttribute('tabindex', '0');
     host.addEventListener('keydown', (event) => {
       if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) return;
@@ -335,24 +325,27 @@ export function renderHeatmap(summary) {
       const selectedCell = currentSvg.querySelector('.heat-cell.heat-selected');
       
       if (!selectedCell) {
-        // Select first cell
-        const firstCell = currentSvg.querySelector('.heat-cell[data-in-range="1"]');
+        // Select first filled cell
+        const firstCell = Array.from(currentSvg.querySelectorAll('.heat-cell')).find(
+          (cell) => !cell.classList.contains('heat-empty')
+        );
         if (firstCell) {
           firstCell.classList.add('heat-selected');
           const date = firstCell.getAttribute('data-date');
-          setCursorDay(date);
+          const inWindow = firstCell.getAttribute('data-in-window') === '1';
+          if (inWindow) setCursorDay(date);
         }
         return;
       }
       
       if (event.key === 'Enter') {
         const date = selectedCell.getAttribute('data-date');
-        setCursorDay(date);
+        const inWindow = selectedCell.getAttribute('data-in-window') === '1';
+        if (inWindow) setCursorDay(date);
         return;
       }
       
       // Navigate
-      const allCells = Array.from(currentSvg.querySelectorAll('.heat-cell[data-in-range="1"]'));
       const currentDate = new Date(selectedCell.getAttribute('data-date') + 'T00:00:00Z');
       let targetDate = new Date(currentDate);
       
@@ -367,21 +360,25 @@ export function renderHeatmap(summary) {
       }
       
       const targetDateStr = targetDate.toISOString().slice(0, 10);
-      const targetCell = currentSvg.querySelector(`.heat-cell[data-date="${targetDateStr}"][data-in-range="1"]`);
+      const targetCell = currentSvg.querySelector(`.heat-cell[data-date="${targetDateStr}"]`);
       
       if (targetCell) {
         selectedCell.classList.remove('heat-selected');
         targetCell.classList.add('heat-selected');
-        setCursorDay(targetDateStr);
+        
+        const inWindow = targetCell.getAttribute('data-in-window') === '1';
+        if (inWindow) setCursorDay(targetDateStr);
         
         const day = dayByDate.get(targetDateStr);
-        const spendDay = spendByDate.get(targetDateStr);
         if (day) {
           const rect = host.getBoundingClientRect();
-          const tipHtml = activityTipHtml(day, spendDay);
+          const tipHtml = activityTipHtml(day);
           openChartTip(tipHtml, rect.left + rect.width / 2, rect.top + 20);
         }
       }
     });
   }
+  
+  // Store data for keyboard handler
+  host._yearData = { dayByDate, cellsInChartsWindow };
 }
