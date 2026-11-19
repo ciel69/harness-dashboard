@@ -1,6 +1,8 @@
 ﻿'use strict';
 
-/* Translations. No imports. */
+import { state, $ } from './state.js';
+
+/* Translations. The table follows state.lang. */
 
 /* Every user-facing string lives here. Technical identifiers (field names,
    rule ids, commands, agent names) stay untranslated on purpose: they are the
