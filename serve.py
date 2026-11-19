@@ -3075,10 +3075,10 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0):
     update, whichever is later. `state` is `stale` only when that stamp is more
     than two minutes old **and** a task is still open (Requirement 2.3): a
     closed board has nothing left to be late about. `historyFromFiles` is the
-    honesty flag of the friction numbers: how many field values a journal row
-    took from the ledger snapshot instead of the journal (a row that borrowed
-    three facts counts three, so it rises with the number of live rows even
-    when their measurement is absent on the file side too).
+    honesty flag of the friction numbers: how many rows took at least one
+    friction field from the ledger snapshot instead of the journal (a row that
+    borrowed three facts still counts once, so the number never exceeds
+    `tasks`).
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     source = "db" if db_rows else "files"
@@ -3101,7 +3101,7 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0):
         "dispatches": int(info.get("dispatches") or 0),
         "schemaVersion": info.get("schemaVersion"),
         "schemaExpected": DB_SCHEMA_VERSION,
-        # Values whose friction came from the snapshot, not from the journal.
+        # Rows whose friction came from the snapshot, not from the journal.
         # On the files path there is nothing to borrow from, so it is 0 there.
         "historyFromFiles": int(history_from_files or 0) if source == "db" else 0,
         "warnings": [error] if error else [],
@@ -3206,10 +3206,15 @@ def load_db_state(path, orca_keys=None, file_rows=None):
             # no rework, continuation or gate latency of its own. A value that
             # is not None wins, and `0` is a value - a measured zero is never
             # replaced by a remembered two.
+            took = False
             for field in HISTORY_FIELDS:
                 if row.get(field) is None and file_row.get(field) is not None:
                     row[field] = file_row.get(field)
-                    borrowed += 1
+                    took = True
+            # One row counts once, however many fields it borrowed: the number
+            # is "how many rows came from the snapshot", not a value count.
+            if took:
+                borrowed += 1
             # `violationKinds` is derived from the row, so it is only true after
             # the borrow: recompute it once the friction fields are in place.
             row["violationKinds"] = row_violations(row)
@@ -5091,6 +5096,10 @@ def selftest_sync():
     # is (`violationKinds` is derived, so it has to be recomputed after the
     # borrow). `costReported` is set on both file rows: that is the condition the
     # money borrow used to skip, and friction must be borrowed regardless.
+    # `historyFromFiles` counts rows, not values: `demo/a` borrows every
+    # friction field and `demo/b` takes the minutes (its journal row has no
+    # friction of its own), so both count once - 2 rows, not 11 values. The
+    # measured `0` on `demo/b` is still proof that a zero is never borrowed over.
     history_db = make_db(tasks=[task("demo/a"), task("demo/b")])
     history_files = {
         "demo/a": dict(task("demo/a"), fixRounds=2, continuations=1,
@@ -5109,14 +5118,14 @@ def selftest_sync():
            and b_row["fixRounds"] == 0 and b_row["workMinutesMax"] == 20.0
            and b_row["continuations"] is None
            and not (b_row.get("violationKinds") or [])
-           and history_state["historyFromFiles"] == 11,
+           and history_state["historyFromFiles"] == 2,
            "history-borrow", "None fixRounds borrows 2, continuation 1 -> "
-           "continue-after-gate; measured 0 stays 0; 11 values borrowed")
+           "continue-after-gate; measured 0 stays 0; 2 rows borrowed")
     _, _, history_sync = state_of(history_db, file_rows=history_files)
     _, _, no_files_sync = state_of(history_db)
-    report(history_sync["historyFromFiles"] == 11
+    report(history_sync["historyFromFiles"] == 2
            and no_files_sync["historyFromFiles"] == 0,
-           "history-sync", "borrowed values -> sync.historyFromFiles=11; no snapshot -> 0")
+           "history-sync", "borrowed rows -> sync.historyFromFiles=2; no snapshot -> 0")
 
     for holder in holders:
         holder.cleanup()
