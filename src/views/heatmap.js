@@ -1,6 +1,6 @@
 'use strict';
 
-import { SVG_NS, state } from '../state.js';
+import { SVG_NS } from '../state.js';
 import { DASH, esc, num, int, moneyCell } from '../format.js';
 import { t } from '../i18n.js';
 import { svgEl } from '../charts/svg.js';
@@ -29,28 +29,43 @@ function heatSteps(values) {
 
 /**
  * Tooltip HTML for an activity day.
- * @param {object} day - activity day object
+ * @param {object} day - activity day object (from year.days[] with spend fields merged)
  * @returns {string}
  */
 function activityTipHtml(day) {
   const rows = [];
   const date = day.date;
   
-  // Activity metrics first
+  // Spend summary with parts breakdown
+  if (day.measured && day.totalRub !== null) {
+    const approx = day.estimated ? '\u2248 ' : '';
+    rows.push([t('spend.totalRub'), `${approx}${moneyCell(day.totalRub)} ${t('unit.rub')}`]);
+    
+    // Parts breakdown (each with ≈ when estimated, only if > 0)
+    if (day.rub !== null && day.rub > 0) {
+      rows.push([t('spend.rub'), `${approx}${moneyCell(day.rub)} ${t('unit.rub')}`]);
+    }
+    if (day.usdRub !== null && day.usdRub > 0) {
+      rows.push([t('spend.usdRub'), `${approx}${moneyCell(day.usdRub)} ${t('unit.rub')}`]);
+    }
+    if (day.creditsRub !== null && day.creditsRub > 0) {
+      rows.push([t('spend.creditsRub'), `${approx}${moneyCell(day.creditsRub)} ${t('unit.rub')}`]);
+    }
+    if (day.subscriptionsRub !== null && day.subscriptionsRub > 0) {
+      rows.push([t('spend.subscriptionsRub'), `${approx}${moneyCell(day.subscriptionsRub)} ${t('unit.rub')}`]);
+    }
+  } else {
+    rows.push([t('spend.totalRub'), t('spend.notMeasured')]);
+  }
+  
+  // Activity metrics
+  rows.push(['', '']); // separator
   rows.push([t('heat.dispatches'), day.dispatches ?? DASH]);
   rows.push([t('heat.merged'), day.merged ?? DASH]);
   rows.push([t('heat.sessions'), day.sessions ?? DASH]);
   rows.push([t('heat.requests'), day.requests !== null ? int(day.requests) : DASH]);
   rows.push([t('heat.gates'), day.gates ?? DASH]);
   rows.push([t('heat.credits'), day.credits !== null ? num(day.credits, 1) : DASH]);
-  
-  // Spend summary
-  rows.push(['', '']); // separator
-  if (day.measured && day.spendRub !== null) {
-    rows.push([t('spend.totalRub'), `≈ ${moneyCell(day.spendRub)} ${t('unit.rub')}`]);
-  } else {
-    rows.push([t('spend.totalRub'), t('spend.notMeasured')]);
-  }
   
   // Top repos
   if (day.topRepos && day.topRepos.length > 0) {
@@ -59,8 +74,8 @@ function activityTipHtml(day) {
     rows.push([t('heat.topRepos'), escapedRepos]);
   }
   
-  const value = day.measured && day.spendRub !== null
-    ? `≈ ${moneyCell(day.spendRub)} ${t('unit.rub')}`
+  const value = day.measured && day.totalRub !== null
+    ? `${day.estimated ? '\u2248 ' : ''}${moneyCell(day.totalRub)} ${t('unit.rub')}`
     : null;
   
   return tipCard(date, value, null, rows);
@@ -83,7 +98,21 @@ export function renderHeatmap(summary) {
   
   // Use year data if available, fallback to days for old server
   const yearData = activity && activity.year;
-  if (!yearData || !yearData.days || !yearData.days.length) {
+  const daysData = activity && activity.days;
+  
+  if (!yearData && !daysData) {
+    host.innerHTML = `<p class="chart-empty">${esc(t('heat.noData'))}</p>`;
+    return;
+  }
+  
+  // Extract data: prefer year, fallback to days
+  const days = yearData ? yearData.days : daysData;
+  const from = yearData ? yearData.from : (activity.range ? activity.range.from : null);
+  const to = yearData ? yearData.to : (activity.range ? activity.range.to : null);
+  const activeDays = yearData ? yearData.activeDays : days.filter(d => (d.actions || 0) > 0).length;
+  const totalActions = yearData ? yearData.totalActions : days.reduce((sum, d) => sum + (d.actions || 0), 0);
+  
+  if (!days || !days.length || !from) {
     host.innerHTML = `<p class="chart-empty">${esc(t('heat.noData'))}</p>`;
     return;
   }
@@ -101,23 +130,36 @@ export function renderHeatmap(summary) {
     });
   }
   
-  const days = yearData.days;
-  const from = yearData.from;
-  const to = yearData.to;
-  const activeDays = yearData.activeDays;
-  const totalActions = yearData.totalActions;
-  
   // Build date → day map
   const dayByDate = new Map();
   days.forEach((d) => dayByDate.set(d.date, d));
+  
+  // Build spend map for tooltip (merge spend fields into day objects)
+  const spendDays = (summary.spend && summary.spend.days) || [];
+  const spendByDate = new Map();
+  spendDays.forEach((sd) => spendByDate.set(sd.date, sd));
+  
+  // Merge spend data into days for tooltip
+  days.forEach((day) => {
+    const spendDay = spendByDate.get(day.date);
+    if (spendDay) {
+      day.totalRub = spendDay.totalRub;
+      day.rub = spendDay.rub;
+      day.usdRub = spendDay.usdRub;
+      day.creditsRub = spendDay.creditsRub;
+      day.subscriptionsRub = spendDay.subscriptionsRub;
+      day.estimated = spendDay.estimated;
+      if (!day.measured) day.measured = spendDay.measured;
+    }
+  });
   
   // Collect values for quantile calculation (only non-zero measured days)
   const values = [];
   days.forEach((day) => {
     let value = 0;
     if (metric === 'spend') {
-      if (day.measured && day.spendRub !== null && day.spendRub > 0) {
-        value = day.spendRub;
+      if (day.measured && day.totalRub !== null && day.totalRub > 0) {
+        value = day.totalRub;
       }
     } else {
       // actions metric
@@ -138,14 +180,19 @@ export function renderHeatmap(summary) {
     return 'heat-5';
   };
   
-  // Grid dimensions: 53 weeks × 7 days
+  // Grid dimensions: 53 weeks × 7 days (or less for fallback)
   const cellSize = 12;
   const gap = 3;
   const weekdayGutterWidth = 30;
   const monthBandHeight = 18;
-  const weeks = 53;
   
-  const gridWidth = weeks * (cellSize + gap) - gap; // 795px
+  // Calculate weeks from data
+  const firstMonday = new Date(from + 'T00:00:00Z');
+  const lastDate = new Date(to + 'T00:00:00Z');
+  const totalDays = Math.floor((lastDate - firstMonday) / (24 * 60 * 60 * 1000)) + 1;
+  const weeks = Math.ceil(totalDays / 7);
+  
+  const gridWidth = weeks * (cellSize + gap) - gap;
   const W = weekdayGutterWidth + gridWidth + gap;
   const H = monthBandHeight + 7 * (cellSize + gap) - gap;
   
@@ -155,13 +202,8 @@ export function renderHeatmap(summary) {
     'aria-label': t('heat.aria'),
   });
   
-  // First Monday: parse from date string
-  const firstMonday = new Date(from + 'T00:00:00Z');
-  
-  // Month labels (internationalized)
-  const monthNames = state.lang === 'ru' 
-    ? ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
-    : ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  // Month labels using Intl.DateTimeFormat (no hardcoded language)
+  const monthFormatter = new Intl.DateTimeFormat(document.documentElement.lang || 'en', { month: 'short' });
   
   const monthLabels = [];
   for (let week = 0; week < weeks; week++) {
@@ -171,14 +213,15 @@ export function renderHeatmap(summary) {
     const x = weekdayGutterWidth + week * (cellSize + gap);
     
     if (week === 0 || (monthLabels.length > 0 && monthLabels[monthLabels.length - 1].monthIndex !== monthIndex)) {
-      monthLabels.push({ week, monthIndex, x });
+      const monthName = monthFormatter.format(new Date(weekStart.getUTCFullYear(), weekStart.getUTCMonth(), 1));
+      monthLabels.push({ week, monthIndex, monthName, x });
     }
   }
   
   monthLabels.forEach((ml) => {
     svg.appendChild(svgEl('text', {
       x: ml.x + cellSize / 2, y: 12, 'text-anchor': 'middle', class: 'label heat-month',
-    }, monthNames[ml.monthIndex]));
+    }, ml.monthName));
   });
   
   // Weekday labels (Mon, Wed, Fri on rows 0, 2, 4)
@@ -195,7 +238,6 @@ export function renderHeatmap(summary) {
   });
   
   // Get charts window for cursor check (summary.spend.days range)
-  const spendDays = (summary.spend && summary.spend.days) || [];
   const chartsWindow = spendDays.length > 0
     ? { from: spendDays[0].date, to: spendDays[spendDays.length - 1].date }
     : null;
@@ -220,8 +262,8 @@ export function renderHeatmap(summary) {
       
       if (day) {
         if (metric === 'spend') {
-          if (day.measured && day.spendRub !== null) {
-            value = day.spendRub;
+          if (day.measured && day.totalRub !== null) {
+            value = day.totalRub;
           }
         } else {
           value = day.actions || 0;
@@ -290,12 +332,9 @@ export function renderHeatmap(summary) {
     `;
   }
   
-  // Title with stats
+  // Title with stats using i18n template
   if (titleHost) {
-    const titleText = state.lang === 'ru'
-      ? `Активных дней за год: ${activeDays} · действий: ${totalActions}`
-      : `Active days this year: ${activeDays} · actions: ${totalActions}`;
-    titleHost.textContent = titleText;
+    titleHost.textContent = t('heat.yearTitle', { days: activeDays, actions: totalActions });
   }
   
   // Metric toggle handler (attach once)
