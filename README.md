@@ -55,6 +55,17 @@ py -3 serve.py --selftest            # parse every source, print counts, exit 1 
 `--credits-pricing <path>` points the valuation at another price file than the default one in the state
 directory. That is how a run is checked against the sample fixture without the owner's live file.
 
+**The server reads the orchestrator's SQLite.** `%USERPROFILE%\.config\opencode\state\harness.db` is the
+journal the orchestrator writes at the moment of each event (created, dispatched, gated, closed), and it is
+the source of every task row when it has any: `tasks`, `dispatches`, `gates` and the `spec_items` markers
+build the rows, `costs` carries the money and the credits, and `summary.sync` says where the payload came
+from (`db` / `files`) and how many seconds behind the last event it is. The file is opened `mode=ro` and is
+never created or written; a missing database is a state, not an error, and the file snapshot (ledger +
+`orca-orch.json`) remains both the fallback when it is absent and the money source for any task `backfill`
+has not priced yet. `summary.sync.state` turns `stale` when the last event is more than two minutes old
+while a task is still open, and a `[~]` task with no commit after its dispatch raises a `stale-claim`
+violation.
+
 `--selftest` prints one line per source (ledger, rules, reviews, evals, overhead, credits-pricing,
 specs-on-disk) and fails on a malformed line, a missing required field or a missing ledger/rules file. A
 missing `evals.jsonl`, `harness-overhead.jsonl` or `harness-credits-pricing.json` is not a failure: all
@@ -94,6 +105,7 @@ Default sources:
 | Overhead | `%USERPROFILE%\.config\opencode\state\harness-overhead.jsonl` | if present - a missing file is an empty state, not an error |
 | Kiro price file | `%USERPROFILE%\.config\opencode\state\harness-credits-pricing.json` (override: `--credits-pricing <path>`) | no - read-only, absent means `valuationStatus = "missing"`, which is an empty state |
 | Spec directories | `<repo>\.kiro\specs\<name>\tasks.md` and `<repo>\.opencode\specs\<name>\tasks.md` for every repository in `%USERPROFILE%\.config\opencode\state\orca-orch.json` | no - read-only and derived, nothing is written (see *Spec directories on disk*) |
+| Journal | `%USERPROFILE%\.config\opencode\state\harness.db` (SQLite, opened `mode=ro`) | no - absent means `summary.sync.source = "files"`, the ledger is then the task source |
 
 Endpoints: `GET /`, `/index.html`, `/app.js` (the bundle in `dist/`), `/app.js.map`, `/styles.css`, `/README.md`, `/api/state`, `/health`.
 `/api/state` caches each file by `(mtime_ns, size)`, so pressing **Refresh** re-parses only what moved.
