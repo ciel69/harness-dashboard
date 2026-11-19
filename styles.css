@@ -902,3 +902,49 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 
 /* The price cell is a tab stop that opens the price card. */
 .price-cell:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; border-radius: 3px; }
+
+/* Spend chart bars: distinct by both color and pattern */
+.chart .bar-spend-rub { fill: var(--accent); }
+.chart .bar-spend-usd { fill: var(--teal); opacity: 0.8; }
+.chart .bar-spend-credits { fill: var(--pos); opacity: 0.6; }
+.chart .bar-spend-subs {
+  fill: var(--warn);
+  opacity: 0.5;
+  stroke: var(--warn);
+  stroke-width: 1;
+  stroke-dasharray: 2 1;
+}
+
+.chart .bar-unmeasured {
+  fill: none;
+  stroke: var(--line-2);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+}
+
+.chart .label-unmeasured {
+  fill: var(--muted);
+  font-size: 9px;
+  font-family: var(--mono);
+}
+
+.chart .bar-spend-rub:hover,
+.chart .bar-spend-usd:hover,
+.chart .bar-spend-credits:hover,
+.chart .bar-spend-subs:hover {
+  filter: brightness(1.15);
+}
+
+/* Spend legend swatches */
+.swatch-spend-rub { background: var(--accent); }
+.swatch-spend-usd { background: var(--teal); opacity: 0.8; }
+.swatch-spend-credits { background: var(--pos); opacity: 0.6; }
+.swatch-spend-subs {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--warn),
+    var(--warn) 2px,
+    transparent 2px,
+    transparent 4px
+  );
+}
