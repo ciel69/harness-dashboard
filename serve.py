@@ -2183,6 +2183,34 @@ def spec_name(spec):
     return name.lower(), name
 
 
+def spec_join_name(spec):
+    """The spec's identity for joining a path against a bare name.
+
+    `spec_items.spec` is the spec *name* (`v3-strip-render-perf`), while
+    `tasks.spec` is a *path* (`.kiro/specs/v3-strip-render-perf/tasks.md` for
+    cinderhold, an absolute `E:\\...\\live-sync\\tasks.md` for this repo), so a
+    direct comparison misses and the claim marker comes back null. A value shaped
+    like `.../<name>/tasks.md` yields `<name>` - its parent directory - and a
+    value that is already a name is returned as is, only trimmed: the marker row
+    and the task path must normalise to the same string on both sides. Case is
+    kept, because the two sides differ in case (`E:\\...`) and the join is on
+    the name, not on the drive letter.
+    """
+    if spec is None:
+        return ""
+    text = str(spec).strip().rstrip("/\\")
+    if not text:
+        return ""
+    if not re.search(r"[\\/]", text):
+        return text
+    parts = [part for part in re.split(r"[\\/]+", text) if part and part != "."]
+    if not parts:
+        return ""
+    if parts[-1].endswith(".md") and len(parts) > 1:
+        return parts[-2]
+    return parts[-1]
+
+
 def build_specs(rows, credits=None, pricing=None):
     """Per-spec totals. Rubles and tokens follow the same rules as everywhere:
     only priced rows carry a price, and coverage is reported next to the sum.
@@ -2642,7 +2670,7 @@ def apply_journal_markers(items, spec_rows):
     out = []
     for item in items:
         merged = dict(item)
-        bucket = counts.get(_spec_key(item.get("repo"), item.get("spec")))
+        bucket = counts.get(_scan_spec_key(item.get("repo"), item.get("spec")))
         if bucket:
             merged["inProgress"] = max(int(item.get("inProgress") or 0),
                                        bucket["inProgress"])
@@ -2655,19 +2683,20 @@ def build_specs_on_disk(items, rows, warnings=None):
     """`summary.specsOnDisk`: the disk scan joined with the ledger by spec name.
 
     The ledger keeps a spec as a path and a disk entry is a directory name, so
-    the join is the last path segment - the rule `spec_name` already applies to
-    the spec table. `dispatched` is simply "the ledger knows this name", and a
-    plan untouched for 30 days without a dispatch is marked stale.
+    the join is the spec's own name: `spec_join_name` takes the parent directory
+    of `.../<name>/tasks.md` and keeps a bare name as is. `dispatched` is simply
+    "the ledger knows this name", and a plan untouched for 30 days without a
+    dispatch is marked stale.
     """
     counts = {}
     for row in rows:
-        key = spec_name(row.get("spec"))[0]
+        key = spec_join_name(row.get("spec")).lower()
         if key:
             counts[key] = counts.get(key, 0) + 1
     now = dt.datetime.now(dt.timezone.utc)
     out = []
     for item in items:
-        key = spec_name(item["path"])[0]
+        key = spec_join_name(item.get("spec") or item.get("path")).lower()
         ledger_rows = counts.get(key, 0)
         dispatched = ledger_rows > 0
         moment = parse_ts(item["mtime"])
@@ -2764,16 +2793,26 @@ def db_available(path):
 def db_outcome(task):
     """The ledger vocabulary for one `tasks` row.
 
+    The hooks write the lifecycle into `status` (`merged`, `closed`, `active`),
+    so that column is the primary source - a `merged` row with an empty
+    `merged_at` is still merged, which is exactly how the hooks leave it.
+    Timestamps are only the fallback for a row whose `status` is empty: there,
     `merged_at` wins over `closed_at`, because a folded branch is still a merge
-    even though closing also stamped the close column. `status=active` is the
-    one live state; anything else is still open.
+    even though closing also stamped the close column.
     """
+    status = str(task.get("status") or "").strip().lower()
+    if status == "merged":
+        return "merged"
+    if status == "closed":
+        return "closed"
+    if status in ("active", "running"):
+        return "active"
+    if status:
+        return "open"
     if task.get("merged_at"):
         return "merged"
     if task.get("closed_at"):
         return "closed"
-    if str(task.get("status") or "").strip().lower() == "active":
-        return "active"
     return "open"
 
 
@@ -2785,8 +2824,23 @@ def _minutes_between(start, end):
 
 
 def _spec_key(repo, spec):
-    """Join key for `spec_items`: repository plus the spec's last path segment."""
-    return ((repo or "").strip().lower(), spec_name(spec)[0])
+    """Join key for `spec_items`: repository plus the spec's name.
+
+    Both sides may hold a path (`...\\specs\\<name>\\tasks.md`) or a bare name,
+    so the value goes through `spec_join_name`: a path yields its parent
+    directory, a name stays as is. Keying on a path against a name (or on the
+    last segment alone, which is `tasks.md` for every spec) misses everywhere.
+    """
+    return ((repo or "").strip().lower(), spec_join_name(spec).lower())
+
+
+def _scan_spec_key(repo, spec):
+    """Join key of a scan entry, whose `spec` is already a directory name.
+
+    A disk entry carries the name in `spec`, so the very same normalisation as
+    `_spec_key` applies and both sides meet on `(repo, name)`.
+    """
+    return _spec_key(repo, spec)
 
 
 def _spec_item_number(value):
@@ -2807,7 +2861,7 @@ def _spec_item_key(repo, spec, num):
     number = _spec_item_number(num)
     if number is None:
         return None
-    return ((repo or "").strip().lower(), spec_name(spec)[0], number)
+    return ((repo or "").strip().lower(), spec_join_name(spec).lower(), number)
 
 
 def build_claims(tasks, spec_map, starts=None):
@@ -4785,7 +4839,7 @@ def selftest_freshness():
 
 
 def selftest_sync():
-    """The five properties of the journal read path, one line each.
+    """The properties of the journal read path, one line each.
 
     Every case uses its own temp SQLite file in a throwaway state dir: the
     owner's real `harness.db` is never opened by `--selftest`. The schema is
@@ -4947,6 +5001,56 @@ def selftest_sync():
            and (split.get("demo/4") or {}).get("specMarker") == "~"
            and (split.get("demo/x") or {}).get("specMarker") is None,
            "marker-per-num", "num 3 -> x, num 4 -> ~, no num -> None")
+
+    # 8. `tasks.spec` is a path while `spec_items.spec` is the spec name: the two
+    # sides are normalised to the spec's own name before the join, so a task
+    # whose spec is `.kiro/specs/<name>/tasks.md` still reads its marker. The
+    # absolute `...\specs\<name>\tasks.md` shape and an already-bare name have to
+    # meet the same row too.
+    named = "v3-strip-render-perf"
+    path_db = make_db(
+        tasks=[task("demo/p", spec=".kiro/specs/%s/tasks.md" % named),
+               task("demo/abs", spec="E:\\proj\\.kiro\\specs\\%s\\tasks.md" % named),
+               task("demo/bare", spec=named)],
+        spec_items=[dict(repo="demo", spec=named, num="p", marker="x"),
+                    dict(repo="demo", spec=named, num="abs", marker="x"),
+                    dict(repo="demo", spec=named, num="bare", marker="x")])
+    path_claims = load_db_state(path_db["db"], set())["claims"]
+    report(all((path_claims.get(key) or {}).get("specMarker") == "x"
+               for key in ("demo/p", "demo/abs", "demo/bare")),
+           "marker-by-name", "spec path + spec name -> x for .kiro/, absolute and bare")
+
+    # 8b. The live cinderhold shape, pinned: the marker rows are keyed by the
+    # PARENT number (`1`) while the tasks carry the sub-task number (`1.1`), so
+    # an exact `(repo, name, num)` join still finds nothing. This is not the
+    # spec-path problem case 8 fixes - the path normalises correctly and only
+    # the number disagrees - so the marker stays None here until the number
+    # fallback is decided. Pinned as a known gap, not as desired behaviour.
+    sub = make_db(
+        tasks=[task("demo/sub", spec=".kiro/specs/%s/tasks.md" % named, task_num="1.1")],
+        spec_items=[dict(repo="demo", spec=named, num="1", marker="x")])
+    sub_claim = load_db_state(sub["db"], set())["claims"].get("demo/sub") or {}
+    report(sub_claim.get("specMarker") is None,
+           "marker-sub-num", "task 1.1 vs marker row 1 -> None (known gap: num shape, "
+           "the path half of the join is correct)")
+
+    # 9. `status` is the lifecycle: `merged` with an empty `merged_at` is merged,
+    # `closed` is closed, `running` is active, and an empty status falls back to
+    # the timestamps.
+    status_paths = make_db(tasks=[
+        task("demo/m", status="merged"),
+        task("demo/c", status="closed"),
+        task("demo/r", status="running"),
+        task("demo/o", status="something-else"),
+        task("demo/t", status="", merged_at=ago(5))])
+    by_key = {row["key"]: row for row in load_db_state(status_paths["db"], set())["rows"]}
+    report(by_key["demo/m"]["outcome"] == "merged"
+           and by_key["demo/c"]["outcome"] == "closed"
+           and by_key["demo/r"]["outcome"] == "active"
+           and by_key["demo/o"]["outcome"] == "open"
+           and by_key["demo/t"]["outcome"] == "merged",
+           "outcome-status", "merged -> merged (no merged_at); closed -> closed; "
+           "running -> active; other -> open; empty status -> merged_at fallback")
 
     for holder in holders:
         holder.cleanup()
