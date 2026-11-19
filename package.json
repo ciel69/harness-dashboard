@@ -1,0 +1,10 @@
+{
+  "name": "harness-dashboard",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch"
+  },
+  "devDependencies": { "esbuild": "^0.28.2" }
+}

@@ -81,6 +81,8 @@ const I18N = {
     'app.freshness.behind': 'snapshot is behind: Orca has {orcaTasks} tasks, snapshot has {ledgerRows}',
     'app.freshness.stale': 'snapshot from {ledgerAt}, Orca modified {orcaAt}',
     'app.freshness.unknown': 'snapshot not read',
+    'build.stale': 'client bundle is out of date ({n} source file(s) changed) \u2014 run npm run build',
+    'build.missing': 'client bundle is not built \u2014 run npm run build',
 
     'overview.specsOnDisk': 'specs on disk: {count}, undispatched {undispatched}',
     'overview.specsOnDiskStale': 'specs on disk: {count}, undispatched {undispatched}, stale {stale}',
@@ -621,6 +623,8 @@ const I18N = {
     'app.freshness.behind': 'снимок отстаёт: в Orca {orcaTasks} задач, в снимке {ledgerRows}',
     'app.freshness.stale': 'снимок от {ledgerAt}, Orca менялась {orcaAt}',
     'app.freshness.unknown': 'снимок не прочитан',
+    'build.stale': 'сборка клиента устарела (изменено файлов: {n}) \u2014 выполните npm run build',
+    'build.missing': 'сборка клиента не найдена \u2014 выполните npm run build',
 
     'overview.specsOnDisk': 'спеки на диске: {count}, из них без задач {undispatched}',
     'overview.specsOnDiskStale': 'спеки на диске: {count}, из них без задач {undispatched}, из них устарели {stale}',
@@ -1672,8 +1676,31 @@ function hideBanner(id) {
 }
 
 /* ------------------------------------------------------------------ */
-/* freshness indicator (ledger vs Orca state)                         */
+/* freshness indicator (ledger vs Orca state) and build status         */
 /* ------------------------------------------------------------------ */
+
+/* The client is a generated bundle: say so when it is absent or older than
+   its sources, and always with the command that fixes it. */
+function renderBuildStatus(summary) {
+  const banner = $('build-status');
+  if (!banner) return;
+  const build = summary && summary.build;
+  if (build && build.status === 'ok') {
+    banner.hidden = true;
+    banner.textContent = '';
+    return;
+  }
+  if (build && build.status === 'stale') {
+    const changed = Array.isArray(build.changed) ? build.changed : [];
+    banner.textContent = t('build.stale', { n: changed.length });
+    banner.title = changed.join('\n');
+    banner.hidden = false;
+    return;
+  }
+  banner.textContent = t('build.missing');
+  banner.title = (build && build.command) || 'npm run build';
+  banner.hidden = false;
+}
 
 function renderFreshnessLine(summary) {
   const line = $('freshness-line');
@@ -1739,6 +1766,7 @@ function renderAll() {
   
   /* Freshness indicator next to generated-at date */
   renderFreshnessLine(data.summary);
+  renderBuildStatus(data.summary);
   
   const sources = data.sources || {};
   const hint = $('source-hint');
@@ -4597,3 +4625,4 @@ if (document.readyState === 'loading') {
 } else {
   init();
 }
+
