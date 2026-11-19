@@ -15,9 +15,11 @@ _Tests: mvp_
   - Файлы: `serve.py`, `README.md`.
   - `year_window`, `build_activity_year`; годовой `build_spend` вызывается один раз и
     маппится по дате; `summary.activity.year` по контракту `design.md`.
-  - selftest: шесть свойств из `design.md` отдельными кейсами с фиксированным `today`.
+  - selftest: восемь свойств из `design.md` отдельными кейсами с фиксированным `today`
+    (непрерывность, ровно 371 дата, `activeDays`/`totalActions`/максимумы, пустой день,
+    неизменность 14-дневного ряда, обе границы года, совпадение денег дня в двух расчётах).
   - Приёмка: `py -3 serve.py --selftest` зелёный; на живых данных `year.from`/`year.to`,
-    длина `days` (ожидается 371 ± хвост недели), `activeDays`, `totalActions`,
+    длина `days` (ровно 371), `from` — понедельник, `activeDays`, `totalActions`,
     максимумы; `summary.spend.days` и `summary.activity.days` по-прежнему 14 дат
     (показать оба числа до и после).
   - _Requirements: 1.1–1.7_
