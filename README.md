@@ -383,6 +383,10 @@ Shape:
 
 * `tiers[]` - `id`, `credits`, `usd`, `validFrom`. The rate is `usdPerCredit = usd / credits`.
 * `fx[]` - `rubPerUsd`, `validFrom`.
+* `subscriptions[]` - optional, `{id, name, usd, period: "month", validFrom, activeUntil?}`: a monthly
+  bill no LLM endpoint reports (today Codex, $20/month). Each day of the window pays its share as
+  `usd x fx / days in the month`; `activeUntil` stops the charge, and a file without the key is valid
+  and simply warns `subscriptions-not-declared`.
 * `overage` - reserved. It is accepted by validation and carried through, but nothing reads it: the
   owner has no overage package today.
 * `currency` - informational, kept as written.
@@ -402,6 +406,7 @@ partial read and no "good enough" fallback. The error names the field:
 | several tiers may share one `validFrom`, but only with an equal `usd / credits` | `tiers.validFrom` |
 | a duplicate `validFrom` in `fx` is always an **error** | `fx.validFrom` |
 | `rubPerUsd` must be positive | `fx.rubPerUsd` |
+| `subscriptions`, when present, is a list of `{id, usd > 0, period: "month", validFrom}` | `subscriptions`, `subscriptions.id`, `subscriptions.usd`, `subscriptions.period`, `subscriptions.validFrom`, `subscriptions.activeUntil` |
 | the file is not valid JSON | `credits-pricing-invalid:json` |
 
 Two rules are easy to get wrong:
@@ -688,6 +693,48 @@ of priced sessions out of `sessions - coveredSessions`, and the task side as `ta
 `billTotalRub`, `shareOfBillPct`, `taskPricedRows` and `taskRows` in `summary.cost` are copies for
 the share line, which is why the same ledger reports the same task bill with or without it. The hero
 value on Money and Overview is this bucket plus `summary.cost.totalRub`, and nothing else.
+
+## Where the money comes from
+
+One unit on screen - the ruble - and only what can be proven enters it. `summary.spend` is that
+number per day and for the window, and `summary.activity` is what happened on the same days.
+
+| Source | Artefact | Currency | To rubles |
+|---|---|---|---|
+| PlusVibe, work and sessions | ledger `costWorkRub`, overhead `kind=session` | RUB | as written |
+| PlusVibe, provider invoice | overhead `kind=residual` | RUB | `providerTotalRub` **instead of** that day's PlusVibe rows |
+| Gates | ledger `costGateRoutineRub` / `costGateDeepRub` | RUB | as written |
+| RouterAI (tasks, audio) | ledger `costWorkRub`, overhead `kind=session` | RUB | as written |
+| DeepSeek direct (work) | ledger `costWorkRub`, overhead `kind=session` | USD | x `rubPerUsd` of the day |
+| Kiro (work) | overhead `kind=kiro`, ledger `credits` | credits | x `rate_at(day)` |
+| Codex | `subscriptions` in the price file | USD/month | `usd x fx / days in the month` |
+| Empty or unknown provider | ledger / overhead | `null` | not summed, counted instead |
+
+**The day rate rules every conversion.** A USD amount is converted with the `rubPerUsd` entry whose
+`validFrom` is the last one not after that day, through the same `rate_at` the Kiro estimate uses -
+there is no second rate, no average and no current-rate shortcut. Kiro credits are priced with the
+tier and the FX rate of their day, and a subscription is `usd x fx / calendar days of the month`, so a
+30-day month charges `usd x fx / 30` and adds back exactly `usd x fx` over the month.
+
+**The provider invoice beats the rows.** When the overhead file carries a `kind=residual` row with
+`providerTotalRub` for a day, that number *replaces* the ruble PlusVibe rows of the same day
+(`basis: "provider"`). It is never added on top of them - the residual already contains them - and
+ruble rows of other providers (RouterAI) plus the task bill of the day are added beside it. A day
+without an invoice sums its rows and reports `basis: "rows"`.
+
+**A subscription is background, not work.** Codex is recorded as a manual $20/month entry in
+`harness-credits-pricing.json` (`{id, name, usd, period: "month", validFrom, activeUntil?}`), because
+no API returns that bill. Edit that entry to change the price, add `activeUntil` to stop charging it,
+and drop the key entirely to stop the background spend - the server then reports
+`subscriptions-not-declared`. A day whose only part is a subscription is not `measured`: the chart
+draws it as a background band, not as a day of work.
+
+**Unknown currency is excluded and counted, never guessed.** A row whose provider is empty or unknown
+gets `currency: null`, stays out of every ruble sum, and is counted in `unpricedCurrency.rows` with a
+`currency-unknown:<n> rows` warning; a row without a `currency` field is an older producer and takes
+its currency from the provider name instead. Nothing is converted at a rate the data does not carry:
+when the price file is invalid or missing, `usdRub`, `creditsRub` and `subscriptionsRub` are `null` and
+the day shows only the rubles it measured.
 
 ## Efficiency index
 

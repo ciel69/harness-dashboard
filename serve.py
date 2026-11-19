@@ -17,6 +17,7 @@ Endpoints
 from __future__ import annotations
 
 import argparse
+import calendar
 import datetime as dt
 import json
 import math
@@ -121,6 +122,20 @@ PRICING_FILE = "harness-credits-pricing.json"
 # only through `summary.credits.valuationStatus`. Only a broken file warns.
 PRICING_INVALID = "credits-pricing-invalid:"
 PRICING_REQUIRED = ("tiers", "fx")
+# What a provider bills in. The producer writes this next to the price of each
+# session row; a row without it is an older producer, and its currency is read
+# from the provider name instead (Requirement 1.9). Nothing else is assumed:
+# an unknown provider is unpriced, never a ruble.
+PROVIDER_CURRENCY = {
+    "plusvibe": "RUB",
+    "routerai": "RUB",
+    "lmstudio": "RUB",
+    "deepseek": "USD",
+}
+# The one provider the account invoice (`kind=residual`) speaks for.
+RESIDUAL_PROVIDER = "plusvibe"
+# The price file may record a monthly subscription the LLM bill never shows.
+SUBSCRIPTIONS_NOT_DECLARED = "subscriptions-not-declared"
 # `summary.cost` fields the credit valuation adds (Requirements 9.3 and 9.8):
 # `totalRub` and `perMergedRub` must keep their measured values exactly. They stay
 # out of that comparison and are covered by their own property instead.
@@ -702,8 +717,40 @@ def _validate_pricing(raw):
         fx_days.add(day)
         fx.append({"rubPerUsd": kind, "validFrom": day})
 
+    subscriptions = []
+    if "subscriptions" in raw:
+        if not isinstance(raw["subscriptions"], list):
+            return bad("subscriptions")
+        seen = set()
+        for entry in raw["subscriptions"]:
+            if not isinstance(entry, dict):
+                return bad("subscriptions")
+            sub_id = str(entry.get("id") or "").strip()
+            if not sub_id or sub_id in seen:
+                return bad("subscriptions.id")
+            seen.add(sub_id)
+            usd = as_num(entry.get("usd"))
+            if usd is None or usd <= 0:
+                return bad("subscriptions.usd")
+            if entry.get("period") != "month":
+                return bad("subscriptions.period")
+            start = pricing_day(entry.get("validFrom"))
+            if start is None:
+                return bad("subscriptions.validFrom")
+            until = None
+            if entry.get("activeUntil") not in (None, ""):
+                until = pricing_day(entry.get("activeUntil"))
+                if until is None:
+                    return bad("subscriptions.activeUntil")
+            name = entry.get("name")
+            subscriptions.append({"id": sub_id,
+                                  "name": str(name).strip() if name else sub_id,
+                                  "usd": usd, "period": "month",
+                                  "validFrom": start, "activeUntil": until})
+
     return {"tiers": tiers, "fx": fx,
             "overage": raw.get("overage"),
+            "subscriptions": subscriptions,
             "currency": raw.get("currency")}, []
 
 
@@ -1009,6 +1056,364 @@ def build_valuation(rows, pricing):
         "periodEnd": max(days) if days else None,
         "warnings": warnings,
     }
+
+
+# --------------------------------------------------------------------------- #
+# spend: one unit on screen, and only what can be proven
+# --------------------------------------------------------------------------- #
+
+def currency_for_provider(provider):
+    """`RUB`, `USD` or None for a provider name; unknown is unpriced, not guessed."""
+    return PROVIDER_CURRENCY.get(str(provider or "").strip().lower())
+
+
+def is_kiro_model(name):
+    """A Kiro model name carries no `provider/` prefix: `claude-*`, `glm-*`, ..."""
+    text = str(name or "").strip()
+    return bool(text) and "/" not in text
+
+
+def currency_for_work(model):
+    """The currency of the work part of a row, read from its model, by role.
+
+    A composed model (`claude-opus-5.5,deepseek/...`) is split on the comma and
+    the first part with a provider prefix decides: the Kiro name in front of it
+    belongs to the credit half, and the gates are rubles whatever the model was.
+    """
+    for part in str(model or "").split(","):
+        text = part.strip()
+        if not text or is_kiro_model(text):
+            continue
+        return currency_for_provider(text.split("/", 1)[0])
+    return None
+
+
+def rub_per_usd(pricing, day):
+    """The dated FX rate and its `validFrom`, from `rate_selection` - one rate, one place."""
+    _tier, fx_entry = rate_selection(pricing, day)
+    if fx_entry is None:
+        return None, None
+    return fx_entry["rubPerUsd"], fx_entry["validFrom"]
+
+
+def rub_from_usd(amount, day, pricing):
+    """Rubles for a USD amount on a day, or None when no rate covers that day."""
+    if amount is None or not day:
+        return None
+    rate, _ref = rub_per_usd(pricing, day)
+    return None if rate is None else amount * rate
+
+
+def subscriptions_for_day(day, pricing):
+    """`[{id, usd, rub}]` for the subscriptions active on a day.
+
+    A monthly price is spread over the calendar days of its month, so a 30-day
+    month charges `usd * fx / 30` and the whole month adds back `usd * fx`.
+    """
+    active = (pricing or {}).get("subscriptions") or []
+    if not active or not day:
+        return []
+    moment = dt.date.fromisoformat(day)
+    days_in_month = calendar.monthrange(moment.year, moment.month)[1]
+    out = []
+    for entry in active:
+        if entry["validFrom"] > day:
+            continue
+        if entry.get("activeUntil") and day >= entry["activeUntil"]:
+            continue
+        rub = rub_from_usd(entry["usd"], day, pricing)
+        if rub is None:
+            continue
+        out.append({"id": entry["id"], "usd": entry["usd"],
+                    "rub": rub / days_in_month})
+    return out
+
+
+def session_currency(row):
+    """A session row's currency: its own `currency`, else its provider, else None."""
+    value = row.get("currency")
+    if isinstance(value, str) and value.strip():
+        return value.strip().upper()
+    return currency_for_provider(row.get("provider"))
+
+
+def work_breakdown(row):
+    """`(rub, usd, credits, unpriced_rows)` for one ledger row, by role.
+
+    The work part takes its currency from the model; the gates always went
+    through PlusVibe, so they are rubles - the assumption is counted in
+    `gate-currency-defaulted:<n>` and never made silently.
+    """
+    if not row_is_priced(row):
+        return 0.0, 0.0, 0.0, 0
+    rub = usd = 0.0
+    work = row.get("costWorkRub")
+    if work:
+        currency = currency_for_work(row.get("model"))
+        if currency == "RUB":
+            rub += work
+        elif currency == "USD":
+            usd += work
+        else:
+            return rub, usd, row.get("credits") or 0.0, 1
+    gates = (row.get("costGateRoutineRub") or 0.0) + (row.get("costGateDeepRub") or 0.0)
+    rub += gates
+    return rub, usd, row.get("credits") or 0.0, 0
+
+
+def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
+    """The parts of every day of the window, unrounded, plus what could not be priced.
+
+    `rows` are the ledger rows; `overhead` is the raw overhead file, which is
+    where the residual invoice and the Kiro credit rows live. A day's rubles
+    prefer the provider invoice over the PlusVibe rows of that day, and the
+    invoice is never added on top of them; other ruble providers (RouterAI) are
+    added either way. When the price file did not pass validation there is no
+    rate and no tariff, so every estimated part is None and the day keeps only
+    the rubles it measured.
+    """
+    provider_day = {}
+    for row in overhead or ():
+        if row.get("kind") == "residual" and row.get("providerTotalRub") is not None:
+            provider_day[row["at"]] = row["providerTotalRub"]
+
+    def blank():
+        return {"rub": 0.0, "plusvibe": 0.0, "usd": 0.0,
+                "credits": 0.0, "kiro": 0.0, "unpricedRows": 0}
+
+    parts, unpriced_rows, defaulted_gates = {}, 0, 0
+    for row in rows:
+        day = row_credit_day(row)
+        if not day:
+            continue
+        rub, usd, credits, unpriced = work_breakdown(row)
+        unpriced_rows += unpriced
+        # Requirement 1.2: a priced row's gates are rubles, and a row that does
+        # not say so is defaulted - which the warnings count.
+        if row_is_priced(row) and (row.get("costGateRoutineRub") or row.get("costGateDeepRub")):
+            evidence = row.get("currencyEvidence")
+            if not evidence or evidence == "gate-default-rub":
+                defaulted_gates += 1
+        bucket = parts.setdefault(day, blank())
+        bucket["rub"] += rub
+        bucket["usd"] += usd
+        bucket["credits"] += credits
+        bucket["unpricedRows"] += unpriced
+
+    for row in overhead or ():
+        kind = row.get("kind")
+        day = pricing_day(row.get("at"))
+        if not day:
+            continue
+        bucket = parts.setdefault(day, blank())
+        if kind == "session":
+            if not row.get("priced") or row.get("costRub") is None:
+                if session_currency(row) is None:
+                    bucket["unpricedRows"] += 1
+                    unpriced_rows += 1
+                continue
+            currency = session_currency(row)
+            if currency == "USD":
+                bucket["usd"] += row["costRub"]
+            elif currency == "RUB":
+                # A PlusVibe session is the same bill as the account invoice. A
+                # row that names no provider is the old producer and is the
+                # PlusVibe shape too.
+                provider = str(row.get("provider") or "").strip().lower()
+                if provider in ("", RESIDUAL_PROVIDER):
+                    bucket["plusvibe"] += row["costRub"]
+                bucket["rub"] += row["costRub"]
+            else:
+                bucket["unpricedRows"] += 1
+                unpriced_rows += 1
+        elif kind == "kiro":
+            bucket["kiro"] += row.get("credits") or 0.0
+
+    # Requirement 4.2: the invoice replaces the PlusVibe rows of its own day -
+    # it is never added to them, and every other ruble provider stays as is.
+    for day, total in provider_day.items():
+        bucket = parts.get(day)
+        if bucket is None:
+            continue
+        bucket["rub"] = bucket["rub"] - bucket["plusvibe"] + total
+        bucket["basis"] = "provider"
+
+    # A subscription runs on days that carry no rows at all, so the days of the
+    # window are made here, not by whatever the rows happened to touch.
+    for day in dates or ():
+        if day not in parts:
+            parts[day] = blank()
+
+    days = {}
+    for day, bucket in parts.items():
+        credits = max(bucket["kiro"], bucket["credits"])
+        rub = round4(bucket["rub"]) if bucket["rub"] or bucket.get("basis") == "provider" \
+            else None
+        usd_rub = rub_from_usd(bucket["usd"], day, pricing) if bucket["usd"] else None
+        credits_rub = None
+        if credits and valuation_ok:
+            rate, _ref = rate_at(pricing, day)
+            credits_rub = credits * rate if rate is not None else None
+        subs = subscriptions_for_day(day, pricing) if valuation_ok else []
+        subs_rub = round4(sum(item["rub"] for item in subs)) if subs else None
+        days[day] = {
+            "rub": rub,
+            "usdRub": round4(usd_rub),
+            "creditsRub": round4(credits_rub),
+            "subscriptionsRub": subs_rub,
+            "basis": bucket.get("basis", "rows"),
+            "unpricedRows": bucket["unpricedRows"],
+            "parts": {"rub": rub, "usd": round4(usd_rub), "credits": round4(credits_rub),
+                      "subscriptions": [{"id": item["id"], "usd": item["usd"],
+                                         "rub": round4(item["rub"])} for item in subs]},
+        }
+    return days, {"rows": unpriced_rows, "gateDefaulted": defaulted_gates}
+
+
+def build_spend(rows, overhead, pricing, valuation_ok, dates):
+    """`summary.spend`: the daily row and the account total, in rubles.
+
+    `dates` is the window `summary.days` is built from - the same list, so the
+    two day series cannot drift apart and a second window never appears.
+
+    A day is `measured` when a ruble, dollar or credit part is known; a
+    subscription alone is background spend, not a measurement of work. Anything
+    whose currency could not be proven is kept out of the sums and counted in
+    `unpricedCurrency` instead, with a warning that names it.
+    """
+    by_day, meta = spend_components(rows, overhead, pricing, valuation_ok, dates)
+
+    days, warnings = [], []
+    totals = {"measured": 0, "estimated": 0, "unpriced": 0}
+    known_total = None
+    for day in dates:
+        entry = by_day.get(day) or {"rub": None, "usdRub": None, "creditsRub": None,
+                                    "subscriptionsRub": None, "basis": "rows",
+                                    "unpricedRows": 0,
+                                    "parts": {"rub": None, "usd": None, "credits": None,
+                                              "subscriptions": []}}
+        parts = [entry["rub"], entry["usdRub"], entry["creditsRub"],
+                 entry["subscriptionsRub"]]
+        total = _sum_known(parts)
+        measured = any(entry[name] is not None
+                       for name in ("rub", "usdRub", "creditsRub"))
+        estimated = any(entry[name] is not None
+                        for name in ("usdRub", "creditsRub", "subscriptionsRub"))
+        day_entry = {"date": day, "rub": entry["rub"], "usdRub": entry["usdRub"],
+                     "creditsRub": entry["creditsRub"],
+                     "subscriptionsRub": entry["subscriptionsRub"],
+                     "totalRub": round4(total), "measured": measured,
+                     "estimated": estimated, "basis": entry["basis"],
+                     "unpricedRows": entry["unpricedRows"], "parts": entry["parts"]}
+        days.append(day_entry)
+        if total is not None:
+            known_total = (known_total or 0.0) + total
+        totals["measured"] += 1 if measured else 0
+        totals["estimated"] += 1 if estimated else 0
+        totals["unpriced"] += 1 if entry["unpricedRows"] else 0
+
+    if pricing is None or not pricing.get("subscriptions"):
+        warnings.append(SUBSCRIPTIONS_NOT_DECLARED)
+    if meta["gateDefaulted"]:
+        warnings.append("gate-currency-defaulted:%d" % meta["gateDefaulted"])
+    if meta["rows"]:
+        warnings.append("currency-unknown:%d rows" % meta["rows"])
+
+    return {
+        "days": days,
+        "range": {"from": days[0]["date"] if days else None,
+                  "to": days[-1]["date"] if days else None,
+                  "days": len(days),
+                  "measuredDays": totals["measured"],
+                  "estimatedDays": totals["estimated"],
+                  "unpricedDays": totals["unpriced"]},
+        "totalRub": round4(known_total),
+        "estimated": bool(totals["estimated"]),
+        # The field exists so the UI never tries to price it: a sum we could
+        # know would already be in rubles.
+        "unpricedCurrency": {"rows": meta["rows"], "rubIfKnown": None},
+        "warnings": warnings,
+    }
+
+
+def build_activity(rows, overhead, spend, dates):
+    """`summary.activity`: what happened on each day of the same window.
+
+    Counters are read off the actual rows - no extrapolation - and a day
+    without sessions reports `requests: null`, because the absence of a session
+    is not a measurement of zero requests. `spendRub` is copied from the spend
+    day and only when that day is `measured`.
+    """
+    spend_day = {entry["date"]: entry for entry in spend.get("days") or []}
+
+    dispatches, sessions, credits = {}, {}, {}
+    for row in rows:
+        day = row_credit_day(row)
+        if not day:
+            continue
+        bucket = dispatches.setdefault(day, {"dispatches": 0, "merged": 0, "gates": 0,
+                                             "fixRounds": 0, "repos": {}})
+        bucket["dispatches"] += 1
+        if row.get("outcome") == "merged":
+            bucket["merged"] += 1
+        bucket["gates"] += int(row.get("gateRounds") or 0) + int(row.get("deepGates") or 0)
+        bucket["fixRounds"] += int(row.get("fixRounds") or 0)
+        repo = row.get("repo")
+        if repo:
+            bucket["repos"][repo] = bucket["repos"].get(repo, 0) + 1
+        if row.get("credits") is not None:
+            credits[day] = credits.get(day, 0.0) + row["credits"]
+
+    for row in overhead or ():
+        day = pricing_day(row.get("at"))
+        if not day:
+            continue
+        if row.get("kind") == "session":
+            bucket = sessions.setdefault(day, {"sessions": 0, "requests": 0,
+                                               "repos": {}})
+            bucket["sessions"] += 1
+            bucket["requests"] += int(row.get("requests") or 0)
+            repo = row.get("repo")
+            if repo:
+                bucket["repos"][repo] = bucket["repos"].get(repo, 0) + 1
+        elif row.get("kind") == "kiro" and row.get("credits"):
+            credits[day] = credits.get(day, 0.0) + row["credits"]
+
+    days, max_actions, max_spend = [], 0, None
+    for day in dates:
+        counts = dispatches.get(day) or {"dispatches": 0, "merged": 0, "gates": 0,
+                                         "fixRounds": 0, "repos": {}}
+        session = sessions.get(day)
+        repos = dict(counts["repos"])
+        if session:
+            for repo, count in session["repos"].items():
+                repos[repo] = repos.get(repo, 0) + count
+        top = [repo for repo, _count in sorted(repos.items(), key=lambda item: (-item[1],
+                                                                               item[0]))[:3]]
+        spend_entry = spend_day.get(day) or {}
+        spend_rub = spend_entry.get("totalRub") if spend_entry.get("measured") else None
+        actions = counts["dispatches"] + (session["sessions"] if session else 0) + counts["merged"]
+        max_actions = max(max_actions, actions)
+        if spend_rub is not None:
+            max_spend = spend_rub if max_spend is None else max(max_spend, spend_rub)
+        days.append({
+            "date": day,
+            "dispatches": counts["dispatches"],
+            "merged": counts["merged"],
+            "sessions": session["sessions"] if session else 0,
+            "requests": session["requests"] if session else None,
+            "gates": counts["gates"],
+            "fixRounds": counts["fixRounds"],
+            "credits": round4(credits[day]) if day in credits else None,
+            "spendRub": spend_rub,
+            "topRepos": top,
+        })
+
+    return {"days": days,
+            "range": {"from": days[0]["date"] if days else None,
+                      "to": days[-1]["date"] if days else None,
+                      "days": len(days), "maxActions": max_actions,
+                      "maxSpendRub": round4(max_spend)}}
 
 
 # --------------------------------------------------------------------------- #
@@ -2410,6 +2815,16 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
     cost_credit_rub = round4(credit_total) if credit_total is not None else None
     total_with_credits = _total_rub(cost_total, cost_credit_rub)
 
+    # The spend row reads the measured fields above and writes none of them.
+    # It runs after the valuation (it needs `status`) and after the overhead
+    # block (it needs the residual rows), and it takes the day list from the
+    # very bucket `summary.days` was built from - one window, one definition.
+    spend_ok = status == "ok"
+    spend = build_spend(rows, overhead_rows or (), pricing, spend_ok,
+                        [bucket["start"] for bucket in days])
+    activity = build_activity(rows, overhead_rows or (), spend,
+                              [bucket["start"] for bucket in days])
+
     return {
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "window": window,
@@ -2500,6 +2915,10 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
             "taskRows": overhead.get("taskRows"),
         },
         "overhead": overhead,
+        # Requirement 4 and 5: one unit, one window. `spend` is what the
+        # account paid in rubles, `activity` is what happened on the same days.
+        "spend": spend,
+        "activity": activity,
         "tokens": {
             "in": tokens_in,
             "out": tokens_out,
@@ -3713,6 +4132,8 @@ def selftest(paths):
     failures += selftest_specs()
     failures += selftest_freshness()
     failures += selftest_build_status()
+    failures += selftest_spend(load_pricing(cache, paths["pricing"])[0] if paths.get("pricing")
+                               else None)
 
     try:
         state = build_state(paths, cache)
@@ -3775,6 +4196,185 @@ def selftest(paths):
         return 1
     print("SELFTEST ok")
     return 0
+
+
+def selftest_spend(live_pricing=None):
+    """The ten properties of `summary.spend` and `summary.activity`, one line each.
+
+    Synthetic rows and a fixed "today" keep the check independent of the live
+    log: the arithmetic is what is being tested, not the data of the day. The
+    live price file is used when it is readable, because the day rates must be
+    the owner's own entries; a fixed price file stands in when it is absent.
+    """
+    failures = 0
+
+    def report(ok, name, text):
+        nonlocal failures
+        if not ok:
+            failures += 1
+        print("%s %-16s %-22s %s" % ("[ok]  " if ok else "[fail]", "spend", name, text))
+
+    def close(a, b, tolerance=0.01):
+        return (a is None and b is None) or (
+            a is not None and b is not None and abs(a - b) <= tolerance)
+
+    pricing = live_pricing or {
+        "tiers": [{"id": "synthetic", "credits": 1000, "usd": 20,
+                   "validFrom": "2026-01-01", "usdPerCredit": 0.02}],
+        "fx": [{"rubPerUsd": 82.2281, "validFrom": "2026-01-01"}],
+        "subscriptions": [{"id": "codex", "name": "Codex CLI", "usd": 20,
+                           "period": "month", "validFrom": "2026-01-01",
+                           "activeUntil": None}],
+    }
+    fx = max(pricing["fx"], key=lambda item: item["validFrom"])["rubPerUsd"]
+    no_subs = dict(pricing, subscriptions=[])
+    today = "2026-11-19"
+    dates = ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19"]
+
+    def task(key, day, work, gates=0.0, credits=None, model="", outcome="active",
+             gate_evidence=None):
+        row = {"key": key, "repo": "synthetic", "task": key, "outcome": outcome,
+               "costReported": 1, "costRub": work + gates, "costWorkRub": work,
+               "costGateRoutineRub": gates, "costGateDeepRub": 0.0,
+               "credits": credits, "model": model,
+               "createdAt": day + "T10:00:00Z",
+               "createdAtParsed": day + "T10:00:00+00:00"}
+        if gate_evidence:
+            row["currencyEvidence"] = gate_evidence
+        return row
+
+    def session(key, day, cost, provider, currency, requests=10, repo="synthetic"):
+        return {"key": key, "kind": "session", "at": day, "repo": repo, "provider": provider,
+                "currency": currency, "priced": True, "costRub": cost,
+                "requests": requests}
+
+    # Property 1: the account total is the sum of the known day totals.
+    rows = [task("p1/a", "2026-11-17", 10.0, 1.0, model="plusvibe/x"),
+            task("p1/b", "2026-11-18", 0.0, 2.0, credits=5.0, model="claude-sonnet-4.5")]
+    overhead = [session("p1/s", "2026-11-18", 3.0, "routerai", "RUB")]
+    spend = build_spend(rows, overhead, pricing, True, dates)
+    summed = sum(item["totalRub"] for item in spend["days"] if item["totalRub"] is not None)
+    report(close(spend["totalRub"], summed) and spend["totalRub"] is not None, "property-01",
+           "totalRub %.4f == sum(days[].totalRub) %.4f over %d day(s)" % (
+               spend["totalRub"] or 0.0, summed, spend["range"]["measuredDays"]))
+
+    # Property 2: a day with neither rows nor a subscription stays unknown.
+    empty = [item for item in build_spend([], [], no_subs, True, dates)["days"]
+             if item["date"] == "2026-11-16"][0]
+    report(empty["totalRub"] is None and empty["measured"] is False
+           and empty["rub"] is None and empty["estimated"] is False, "property-02",
+           "no rows, no subscription -> totalRub null, measured false, rub null (never 0)")
+
+    # Property 3: the invoice replaces the PlusVibe rows, RouterAI is added to it.
+    rows3 = [task("p3/a", "2026-11-18", 0.0, 40.0, model="plusvibe/x")]
+    overhead3 = [{"key": "p3/res", "kind": "residual", "at": "2026-11-18",
+                  "providerTotalRub": 100.0},
+                 session("p3/pv", "2026-11-18", 300.0, "plusvibe", "RUB"),
+                 session("p3/ra", "2026-11-18", 50.0, "routerai", "RUB")]
+    day3 = [item for item in build_spend(rows3, overhead3, no_subs, True, dates)["days"]
+            if item["date"] == "2026-11-18"][0]
+    report(close(day3["rub"], 190.0) and day3["basis"] == "provider", "property-03",
+           "residual 100 over PlusVibe rows 300 + RouterAI 50 + task 40 -> rub %.2f, basis %s" % (
+               day3["rub"] or 0.0, day3["basis"]))
+    rows3b = [task("p3/b", "2026-11-18", 0.0, 40.0, model="plusvibe/x")]
+    day3b = [item for item in build_spend(rows3b, overhead3[1:], no_subs, True, dates)["days"]
+             if item["date"] == "2026-11-18"][0]
+    report(close(day3b["rub"], 390.0) and day3b["basis"] == "rows", "property-03b",
+           "no invoice -> rub %.2f = rows 300 + 50 + 40, basis %s" % (
+               day3b["rub"] or 0.0, day3b["basis"]))
+
+    # Property 4: a Kiro row's gates are rubles and its credits are counted once.
+    rows4 = [task("p4/a", "2026-11-18", 0.0, 3.52, credits=7.258,
+                  model="claude-sonnet-4.5")]
+    day4 = [item for item in build_spend(rows4, [], no_subs, True, dates)["days"]
+            if item["date"] == "2026-11-18"][0]
+    rate4, _ref = rate_at(pricing, "2026-11-18")
+    report(close(day4["rub"], 3.52) and close(day4["creditsRub"], 7.258 * rate4)
+           and close(day4["totalRub"], 3.52 + 7.258 * rate4), "property-04",
+           "rub %.2f (gates only), creditsRub %.4f over 7.258 credit(s), total %.4f" % (
+               day4["rub"] or 0.0, day4["creditsRub"] or 0.0, day4["totalRub"] or 0.0))
+
+    # Property 5: a dollar row is converted at the dated rate and marked an estimate.
+    rows5 = [task("p5/a", "2026-11-18", 1.0, model="deepseek/flash")]
+    day5 = [item for item in build_spend(rows5, [], no_subs, True, dates)["days"]
+            if item["date"] == "2026-11-18"][0]
+    report(close(day5["usdRub"], fx) and day5["estimated"] is True
+           and day5["measured"] is True and day5["rub"] is None, "property-05",
+           "USD 1.00 -> usdRub %.4f (fx %.4f), estimated true, measured true, rub null" % (
+               day5["usdRub"] or 0.0, fx))
+
+    # Property 6: a monthly subscription is spread over the days of its month.
+    subs = build_spend([], [], pricing, True, dates)
+    day6 = [item for item in subs["days"] if item["date"] == "2026-11-18"][0]
+    october = ["2026-10-%02d" % day for day in range(1, 32)]
+    whole_month = build_spend([], [], pricing, True, october)
+    report(close(day6["subscriptionsRub"], 20 * fx / 30) and day6["measured"] is False
+           and len(whole_month["days"]) == 31
+           and close(sum(item["subscriptionsRub"] or 0.0 for item in whole_month["days"]),
+                     20 * fx / 31 * 31), "property-06",
+           "day %.4f = 20 * %.4f / 30; measured false; 31 days -> %.4f = 20 * fx" % (
+               day6["subscriptionsRub"] or 0.0, fx,
+               sum(item["subscriptionsRub"] or 0.0 for item in whole_month["days"])))
+
+    # Property 7: a row with no provable currency is counted, never summed.
+    rows7 = [task("p7/ok", "2026-11-18", 2.0, model="plusvibe/x"),
+             task("p7/unknown", "2026-11-18", 7.0, model="")]
+    overhead7 = [session("p7/s", "2026-11-18", 3.0, "opencode", None)]
+    spend7 = build_spend(rows7, overhead7, no_subs, True, dates)
+    day7 = [item for item in spend7["days"] if item["date"] == "2026-11-18"][0]
+    report(spend7["unpricedCurrency"]["rows"] == 2
+           and spend7["unpricedCurrency"]["rubIfKnown"] is None
+           and close(day7["rub"], 2.0) and day7["unpricedRows"] == 2
+           and "currency-unknown:2 rows" in spend7["warnings"], "property-07",
+           "%d unpriced row(s), rubIfKnown %s, rub %.2f keeps only the priced row" % (
+               spend7["unpricedCurrency"]["rows"],
+               spend7["unpricedCurrency"]["rubIfKnown"], day7["rub"] or 0.0))
+
+    # Property 8: without a valid price file there is no rate and no tariff.
+    rows8 = [task("p8/a", "2026-11-18", 0.0, 3.52, credits=7.258, model="claude-sonnet-4.5"),
+             task("p8/b", "2026-11-18", 0.0, 1.0, model="deepseek/flash")]
+    broken = build_spend(rows8, [], pricing, False, dates)
+    day8 = [item for item in broken["days"] if item["date"] == "2026-11-18"][0]
+    report(day8["creditsRub"] is None and day8["usdRub"] is None
+           and day8["subscriptionsRub"] is None and day8["estimated"] is False
+           and close(day8["totalRub"], 4.52), "property-08",
+           "valuation not ok -> credits/usd/subscriptions null, estimated false, "
+           "totalRub %.2f = the measured ruble gates only" % (day8["totalRub"] or 0.0))
+
+    # Property 9: the measured fields the rest of the dashboard reads do not move.
+    ledger9 = [task("p9/a", "2026-11-18", 10.0, 2.5, credits=4.0,
+                    model="plusvibe/x", outcome="merged"),
+               task("p9/b", "2026-11-18", 0.0, 1.5, credits=2.0,
+                    model="claude-sonnet-4.5", outcome="merged")]
+    overhead9 = [session("p9/s", "2026-11-18", 6.0, "routerai", "RUB")]
+    snapshot = [(row["key"], row["costRub"], row["costWorkRub"]) for row in ledger9]
+    summary9 = build_summary(ledger9, [], [], [], build_overhead(overhead9, ledger9, []),
+                             [], pricing=pricing, overhead_rows=overhead9)
+    after = [(row["key"], row["costRub"], row["costWorkRub"]) for row in ledger9]
+    report(snapshot == after
+           and summary9["spend"]["days"]
+           and sum(1 for item in summary9["spend"]["days"] if item["totalRub"]) > 0,
+           "property-09",
+           "cost.totalRub %.4f, overhead.sessionRub %.4f, %d project(s) unchanged after "
+           "build_spend; %d row(s) untouched" % (
+               summary9["cost"]["totalRub"] or 0.0, summary9["overhead"]["sessionRub"] or 0.0,
+               len(summary9["projects"]), len(after)))
+
+    # Property 10: spend, activity and summary carry one list of dates.
+    summary10 = build_summary(ledger9, [], [], [], build_overhead(overhead9, ledger9, []),
+                              [], pricing=pricing, overhead_rows=overhead9)
+    summary_dates = [item["start"] for item in summary10["days"]]
+    first = summary_dates[0]
+    aligned = (len(summary_dates) == 14 and summary_dates[-1] == today
+               and [item["date"] for item in summary10["spend"]["days"]] == summary_dates
+               and [item["date"] for item in summary10["activity"]["days"]] == summary_dates)
+    report(aligned, "property-10",
+           "summary.days = spend.days = activity.days: %s..%s, %d date(s)" % (
+               first, summary_dates[-1] if summary_dates else "n/a", len(summary_dates)))
+
+    if failures:
+        print("SELFTEST-SPEND failed: %d propert(ies)" % failures, file=sys.stderr)
+    return failures
 
 
 def selftest_overhead(path):
