@@ -53,12 +53,14 @@ _Tests: mvp_
   - Сообщения сессии тянутся постранично через `opencode api get`, агрегируются по
     `model.providerID` в `parts = {rub, usd}`; разница с `session.cost` выше
     `max(0.5, 5%)` уходит в `unreconciled` и помечает строку `mixed`.
-  - Кэш по `session.id + updated` в отдельном файле состояния; повторная сборка не
-    перезапрашивает неизменённые сессии.
+  - Кэш — `C:\Users\alex4\.config\opencode\state\harness-session-parts.json`,
+    ключ `session.id`, значение `{updated, parts, unreconciled}`; повторная сборка
+    печатает счётчик `parts-fetched:<n> cached:<m>` и не перезапрашивает неизменённые
+    сессии (`<n>` = 0 на втором прогоне без новых сессий).
   - Приёмка: на живых данных строка `ses_e349c053…` даёт `parts.usd ≈ 0.2759`,
     `unreconciled ≈ 168.13`, `mixed = true`; чистая сессия (`ses_fa6617127…`) даёт
-    `unreconciled = 0` и `parts` равный `session.cost`; повторный запуск не делает
-    HTTP-запросов к неизменённым сессиям (счётчик в логе).
+    `unreconciled = 0` и сумму `parts`, равную `session.cost`; второй прогон печатает
+    `parts-fetched:0` и оставляет файл кэша байт-в-байт тем же.
   - _Requirements: 10.1, 10.2, 10.3, 10.6_
 
 - [ ] 6. Сервер: `parts`, `unverified`, проверка сходимости
@@ -67,8 +69,11 @@ _Tests: mvp_
     `costInconsistent` (история без `parts`) идут в `summary.spend.unverified`
     с предупреждением `mixed-unreconciled:<n>`; в `rub`/`usdRub` они не входят.
   - selftest: свойства 10.7 и 10.8 из `requirements.md`.
-  - Приёмка: `py -3 serve.py --selftest` зелёный; на живых данных 11 ноября < 1700 ₽,
-    `unverified.units ≥ 150`, и сумма дней по-прежнему равна `spend.totalRub`.
+  - Приёмка: `py -3 serve.py --selftest` зелёный, включая свойство сохранности
+    (10.9); на живых данных 11 ноября в диапазоне 1300–1700 ₽, его `usdRub` не выше
+    `0.9 × курс`, `unverified.units ≥ 150` и `unverified.sessions ≤ 20`; сумма дней
+    равна `spend.totalRub` (последнее проверяется, но само по себе денег не
+    охраняет — охраняет свойство 10.9).
   - _Requirements: 10.4, 10.5, 10.7, 10.8_
 
 - [ ] 3. UI: график трат под графиком эффективности, общий курсор
