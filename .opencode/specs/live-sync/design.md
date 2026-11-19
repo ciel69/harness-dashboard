@@ -19,6 +19,7 @@ CREATE TABLE tasks (
   key TEXT PRIMARY KEY, repo TEXT, task TEXT, spec TEXT, task_num TEXT,
   base TEXT, base_commit TEXT, branch TEXT, parent TEXT, status TEXT,
   created_at TEXT, closed_at TEXT, merged_at TEXT, merge_head TEXT,
+  last_commit_at TEXT, last_commit_sha TEXT,
   updated_at TEXT NOT NULL
 );
 CREATE INDEX tasks_status ON tasks(status);
@@ -59,6 +60,17 @@ CREATE INDEX events_at ON events(at);
 Правила: `tasks/dispatches/gates/costs/spec_items` — upsert по ключу; `events` —
 append-only. Каждая запись обновляет `updated_at`.
 
+**Кто кого перебивает.** Писателей два: хуки оркестратора и `backfill`. Разграничение
+жёсткое: `backfill` пишет ТОЛЬКО денежные колонки `costs` и может создать отсутствующую
+строку `tasks` (`INSERT OR IGNORE`), но НИКОГДА не обновляет `status`, `closed_at`,
+`merged_at`, `last_commit_*` у существующей задачи. Хуки пишут только жизненный цикл и
+никогда — деньги. Так backfill не может откатить свежее событие, а хук не затирает цену.
+
+**Очередь недоступной базы.** Любой хук при коде 3 дописывает свою команду строкой в
+`state/harness-db-outbox.jsonl` (`{"at","argv"}`). Первый успешный вызов любой команды
+разбирает очередь сверху вниз, выполняет её и очищает файл. Это закрывает потерю вердиктов
+гейтов, которых нет в state-файле.
+
 ## Писатель `harness-db.py`
 
 ```
@@ -73,6 +85,7 @@ harness-db.py gate        --id g --task k --kind routine|deep [--model .. --verd
 harness-db.py spec-item   --repo r --spec s --num n --marker " "/"~"/"x"
 harness-db.py event       --kind K [--task k] [--payload-json '{...}']
 harness-db.py backfill    --ledger <jsonl> --overhead <jsonl> --state <json>
+harness-db.py --dry-run …                                  # что будет записано, без записи
 harness-db.py query       --sql "…" | --name <preset>     # JSON в stdout
 ```
 
@@ -84,10 +97,10 @@ harness-db.py query       --sql "…" | --name <preset>     # JSON в stdout
 | Команда | Что пишется |
 |---|---|
 | `new-task` | `tasks` + `event:task-created` |
-| `start` | `dispatches` (started_at, status=running) + `spec-item` (`~`) + `event:dispatch-started` |
+| `start` | `dispatches` (started_at, status=running) + `spec-item` (`~`) + `tasks.last_commit_at/sha` + `event:dispatch-started` |
 | `wait`/фиксация выхода | `dispatches.finished_at/exit_code/status` + `event:dispatch-finished` |
 | `gate` | `gates` + `event:gate-verdict` |
-| `close` | `tasks.status/merged_at/merge_head/closed_at` + `event:task-closed` |
+| `close` | `tasks.status/merged_at/merge_head/closed_at/last_commit_at` + `event:task-closed` |
 | `mark`, `close -Merge`, `rollup` | `spec_items` по изменённым пунктам + `event:spec-item` |
 | `spec-run -Start/-Done` | `event:spec-run` (в payload — спека и стоимость кондуктора) |
 
@@ -132,6 +145,12 @@ harness-db.py query       --sql "…" | --name <preset>     # JSON в stdout
 6. `backfill` дважды на одних данных → число строк в `costs` не растёт.
 7. `query --name tasks-active` возвращает только задачи без `closed_at`.
 8. Код возврата 3 на недоступной базе (путь в несуществующую папку).
+9. `backfill` не меняет `status`/`closed_at`/`last_commit_at` существующей задачи: подложить
+   задачу со `status=active`, прогнать backfill со строкой, где та же задача `merged`, и
+   убедиться, что статус остался `active`.
+10. Очередь: команда при недоступной базе даёт код 3 и одну строку в outbox; после
+    восстановления базы первый же успешный вызов применяет очередь и очищает её.
+11. `--dry-run` печатает таблицы и колонки, которые тронула бы команда, и ничего не пишет.
 
 ## Волны
 
