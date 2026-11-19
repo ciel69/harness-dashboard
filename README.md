@@ -699,6 +699,13 @@ value on Money and Overview is this bucket plus `summary.cost.totalRub`, and not
 One unit on screen - the ruble - and only what can be proven enters it. `summary.spend` is that
 number per day and for the window, and `summary.activity` is what happened on the same days.
 
+The two cover different spans on purpose. The calendar reads `summary.activity.year`: 371 days
+(53 whole weeks) ending no earlier than today, every date present, with the activity counters of
+that day and its `spendRub` — and the spend chart keeps the 14-day report window in
+`summary.spend.days` / `summary.activity.days`. Both are built from the same rows: the year calls
+`build_spend` once over its own date list, and because that function prices a day by its date the
+shared days agree with the window to the kopeck. A wider calendar does not widen the chart.
+
 | Source | Artefact | Currency | To rubles |
 |---|---|---|---|
 | PlusVibe, work and sessions | ledger `costWorkRub`, overhead `kind=session` | RUB | as written |
