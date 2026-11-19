@@ -3068,28 +3068,102 @@ def load_orca_task_keys(cache, path):
     return {key for key in keys if key}
 
 
-def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0):
+SYNC_STALE_LAG_SECONDS = 120.0
+SYNC_IDLE_LAG_SECONDS = 600.0
+SYNC_LIVE_DISPATCH_AGE_SECONDS = 60 * 60.0
+SYNC_FINISHED_OUTCOMES = ("merged", "closed")
+
+
+def running_dispatch_keys(dispatches, rows, now=None):
+    """The task keys of the dispatches that are in flight right now.
+
+    The journal keeps `status='running'` on rows the producer's backfill inserted
+    and never updated when the dispatch ended (`harness-db.py` inserts with
+    `INSERT OR IGNORE`, and the hook only writes a finished row when the row was
+    absent). So `status` alone counts phantom rows, and a dispatch counts only
+    when all four hold:
+
+    1. `status` is `running` (a row the hooks never touched is not proven live);
+    2. `finished_at` is empty;
+    3. `started_at` is within the last `SYNC_LIVE_DISPATCH_AGE_SECONDS` (60 min);
+    4. the row's task outcome is neither `merged` nor `closed`.
+
+    A row with no `started_at` is not counted: an unknown start cannot prove the
+    work is alive. The resulting list keeps the journal's order and repeats a key
+    once per counted dispatch, so its length is `runningDispatches`.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    outcomes = {row.get("key"): row.get("outcome") for row in rows or []}
+    keys = []
+    for item in dispatches or []:
+        if str(item.get("status") or "").strip().lower() != "running":
+            continue
+        started = parse_ts(item.get("started_at"))
+        if started is None or parse_ts(item.get("finished_at")) is not None:
+            continue
+        if (now - started).total_seconds() > SYNC_LIVE_DISPATCH_AGE_SECONDS:
+            continue
+        key = item.get("task_key")
+        if outcomes.get(key) in SYNC_FINISHED_OUTCOMES:
+            continue
+        keys.append(key)
+    return keys
+
+
+def count_running_dispatches(dispatches, rows, now=None):
+    """How many dispatches are in flight right now: `len(running_dispatch_keys)`."""
+    return len(running_dispatch_keys(dispatches, rows, now))
+
+
+def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
+               dispatches=None):
     """`summary.sync`: where the rows came from and how alive that source is.
 
     `lastEventAt` is the newest thing the journal knows - its events or a task
-    update, whichever is later. `state` is `stale` only when that stamp is more
-    than two minutes old **and** a task is still open (Requirement 2.3): a
-    closed board has nothing left to be late about. `historyFromFiles` is the
-    honesty flag of the friction numbers: how many rows took at least one
-    friction field from the ledger snapshot instead of the journal (a row that
-    borrowed three facts still counts once, so the number never exceeds
-    `tasks`).
+    update, whichever is later. On the db path `state` says what the lag means:
+
+    - `stale` - something is running (`runningDispatches > 0`) and nothing was
+      recorded for `SYNC_STALE_LAG_SECONDS` (120 s). This is the only meaning of
+      red: work is in flight and the journal has gone quiet.
+    - `idle` - nothing is running and the lag passed
+      `SYNC_IDLE_LAG_SECONDS` (600 s): a quiet harness, which is normal and must
+      render quietly, never red.
+    - `fresh` - anything else.
+
+    `runningDispatches` counts only dispatches that are alive by
+    `running_dispatch_keys`: `status='running'`, no `finished_at`, a `started_at`
+    within the last 60 minutes, and a task outcome still open. `runningKeys`
+    lists the same rows' `task_key`s, in order, one entry per counted dispatch.
+
+    `historyFromFiles` is the honesty flag of the friction numbers: how many rows
+    took at least one friction field from the ledger snapshot instead of the
+    journal (a row that borrowed three facts still counts once, so the number
+    never exceeds `tasks`).
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     source = "db" if db_rows else "files"
     last = parse_ts(info.get("lastEventAt"))
     lag = round2((max((now - last).total_seconds(), 0.0))) if last else None
     state = "fresh"
+    running = 0
+    running_keys = []
+    open_tasks = 0
     if source == "db":
+        stale_after = SYNC_STALE_LAG_SECONDS
+        idle_after = SYNC_IDLE_LAG_SECONDS
+        running_keys = running_dispatch_keys(dispatches, rows, now)
         open_tasks = sum(1 for row in rows
                          if row.get("outcome") not in ("merged", "closed"))
-        if lag is not None and lag > 120.0 and open_tasks > 0:
+        running = len(running_keys)
+        # Red needs a dispatch in flight and two minutes of silence; a board that
+        # is merely quiet for ten minutes is `idle`, never red. `lag` is already
+        # rounded to two decimals, so both cuts compare against it as it is.
+        quiet = lag is not None and lag >= idle_after
+        late = lag is not None and lag > stale_after
+        if running > 0 and late:
             state = "stale"
+        elif running == 0 and quiet:
+            state = "idle"
     return {
         "source": source,
         # The files path reports its own freshness in `summary.freshness`; here
@@ -3097,6 +3171,13 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0):
         "state": state,
         "lastEventAt": info.get("lastEventAt"),
         "lagSeconds": lag,
+        # Work in flight, and what `idle` is idle about. On the files path there
+        # is no dispatch table to read, so both are 0 there.
+        "runningDispatches": running,
+        # The keys behind that number, so the page can name what is in flight.
+        # Empty on the files path for the same reason.
+        "runningKeys": running_keys,
+        "openTasks": open_tasks,
         "tasks": len(db_rows) if source == "db" else len(rows),
         "dispatches": int(info.get("dispatches") or 0),
         "schemaVersion": info.get("schemaVersion"),
@@ -4029,7 +4110,8 @@ def build_state(paths, cache=None):
         row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
         row.setdefault("source", "db" if db_rows_by_key else "files")
     sync = build_sync(journal["info"], db_rows_by_key, rows,
-                      history_from_files=journal.get("historyFromFiles"))
+                      history_from_files=journal.get("historyFromFiles"),
+                      dispatches=journal.get("dispatches"))
     # The disk scan stays the source of `specsOnDisk` (it carries `path`,
     # `mtime` and the checkbox totals the journal does not have). Those same
     # scanned items are re-marked from `spec_items` when the journal knows the
@@ -4922,7 +5004,8 @@ def selftest_sync():
                     "brief_path, started_at, finished_at, exit_code, status, credits, "
                     "cost_rub, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (item["id"], item["task_key"], None, None, None, None, None,
-                     item.get("started_at"), None, None, None, None, None,
+                     item.get("started_at"), item.get("finished_at"), None,
+                     item.get("status"), None, None,
                      "2026-11-19T00:00:00Z"))
             for item in costs:
                 conn.execute(
@@ -4957,7 +5040,8 @@ def selftest_sync():
             if "claim" not in row:
                 row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
         return journal, rows, build_sync(journal["info"], journal["rows"], rows,
-                                         history_from_files=journal.get("historyFromFiles"))
+                                         history_from_files=journal.get("historyFromFiles"),
+                                         dispatches=journal.get("dispatches"))
 
     def claim_of(paths, key):
         return load_db_state(paths["db"], set())["claims"].get(key) or {}
@@ -5004,19 +5088,108 @@ def selftest_sync():
            and db_sync["tasks"] == 1,
            "source", "no harness.db -> files; one row -> db with tasks=1")
 
-    # 4. state: > 120 s with an open task -> stale; everything closed -> fresh.
-    stale_paths = make_db(tasks=[task("demo/s", status="active")],
-                          last_event=ago(5))
-    _, _, stale_sync = state_of(stale_paths)
-    closed_paths = make_db(
-        tasks=[task("demo/s", status="closed", closed_at=ago(10),
-                    merged_at=ago(10))],
-        last_event=ago(5))
-    _, _, closed_sync = state_of(closed_paths)
-    report(stale_sync["state"] == "stale" and stale_sync["lagSeconds"] > 120
-           and closed_sync["state"] == "fresh",
-           "state", "open task, event 5 min old -> stale (lag %ss); all closed -> fresh"
-           % stale_sync["lagSeconds"])
+    # 4. state: an open task alone is not red. A board quiet for more than ten
+    # minutes with nothing running is `idle`; one that recorded something a
+    # minute ago is fresh. (The stale half of the rule is the case below.)
+    idle_paths = make_db(tasks=[task("demo/s", status="active")],
+                         last_event=ago(15))
+    _, _, idle_sync = state_of(idle_paths)
+    fresh_paths = make_db(tasks=[task("demo/s", status="active")],
+                          last_event=ago(1))
+    _, _, fresh_sync = state_of(fresh_paths)
+    report(idle_sync["state"] == "idle" and idle_sync["lagSeconds"] > 600
+           and fresh_sync["state"] == "fresh",
+           "state", "open task, last event 15 min ago, nothing running -> idle; "
+           "1 min ago -> fresh")
+
+    # 4b. `sync idle-vs-stale`: a quiet night is not a dead writer. Red needs a
+    # dispatch still in flight, and a dispatch is in flight only when all four
+    # hold: `status='running'`, no `finished_at`, a `started_at` within the last
+    # hour, and a task that is not finished.
+    #
+    # Mutation coverage: one live row plus four rows that each break exactly one
+    # condition (and one row with no `started_at`). Dropping any single condition
+    # lets its own row through, so the count becomes 2 instead of 1 and this case
+    # fails - the expected `1` below is the only thing standing between a dropped
+    # filter and a silent regression.
+    def sync_for(minutes, dispatches=()):
+        journal = load_db_state(
+            make_db(tasks=[task("demo/s", status="active"),
+                           task("demo/m", status="merged")],
+                    dispatches=list(dispatches), last_event=ago(minutes))["db"], set())
+        rows = journal["rows"]
+        for row in rows:
+            row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
+        # A snapshot the test controls: `state_of` reads through a cache the live
+        # request fills, and this case must judge `build_sync`, not that cache.
+        # `now` is passed by keyword: passing `None` positionally would land in
+        # it anyway, but keeping the shape explicit stops a future argument from
+        # shifting into the clock.
+        return build_sync(journal["info"], journal["rows"], rows, now=None,
+                          dispatches=journal["dispatches"])
+
+    def live(name, key="demo/s", started=5, **kw):
+        """One dispatch row on an open task, live unless `kw` breaks it."""
+        item = {"id": "d-" + name, "task_key": key,
+                "started_at": ago(started) if started is not None else None,
+                "status": "running"}
+        item.update(kw)
+        return item
+
+    # The one live row.
+    live_row = live("live")
+    # Condition 1: `status` is not `running` - the row the hooks never touched.
+    # Condition 2: `finished_at` is set - the dispatch already ended.
+    # Condition 3: started 61 min ago - past the 60-minute cutoff.
+    # Condition 4: the task is merged - a finished outcome, never in flight.
+    # Plus the row whose start was never written, which proves nothing and so is
+    # not counted either.
+    violators = [
+        live("exited", **{"status": "exited"}),
+        live("finished", finished_at=ago(1)),
+        live("old", started=61),
+        live("merged", key="demo/m"),
+        live("nostart", started=None),
+    ]
+    mixed = sync_for(15, dispatches=[live_row] + violators)
+    mixed_keys = mixed["runningKeys"]
+    # Each violator on its own, so a condition that stops working names itself
+    # instead of hiding inside the mixed journal.
+    alone = {"condition 1 (status)": sync_for(15, dispatches=[violators[0]]),
+             "condition 2 (finished_at)": sync_for(15, dispatches=[violators[1]]),
+             "condition 3 (60 min)": sync_for(15, dispatches=[violators[2]]),
+             "condition 4 (task outcome)": sync_for(15, dispatches=[violators[3]]),
+             "no started_at": sync_for(15, dispatches=[violators[4]])}
+
+    running_stale = sync_for(5, dispatches=[live("stale")])
+    quiet_idle = sync_for(15)
+    fresh_sync2 = sync_for(0.5, dispatches=[live("fresh", started=0.1)])
+    crashed = sync_for(15, dispatches=[live("crashed", started=13 * 60)])
+    keys_ok = (running_stale["runningKeys"] == ["demo/s"]
+               and mixed_keys == ["demo/s"]
+               and quiet_idle["runningKeys"] == []
+               and crashed["runningKeys"] == [])
+    live_ok = (running_stale["state"] == "stale"
+               and running_stale["runningDispatches"] == 1
+               and running_stale["openTasks"] == 1
+               and quiet_idle["state"] == "idle" and quiet_idle["runningDispatches"] == 0
+               and fresh_sync2["state"] == "fresh"
+               and fresh_sync2["runningDispatches"] == 1
+               and crashed["state"] == "idle" and crashed["runningDispatches"] == 0
+               and crashed["lagSeconds"] > 600)
+    # One live row and one row per broken condition: only the live row is
+    # counted, so the count stays 1 - drop any condition and its row joins it,
+    # the count becomes 2 and this fails.
+    mixed_ok = (mixed["state"] == "stale" and mixed["runningDispatches"] == 1
+                and mixed["openTasks"] == 1)
+    alone_ok = all(case["runningDispatches"] == 0 and case["runningKeys"] == []
+                   and case["state"] == "idle" for case in alone.values())
+    report(live_ok and mixed_ok and alone_ok and keys_ok,
+           "sync idle-vs-stale", "".join(
+               ("running + 300 s lag -> stale; no running -> idle; ",
+                "30 s lag -> fresh; started 13 h ago -> not counted; ",
+                "1 live + 5 rows breaking status, finished_at, 60 min, task outcome, ",
+                "no started_at -> 1, not 6; each alone -> 0; runningKeys names the live one")))
 
     # 5. Money without a `costs` row is null, never 0.
     money_paths = make_db(tasks=[task("demo/m")],
