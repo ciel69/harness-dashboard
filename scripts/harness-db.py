@@ -159,8 +159,33 @@ def persist_db(args):
     setattr(args, "_persisted_db", db_path_of(args))
 
 
+def state_dir_of(args):
+    """The state directory: explicit `--outbox`/`HARNESS_DB_STATE_DIR`, else the default.
+
+    Tests point this at a temp dir so they never touch the real
+    `~/.config/opencode/state/harness-db-outbox.jsonl`.
+    """
+    explicit = getattr(args, "outbox", None)
+    if explicit:
+        return os.path.abspath(explicit)
+    override = os.environ.get("HARNESS_DB_STATE_DIR")
+    if override:
+        return os.path.abspath(override)
+    return default_state_dir()
+
+
 def outbox_path_of(args):
-    return os.path.join(os.path.dirname(db_path_of(args)), OUTBOX_NAME)
+    """The queue: `harness-db-outbox.jsonl` in the state directory.
+
+    `--db P` only moves the DB; the queue stays where a later successful call will
+    look for it. When the DB's own folder exists the queue lives there instead, so
+    a per-test DB stays isolated; but a DB pointing at a folder that does not exist
+    - a fresh machine, a moved state dir - must never take the queue with it.
+    """
+    db_folder = os.path.dirname(db_path_of(args))
+    if getattr(args, "db", None) and os.path.isdir(db_folder):
+        return os.path.join(db_folder, OUTBOX_NAME)
+    return os.path.join(state_dir_of(args), OUTBOX_NAME)
 
 
 class Unavailable(Exception):
@@ -205,27 +230,34 @@ def connect(args, create=True):
 def outbox_append(args, argv):
     """Record an invocation whose database was unavailable. Never raises.
 
-    One queue, `state/harness-db-outbox.jsonl`, next to the DB. A missing state
-    folder is created for the queue alone: this invocation still reports code 3
-    (the DB was unavailable when it ran), and the queued write lands on the next
-    successful call instead of vanishing.
+    The queue is written to `outbox_path_of`; when that file cannot be created
+    (a read-only home, a missing volume) the state directory is tried next, and if
+    that also fails `outbox-failed:` goes to stderr. The call still exits 3 either
+    way - a lost write is reported, never hidden.
     """
-    target = outbox_path_of(args)
     line = json.dumps({"at": now_iso(), "argv": argv, "db": db_path_of(args)},
                       ensure_ascii=False)
-    try:
-        folder = os.path.dirname(target)
-        if folder and not os.path.isdir(folder):
-            os.makedirs(folder, exist_ok=True)
-        with open(target, "a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
-    except OSError:
-        return
+    candidates = [outbox_path_of(args)]
+    fallback = os.path.join(state_dir_of(args), OUTBOX_NAME)
+    if fallback not in candidates:
+        candidates.append(fallback)
+    for target in candidates:
+        try:
+            with open(target, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+            return True
+        except OSError:
+            continue
+    warn("outbox-failed: could not queue %r in %s"
+         % (argv[:1], " or ".join(candidates)))
+    return False
 
 
 def outbox_paths(args):
-    """The queue location for this DB - one file, the contract names exactly one."""
-    return [outbox_path_of(args)]
+    """Every place a queue may have been written: next to the DB, then the state dir."""
+    primary = outbox_path_of(args)
+    fallback = os.path.join(state_dir_of(args), OUTBOX_NAME)
+    return [primary] if fallback == primary else [primary, fallback]
 
 
 def outbox_entries(args, only=None):
@@ -283,7 +315,7 @@ def outbox_clear(args, paths=None):
 
 
 def _strip_flags(argv):
-    """An outbox argv minus --db/--dry-run: it replays against this DB, once, for real."""
+    """An outbox argv minus the global flags: it replays against this DB, for real."""
     out, skip = [], False
     for part in argv:
         if skip:
@@ -291,10 +323,10 @@ def _strip_flags(argv):
             continue
         if part == "--dry-run":
             continue
-        if part == "--db":
+        if part in ("--db", "--outbox"):
             skip = True
             continue
-        if part.startswith("--db="):
+        if part.startswith("--db=") or part.startswith("--outbox="):
             continue
         out.append(part)
     return out
@@ -332,10 +364,13 @@ COMMANDS = ("init", "task", "dispatch", "gate", "spec-item", "event", "backfill"
 
 
 def build_parser():
-    """The one parser. `--db`/`--dry-run` are accepted before or after the command."""
+    """The one parser. `--db`/`--outbox`/`--dry-run` are accepted before or after the command."""
     common = CleanArgParser(add_help=False)
     common.add_argument("--db", metavar="PATH", default=None,
                         help="override the database location")
+    common.add_argument("--outbox", metavar="DIR", default=None,
+                        help="state directory holding harness-db-outbox.jsonl "
+                             "(default: ~/.config/opencode/state, or $HARNESS_DB_STATE_DIR)")
     common.add_argument("--dry-run", action="store_true", default=False,
                         help="write nothing")
 
@@ -407,7 +442,7 @@ def _split_argv(argv):
 
 
 def _scan_flags(parts, parser=None):
-    """`(dest, value)` for every --db/--dry-run in `parts`; raises on anything else."""
+    """`(dest, value)` for every global flag in `parts`; raises on anything else."""
     flags, index = [], 0
     while index < len(parts):
         part = parts[index]
@@ -418,6 +453,11 @@ def _scan_flags(parts, parser=None):
             index += 1
         elif part.startswith("--db="):
             flags.append(("db", part.split("=", 1)[1]))
+        elif part == "--outbox" and index + 1 < len(parts):
+            flags.append(("outbox", parts[index + 1]))
+            index += 1
+        elif part.startswith("--outbox="):
+            flags.append(("outbox", part.split("=", 1)[1]))
         elif part in ("-h", "--help"):
             (parser or build_parser()).print_help()
             raise SystemExit(0)
@@ -427,8 +467,11 @@ def _scan_flags(parts, parser=None):
     return flags
 
 
+VALUE_FLAGS = ("db", "outbox")
+
+
 def parse_args(argv):
-    """Parse `[--db P] [--dry-run] <command> …` in any flag order.
+    """Parse `[--db P] [--outbox D] [--dry-run] <command> …` in any flag order.
 
     A flag written before the command lands on the root parser, and argparse then
     keeps the *last* action per dest - the subcommand's, already defaulted - so the
@@ -440,8 +483,8 @@ def parse_args(argv):
         return build_parser().parse_args(argv)  # argparse reports the missing command
     moved = []
     for dest, value in _scan_flags(before):
-        moved.append("--db" if dest == "db" else "--dry-run")
-        if dest == "db":
+        moved.append("--" + dest.replace("_", "-"))
+        if dest in VALUE_FLAGS:
             moved.append(value)
     return build_parser().parse_args([command] + moved + rest)
 

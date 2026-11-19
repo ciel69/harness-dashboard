@@ -27,12 +27,20 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts", "harness-db.py")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "harness-db")
 OUTBOX = "harness-db-outbox.jsonl"
+STATE_ENV = "HARNESS_DB_STATE_DIR"
+
+# Every subprocess point the writer at a throwaway state directory, so a test can
+# never append to the real ~/.config/opencode/state/harness-db-outbox.jsonl.
+_SANDBOX = tempfile.mkdtemp(prefix="harness-db-sandbox-")
+os.environ[STATE_ENV] = _SANDBOX
 
 
-def run(*args, expect=0):
+def run(*args, expect=0, state=None):
     """Run the writer, return (exit code, stdout JSON or None, stderr)."""
+    env = dict(os.environ)
+    env[STATE_ENV] = state or _SANDBOX
     proc = subprocess.run([sys.executable, SCRIPT] + [str(a) for a in args],
-                          capture_output=True, text=True, encoding="utf-8")
+                          capture_output=True, text=True, encoding="utf-8", env=env)
     if expect is not None and proc.returncode != expect:
         raise AssertionError("exit %s (wanted %s) for %r\nstdout: %s\nstderr: %s"
                              % (proc.returncode, expect, args, proc.stdout, proc.stderr))
@@ -277,26 +285,25 @@ class QueryTests(DbTestCase):
 
 
 class OutboxTests(unittest.TestCase):
-    """Property 8 and 10: a lost write is queued next to the DB and replayed later."""
+    """Property 8 and 10: a lost write is queued in the state dir and replayed later."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="harness-db-outbox-")
-        # The DB sits in a folder that does not exist yet: the queue's own folder
-        # is the state dir, which does exist.
         self.state = os.path.join(self.dir, "state")
         os.makedirs(self.state)
-        self.db = os.path.join(self.state, "harness.db")
         self.outbox = os.path.join(self.state, OUTBOX)
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def make_unavailable(self):
-        """A directory where the DB file should be: connect cannot succeed."""
-        os.makedirs(self.db, exist_ok=True)
+    def cli(self, *args, **kwargs):
+        """Point the state dir at this test's temp folder, never the real one."""
+        kwargs.setdefault("state", self.state)
+        return run(*args, **kwargs)
 
-    def make_available(self):
-        os.rmdir(self.db)
+    def missing_db(self):
+        """A DB inside a folder that does not exist - the defect's exact setup."""
+        return os.path.join(self.dir, "no-such-dir", "harness.db")
 
     def read_outbox(self):
         if not os.path.exists(self.outbox):
@@ -304,57 +311,79 @@ class OutboxTests(unittest.TestCase):
         with open(self.outbox, encoding="utf-8") as handle:
             return [json.loads(line) for line in handle.read().splitlines() if line]
 
-    # Property 8
-    def test_a_missing_folder_exits_3_prints_nothing_and_queues_one_line(self):
-        self.make_unavailable()
-        code, payload, stderr = run("--db", self.db, "task", "--key", "demo/t1",
-                                    "--status", "active", expect=None)
+    # Property 8 - the exact defect: the queue must not follow the DB into a folder
+    # that does not exist.
+    def test_db_in_a_missing_folder_queues_one_line_in_the_state_dir(self):
+        db = self.missing_db()
+        code, payload, stderr = self.cli("--db", db, "task", "--key", "demo/t1",
+                                         "--status", "active", expect=None)
         self.assertEqual(code, 3)
         self.assertIsNone(payload)          # nothing on stdout
         self.assertNotIn("Traceback", stderr)
         self.assertIn("db-write-failed", stderr)
+        self.assertFalse(os.path.exists(os.path.dirname(db)))  # never created
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(db), OUTBOX)))
         lines = self.read_outbox()
         self.assertEqual(len(lines), 1)
-        self.assertEqual(lines[0]["argv"][:2], ["--db", self.db])
+        self.assertEqual(lines[0]["argv"][:2], ["--db", db])
         self.assertEqual(lines[0]["argv"][2:], ["task", "--key", "demo/t1",
                                                 "--status", "active"])
         self.assertIn("at", lines[0])
 
     # Property 10
-    def test_the_outbox_drains_on_the_next_successful_command_and_is_emptied(self):
-        self.make_unavailable()
-        run("--db", self.db, "task", "--key", "demo/lost", "--status", "active",
-            expect=None)
+    def test_that_queued_line_drains_into_a_good_db_and_the_queue_is_emptied(self):
+        lost = self.missing_db()
+        self.cli("--db", lost, "task", "--key", "demo/lost", "--status", "active",
+                 expect=None)
         self.assertEqual(len(self.read_outbox()), 1)
-        self.make_available()
-        _, payload, _ = run("--db", self.db, "task", "--key", "demo/fresh",
-                            "--status", "active")
+        good = os.path.join(self.state, "harness.db")
+        _, payload, _ = self.cli("--db", good, "task", "--key", "demo/fresh",
+                                 "--status", "active")
         self.assertEqual(payload["key"], "demo/fresh")
-        keys = {row["key"] for row in sql(self.db, "SELECT key FROM tasks")}
+        keys = {row["key"] for row in sql(good, "SELECT key FROM tasks")}
         self.assertEqual(keys, {"demo/lost", "demo/fresh"})
         self.assertEqual(self.read_outbox(), [])
-        self.assertEqual(open(self.outbox, encoding="utf-8").read(), "")
+        self.assertEqual(os.path.getsize(self.outbox), 0)
+
+    def test_a_read_only_state_dir_falls_back_and_reports_outbox_failed(self):
+        # Neither the DB folder nor the state dir can take the queue: say so, exit 3.
+        blocked = os.path.join(self.dir, "blocked")
+        with open(blocked, "w", encoding="utf-8"):
+            pass  # a *file* where the state dir should be
+        code, payload, stderr = self.cli("--db", self.missing_db(), "event",
+                                         "--kind", "x", expect=None, state=blocked)
+        self.assertEqual(code, 3)
+        self.assertIsNone(payload)
+        self.assertIn("outbox-failed:", stderr)
 
     def test_the_queue_is_ordered_and_keeps_every_line(self):
-        self.make_unavailable()
+        lost = self.missing_db()
         for index in range(3):
-            run("--db", self.db, "event", "--kind", "step-%d" % index, expect=None)
+            self.cli("--db", lost, "event", "--kind", "step-%d" % index, expect=None)
         kinds = [entry["argv"][-1] for entry in self.read_outbox()]
         self.assertEqual(kinds, ["step-0", "step-1", "step-2"])
-        self.make_available()
-        run("--db", self.db, "event", "--kind", "after")
-        kinds = [row["kind"] for row in sql(self.db, "SELECT kind FROM events ORDER BY id")]
+        good = os.path.join(self.state, "harness.db")
+        self.cli("--db", good, "event", "--kind", "after")
+        kinds = [row["kind"] for row in sql(good, "SELECT kind FROM events ORDER BY id")]
         self.assertEqual(kinds, ["step-0", "step-1", "step-2", "after"])
 
-    def test_a_dry_run_does_not_touch_the_outbox(self):
-        # Nothing is written at all, so nothing may be queued either.
-        self.make_unavailable()
-        run("--db", self.db, "event", "--kind", "step-0", expect=None)
-        before = open(self.outbox, encoding="utf-8").read()
-        code, _, _ = run("--db", self.db, "--dry-run", "task", "--key", "demo/x",
-                         expect=None)
-        self.assertIn(code, (0, 3))
-        self.assertEqual(open(self.outbox, encoding="utf-8").read(), before)
+    def read_text(self):
+        if not os.path.exists(self.outbox):
+            return ""
+        with open(self.outbox, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_a_dry_run_does_not_create_or_drain_the_outbox(self):
+        # No queue yet: a failing dry run must not create one.
+        self.cli("--db", self.missing_db(), "--dry-run", "task", "--key", "demo/x",
+                 expect=None)
+        self.assertFalse(os.path.exists(self.outbox))
+        # A queue that already exists: a dry run leaves it byte-identical.
+        self.cli("--db", self.missing_db(), "event", "--kind", "step-0", expect=None)
+        before = self.read_text()
+        self.cli("--db", os.path.join(self.state, "harness.db"), "--dry-run", "task",
+                 "--key", "demo/y", expect=None)
+        self.assertEqual(self.read_text(), before)
 
 
 class DryRunTests(DbTestCase):
