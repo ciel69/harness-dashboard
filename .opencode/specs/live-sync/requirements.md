@@ -17,7 +17,10 @@
 1. WHEN оркестратор создаёт задачу THE запись SHALL появиться в базе
    `~/.config/opencode/state/harness.db` (SQLite, журнал WAL) в таблице `tasks`:
    `key, repo, task, spec, task_num, base, base_commit, branch, parent, status,
-   created_at, closed_at, merged_at, merge_head`.
+   created_at, closed_at, merged_at, merge_head, last_commit_at, last_commit_sha`.
+   WHEN задача взята в работу или закрыта THE `last_commit_at`/`last_commit_sha` SHALL
+   обновляться из `git rev-parse HEAD` ветки тем же вызовом, чтобы `claim` не ходил в git
+   на каждый запрос страницы.
 2. WHEN диспатч создаётся THE `dispatches` SHALL получить строку
    `id, task_key, role, agent, runtime, model, brief_path, started_at, finished_at,
    exit_code, status, credits, cost_rub`.
@@ -31,8 +34,10 @@
 6. WHEN команда оркестратора повторяется THE запись SHALL быть идемпотентной
    (`INSERT … ON CONFLICT(key) DO UPDATE`), а `events` — append-only, без правок истории.
 7. WHEN база недоступна (файл занят, диск, разряд) THE оркестратор SHALL НЕ падать:
-   команда выполняется, в stderr пишется `db-write-failed: <причина>`, и следующий вызов
-   повторяет запись из state-файла (ресинк при старте).
+   команда выполняется, в stderr пишется `db-write-failed: <причина>`, а сама запись
+   кладётся в очередь `state/harness-db-outbox.jsonl`; WHEN следующая запись проходит
+   THE очередь SHALL быть дописана в базу и очищена. Потерянная запись не остаётся
+   потерянной молча: очередь — часть контракта, а не «best effort».
 
 ## Requirement 2: Дашборд читает базу
 
@@ -42,12 +47,19 @@
    (задачи, диспатчи, гейты, метки), а деньги — из тех же таблиц `costs`/`sessions`,
    заполняемых продюсером.
 2. WHEN базы нет THE сервер SHALL работать по старому пути (леджер + state-файл) и
-   сообщать `summary.sync.source = "files"` vs `"db"`.
+   сообщать `summary.sync.source = "files"` vs `"db"`. WHEN источник `files` THE экран
+   SHALL показывать это прямо в строке синхронизации, чтобы данные из файлов нельзя было
+   принять за живые.
+3. WHEN база есть, но последняя запись старше 120 секунд и в ней есть незакрытые задачи
+   THE `summary.sync.state` SHALL быть `"stale"`, а экран SHALL показывать предупреждение
+   «база не обновляется», даже если файлы свежее.
 3. WHEN считается свежесть THE `summary.sync` SHALL содержать
    `{source, lastEventAt, lagSeconds, tasks, dispatches}`; `stale` — только если
    `lagSeconds > 120` и есть незакрытые задачи.
-4. WHEN задача `[~]` и с `started_at` прошло больше 40 минут без коммита в ветке
-   THE `claim.stale` SHALL быть `true` и попадать в `summary.violations` как `stale-claim`.
+4. WHEN задача `[~]` и с `started_at` прошло больше 40 минут, а `last_commit_at`
+   раньше `started_at` (или пуст) THE `claim.stale` SHALL быть `true` и попадать в
+   `summary.violations` как `stale-claim`. Проверка идёт по полям базы, без вызова git
+   на запрос страницы.
 5. WHEN `started_at` неизвестен THE `minutesSinceStart` SHALL быть `null`, а не 0.
 
 ## Requirement 3: История и деньги
