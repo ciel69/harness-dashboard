@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 import { $ } from './state.js';
 import { DASH, esc, num, int, money, moneyCell, compactNum } from './format.js';
@@ -7,7 +7,7 @@ import { svgEl } from './charts/svg.js';
 
 /* Tip close is deferred so the pointer can travel from a chart band into the
    tip itself (it carries the copy button). */
-export let tipHideTimer = null;
+let tipHideTimer = null;
 
 export const FACTOR_LABEL = {
   rework: 'eff.factorRework',
@@ -178,6 +178,14 @@ export function closeChartTip() {
   }
   const tip = $('chart-tip');
   if (tip) tip.hidden = true;
+}
+
+/* Cancel the scheduled close - called when pointer enters the tip. */
+export function cancelChartTipClose() {
+  if (tipHideTimer) {
+    clearTimeout(tipHideTimer);
+    tipHideTimer = null;
+  }
 }
 
 /* The tip holds a copy button, so it must survive the trip from the band to the
