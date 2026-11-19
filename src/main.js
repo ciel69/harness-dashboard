@@ -234,6 +234,35 @@ function init() {
     setView(view, false);
   });
   loadData();
+  
+  /* Auto-refresh every 15s when page is visible */
+  let refreshInterval = null;
+  
+  function startAutoRefresh() {
+    if (refreshInterval) return;
+    refreshInterval = setInterval(() => {
+      if (document.visibilityState === 'visible' && !state.loading) {
+        loadData();
+      }
+    }, 15000);
+  }
+  
+  function stopAutoRefresh() {
+    if (refreshInterval) {
+      clearInterval(refreshInterval);
+      refreshInterval = null;
+    }
+  }
+  
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      startAutoRefresh();
+    } else {
+      stopAutoRefresh();
+    }
+  });
+  
+  startAutoRefresh();
 }
 
 function syncCostGrain() {
@@ -460,6 +489,33 @@ function renderFreshnessLine(summary) {
 }
 
 /* ------------------------------------------------------------------ */
+/* sync line (summary.sync)                                           */
+/* ------------------------------------------------------------------ */
+
+function renderSyncLine(summary) {
+  const line = $('sync-line');
+  if (!summary || !summary.sync) {
+    line.hidden = true;
+    return;
+  }
+  
+  const sync = summary.sync;
+  const lag = sync.lagSeconds;
+  
+  if (lag === null || lag === undefined) {
+    line.hidden = true;
+    return;
+  }
+  
+  let source = sync.source === 'files' ? t('sync.files') : 'db';
+  const stale = sync.state === 'stale';
+  
+  line.textContent = t('sync.line', { n: int(lag), source });
+  line.className = 'sync-line' + (stale ? ' stale' : '');
+  line.hidden = false;
+}
+
+/* ------------------------------------------------------------------ */
 /* render the overhead bucket (spend no task record owns)              */
 /* ------------------------------------------------------------------ */
 
@@ -469,6 +525,7 @@ function renderAll() {
   
   /* Freshness indicator next to generated-at date */
   renderFreshnessLine(data.summary);
+  renderSyncLine(data.summary);
   renderBuildStatus(data.summary);
   
   const sources = data.sources || {};
@@ -2303,6 +2360,38 @@ const TASK_COLUMNS = [
     cell: (row) => `<td class="dim">${esc(row.repo)}</td>` },
   { key: 'outcome', label: 'col.outcome', type: 'text', compact: true,
     cell: (row) => `<td>${outcomeBadge(row.outcome)}</td>` },
+  { key: 'claim', label: 'col.claim', type: 'text', compact: true,
+    cell: (row) => {
+      const claim = row.claim || {};
+      const marker = claim.specMarker;
+      let glyph = '○';
+      let glyphTitle = t('claim.notStarted');
+      
+      if (marker === '~') {
+        glyph = '◐';
+        glyphTitle = t('claim.inWork');
+      } else if (marker === 'x') {
+        glyph = '●';
+        glyphTitle = t('claim.done');
+      }
+      
+      const minutes = (typeof claim.minutesSinceStart === 'number')
+        ? ` ${int(claim.minutesSinceStart)} мин`
+        : '';
+      
+      const chips = [];
+      if (claim.stale === true) {
+        chips.push(`<span class="chip chip-red" style="font-size: 10px; padding: 1px 4px;">${esc(t('claim.noCommit'))}</span>`);
+      }
+      if (claim.orphan === true) {
+        chips.push(`<span class="chip chip-red" style="font-size: 10px; padding: 1px 4px;">${esc(t('claim.orphan'))}</span>`);
+      }
+      
+      const chipHtml = chips.length ? ` ${chips.join(' ')}` : '';
+      const glyphColor = marker === '~' ? 'color: var(--blue);' : marker === 'x' ? 'color: var(--green);' : '';
+      
+      return `<td><span style="${glyphColor}" title="${esc(glyphTitle)}">${glyph}</span>${esc(minutes)}${chipHtml}</td>`;
+    } },
   { key: 'mode', label: 'col.mode', type: 'text',
     cell: (row) => `<td class="dim">${esc(row.mode || DASH)}</td>` },
   { key: 'runtime', label: 'col.runtime', type: 'text',
