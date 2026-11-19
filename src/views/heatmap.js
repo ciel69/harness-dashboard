@@ -158,8 +158,9 @@ export function renderHeatmap(summary) {
   days.forEach((day) => {
     let value = 0;
     if (metric === 'spend') {
-      if (day.measured && day.totalRub !== null && day.totalRub > 0) {
-        value = day.totalRub;
+      const rub = day.spendRub !== null && day.spendRub !== undefined ? day.spendRub : day.totalRub;
+      if (day.measured && rub !== null && rub > 0) {
+        value = rub;
       }
     } else {
       // actions metric
@@ -262,8 +263,9 @@ export function renderHeatmap(summary) {
       
       if (day) {
         if (metric === 'spend') {
-          if (day.measured && day.totalRub !== null) {
-            value = day.totalRub;
+          const rub = day.spendRub !== null && day.spendRub !== undefined ? day.spendRub : day.totalRub;
+          if (day.measured && rub !== null) {
+            value = rub;
           }
         } else {
           value = day.actions || 0;
