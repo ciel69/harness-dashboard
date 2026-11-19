@@ -1572,6 +1572,121 @@ def build_activity(rows, overhead, spend, dates):
                       "maxSpendRub": round4(max_spend)}}
 
 
+YEAR_CELLS = 371  # 53 weeks of 7 days: a year counted as whole calendar weeks
+
+
+def year_window(today, last_row_day=None):
+    """(from, to) of the activity year: whole weeks, ending no earlier than today.
+
+    `to` is today (UTC) or the last row's day when that is newer, so a log the
+    clock has run past is never cut short. `from` is the Monday of the week that
+    contains `to - 364 days`; since 364 is a whole number of weeks, that Monday
+    is also 364 days before the Sunday of `to`'s week, and the two ends always
+    span exactly 53 weeks - asserted here instead of padding the tail.
+    """
+    end = today if isinstance(today, dt.date) else dt.date.fromisoformat(str(today))
+    if last_row_day:
+        row_day = (last_row_day if isinstance(last_row_day, dt.date)
+                   else dt.date.fromisoformat(str(last_row_day)))
+        end = max(end, row_day)
+    start = end - dt.timedelta(days=364)
+    start -= dt.timedelta(days=start.weekday())
+    last = end + dt.timedelta(days=6 - end.weekday())
+    span = last.toordinal() - start.toordinal() + 1
+    assert span == YEAR_CELLS, "activity year must be %d days, got %d" % (YEAR_CELLS, span)
+    return start.isoformat(), end.isoformat()
+
+
+def build_activity_year(rows, overhead, pricing, valuation_ok, today, last_row_day=None):
+    """`summary.activity.year`: every day of the year, not only the window's 14.
+
+    Counters come from the same rows `build_activity` reads and money from the
+    one `build_spend` call, run over the year's own date list. `build_spend` is a
+    pure function of rows and date, so a day's rubles do not depend on the window
+    it was computed in: the year and the fortnight agree to the kopeck on the days
+    they share. A date with no rows is present with zero actions and no money.
+    """
+    start, end = year_window(today, last_row_day)
+    first = dt.date.fromisoformat(start)
+    # 364 is 52 whole weeks, so `from` is the Monday of `to`'s week minus 52 weeks
+    # and the Sunday of `to`'s week is exactly `from + 370`: 371 dates, no padding.
+    dates = [(first + dt.timedelta(days=offset)).isoformat() for offset in range(YEAR_CELLS)]
+    assert len(dates) == YEAR_CELLS and dates[0] == start
+
+    spend = build_spend(rows, overhead, pricing, valuation_ok, dates)
+    money = {entry["date"]: entry for entry in spend["days"]}
+
+    dispatches, sessions, credits = {}, {}, {}
+    for row in rows or ():
+        day = row_credit_day(row)
+        if not day:
+            continue
+        bucket = dispatches.setdefault(day, {"dispatches": 0, "merged": 0, "gates": 0,
+                                             "fixRounds": 0, "repos": {}})
+        bucket["dispatches"] += 1
+        if row.get("outcome") == "merged":
+            bucket["merged"] += 1
+        bucket["gates"] += int(row.get("gateRounds") or 0) + int(row.get("deepGates") or 0)
+        bucket["fixRounds"] += int(row.get("fixRounds") or 0)
+        repo = row.get("repo")
+        if repo:
+            bucket["repos"][repo] = bucket["repos"].get(repo, 0) + 1
+        if row.get("credits") is not None:
+            credits[day] = credits.get(day, 0.0) + row["credits"]
+
+    for row in overhead or ():
+        day = pricing_day(row.get("at"))
+        if not day:
+            continue
+        if row.get("kind") == "session":
+            bucket = sessions.setdefault(day, {"sessions": 0, "requests": 0, "repos": {}})
+            bucket["sessions"] += 1
+            bucket["requests"] += int(row.get("requests") or 0)
+            repo = row.get("repo")
+            if repo:
+                bucket["repos"][repo] = bucket["repos"].get(repo, 0) + 1
+        elif row.get("kind") == "kiro" and row.get("credits"):
+            credits[day] = credits.get(day, 0.0) + row["credits"]
+
+    days, active_days, total_actions, max_actions, max_spend = [], 0, 0, 0, None
+    for day in dates:
+        counts = dispatches.get(day) or {"dispatches": 0, "merged": 0, "gates": 0,
+                                         "fixRounds": 0, "repos": {}}
+        session = sessions.get(day)
+        repos = dict(counts["repos"])
+        if session:
+            for repo, count in session["repos"].items():
+                repos[repo] = repos.get(repo, 0) + count
+        top = [repo for repo, _count in sorted(repos.items(), key=lambda item: (-item[1],
+                                                                               item[0]))[:3]]
+        entry = money.get(day) or {}
+        spend_rub = entry.get("totalRub") if entry.get("measured") else None
+        actions = counts["dispatches"] + (session["sessions"] if session else 0) + counts["merged"]
+        active_days += 1 if actions > 0 else 0
+        total_actions += actions
+        max_actions = max(max_actions, actions)
+        if spend_rub is not None:
+            max_spend = spend_rub if max_spend is None else max(max_spend, spend_rub)
+        days.append({
+            "date": day,
+            "actions": actions,
+            "dispatches": counts["dispatches"],
+            "merged": counts["merged"],
+            "sessions": session["sessions"] if session else 0,
+            "requests": session["requests"] if session else None,
+            "gates": counts["gates"],
+            "fixRounds": counts["fixRounds"],
+            "credits": round4(credits[day]) if day in credits else None,
+            "spendRub": spend_rub,
+            "measured": bool(entry.get("measured")),
+            "topRepos": top,
+        })
+
+    return {"from": start, "to": end, "days": days,
+            "activeDays": active_days, "totalActions": total_actions,
+            "maxActions": max_actions, "maxSpendRub": round4(max_spend)}
+
+
 # --------------------------------------------------------------------------- #
 # summary
 # --------------------------------------------------------------------------- #
@@ -2980,6 +3095,10 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
                         [bucket["start"] for bucket in days])
     activity = build_activity(rows, overhead_rows or (), spend,
                               [bucket["start"] for bucket in days])
+    # The calendar reads a year of the same rows while the chart keeps the
+    # window; the year owns its own date list and its own `build_spend` call.
+    activity["year"] = build_activity_year(rows, overhead_rows or (), pricing, spend_ok,
+                                           now.date(), days_seen[-1] if days_seen else None)
 
     return {
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
@@ -4534,6 +4653,97 @@ def selftest_spend(live_pricing=None):
     report(aligned, "property-10",
            "summary.days = spend.days = activity.days: %s..%s, %d date(s)" % (
                first, summary_dates[-1] if summary_dates else "n/a", len(summary_dates)))
+
+    # Properties 11-18: the activity year, on the same fixed "today" and
+    # synthetic rows. The rows sit inside and on both edges of the year, plus one
+    # older than `from` and one newer than `to`.
+    rows18 = [task("p11/in", "2026-11-18", 1.0, model="plusvibe/x", outcome="merged"),
+              task("p11/old", "2025-01-05", 1.0, model="plusvibe/x", outcome="merged"),
+              task("p11/new", "2027-01-05", 1.0, model="plusvibe/x", outcome="merged")]
+    overhead18 = [session("p11/s1", "2026-11-18", 4.0, "routerai", "RUB", requests=7),
+                  session("p11/s2", "2026-11-16", 2.0, "routerai", "RUB", requests=3)]
+    year18 = build_activity_year(rows18, overhead18, pricing, True, today)
+    year_dates = [item["date"] for item in year18["days"]]
+    by_date = {item["date"]: item for item in year18["days"]}
+
+    # Property 11: every date is exactly one day after the previous one.
+    continuous = all(dt.date.fromisoformat(year_dates[index])
+                     - dt.date.fromisoformat(year_dates[index - 1]) == dt.timedelta(days=1)
+                     for index in range(1, len(year_dates)))
+    report(continuous, "property-11",
+           "%d dates, each exactly one day after the previous one" % len(year_dates))
+
+    # Property 12: 371 cells and the first date is a Monday.
+    monday = dt.date.fromisoformat(year_dates[0]).weekday() == 0
+    report(len(year_dates) == 371 and monday, "property-12",
+           "days.length %d == 371, first date %s is a Monday: %s" % (
+               len(year_dates), year_dates[0], monday))
+
+    # Property 13: activeDays counts days with actions, totalActions sums them.
+    expect_active = sum(1 for item in year18["days"] if item["actions"] > 0)
+    expect_total = sum(item["actions"] for item in year18["days"])
+    report(year18["activeDays"] == expect_active
+           and year18["totalActions"] == expect_total and expect_active > 0,
+           "property-13",
+           "activeDays %d == %d days with actions; totalActions %d == sum %d" % (
+               year18["activeDays"], expect_active, year18["totalActions"], expect_total))
+
+    # Property 14: the two maxima are the maxima of their fields.
+    expect_max_actions = max(item["actions"] for item in year18["days"])
+    measured_spend = [item["spendRub"] for item in year18["days"]
+                      if item.get("measured") and item["spendRub"] is not None]
+    expect_max_spend = max(measured_spend) if measured_spend else None
+    report(year18["maxActions"] == expect_max_actions
+           and close(year18["maxSpendRub"], expect_max_spend), "property-14",
+           "maxActions %d == max %d; maxSpendRub %s == max measured day %s" % (
+               year18["maxActions"], expect_max_actions, year18["maxSpendRub"],
+               expect_max_spend))
+
+    # Property 15: a day with no rows is present, with zero actions and no money.
+    empty18 = by_date.get("2026-06-01") or {}
+    report(bool(empty18) and empty18.get("actions") == 0 and empty18.get("spendRub") is None
+           and empty18.get("measured") is False and empty18.get("topRepos") == [],
+           "property-15",
+           "2026-06-01 present: actions %s, spendRub %s, measured %s" % (
+               empty18.get("actions"), empty18.get("spendRub"), empty18.get("measured")))
+
+    # Property 16: a row older than `from` and one newer than `to` are excluded.
+    inside = (year18["from"] <= "2026-11-18" <= year18["to"])
+    report(inside and "2025-01-05" not in by_date and "2027-01-05" not in by_date
+           and "2026-11-18" in by_date, "property-16",
+           "year %s..%s keeps 2026-11-18, drops 2025-01-05 and 2027-01-05" % (
+               year18["from"], year18["to"]))
+
+    # Property 17: the year prices a day exactly as the 14-day window does. Both
+    # are built around the same reference day, so every window day is in the year.
+    summary17 = build_summary(rows18, [], [], [], build_overhead(overhead18, rows18, []),
+                              [], pricing=pricing, overhead_rows=overhead18)
+    window_spend = {item["date"]: item for item in summary17["spend"]["days"]}
+    reference17 = summary17["days"][-1]["start"] if summary17["days"] else today
+    year17 = build_activity_year(rows18, overhead18, pricing, True, reference17)
+    year_by_date = {item["date"]: item for item in year17["days"]}
+    shared, mismatched17 = 0, []
+    for day, window_entry in window_spend.items():
+        year_entry = year_by_date.get(day)
+        if year_entry is None:
+            continue
+        shared += 1
+        expect_rub = window_entry["totalRub"] if window_entry["measured"] else None
+        if not (close(year_entry["spendRub"], expect_rub)
+                and year_entry["measured"] == bool(window_entry["measured"])):
+            mismatched17.append(day)
+    report(shared == len(window_spend) and not mismatched17, "property-17",
+           "%d/%d shared day(s): year spendRub/measured equal the 14-day totalRub within "
+           "0.01%s" % (shared, len(window_spend),
+                       "" if not mismatched17 else "; differs: " + ", ".join(mismatched17)))
+
+    # Property 18: the window lists stay 14 long after the year is built.
+    report(len(summary17["spend"]["days"]) == 14
+           and len(summary17["activity"]["days"]) == 14
+           and len(summary17["activity"]["year"]["days"]) == 371, "property-18",
+           "spend.days %d, activity.days %d, activity.year.days %d" % (
+               len(summary17["spend"]["days"]), len(summary17["activity"]["days"]),
+               len(summary17["activity"]["year"]["days"])))
 
     # Property 10.7: a split row's parts win over `currency`, and the remainder
     # is counted in `unverified` instead of either currency.
