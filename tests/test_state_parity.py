@@ -17,6 +17,7 @@ names.
 import contextlib
 import copy
 import datetime as dt
+import io
 import json
 import os
 import re
@@ -159,6 +160,16 @@ def fold_text(text):
         text = re.sub(pattern, replacement, text, flags=re.MULTILINE)
     return text
 
+def selftest_text(text):
+    """The output normalised to `\\n`, the way the golden is read.
+
+    `fold_text` already unifies the carrier's line endings; this is the second
+    half of the same guarantee on the other side of the comparison, so neither
+    a CRLF nor an LF checkout can decide the result.
+    """
+    return fold_text(text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
 def reference_now():
     """The frozen reference clock (`NOW`) as the carrier's `now` argument."""
     moment = NOW[:-1] + "+00:00" if NOW.endswith("Z") else NOW
@@ -256,8 +267,16 @@ def read_golden_state():
 
 
 def read_golden_selftest():
-    with open(GOLDEN_SELFTEST, "rb") as handle:
-        return handle.read().decode("utf-8")
+    """The reference text with universal newlines.
+
+    Read through `io.open(..., newline=None)`, so a checkout that rewrote the
+    golden to CRLF (`core.autocrlf=true`) and one that kept it LF both arrive
+    as `\\n`. The bytes on disk stay the contract; only the comparison is
+    line-ending blind, because the diff it would otherwise report is 113 lines
+    of `\\r` and nothing else.
+    """
+    with io.open(GOLDEN_SELFTEST, "r", encoding="utf-8", newline=None) as handle:
+        return handle.read()
 
 
 class StateParityTest(unittest.TestCase):
@@ -281,7 +300,7 @@ class StateParityTest(unittest.TestCase):
     def test_selftest_matches_golden(self):
         text, code = selftest_run()
         expected = read_golden_selftest()
-        self.assertEqual(text.strip(), expected.split("# exit:")[0].strip())
+        self.assertEqual(selftest_text(text).strip(), expected.split("# exit:")[0].strip())
         self.assertEqual("# exit: %d" % code, expected.rstrip().splitlines()[-1])
         self.assertEqual(code, 0)
 
