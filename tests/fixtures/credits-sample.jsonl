@@ -1,0 +1,4 @@
+{"session":"ses_credit_fixture","event":"usage_summary","at":"2026-11-05T09:12:00Z","credits":0.8,"usedTools":[]}
+{"session":"ses_credit_fixture","event":"usage_summary","at":"2026-11-05T09:31:00Z","credits":1.9,"usedTools":["read"]}
+{"session":"ses_credit_fixture","event":"usage_summary","at":"2026-11-05T10:04:00Z","credits":3.4,"usedTools":["read","edit"]}
+{"session":"ses_credit_fixture","event":"usage_summary","at":"2026-11-05T10:48:00Z","credits":5.0,"usedTools":["read","edit","shell"]}
