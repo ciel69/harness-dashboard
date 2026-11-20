@@ -39,7 +39,7 @@ from harness.domain.account import _account_currency, _account_deepseek, _accoun
     _today_day, account_block, provider_entries
 from harness.domain.credits import build_valuation, pricing_day, rate_at, rate_of, \
     rate_ref, rate_selection, row_credit_day, row_estimates, rub_from_usd, \
-    subscriptions_for_day
+    rub_per_usd, subscriptions_for_day
 from harness.domain.limits import limit_status
 from harness.domain.money import row_is_priced, session_currency, session_parts, \
     spend_components, work_breakdown
@@ -93,7 +93,7 @@ MIN_SAMPLE = 5                   # below this a percentage is not trustworthy
 # Requirement 10.5: a `(provider, model)` pair is checked once it has this many
 # usable rows in the window, and a row more than 5x - or less than 1/5 - off the
 # pair's median implied price is flagged `costInconsistent`.
-# The three constants moved to `harness.domain.money` with `price_flag`; this
+# The three constants moved to `harness.domain.rates` with `price_flag`; this
 # file reads them from there (see the import block).
 
 # Kept identical to the absolute file path for the relocation into `_legacy/`: as a
@@ -876,46 +876,8 @@ def project_credit_index(rows, pricing):
 # `currency_for_provider`, `is_kiro_model` and `currency_for_work` moved to
 # `harness.domain.money`.
 
-def rub_per_usd(pricing, day):
-    """The dated FX rate and its `validFrom`, from `rate_selection` - one rate, one place."""
-    _tier, fx_entry = rate_selection(pricing, day)
-    if fx_entry is None:
-        return None, None
-    return fx_entry["rubPerUsd"], fx_entry["validFrom"]
-
-
-def rub_from_usd(amount, day, pricing):
-    """Rubles for a USD amount on a day, or None when no rate covers that day."""
-    if amount is None or not day:
-        return None
-    rate, _ref = rub_per_usd(pricing, day)
-    return None if rate is None else amount * rate
-
-
-def subscriptions_for_day(day, pricing):
-    """`[{id, usd, rub}]` for the subscriptions active on a day.
-
-    A monthly price is spread over the calendar days of its month, so a 30-day
-    month charges `usd * fx / 30` and the whole month adds back `usd * fx`.
-    """
-    active = (pricing or {}).get("subscriptions") or []
-    if not active or not day:
-        return []
-    moment = dt.date.fromisoformat(day)
-    days_in_month = calendar.monthrange(moment.year, moment.month)[1]
-    out = []
-    for entry in active:
-        if entry["validFrom"] > day:
-            continue
-        if entry.get("activeUntil") and day >= entry["activeUntil"]:
-            continue
-        rub = rub_from_usd(entry["usd"], day, pricing)
-        if rub is None:
-            continue
-        out.append({"id": entry["id"], "usd": entry["usd"],
-                    "rub": rub / days_in_month})
-    return out
-
+# `rub_per_usd`, `rub_from_usd` and `subscriptions_for_day` moved to
+# `harness.domain.credits`; imported above so this file has one copy only.
 
 # `session_currency`, `work_breakdown`, `session_parts`, `implied_price`,
 # `median_price_index` and `price_flag` moved to `harness.domain.rates`.

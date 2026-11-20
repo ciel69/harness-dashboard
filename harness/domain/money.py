@@ -20,10 +20,15 @@ and `estimated_sessions`. They belong to the same block in the carrier but W1
 does not move them, so `domain.rates` cannot call `session_total_tokens`; it
 inlines that very expression, and says so at the call site.
 """
-from harness.domain.credits import pricing_day, rate_at, rub_from_usd, subscriptions_for_day
+from harness.domain.credits import pricing_day, rate_at, row_credit_day, rub_from_usd, \
+    subscriptions_for_day
 from harness.domain.rates import median_price_index, price_flag
 from harness.util.numbers import as_num, round4
-from harness.util.timeutil import parse_ts
+
+# `row_credit_day` is the credits helper, so it lives in `domain.credits` and is
+# imported above; this module re-exports the same object under the same name, so
+# its own call sites read unchanged and there is never a second body to drift.
+# `money -> credits` is an allowed edge; the reverse must not appear.
 
 PROVIDER_CURRENCY = {
     "plusvibe": "RUB",
@@ -101,20 +106,6 @@ def work_breakdown(row):
     gates = (row.get("costGateRoutineRub") or 0.0) + (row.get("costGateDeepRub") or 0.0)
     rub += gates
     return rub, usd, row.get("credits") or 0.0, 0
-
-
-def row_credit_day(row):
-    """The UTC day of a credit line, whichever shape it arrives in.
-
-    `credit_rows` has already turned the ledger `createdAt` into `date`; the raw
-    ledger rows that `build_specs` groups keep only the stamp, so both are read
-    here, and an overhead row falls back to its own `at`. No date, no estimate.
-    """
-    day = row.get("date")
-    if day:
-        return day
-    stamp = parse_ts(row.get("createdAt"))
-    return stamp.date().isoformat() if stamp else pricing_day(row.get("at"))
 
 
 def session_parts(row):
