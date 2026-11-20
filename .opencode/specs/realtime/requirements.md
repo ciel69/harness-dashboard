@@ -1,5 +1,7 @@
 # Requirements: realtime
 
+Scope: транспорт обновлений (SSE/WS) и клиент на событиях поверх `harness/app/`.
+
 ## Цель
 
 Дашборд должен обновляться по событию, а не по таймеру. Измерено: `/api/state` весит **2,0 МБ**
@@ -10,9 +12,9 @@
 
 Нормативный документ: `docs/backend-architecture.md`, раздел 4.
 
-## Requirement 1: Протокол уведомлений
+### Requirement 1: Протокол уведомлений
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN клиент подключается THE сервер SHALL отправить `{"v":1,"type":"hello","revision":N}`
    до любых других сообщений.
@@ -24,9 +26,9 @@
 5. WHEN клиент переподключился THE `hello` SHALL нести актуальный `revision`, чтобы клиент не
    качал то, что у него уже есть.
 
-## Requirement 2: Источник изменений
+### Requirement 2: Источник изменений
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN наблюдается журнал THE `revision` SHALL расти при появлении строки в `harness.db.events`
    (сравнение `MAX(id)`), а не по таймеру.
@@ -36,9 +38,9 @@
    полем `journal: false`, не падая.
 4. WHEN ничего не изменилось THE `revision` SHALL NOT расти и уведомление SHALL NOT уходить.
 
-## Requirement 3: Адресация изменений
+### Requirement 3: Адресация изменений
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN изменение затрагивает источник THE уведомление SHALL называть ровно те секции, чей ответ
    изменился, по `SECTION_REGISTRY`.
@@ -48,9 +50,9 @@
    секции плюс `revision`.
 4. WHEN `ETag` совпадает THE сервер SHALL ответить `304` без тела.
 
-## Requirement 4: Транспорт
+### Requirement 4: Транспорт
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN транспорт SSE THE `GET /api/events` SHALL отдавать `text/event-stream` из стандартной
    библиотеки, без сторонних пакетов.
@@ -63,17 +65,16 @@
 5. WHEN WebSocket реализуется THE он SHALL быть без сторонних пакетов, в отдельном модуле, с
    тестами на рукопожатие, маскирование, длины 7/16/64 бита, ping/pong и close.
 
-## Requirement 5: Фоновые задания
+### Requirement 5: Фоновые задания
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN эвал запускается, завершается или отменяется THE сервер SHALL отправить `{"type":"job",
    "jobId":…, "state":"started|finished|cancelled"}`.
 2. WHEN клиент закрыл вкладку THE запущенный эвал SHALL продолжаться, а его результат оставаться
    доступным по `GET /api/eval-job/<id>`.
 
-## Non-goals
-
+## Non-Goals
 - Не строим двусторонний протокол команд: действия остаются HTTP с whitelist.
 - Не вводим отдельную шину событий: источник — `harness.db.events` и mtime (правило A10).
 - Не переписываем клиент на Vue: это отдельная спека; здесь `EventSource` вместо `setInterval`.

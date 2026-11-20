@@ -1,5 +1,7 @@
 # Requirements: backend-structure
 
+Scope: один серверный слой (`serve.py` → пакет `harness/`), поведение и контракт `/api/state` не меняются.
+
 ## Цель
 
 `serve.py` — 7 537 строк и 134 top-level определения, из них 2 415 строк самопроверок; в нём
@@ -13,9 +15,9 @@
 
 Нормативный документ: `docs/backend-architecture.md`.
 
-## Requirement 1: Пакет, шим и паритет
+### Requirement 1: Пакет, шим и паритет
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN создаётся пакет THE `serve.py` SHALL остаться точкой входа не длиннее 25 строк и
    вызывать `harness.app.cli.main`, сохраняя `py -3 serve.py --port N --state-dir … --selftest`.
@@ -29,9 +31,9 @@
 5. WHEN поведение изменяется намеренно THE golden-файл SHALL обновляться отдельным коммитом,
    который явно называет изменённые поля.
 
-## Requirement 2: Границы слоёв
+### Requirement 2: Границы слоёв
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN проверяется архитектура THE `tests/test_layering.py` SHALL разбирать AST и падать на
    импорте из запрещённого слоя по таблице: `domain → util, domain`; `sources → util,
@@ -43,9 +45,9 @@
 5. WHEN тест проверяется на самом себе THE он SHALL ловить подложенный запрещённый импорт во
    временном файле (иначе это не тест, а пожелание).
 
-## Requirement 3: Read-only как свойство конструкции
+### Requirement 3: Read-only как свойство конструкции
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN проверяется запись THE `tests/test_readonly.py` SHALL падать на `open(...)` с режимом
    записи, `os.remove`, `shutil.rmtree` и на `sqlite3.connect` без `mode=ro` в любом модуле
@@ -54,9 +56,9 @@
 3. WHEN сервер отвечает на `POST /api/eval-run` THE это SHALL оставаться единственным путём,
    который запускает процесс, и он SHALL быть выключен при `--no-run` и вне loopback.
 
-## Requirement 4: Переезд без изменения поведения
+### Requirement 4: Переезд без изменения поведения
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN переезжает `util` и `domain` THE функции SHALL переноситься без правки логики — **включая
    известные дефекты денег** (суммирование накопительных кредитов, траты по проекту из строк
@@ -73,16 +75,15 @@
    что до переезда; появляется `--selftest-<group>`.
 6. WHEN волна завершена THE старый код SHALL удаляться только после совпадения паритета.
 
-## Requirement 5: Бюджет модуля
+### Requirement 5: Бюджет модуля
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN модуль превышает 400 строк THE гейт SHALL требовать обоснования или разбиения.
 2. WHEN модуль содержит больше трёх классов THE это SHALL быть поводом проверить, не два ли
    модуля внутри.
 
-## Non-goals
-
+## Non-Goals
 - Не меняется контракт `/api/state` (кроме аддитивных полей, объявленных в спеке).
 - Не меняются зависимости: только стандартная библиотека Python 3.
 - Не переписывается клиент: `src/main.js` остаётся как есть (отдельная спека про Vue).

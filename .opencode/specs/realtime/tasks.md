@@ -16,9 +16,66 @@ WebSocket вторым.
 ## Task Dependency Graph
 
 ```
-backend-structure W4 ──┐
-money-truth ───────────┴──> R1 (watcher) ──> R2 (bus+protocol) ──> R3 (SSE) ──> R4 (sections+lazy+ETag) ──> R5 (клиент)
-                                                                                        └──> R6 (WS) ──> R7 (job events)
+{
+  "waves": [
+    {
+      "id": "R1",
+      "tasks": [
+        "1"
+      ],
+      "dependsOn": [
+        "backend-structure W4",
+        "money-truth"
+      ]
+    },
+    {
+      "id": "R2",
+      "tasks": [
+        "2"
+      ],
+      "dependsOn": [
+        "R1"
+      ]
+    },
+    {
+      "id": "R3",
+      "tasks": [
+        "3"
+      ],
+      "dependsOn": [
+        "R2"
+      ]
+    },
+    {
+      "id": "R4",
+      "tasks": [
+        "4"
+      ],
+      "dependsOn": [
+        "R3"
+      ]
+    },
+    {
+      "id": "R5",
+      "tasks": [
+        "5",
+        "6"
+      ],
+      "dependsOn": [
+        "R4"
+      ]
+    },
+    {
+      "id": "R6",
+      "tasks": [
+        "7"
+      ],
+      "dependsOn": [
+        "R5"
+      ]
+    }
+  ]
+}
 ```
 
 ## Tasks
@@ -29,7 +86,7 @@ money-truth ───────────┴──> R1 (watcher) ──> R2 
     недоступной базе; `journal: bool` для `hello`.
   - Приёмка: вставка строки в `events` поднимает `revision`; касание файла поднимает; без
     изменений — нет; недоступная база не валит watcher.
-  - _Requirements: 2.1–2.4_
+  - _Requirements: 2.1, 2.2, 2.3, 2.4_
 
 - [ ] 2. R2: шина и протокол
   - Файлы: `harness/app/realtime/protocol.py`, `harness/app/realtime/bus.py`,
@@ -54,7 +111,7 @@ money-truth ───────────┴──> R1 (watcher) ──> R2 
   - Приёмка: `?sections=tasks` отдаёт только `tasks` + `revision`; `overhead` не входит в
     стартовый ответ; совпадающий `ETag` даёт 304 без тела; тест доказывает точность реестра
     (изменение одного источника → ровно ожидаемые секции).
-  - _Requirements: 3.1–3.4_
+  - _Requirements: 3.1, 3.2, 3.3, 3.4_
 
 - [ ] 5. R5: клиент на событиях
   - Файлы: `src/main.js`, `src/api.js` (новый, если удобнее), `src/state.js`.

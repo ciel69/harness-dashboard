@@ -1,5 +1,7 @@
 # Requirements: telemetry-plane
 
+Scope: сбор и хранение телеметрии (сессии, спаны, KPI, эффективность, логи, аналитик) поверх `harness/`.
+
 ## Цель
 
 Дашборд должен видеть работу агентов внутри сессии, а не только конверт задачи. Корень
@@ -13,9 +15,9 @@ Kiro против 216.
 без задачи и без измеренного рубля; оценка падает в `null` из-за имени модели `…-1017-think`
 против `…-1017` в леджере.
 
-## Requirement 1: Сессия как корень трассировки
+### Requirement 1: Сессия как корень трассировки
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN читается любая сессия рантайма THE она SHALL получить `origin` из множества
    `dispatch | interactive | automation | subagent | probe`.
@@ -30,9 +32,9 @@ Kiro против 216.
 6. WHEN статус задачи в Орке `running` THE `liveness` SHALL быть `live` только если процесс жив
    И последнее сообщение сессии свежее 5 минут; иначе `stale` с возрастом.
 
-## Requirement 2: Хранение спанов
+### Requirement 2: Хранение спанов
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN создаётся схема версии 2 THE `harness.db` SHALL получить таблицы `sessions`, `spans`,
    `judgements`, `telemetry_meta` и колонки `dispatches.session_id`, `join_kind`, `capability`,
@@ -44,9 +46,9 @@ Kiro против 216.
 4. WHEN считаются деньги сессии THE они SHALL подчиняться `money-rules`: `cost_rub` +
    `cost_kind` (`measured | estimate | covered-by-residual | unknown`).
 
-## Requirement 3: Контракт адаптера
+### Requirement 3: Контракт адаптера
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN добавляется рантайм THE он SHALL реализовать `probe()`, `sessions(since)`,
    `spans(session)`, `capability` и зарегистрироваться одним декоратором; ядро SHALL NOT знать
@@ -58,9 +60,9 @@ Kiro против 216.
 4. WHEN адаптер opencode читает данные THE токены сессии SHALL совпадать с материализованными
    `session_v2.tokens_*`; расхождение — дефект адаптера.
 
-## Requirement 4: Привязка сессии к диспатчу
+### Requirement 4: Привязка сессии к диспатчу
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN привязка возможна THE порядок SHALL быть: `session-id` (1.0) → `hook` (0.9) →
    `dir-window` (0.8) → `dir` (0.5) → `none` (0.0), и `join_kind` попадает в строку.
@@ -70,9 +72,9 @@ Kiro против 216.
 4. WHEN лаунчер пишет `.harness/dispatch.json` в worktree THE привязка SHALL быть `session-id` или
    `hook`; отсутствие маркера — предупреждение, а не догадка.
 
-## Requirement 5: Метрики и контракт агентов
+### Requirement 5: Метрики и контракт агентов
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN считается KPI агента THE выборка SHALL ограничиваться `origin = dispatch` и
    `join_kind ∈ {session-id, hook}`.
@@ -85,9 +87,9 @@ Kiro против 216.
 5. WHEN блок `METRICS:` есть THE его значения SHALL храниться с `capability: "claimed"` и
    показываться отдельно от `measured`; расхождение даёт метрику `claim_accuracy`.
 
-## Requirement 6: LLM-as-judge
+### Requirement 6: LLM-as-judge
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN сессия попадает в разбор THE условие SHALL быть одно из шести: провал гейта,
    `tool_error_rate > 5 %`, `tool_repeat_max > 10`, цена выше p90, `interventions > 0`,
@@ -99,12 +101,12 @@ Kiro против 216.
    помечаться `uncalibrated` и не входить в KPI.
 5. WHEN судья оценивает сессию той же модели, что он сам THE он SHALL отказаться (правило P7).
 
-## Requirement 7: Доработки харнесса (без них трассировка неверна)
+### Requirement 7: Доработки харнесса (без них трассировка неверна)
 
 Дашборд может правильно показать только то, что харнесс правильно записал. Эти изменения
 трогают `orca-orch.ps1`, `harness-sync.ps1` и `harness-db.py`, а не сервер.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN `orca-orch start` создаёт диспатч THE он SHALL записать в worktree
    `.harness/dispatch.json` (`dispatchId, taskKey, role, agent, runtime, model, startedAt`) и
@@ -124,12 +126,12 @@ Kiro против 216.
    (спул), даже если дашборд не запущен; WHEN спула нет THE `join_kind` SHALL быть `dir-window`,
    а не `hook`.
 
-## Requirement 8: Живой слой (плагин и хуки)
+### Requirement 8: Живой слой (плагин и хуки)
 
 Транскрипт отвечает «что было» и даёт деньги; живой слой отвечает «что происходит» и даёт
 инструменты, MCP и разрешения. Это разные вопросы, и слои не заменяют друг друга.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN установлен плагин OpenCode THE события `session.next.tool.called`,
    `session.next.tool.progress`, `message.updated` (`part.type = "tool"`), `permission.asked`,
@@ -150,9 +152,9 @@ Kiro против 216.
 7. WHEN спаны экспортируются наружу THE `openinference.span.kind` SHALL быть заполнен из нашего
    `kind` по таблице соответствия, а `cost` SHALL NOT экспортироваться.
 
-## Requirement 9: Эффективность по агентам и проектам
+### Requirement 9: Эффективность по агентам и проектам
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN считается эффективность THE она SHALL использовать существующее определение
    `bucket_efficiency` (пять трений, веса `EFF_WEIGHTS`, 0–100) без второго процента; группы —
@@ -186,9 +188,9 @@ Kiro против 216.
 16. WHEN утверждаются веса v2 THE они SHALL быть зафиксированы до первого замера и записаны в
     `harness-rules.jsonl`.
 
-## Requirement 10: Логи по агенту и цикл улучшения
+### Requirement 10: Логи по агенту и цикл улучшения
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 1. WHEN открыт экран Agents THE SHALL быть панель логов по выбранному агенту и окну: разбивка
    `error_class`, ретраи по трём уровням (диспатч / ход / провайдер), TTFT p50/p90, инструменты
@@ -211,8 +213,7 @@ Kiro против 216.
 10. WHEN цикл запускается THE он SHALL запускаться не чаще раза в неделю и записывать свою
     стоимость в `costs`.
 
-## Non-goals
-
+## Non-Goals
 - Не строим real-time (отдельная спека `realtime`).
 - Не читаем claude и codex адаптерами (фаза P2 отложена; контракт и заглушки — здесь).
 - Не заменяем Орку и не переносим её состояние.

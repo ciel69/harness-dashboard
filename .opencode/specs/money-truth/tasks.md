@@ -16,8 +16,65 @@ _Tests: yes_
 ## Task Dependency Graph
 
 ```
-backend-structure W5 ──> 1 (кредиты Kiro)   ──┐
-                     └─> 2 (карта валют) ─────┼─> 3 (проекты) ─> 4 (раздача) ─> 5 (сверки) ─> 6 (UI) ─> 7 (README)
+{
+  "waves": [
+    {
+      "id": "M1",
+      "tasks": [
+        "1",
+        "2"
+      ],
+      "dependsOn": [
+        "backend-structure W5"
+      ]
+    },
+    {
+      "id": "M2",
+      "tasks": [
+        "3"
+      ],
+      "dependsOn": [
+        "M1"
+      ]
+    },
+    {
+      "id": "M3",
+      "tasks": [
+        "4"
+      ],
+      "dependsOn": [
+        "M2"
+      ]
+    },
+    {
+      "id": "M4",
+      "tasks": [
+        "5"
+      ],
+      "dependsOn": [
+        "M3"
+      ]
+    },
+    {
+      "id": "M5",
+      "tasks": [
+        "6"
+      ],
+      "dependsOn": [
+        "M4"
+      ]
+    },
+    {
+      "id": "M6",
+      "tasks": [
+        "7"
+      ],
+      "dependsOn": [
+        "M5"
+      ]
+    }
+  ]
+}
 ```
 
 ## Tasks
@@ -29,7 +86,7 @@ backend-structure W5 ──> 1 (кредиты Kiro)   ──┐
     сессии; незавершённая сессия помечается неполной.
   - Приёмка: на сессии `954fa0ef…/sess_aea4b834…` результат 109,4, не 261,7; по 419 сессиям —
     около 2 762, не 17 645; повторный прогон продюсера число не меняет.
-  - _Requirements: 4.1–4.3_
+  - _Requirements: 4.1, 4.2, 4.3_
 
 - [ ] 2. Карта валют и четыре сорта в API
   - Файлы: `harness/domain/currency.py` (новый), `harness/domain/money.py`,
@@ -39,7 +96,7 @@ backend-structure W5 ──> 1 (кредиты Kiro)   ──┐
     `rows[]`/`warnings[]`.
   - Приёмка: одиннадцать свойств из `design.md`; паритет обновлён одним коммитом; `--selftest`
     зелёный; `summary.cost` и `summary.overhead` по составу не изменились.
-  - _Requirements: 1.1–1.4, 3.1–3.4_
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 3.1, 3.2, 3.3, 3.4_
 
 - [ ] 3. Траты по проекту из сессий
   - Файлы: `harness/views/projects.py`, `tests/test_spend_project.py`.
@@ -66,7 +123,7 @@ backend-structure W5 ──> 1 (кредиты Kiro)   ──┐
   - Приёмка: RouterAI показывает `-8,59 %` (3 655,91 против 4 000,01); 17–19.11 даёт
     `book-over-bill` (1 844,78 против 1 641,40); леджер против журнала даёт `store-divergence`
     (1 008,86 против 5 878,09); DeepSeek помечен `no-counter`.
-  - _Requirements: 5.1–5.6_
+  - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.6_
 
 - [ ] 6. UI: строка сверки и таблица проектов
   - Файлы: `src/main.js`, `src/i18n.js`, `styles.css`.
@@ -74,7 +131,7 @@ backend-structure W5 ──> 1 (кредиты Kiro)   ──┐
     таблица проектов с валютами и сортом.
   - Приёмка: герой 6 170,81 ₽, не верхняя граница; ни одного `0 ₽` вместо отсутствующего
     значения; обе локали целы.
-  - _Requirements: 6.1–6.4_
+  - _Requirements: 6.1, 6.2, 6.3, 6.4_
 
 - [ ] 7. README: раздел про деньги
   - Файлы: `README.md`.

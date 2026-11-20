@@ -13,8 +13,71 @@ _Tests: yes_
 ## Task Dependency Graph
 
 ```
-W0 ──> W1 ──> W2 ──> W3 ──> W4 ──> W5 ──> [money-truth, telemetry-plane, realtime]
-                                    └──> W8 (независимый хвост)
+{
+  "waves": [
+    {
+      "id": "W0",
+      "tasks": [
+        "1"
+      ],
+      "dependsOn": []
+    },
+    {
+      "id": "W1",
+      "tasks": [
+        "2"
+      ],
+      "dependsOn": [
+        "W0"
+      ]
+    },
+    {
+      "id": "W2",
+      "tasks": [
+        "3"
+      ],
+      "dependsOn": [
+        "W1"
+      ]
+    },
+    {
+      "id": "W3",
+      "tasks": [
+        "4"
+      ],
+      "dependsOn": [
+        "W2"
+      ]
+    },
+    {
+      "id": "W4",
+      "tasks": [
+        "5"
+      ],
+      "dependsOn": [
+        "W3"
+      ]
+    },
+    {
+      "id": "W5",
+      "tasks": [
+        "6"
+      ],
+      "dependsOn": [
+        "W4"
+      ]
+    },
+    {
+      "id": "W8",
+      "tasks": [
+        "7"
+      ],
+      "dependsOn": [
+        "W0"
+      ]
+    }
+  ]
+}
 ```
 
 **Это первая спека в очереди.** Деньги и метрики переписываются поверх готовой структуры, а не в
@@ -32,7 +95,7 @@ W0 ──> W1 ──> W2 ──> W3 ──> W4 ──> W5 ──> [money-truth, 
   - Приёмка: `py -3 serve.py --dump-state tests/fixtures/state-dir` совпадает с golden;
     `--selftest` зелёный; `test_layering` и `test_readonly` зелёные и падают на подложенном
     нарушении; сервер поднимается и отдаёт `/api/state`.
-  - _Requirements: 1.1–1.5, 2.1–2.5, 3.1–3.3_
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.2, 3.3_
 
 - [ ] 2. W1: `util` + `domain`
   - Файлы: `harness/util/*.py`, `harness/domain/*.py`, `tests/test_domain_*.py`.
