@@ -8,36 +8,62 @@ _Tests: yes_
 
 Сессии становятся корнем трассировки, рантаймы подключаются адаптерами с общим контрактом,
 спаны хранятся в `harness.db` (schema v2), KPI агентов считаются по контракту владельца,
-аномалии разбирает судья с бюджетом. Зависит от `money-truth` (деньги) и `backend-structure`
-(куда кладётся код).
-
-## Task Dependency Graph
-
-```
-backend-structure W5 ──> P0 (сессии) ──> P1a (контракт адаптера) ──> P1b (opencode) ──> P1c (kiro)
-        │                        │                          │
-        └──> money-truth ────────┴──> P1d (KPI + экран) <────┘
-                                          │
-                                          └──> P2 (судья) ──> P3 (drill-down)
-```
+аномалии разбирает судья с бюджетом.
 
 **Порядок: третья спека.** После `backend-structure` (куда кладётся код) и `money-truth` (деньги
 в KPI должны быть верными до того, как их увидят агенты).
 
+Половина задач — **доработки харнесса**, а не дашборда: без них трассировка формально работает, но
+привязка сессии к диспатчу остаётся догадкой, спаны никто не пишет в журнал, а блок `METRICS:`
+неоткуда прочитать.
+
+## Task Dependency Graph
+
+```
+1 (писатель: схема v2) ──> 2 (маркер диспатча) ──┐
+        │                                          ├─> 5 (ingest + расписание)
+        ├─> 3 (сессии из overhead) ────────────────┤
+        └─> 4 (контракт адаптера + envelope) ──> 6 (opencode) ──> 7 (kiro)
+                                                   │                │
+                                           8 (reportTail + METRICS) ┴─> 9 (KPI + экран) ──> 10 (судья) ──> 11 (drill-down)
+```
+
+1 и 2 — блокирующие: без писателя нет таблиц, без маркера нет точной привязки.
 
 ## Tasks
 
-- [ ] 1. P0: схема v2 и сессии из существующих данных
-  - Файлы: `harness-db.py` (миграция v1→v2), `harness/sources/sessions.py`,
-    `harness/views/sessions.py`, `tests/fixtures/spans/**`.
-  - Таблицы `sessions`/`spans`/`judgements`/`telemetry_meta`; сессии собираются из `overhead` и
-    журнала: `origin`, `repo`, `purpose`, `models[]`, `liveness`; деньги — по `money-rules`.
+- [ ] 1. Писатель: схема v2 и команды для спанов
+  - Файлы: `scripts/harness-db.py` (или `harness/journal_writer.py` после W8),
+    `tests/test_harness_db.py`, `tests/fixtures/spans/**`.
+  - Миграция v1→v2 без потери данных: `sessions`, `spans`, `judgements`, `telemetry_meta`,
+    колонки `dispatches.session_id/join_kind/capability`. Новые команды `session`, `span`,
+    `judgement`, `telemetry-meta`; upsert по ключу; при недоступной базе — код 3 и outbox.
+  - Приёмка: `init` на копии живой базы создаёт v2 и сохраняет все строки; повторный `span` не
+    плодит строк; недоступная база даёт код 3 и запись в `harness-db-outbox.jsonl`; старые тесты
+    `test_harness_db.py` зелёные без правок.
+  - _Requirements: 2.1, 2.2, 7.4_
+
+- [ ] 2. Маркер диспатча в лаунчере
+  - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git; снимок фрагмента в
+    `.opencode/specs/telemetry-plane/orca-marker-snippet.ps1`).
+  - `start`: запись `.harness/dispatch.json` в worktree + `HARNESS_DISPATCH_ID` в окружение
+    раннера; закрытие диспатча/задачи — удаление маркера. Ошибка записи не валит диспатч.
+  - Приёмка: после `start` маркер существует и содержит `dispatchId`/`taskKey`; после `close`
+    маркера нет; диспатч на 890 исторических задач не ломается (маркер пишется только при
+    запуске); при read-only worktree — предупреждение и продолжение.
+  - _Requirements: 7.1, 7.2, 4.4_
+
+- [ ] 3. Сессии из существующих данных
+  - Файлы: `harness/sources/sessions.py`, `harness/views/sessions.py`,
+    `tests/test_sessions_origin.py`.
+  - `origin`, `repo`, `purpose`, `models[]`, `liveness` из `overhead` + журнала; деньги — по
+    `money-rules` (сорта, а не одна колонка).
   - Приёмка: эта сессия (`ses_e071…`) видна как `interactive` в `harness-dashboard` с заголовком
     в `purpose`; 47 сессий каталога отдельной строкой; 234 «running» распадаются на живые и
-    `stale`; миграция на копии живой базы проходит, старая схема читается.
-  - _Requirements: 1.1–1.6, 2.1, 2.4_
+    `stale`; сессии с `parent_id` — `subagent`.
+  - _Requirements: 1.1–1.6, 2.4_
 
-- [ ] 2. P1a: контракт адаптера, реестр и `envelope`
+- [ ] 4. Контракт адаптера, реестр и `envelope`
   - Файлы: `harness/sources/runtimes/base.py`, `_stubs.py`, `tests/test_adapter_contract.py`.
   - `probe/sessions/spans/capability`, декоратор регистрации, `envelope`, заглушки claude и codex
     с `available: false`, фикстуры-образцы их транскриптов.
@@ -45,45 +71,71 @@ backend-structure W5 ──> P0 (сессии) ──> P1a (контракт а�
     доказывает, что ядро не содержит имён рантаймов; заглушки возвращают `available: false`.
   - _Requirements: 3.1–3.3_
 
-- [ ] 3. P1b: адаптер opencode и сверка `ccusage`
+- [ ] 5. Ingest и расписание
+  - Файлы: `harness/telemetry/ingest.py`, `C:\Users\alex4\.config\opencode\scripts\harness-sync.ps1`
+    (вне git; снимок в спеке), `tests/test_ingest.py`.
+  - Чтение хвоста по `telemetry_meta`, запись через писатель, идемпотентность; вызов из
+    `harness-sync.ps1` рядом с текущим продюсером; lock уже есть.
+  - Приёмка: два прогона на одном окне не меняют число строк; новый диспатч появляется в `spans`
+    в пределах одного такта синхронизации; при отсутствии `ccusage` или базы ingest не падает.
+  - _Requirements: 7.5, 7.6, 2.2_
+
+- [ ] 6. Адаптер opencode и сверка `ccusage`
   - Файлы: `harness/sources/runtimes/opencode.py`, `harness/sources/external/ccusage.py`,
     `scripts/harness-telemetry-check.ps1`, `tests/test_adapter_opencode.py`.
-  - Сессии из `opencode.db` (`session_v2` + `session_message` + `part`), спаны `turn`/`tool`;
-    сверка токенов с материализованными агрегатами и с `ccusage`.
+  - Сессии из `opencode.db`; спаны `turn`/`tool`; сверка токенов с `session_v2` и с `ccusage`.
   - Приёмка: сумма спанов `turn` равна `session_v2.tokens_*`; `tokenAgreement` 100 % на 17
-    сопоставимых сессиях; `token-drift` валит проверку с кодом 1; `rate-drift` печатается, но
-    не валит.
-  - _Requirements: 3.4, 2.2, 2.3_
+    сопоставимых сессиях; `token-drift` валит проверку с кодом 1, `rate-drift` печатается, но не
+    валит; маркер даёт `join_kind = session-id` на свежем диспатче.
+  - _Requirements: 3.4, 2.2, 2.3, 4.1_
 
-- [ ] 4. P1c: адаптер Kiro
+- [ ] 7. Адаптер Kiro
   - Файлы: `harness/sources/runtimes/kiro.py`, `tests/test_adapter_kiro.py`.
-  - `messages.jsonl`: `turn_start`/`turn_end`, `tool_call`/`tool_result` (success, durationMs),
+  - `turn_start`/`turn_end`, `tool_call`/`tool_result` (`success`, `durationMs`),
     `pending_interaction` → `interaction`, `usage_summary` → кредиты финальным значением.
-  - Приёмка: спаны совпадают по числу с событиями в фикстуре; TTFT помечен `estimated`;
-    `tool_error_rate` считается; кредиты берутся финальным значением.
+  - Приёмка: число спанов совпадает с событиями фикстуры; TTFT помечен `estimated`;
+    `tool_error_rate` считается; кредиты — финальные, не сумма.
   - _Requirements: 2.3, 3.2_
 
-- [ ] 5. P1d: контракт KPI и экран Agents
-  - Файлы: `harness/views/agents.py`, `harness-agents.jsonl` (образец в спеке),
-    `src/main.js`, `src/i18n.js`, `styles.css`.
-  - Чтение контракта, агрегация только по `origin = dispatch` и сильной привязке, строка
-    «владелец», строка возможностей, «нет в рантайме», «KPI частичный».
-  - Приёмка: агенты из файла видны с KPI; интерактивные сессии не входят в KPI; при отсутствии
-    возможности ячейка говорит «нет в рантайме»; unknown-рантайм показывает конверт.
-  - _Requirements: 5.1–5.5_
+- [ ] 8. `reportTail` и разбор блока `METRICS:`
+  - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git; снимок в спеке),
+    `harness/telemetry/claims.py`, `tests/test_claims.py`.
+  - На завершении диспатча — сохранить последние ≤8 КБ вывода в запись; парсер `METRICS:` →
+    `capability: "claimed"`; отсутствие блока → `claim_missing` (если у агента не `report:false`).
+  - Приёмка: диспатч с блоком даёт `claimed`-значения и `claim_accuracy`; без блока —
+    `claim_missing`; отчёт в 20 КБ обрезается, не ломая запись; `orca-orch read` не меняется по
+    форме.
+  - _Requirements: 5.4, 5.5, 7.3_
 
-- [ ] 6. P2: судья
+- [ ] 9. Контракт KPI и экран Agents
+  - Файлы: `harness/views/agents.py`, `harness-agents.jsonl` (образец в спеке), `src/main.js`,
+    `src/i18n.js`, `styles.css`.
+  - Чтение контракта; агрегация только по `origin = dispatch` и сильной привязке; строка
+    «владелец», строка возможностей, «нет в рантайме», «KPI частичный».
+  - Приёмка: агенты из файла видны с KPI; интерактивные сессии в KPI не входят; при отсутствии
+    возможности ячейка говорит «нет в рантайме»; unknown-рантайм показывает конверт.
+  - _Requirements: 5.1–5.3_
+
+- [ ] 10. Судья
   - Файлы: `harness/telemetry/{triggers,judge}.py`, `tests/test_judge.py`.
   - Шесть триггеров + 10 % случайных; рубрика и версия; бюджет 100 ₽/мес; калибровка на 30
     сессиях; запрет самооценки.
-  - Приёмка: триггеры срабатывают по фикстурам; превышение бюджета выключает судью с
-    сообщением; самооценка отвергается; вердикт без калибровки помечается `uncalibrated`.
+  - Приёмка: триггеры срабатывают по фикстурам; превышение бюджета выключает судью с сообщением;
+    самооценка отвергается; вердикт без калибровки помечается `uncalibrated`.
   - _Requirements: 6.1–6.5_
 
-- [ ] 7. P3: drill-down по сессии
+- [ ] 11. Drill-down по сессии
   - Файлы: `src/main.js`, `src/i18n.js`, `styles.css`.
   - Дерево `turn → tool`, TTFT, токены, ошибки инструментов, `interaction`, `join_kind`,
     `liveness`, блок `claimed` рядом с `measured`.
-  - Приёмка: клик по сессии открывает дерево с числами, совпадающими со спан-таблицей;
-    `claimed` визуально отделён; deep-link на сессию работает.
+  - Приёмка: числа в дереве совпадают со спанами; `claimed` визуально отделён; deep-link на
+    сессию работает.
   - _Requirements: 1.2, 5.5_
+
+- [ ] 12. (отложено, P2) Спyл хуков для claude и codex
+  - Файлы: `harness/telemetry/hooks.py`, `~/.config/opencode/hooks/*.cmd` (вне git).
+  - Своя обёртка в цепочке хуков пишет событие в `state/harness-hooks.jsonl` и не мешает обёртке
+    Орки. Сейчас не делается: в диспатчах Орки этих рантаймов 2 против 890.
+  - Приёмка (когда возьмётся): хук даёт `join_kind = hook`; без спула привязка остаётся
+    `dir-window` и это видно в строке.
+  - _Requirements: 7.7_

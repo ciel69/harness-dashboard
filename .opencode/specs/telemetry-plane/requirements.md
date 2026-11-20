@@ -99,6 +99,31 @@ Kiro против 216.
    помечаться `uncalibrated` и не входить в KPI.
 5. WHEN судья оценивает сессию той же модели, что он сам THE он SHALL отказаться (правило P7).
 
+## Requirement 7: Доработки харнесса (без них трассировка неверна)
+
+Дашборд может правильно показать только то, что харнесс правильно записал. Эти изменения
+трогают `orca-orch.ps1`, `harness-sync.ps1` и `harness-db.py`, а не сервер.
+
+### Acceptance Criteria
+
+1. WHEN `orca-orch start` создаёт диспатч THE он SHALL записать в worktree
+   `.harness/dispatch.json` (`dispatchId, taskKey, role, agent, runtime, model, startedAt`) и
+   выставить `HARNESS_DISPATCH_ID` в окружение рантайма; WHEN диспатч закрыт THE маркер SHALL
+   быть удалён.
+2. WHEN маркер найден адаптером THE привязка SHALL быть `session-id` (1.0); WHEN маркера нет THE
+   привязка SHALL деградировать до `dir-window`/`dir` и SHALL NOT выдавать 1.0.
+3. WHEN диспатч завершается THE `orca-orch` SHALL сохранить хвост вывода в запись диспатча
+   (`reportTail`, не больше 8 КБ), чтобы блок `METRICS:` читался без живого терминала.
+4. WHEN `harness-db.py` получает команды `session`, `span`, `judgement`, `telemetry-meta` THE он
+   SHALL остаться **единственным писателем**; при недоступной базе — код 3 и строка в outbox, как
+   для существующих команд.
+5. WHEN `harness-sync.ps1` срабатывает по расписанию THE он SHALL вызывать ingest спанов, а
+   ingest SHALL читать только хвост по watermark `telemetry_meta`.
+6. WHEN ingest запускается дважды на одном окне THE число строк в `spans` SHALL NOT измениться.
+7. WHEN рантайм пишет хук THE его события SHALL попадать в `state/harness-hooks.jsonl`
+   (спул), даже если дашборд не запущен; WHEN спула нет THE `join_kind` SHALL быть `dir-window`,
+   а не `hook`.
+
 ## Non-goals
 
 - Не строим real-time (отдельная спека `realtime`).
