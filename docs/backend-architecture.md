@@ -199,6 +199,8 @@ harness-dashboard/
 │   │   ├── overhead.py  pricing.py  account.py  orca.py
 │   │   ├── journal.py            # harness.db, mode=ro: tasks, dispatches, gates, claims
 │   │   ├── specs_on_disk.py      # .kiro/specs, .opencode/specs, git
+│   │   ├── external/             # вызов чужого CLI (единственное место с subprocess)
+│   │   │   └── ccusage.py        # сессии/токены/стоимость 20 рантаймов, оракул (telemetry 8.5)
 │   │   └── runtimes/             # адаптеры рантаймов (telemetry-plane, раздел 8)
 │   │       ├── base.py           # Adapter protocol + registry + envelope
 │   │       ├── opencode.py  kiro.py
@@ -483,7 +485,11 @@ SECTION_REGISTRY = {
 не импортирует `http.server`; `subprocess` встречается только в `app/jobs.py`.
 
 **5.2. `tests/test_readonly.py`** — AST-проверка запрета записи (принцип A2). Список
-разрешённых исключений явный и в одном месте, с комментарием, почему.
+разрешённых исключений явный и в одном месте, с комментарием, почему. `subprocess` разрешён
+ровно в двух местах: `app/jobs.py` (запуск эвалов) и `sources/external/` (вызов чужого CLI,
+например `ccusage` для сверки) — это единственные два случая, когда мы что-то запускаем, и оба
+запускают только чтение.
+
 
 **5.3. `tests/test_state_parity.py`** — главный инструмент переезда:
 
