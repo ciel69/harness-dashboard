@@ -1015,10 +1015,63 @@ function renderOverview() {
 
   renderEfficiency();
   renderSpendChart(s);
+  renderProviderLine(s);
   renderHeatmap(s);
 
   renderChart();
   renderViolationChart();
+}
+
+/* ------------------------------------------------------------------ */
+/* the provider's own bill, under the spend chart                      */
+/* ------------------------------------------------------------------ */
+
+/* The one line under "Траты по дням" that stops the board from pretending the
+   priced rows are the whole bill: the provider's own spend for today next to
+   what the board could attribute to work. `spend.provider` is the provider
+   account line (source `/api/key/usage`), `measuredTodayRub` the day it ends on
+   and `unattributedTodayRub` the difference, which keeps its sign - a day the
+   board over-estimated prints a negative gap instead of a clamped zero.
+
+   A stale account line is not today's spend, so a `provider.at` from another
+   day renders the same honest empty state as a missing block: "не измерено",
+   never `0 ₽`. The frontend repeats that check because it reads a payload it
+   does not build; the server nulls the block on its own clock. */
+const PROVIDER_DAY_KEYS = 10; // "YYYY-MM-DD" of an ISO stamp, no date parsing
+
+function utcDayKey(now) {
+  if (now instanceof Date) return now.toISOString().slice(0, PROVIDER_DAY_KEYS);
+  return String(now || new Date().toISOString()).slice(0, PROVIDER_DAY_KEYS);
+}
+
+/* `now` is the snapshot clock (`summary.generatedAt`), not the browser's: the
+   server decided today from its own UTC clock, and a page must not disagree
+   with the payload it was handed about what "today" means. */
+export function providerLineView(spend, now) {
+  const today = utcDayKey(now);
+  const provider = spend && spend.provider;
+  /* Same coercion as `moneyCell`: the server sends a number, but a string total
+     is a number too, and the file has one way to read a figure. */
+  const raw = provider ? provider.spendTodayRub : null;
+  const total = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+  const stamped = provider && String(provider.at || '').slice(0, PROVIDER_DAY_KEYS);
+  const view = { text: t('spend.providerUnknown'), title: t('spend.providerWhy') };
+  if (!Number.isFinite(total) || stamped !== today) return view;
+  view.text = t('spend.provider', {
+    total: moneyCell(total),
+    measured: moneyCell(spend.measuredTodayRub),
+    gap: moneyCell(spend.unattributedTodayRub),
+  });
+  return view;
+}
+
+function renderProviderLine(summary) {
+  const line = $('spend-provider');
+  if (!line) return;
+  const clock = (state.data && state.data.generatedAt) || new Date();
+  const view = providerLineView(summary && summary.spend, clock);
+  line.textContent = view.text;
+  line.title = view.title;
 }
 
 /* ------------------------------------------------------------------ */

@@ -171,6 +171,9 @@ export const I18N = {
     'spend.caption': '{days} day(s) \u00b7 {measured} measured \u00b7 {estimated} with estimate',
     'spend.captionEstimated': 'dollars, credits and subscriptions converted at the day\'s rate',
     'spend.range': '{from} – {to} \u00b7 {days} day(s)',
+    'spend.provider': 'provider: {total} \u20bd today \u00b7 attributed {measured} \u20bd \u00b7 unattributed {gap} \u20bd',
+    'spend.providerUnknown': 'provider: not measured',
+    'spend.providerWhy': 'provider total comes from /api/key/usage; attribution comes from session logs, so a running worker and sessions outside tasks land there only after they close',
     'money.recordedVsSpend': 'Sum of recorded rows; may differ from spend where a row mixed currencies',
 
     'heat.title': 'Activity calendar',
@@ -770,6 +773,9 @@ export const I18N = {
     'spend.caption': '{days} дн. \u00b7 {measured} измерено \u00b7 {estimated} с оценкой',
     'spend.captionEstimated': 'доллары, кредиты и подписки конвертированы по курсу даты',
     'spend.range': '{from} – {to} \u00b7 {days} дн.',
+    'spend.provider': 'провайдер: {total} \u20bd сегодня \u00b7 распределено {measured} \u20bd \u00b7 не отнесено {gap} \u20bd',
+    'spend.providerUnknown': 'провайдер: не измерено',
+    'spend.providerWhy': 'сумма провайдера — из /api/key/usage; распределение — из логов сессий: работающий воркер и сессии вне задач попадают туда только после закрытия',
     'money.recordedVsSpend': 'Сумма по записанным строкам; может отличаться от трат там, где строка смешала валюты',
 
     'heat.title': 'Календарь активности',
