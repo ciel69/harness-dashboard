@@ -9,6 +9,12 @@
 package is really picked up: the self-tests below are the proof that this file
 can fail, not a wish.
 
+An import statement yields a candidate *set*, not one collapsed name: ``from
+harness import domain`` offers ``harness`` and ``harness.domain``, and a rule is
+satisfied when any candidate is. That is what keeps an alias legal - ``sources``
+may reach ``domain.models`` - while an edge that is legal in no reading is still
+reported. An empty target (the bare package root) is never allowed by default.
+
 Relative imports are resolved to the importing module's package before the
 table is consulted - ``from ..domain import money`` in ``sources/usage.py`` is
 the same edge as ``from domain import money``, and a level that walks above the
@@ -53,8 +59,7 @@ SUBPROCESS_FILES = ("app/jobs.py",)
 SUBPROCESS_DIRS = ("sources/external/",)
 
 # Requirement 2.6 - the transitional carrier is reachable from the shim only.
-CARRIER = "_legacy"
-CARRIER_ALLOWED_LAYER = "app"
+CARRIER, CARRIER_ALLOWED_LAYER = "_legacy", "app"
 
 # Requirement 2.3 - the exact module the transport layer owns, not the whole
 # `http` distribution: `import http.client` is nobody's business here.
@@ -106,23 +111,31 @@ def _resolve_relative(rel: str, level: int, module: str | None) -> str | None:
     return PACKAGE_NAME + ("." + ".".join(package) if package else "")
 
 
-def _imported_names(tree: ast.AST, rel: str) -> list[tuple[str, int, str | None]]:
-    """Every module name this file imports, as ``(dotted_name, lineno, alias)``.
+# One import statement as ``(candidate_names, lineno, shown_name)``: a candidate
+# *set* per statement, never one collapsed name. ``shown`` is what a message
+# names when the statement itself is malformed (a relative escape).
+Candidates = tuple[list[str], int, str]
 
-    ``from x import y`` yields ``x`` (alias None) and ``x.y`` (alias ``y``) too:
-    the AST cannot tell ``from domain import money`` (a module) from ``from
-    domain import Snapshot`` (a class), so ``_is_allowed`` judges both readings.
 
-    A relative import is resolved *before* any rule looks at the name, so
-    ``from ..domain import money`` in ``sources/`` is the same edge as ``from
-    domain import money``. One that escapes the package root is reported as
-    ``"<escapes package: ...>"``.
+def _candidates(tree: ast.AST, rel: str) -> list[Candidates]:
+    """Every import statement as ``(candidate_names, lineno, shown_name)``.
+
+    ``import a.b``        -> ``{a.b}``
+    ``from a.b import c`` -> ``{a.b, a.b.c}``: the AST cannot tell a submodule
+    from a class, so both readings are offered and a rule may accept either.
+    ``from a import *``   -> ``{a}``
+
+    A relative import is resolved against the importing file's package to an
+    absolute dotted name *first*, then read the same way, so ``from .. import
+    domain`` in ``sources/`` is the same statement as ``from harness import
+    domain``. A level that walks above the package root is reported as its own
+    violation instead of being dropped.
     """
-    names: list[tuple[str, int, str | None]] = []
+    statements: list[Candidates] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                names.append((alias.name, node.lineno, None))
+                statements.append(([alias.name], node.lineno, alias.name))
         elif isinstance(node, ast.ImportFrom):
             if node.level == 0:
                 base = node.module or ""
@@ -131,49 +144,29 @@ def _imported_names(tree: ast.AST, rel: str) -> list[tuple[str, int, str | None]
                 if resolved is None:
                     dots = "." * node.level
                     escaped = f"{dots}{node.module or ''}"
-                    names.append((f"{ESCAPES_PACKAGE}{escaped}", node.lineno, None))
+                    statements.append(
+                        ([f"{ESCAPES_PACKAGE}{escaped}"], node.lineno, escaped)
+                    )
                     continue
                 base = resolved
-            if base:
-                names.append((base, node.lineno, None))
-            for alias in node.names:
-                if alias.name != "*":
-                    leaf = f"{base}.{alias.name}" if base else alias.name
-                    names.append((leaf, node.lineno, alias.name))
-    return _dedupe(names)
+            names = [base] if base else []
+            names += [
+                f"{base}.{a.name}" if base else a.name
+                for a in node.names
+                if a.name != "*"
+            ]
+            shown = base or "*"
+            statements.append((names, node.lineno, shown))
+    return statements
 
 
-def _dedupe(names: list[tuple[str, int, str | None]]) -> list[tuple[str, int, str | None]]:
-    """Keep the base of a doubled name and carry the leaf's alias onto it.
-
-    ``from harness.domain import money`` yields ``harness.domain`` and
-    ``harness.domain.money``; one statement is one violation, so the base wins -
-    but its alias stays attached, so ``from domain import models`` is still
-    judged as the submodule ``domain.models`` by ``_is_allowed``.
-    """
-    aliases: dict[tuple[str, int], str | None] = {}
-    leaves: set[tuple[str, int]] = set()
-    for name, lineno, alias in names:
-        if "." in name:
-            head = (name.rsplit(".", 1)[0], lineno)
-            if any(other_name == head[0] and other_lineno == lineno for other_name, other_lineno, _ in names):
-                leaves.add((name, lineno))
-                aliases[head] = name.rsplit(".", 1)[1]
-    kept: list[tuple[str, int, str | None]] = []
-    for name, lineno, alias in names:
-        if (name, lineno) in leaves:
-            continue
-        kept.append((name, lineno, aliases.get((name, lineno), alias)))
-    return kept
-
-
-def _edge_target(name: str, layer: str) -> str | None:
+def _edge_target(name: str) -> str | None:
     """If ``name`` is an intra-package import, return the target's package path."""
-    if name == "harness":
+    if name == PACKAGE_NAME:
         return ""  # the package root itself - app-level, always legal
-    if not name.startswith("harness."):
+    if not name.startswith(PACKAGE_NAME + "."):
         return None
-    return name[len("harness."):]
+    return name[len(PACKAGE_NAME) + 1:]
 
 
 def _layer_entry_allows(entries: frozenset[str], target: str) -> bool:
@@ -183,35 +176,43 @@ def _layer_entry_allows(entries: frozenset[str], target: str) -> bool:
     (``domain.models``, ``sources.base``). A legal target must start with one of
     the source layer's entries: ``sources`` importing ``domain.models.money`` is
     legal, ``sources`` importing ``domain.money`` is not, and ``util`` importing
-    ``domain`` is not.
+    ``domain`` is not. An empty target (the bare package root) is admitted by no
+    row, which is why it is never a free pass.
     """
-    if not target:
-        return True  # `import harness` - the package root
     parts = target.split(".")
-    for size in range(len(parts), 0, -1):
-        if ".".join(parts[:size]) in entries:
-            return True
-    return False
+    return any(".".join(parts[:size]) in entries for size in range(len(parts), 0, -1))
 
 
-def _is_allowed(source_layer: str, target: str, alias: str | None = None) -> bool:
-    """True when a module in ``source_layer`` may import ``target``.
+def _edges_of(names: list[str]) -> list[str]:
+    """The intra-package targets among a statement's candidates, in order."""
+    targets = []
+    for name in names:
+        target = _edge_target(name)
+        if target is not None and target not in targets:
+            targets.append(target)
+    return targets
 
-    Judged both ways, because the AST cannot tell a submodule from a class: the
-    base package must be allowed, or ``base + "." + alias`` (so ``sources``
-    importing ``from domain import models`` stays green through
-    ``domain.models``, while ``domain`` alone is not in its row).
+
+def _is_allowed(source_layer: str, targets: list[str]) -> bool:
+    """True when at least one candidate target is an allowed edge.
+
+    A statement is legal when *any* of its readings is: ``sources`` importing
+    ``from harness.domain import models`` offers ``domain`` and ``domain.models``
+    and the second one is in the row. An empty target (the bare package root)
+    is not allowed by default - it is admitted only when it is genuinely one of
+    the candidates and the row names the root, which no row does.
     """
     entries = ALLOWED_EDGES.get(source_layer)
     if not entries:
         return False  # an unknown layer has no edges at all
     if source_layer == DOUBLED_LAYER:
         return True  # app imports everything
-    if _layer_entry_allows(entries, target):
-        return True
-    if alias:
-        return _layer_entry_allows(entries, f"{target}.{alias}" if target else alias)
-    return False
+    return any(_layer_entry_allows(entries, target) for target in targets)
+
+
+def _shortest(names: list[str]) -> str:
+    """The shortest candidate: what a violation message names."""
+    return min(names, key=lambda name: (len(name), name))
 
 
 def _path_allowed(rel: str, allowed: str) -> bool:
@@ -222,57 +223,77 @@ def _path_allowed(rel: str, allowed: str) -> bool:
     trailing slash makes the prefix match a real subdirectory and not a
     sibling such as ``sources/external_probe.py``.
     """
-    if allowed.endswith("/"):
-        return rel.startswith(allowed)
-    return rel == allowed
+    return rel.startswith(allowed) if allowed.endswith("/") else rel == allowed
+
+
+def _blocked_suffix(name: str, blocked: str) -> bool:
+    """True when ``blocked`` appears in ``name`` at a package-segment boundary.
+
+    ``http.server`` matches ``import http.server`` and ``from http import
+    server``, and would match a further submodule; it never matches
+    ``http.client``, whose segments do not start with it.
+    """
+    parts = name.split(".")
+    size = len(blocked.split("."))
+    return any(".".join(parts[i:i + size]) == blocked for i in range(len(parts) - size + 1))
 
 
 def _violation_message(
-    rel: str, layer: str, name: str, lineno: int, alias: str | None
+    rel: str, layer: str, names: list[str], lineno: int, shown: str
 ) -> str | None:
-    """The message for one import, or None when the import is legal.
+    """The message for one import statement, or None when the statement is legal.
 
-    Section 2 is one branch per requirement, and the carrier (2.6) is checked
-    before the table because it lives outside the package and never matches as
-    an intra-package edge.
+    Every rule reads the statement's candidate *set*, so ``from harness import
+    domain`` is judged as the same edge as ``import harness.domain``. Section 2
+    is one branch per requirement, in order; the carrier (2.6) lives outside the
+    package and never matches as an intra-package edge, and a branch whose
+    allowance applies leaves the rest of the statement alone.
     """
-    if name.startswith(ESCAPES_PACKAGE):
-        return (
-            f"{rel}:{lineno}: relative import {name[len(ESCAPES_PACKAGE):-1]!r} "
-            f"escapes the package root"
-        )
+    if any(name.startswith(ESCAPES_PACKAGE) for name in names):
+        return f"{rel}:{lineno}: relative import {shown!r} escapes the package root"
 
-    head = name.split(".")[0]
+    heads = [name.split(".")[0] for name in names]
 
-    if layer == "domain" and head in DOMAIN_FORBIDDEN:
-        return f"{rel}:{lineno}: domain imports {head!r} (domain must not import os, json or sqlite3)"
+    if layer == "domain":
+        for head in heads:
+            if head in DOMAIN_FORBIDDEN:
+                return (
+                    f"{rel}:{lineno}: domain imports {head!r} "
+                    f"(domain must not import os, json or sqlite3)"
+                )
 
-    # Keyed on the exact module, so `import http.client` stays legal: the
-    # message names what is actually checked.
-    if name == HTTP_MODULE and layer != "app":
-        return f"{rel}:{lineno}: {layer} imports {name!r} (only app may import http.server)"
+    if layer != "app" and any(_blocked_suffix(name, HTTP_MODULE) for name in names):
+        return f"{rel}:{lineno}: {layer} imports {HTTP_MODULE!r} (only app may import http.server)"
 
-    if head == "subprocess":
-        if not any(_path_allowed(rel, allowed) for allowed in SUBPROCESS_FILES + SUBPROCESS_DIRS):
+    if "subprocess" in heads:
+        allowed = any(_path_allowed(rel, path) for path in SUBPROCESS_FILES + SUBPROCESS_DIRS)
+        if not allowed:
             return (
                 f"{rel}:{lineno}: {layer} imports 'subprocess' "
                 f"(allowed only in app/jobs.py and sources/external/)"
             )
-        return None
+    elif CARRIER in heads and layer != CARRIER_ALLOWED_LAYER:
+        return f"{rel}:{lineno}: {layer} imports {CARRIER!r} (allowed only from app/)"
 
-    if head == CARRIER:
-        if layer != CARRIER_ALLOWED_LAYER:
-            return f"{rel}:{lineno}: {layer} imports {CARRIER!r} (allowed only from app/)"
-        return None
-
-    target = _edge_target(name, layer)
-    if target is None:
+    targets = _edges_of(names)
+    if not targets:
         return None  # an external import: not an intra-package edge
 
-    if _is_allowed(layer, target, alias):
+    if _is_allowed(layer, targets):
         return None
+    # Name the module the statement reaches for, not the root it unwinds to:
+    # `from harness import domain` is a statement about `harness.domain`, even
+    # though its candidate set holds the bare `harness` as well.
+    offending = [
+        _shortest([n for n in names if _edge_target(n) == t])
+        for t in targets
+        if t or len(names) == 1
+    ] or [_shortest(names)]
     allowed = ", ".join(sorted(ALLOWED_EDGES.get(layer, ()))) or "none"
-    return f"{rel}:{lineno}: {layer} imports {name!r} (allowed edges for {layer}: {allowed})"
+    return (
+        f"{rel}:{lineno}: {layer} imports {_shortest(offending)!r} "
+        f"(allowed edges for {layer}: {allowed})"
+    )
 
 
 def scan(root: Path) -> list[str]:
@@ -286,9 +307,8 @@ def scan(root: Path) -> list[str]:
     if not root.is_dir():
         return violations
 
-    for path in sorted(root.rglob("*.py")):
-        if "__pycache__" in path.parts:
-            continue
+    paths = [p for p in root.rglob("*.py") if "__pycache__" not in p.parts]
+    for path in sorted(paths):
         rel = _rel(root, path)
         layer = _layer(rel)
         source = path.read_text(encoding="utf-8")
@@ -298,8 +318,8 @@ def scan(root: Path) -> list[str]:
             violations.append(f"{rel}: does not parse ({exc.msg}, line {exc.lineno})")
             continue
 
-        for name, lineno, alias in _imported_names(tree, rel):
-            message = _violation_message(rel, layer, name, lineno, alias)
+        for names, lineno, shown in _candidates(tree, rel):
+            message = _violation_message(rel, layer, names, lineno, shown)
             if message:
                 violations.append(message)
 
@@ -355,17 +375,33 @@ class LayeringTests(unittest.TestCase):
         found = self.scan_files(**{"sources/usage.py": "from ..domain import money\n"})
         self.assert_one(found, "sources/usage.py:1", "sources imports 'harness.domain'")
 
-    def test_relative_legal_edge_is_not_reported(self):
-        """Requirement 2.1: `from . import util` in sources/ resolves to sources.util."""
-        self.assertEqual(self.scan_files(**{"sources/usage.py": "from . import util\n"}), [])
+    def test_package_alias_import_is_reported(self):
+        """Requirement 2.1: `from harness import domain` is the sources -> domain edge."""
+        found = self.scan_files(**{"sources/usage.py": "from harness import domain\n"})
+        self.assert_one(found, "sources/usage.py:1", "sources imports 'harness.domain'")
+
+    def test_relative_package_alias_import_is_reported(self):
+        """Requirement 2.1/2.5: `from .. import domain` resolves to the same edge."""
+        found = self.scan_files(**{"sources/usage.py": "from .. import domain\n"})
+        self.assert_one(found, "sources/usage.py:1", "sources imports 'harness.domain'")
+
+    def test_aliased_http_server_import_is_reported(self):
+        """Requirement 2.3: `from http import server` names http.server as plainly as `import`."""
+        found = self.scan_files(**{"views/page.py": "from http import server\n"})
+        self.assert_one(found, "views/page.py:1", "http.server")
+
+    def test_relative_package_alias_of_a_sibling_is_not_reported(self):
+        """Requirement 2.1: `from . import util` in sources/ is sources -> sources."""
+        found = self.scan_files(**{"sources/usage.py": "from . import util\n"})
+        self.assertEqual(found, [])
 
     def test_relative_import_above_package_root_is_reported(self):
         """Requirement 2.1: a level that walks above the root cannot be ignored."""
         found = self.scan_files(**{"sources/usage.py": "from ... import x\n"})
         self.assert_one(found, "sources/usage.py:1", "escapes the package root")
 
-    def test_submodule_alias_of_an_allowed_package_is_not_reported(self):
-        """Requirement 2.1: sources may import domain.models, so `from domain import models` passes."""
+    def test_aliased_submodule_of_an_allowed_package_is_not_reported(self):
+        """Requirement 2.1: sources may import domain.models, so the alias stays green."""
         source = "from harness.domain import models\nfrom ..domain import models\n"
         self.assertEqual(self.scan_files(**{"sources/usage.py": source}), [])
 
