@@ -303,6 +303,109 @@ try {
   console.error(`stale FAILED: ${error.message}`);
 }
 
+/* The estimate block: the sessions the provider invoice covers only in bulk,
+   priced by the rate blended from the priced dispatches. It keeps its own line
+   under the total - never mixed into a measured figure - and its breakdown lives
+   in the caption's tooltip, one line per model, closing with the sentence that
+   says the estimate never enters a measured total.
+
+   The live figure is ≈271 ₽ over 16 sessions, almost all of it
+   `plusvibe/claude-sonnet-5.5`; the fixture uses the same two models so the
+   rendered text is the one the board prints today. */
+const estimateBlock = {
+  providers: [
+    {
+      id: 'plusvibe', currency: 'RUB', providerTodayRub: 699.92, measuredTodayRub: 429.09,
+      gapRub: 270.83, balanceRub: 864.07, balanceUsd: null, requestsToday: 2520,
+    },
+    {
+      id: 'deepseek', currency: 'USD', providerTodayRub: null, measuredTodayRub: 287.23,
+      gapRub: 0.55, balanceRub: null, balanceUsd: 0.55, requestsToday: null,
+    },
+  ],
+  totalProviderTodayRub: 699.92,
+  totalMeasuredTodayRub: 716.32,
+  totalGapRub: 270.83,
+  estimatedRub: 271.29,
+  estimatedSessions: 16,
+  estimatedConfidence: 'blended',
+  estimatedReason: 'rate-from-priced-dispatches',
+  estimatedByModel: [
+    {
+      model: 'plusvibe/claude-sonnet-5.5', rate: 4.02e-06, rows: 6, tokens: 71987997,
+      rub: 269.83, sessions: 8, confidence: 'blended',
+    },
+    {
+      model: 'plusvibe/deepseek-v4.1-flash-1017', rate: 2.35e-07, rows: 31, tokens: 358951356,
+      rub: 1.46, sessions: 8, confidence: 'blended',
+    },
+  ],
+};
+
+try {
+  state.lang = 'ru';
+  const view = providerBlockView(estimateBlock, TODAY);
+  assert.deepEqual(view.lines, [
+    'PlusVibe: провайдер 699.92 \u20bd \u00b7 распределено 429.09 \u20bd \u00b7 не отнесено 270.83 \u20bd',
+    'DeepSeek: распределено 287.23 \u20bd \u00b7 баланс 0.55 $ \u00b7 провайдер дневную сумму не отдаёт',
+    'итого: провайдер 699.92 \u20bd + 1 без дневной цифры \u00b7 распределено 716.32 \u20bd \u00b7 не отнесено 270.83 \u20bd',
+    '\u2248 271.29 \u20bd в 16 сессиях не распределено: ставка выведена из оплаченных диспатчей',
+  ]);
+  const tip = view.title.split('\n');
+  assert.deepEqual(tip.slice(-3), [
+    'plusvibe/claude-sonnet-5.5: 269.83 \u20bd за 71\u2009987\u2009997 токенов (8 сессий, смешанная ставка)',
+    'plusvibe/deepseek-v4.1-flash-1017: 1.46 \u20bd за 358\u2009951\u2009356 токенов (8 сессий, смешанная ставка)',
+    'оценка приблизительна и никогда не входит в измеренный итог',
+  ]);
+  assert.ok(tip[0], 'the provider explanation stays above the breakdown');
+  console.log('estimate [ru]');
+  console.log(`  ${view.lines.at(-1)}`);
+  tip.slice(-3).forEach((line) => console.log(`  ${line}`));
+
+  state.lang = 'en';
+  const en = providerBlockView(estimateBlock, TODAY);
+  assert.equal(
+    en.lines.at(-1),
+    '\u2248 271.29 \u20bd across 16 sessions unattributed: rate derived from priced dispatches',
+  );
+  assert.deepEqual(en.title.split('\n').slice(-3), [
+    'plusvibe/claude-sonnet-5.5: 269.83 \u20bd over 71\u2009987\u2009997 tokens (8 sessions, blended rate)',
+    'plusvibe/deepseek-v4.1-flash-1017: 1.46 \u20bd over 358\u2009951\u2009356 tokens (8 sessions, blended rate)',
+    'the estimate is an approximation and never enters a measured total',
+  ]);
+  console.log('estimate [en]');
+  console.log(`  ${en.lines.at(-1)}`);
+  en.title.split('\n').slice(-3).forEach((line) => console.log(`  ${line}`));
+} catch (error) {
+  failures += 1;
+  console.error(`estimate FAILED: ${error.message}`);
+}
+
+/* An estimate of nothing is noise, and `0 ₽` would be the one lie this block
+   cannot tell: the inferred work would read as worthless. So a zero, a null and
+   an absent block all render no line - the provider caption keeps exactly the
+   lines it had before the block existed. */
+try {
+  state.lang = 'en';
+  const baseline = providerBlockView(estimateBlock, TODAY).lines.slice(0, -1);
+  const zero = { ...estimateBlock, estimatedRub: 0 };
+  const nulled = { ...estimateBlock, estimatedRub: null };
+  const absent = { ...estimateBlock };
+  delete absent.estimatedRub;
+  for (const [name, fixture] of [['zero', zero], ['null', nulled], ['absent', absent]]) {
+    const view = providerBlockView(fixture, TODAY);
+    assert.deepEqual(view.lines, baseline, `${name} must render no estimate line`);
+    assert.ok(!view.title.includes('never enters a measured total'), `${name} must not carry the breakdown`);
+  }
+  /* A negation is not an estimate either: the block only ever sums known
+     figures, so a negative one is a broken payload, not money. */
+  assert.deepEqual(providerBlockView({ ...estimateBlock, estimatedRub: -5 }, TODAY).lines, baseline);
+  console.log('estimate-absent');
+} catch (error) {
+  failures += 1;
+  console.error(`estimate-absent FAILED: ${error.message}`);
+}
+
 /* A payload with no spend block says nothing, one with a spend block but no
    provider list keeps the old single line, and an empty list is the honest
    empty state rather than a blank caption. A malformed entry is skipped, and a

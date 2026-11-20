@@ -179,6 +179,12 @@ export const I18N = {
     'spend.provNoFigure': '{name}: attributed {measured} \u00b7 balance {balance} \u00b7 the provider does not publish a daily figure',
     'spend.total': 'total: provider {total} \u00b7 attributed {measured} \u00b7 unattributed {gap}',
     'spend.totalNoFigure': '+ {n} without a daily figure',
+    /* The estimated half of the PlusVibe bill: the `\u2248` belongs to the
+       sentence, not to the figure, so no reader can take it for a measured
+       number. {rub} is the number only; the currency stays in the text. */
+    'spend.estimate': '\u2248 {rub} \u20bd across {n} sessions unattributed: rate derived from priced dispatches',
+    'spend.estimateModel': '{model}: {rub} \u20bd over {tokens} tokens ({sessions} sessions, blended rate)',
+    'spend.estimateWhy': 'the estimate is an approximation and never enters a measured total',
     'spend.providerWhy': 'provider total comes from /api/key/usage; attribution comes from session logs, so a running worker and sessions outside tasks land there only after they close; the DeepSeek balance comes from api.deepseek.com/user/balance, and its daily figure is derived from session logs because the provider publishes none; the total\'s provider figure cannot include a provider that publishes no daily spend, which is why the attributed sum can be larger',
     'money.recordedVsSpend': 'Sum of recorded rows; may differ from spend where a row mixed currencies',
 
@@ -787,6 +793,12 @@ export const I18N = {
     'spend.provNoFigure': '{name}: распределено {measured} \u00b7 баланс {balance} \u00b7 провайдер дневную сумму не отдаёт',
     'spend.total': 'итого: провайдер {total} \u00b7 распределено {measured} \u00b7 не отнесено {gap}',
     'spend.totalNoFigure': '+ {n} без дневной цифры',
+    /* Оценочная половина счёта PlusVibe: `\u2248` стоит в предложении, а не в
+       цифре, чтобы её нельзя было прочитать как измеренную сумму. {rub} — только
+       число, валюта остаётся в тексте. */
+    'spend.estimate': '\u2248 {rub} \u20bd в {n} сессиях не распределено: ставка выведена из оплаченных диспатчей',
+    'spend.estimateModel': '{model}: {rub} \u20bd за {tokens} токенов ({sessions} сессий, смешанная ставка)',
+    'spend.estimateWhy': 'оценка приблизительна и никогда не входит в измеренный итог',
     'spend.providerWhy': 'сумма провайдера — из /api/key/usage; распределение — из логов сессий: работающий воркер и сессии вне задач попадают туда только после закрытия; баланс DeepSeek — из api.deepseek.com/user/balance, а дневная сумма считается по логам сессий, потому что провайдер её не публикует; сумма провайдера в итоге не может включать провайдера, который не публикует дневную трату, поэтому распределённое может оказаться больше',
     'money.recordedVsSpend': 'Сумма по записанным строкам; может отличаться от трат там, где строка смешала валюты',
 
