@@ -20,10 +20,8 @@ import argparse
 import calendar
 import datetime as dt
 import json
-import math
 import os
 import re
-import statistics
 import sqlite3
 import subprocess
 import sys
@@ -33,6 +31,23 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, urlparse
+
+# W1: what moved to harness/ comes back here, so every call site in this file
+# keeps working and the behaviour stays bit-identical. A moved definition below
+# is an import, not a copy - the two cannot drift apart.
+from harness.domain.account import _account_currency, _account_deepseek, _account_plusvibe, \
+    _today_day, account_block, provider_entries
+from harness.domain.credits import build_valuation, pricing_day, rate_at, rate_of, \
+    rate_ref, rate_selection, row_credit_day, row_estimates, rub_from_usd, \
+    subscriptions_for_day
+from harness.domain.limits import limit_status
+from harness.domain.money import row_is_priced, session_currency, session_parts, \
+    spend_components, work_breakdown
+from harness.domain.rates import BLENDED_CONFIDENCE, ESTIMATE_REASON, MIN_RATE_TOKENS, \
+    derive_model_rates
+from harness.domain.violations import VIOLATION_KINDS, outcome_of, row_violations
+from harness.util.numbers import as_num, percentile, round2, round4
+from harness.util.timeutil import parse_ts
 
 VERSION = "1.0.0"
 
@@ -78,9 +93,8 @@ MIN_SAMPLE = 5                   # below this a percentage is not trustworthy
 # Requirement 10.5: a `(provider, model)` pair is checked once it has this many
 # usable rows in the window, and a row more than 5x - or less than 1/5 - off the
 # pair's median implied price is flagged `costInconsistent`.
-MIN_CHECKED_SESSION_ROWS = 5
-INCONSISTENT_HIGH = 5.0
-INCONSISTENT_LOW = 0.2
+# The three constants moved to `harness.domain.money` with `price_flag`; this
+# file reads them from there (see the import block).
 
 # Kept identical to the absolute file path for the relocation into `_legacy/`: as a
 # relative path, `abspath` reintroduces the interpreter's current directory, so it is
@@ -238,42 +252,8 @@ class DataError(Exception):
 # parsing helpers
 # --------------------------------------------------------------------------- #
 
-_FRACTION = re.compile(r"\.(\d+)")
-
-
-def parse_ts(value):
-    """ISO-8601 -> aware UTC datetime, or None. Missing timezone is read as UTC."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    text = text.replace("Z", "+00:00")
-    text = _FRACTION.sub(lambda m: "." + m.group(1)[:6], text, count=1)
-    try:
-        parsed = dt.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc)
-
-
-def as_num(value):
-    """Numeric value or None. Null, '' and booleans are missing, never 0."""
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return None
-        try:
-            return float(text)
-        except ValueError:
-            return None
-    return None
+# `parse_ts`, `as_num`, `round2`, `round4` and `percentile` are imported above
+# from `harness.util`; `limit_status` from `harness.domain.limits`.
 
 
 def as_bool(value):
@@ -286,92 +266,12 @@ def as_bool(value):
     return None
 
 
-def round2(value):
-    return None if value is None else round(value, 2)
-
-
-def round4(value):
-    return None if value is None else round(value, 4)
-
-
-def percentile(values, q):
-    """Linear-interpolation percentile (same method the review harness uses)."""
-    vals = sorted(v for v in values if v is not None)
-    if not vals:
-        return None
-    k = (len(vals) - 1) * q
-    low = math.floor(k)
-    high = min(low + 1, len(vals) - 1)
-    return vals[low] + (vals[high] - vals[low]) * (k - low)
-
-
-def limit_status(value, limit, sample=None, min_sample=MIN_SAMPLE):
-    """red over the limit, yellow near it or on a thin sample, green otherwise."""
-    if value is None:
-        return "unknown"
-    if value > limit:
-        return "red"
-    if sample is not None and sample < min_sample:
-        return "yellow"
-    if limit and value >= limit * 0.8:
-        return "yellow"
-    return "green"
-
-
 # --------------------------------------------------------------------------- #
 # violations
 # --------------------------------------------------------------------------- #
 
-# Each registry rule names a metric "violations:<kind>". A kind is computable
-# only when the ledger actually carries the field the policy talks about.
-VIOLATION_KINDS = {
-    "task-over-30min": {
-        "label": "work minutes > 30",
-        "field": "workMinutesMax",
-        "limit": WORK_LIMIT_MINUTES,
-        "test": lambda v: v > WORK_LIMIT_MINUTES,
-    },
-    "continue-after-gate": {
-        "label": "continuations > 0",
-        "field": "continuations",
-        "limit": 0.0,
-        "test": lambda v: v > 0,
-    },
-    "over-90min-to-gate": {
-        "label": "minutes to first gate > 90",
-        "field": "minutesToFirstGate",
-        "limit": FIRST_GATE_LIMIT_MINUTES,
-        "test": lambda v: v > FIRST_GATE_LIMIT_MINUTES,
-    },
-    # The ledger currently records no test activity, so this kind counts as
-    # uncomputable instead of silently reporting a healthy zero.
-    "experiment-no-tests": {
-        "label": "tests written in an experiment spec",
-        "field": None,
-        "limit": None,
-        "test": None,
-    },
-}
-
-
-def row_violations(row):
-    kinds = []
-    for kind, spec in VIOLATION_KINDS.items():
-        test = spec["test"]
-        if test is None:
-            continue
-        value = row.get(spec["field"])
-        if value is not None and test(value):
-            kinds.append(kind)
-    return kinds
-
-
-def outcome_of(metric):
-    if not isinstance(metric, str):
-        return None
-    if metric.startswith("violations:"):
-        return metric.split(":", 1)[1].strip()
-    return None
+# `VIOLATION_KINDS`, `row_violations` and `outcome_of` moved to
+# `harness.domain.violations`; the registry's thresholds moved with them.
 
 
 # --------------------------------------------------------------------------- #
@@ -732,18 +632,9 @@ def load_dispatches(cache, path):
 # Kiro credit valuation
 # --------------------------------------------------------------------------- #
 
-def pricing_day(value):
-    """`YYYY-MM-DD` from the price file, or None. Days are dates, never instants."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-        return None
-    try:
-        dt.date.fromisoformat(text)
-    except ValueError:
-        return None
-    return text
+# `pricing_day` and the rate helpers below are imported from
+# `harness.domain.credits`; `_validate_pricing` and `load_pricing` stay here
+# because they read a file.
 
 
 def _validate_pricing(raw):
@@ -866,49 +757,8 @@ def load_pricing(cache, path, strict=False):
     return pricing, problems
 
 
-def rate_selection(pricing, day):
-    """(tier, fx_entry) chosen for a UTC day, or (None, None) before the first period.
-
-    The credit rate and the FX rate are chosen independently: each takes the last
-    entry whose `validFrom` is not after the day. A row between two FX dates but
-    inside one tier period therefore keeps the tier of the older period while
-    taking the newer rate - which is what `rateRef` spells out.
-
-    The two source entries are returned, not just their product: the tooltip has
-    to show the rate in USD per credit and the FX rate with their dates, and it
-    must show the very entries the rubles were computed from.
-    """
-    if not pricing or not day:
-        return None, None
-    tiers = [tier for tier in pricing.get("tiers") or () if tier["validFrom"] <= day]
-    fx = [entry for entry in pricing.get("fx") or () if entry["validFrom"] <= day]
-    if not tiers or not fx:
-        return None, None
-    tier_day = max(tier["validFrom"] for tier in tiers)
-    # Packages sharing a date cost the same by rule; the reference names the
-    # smallest id, so the label never depends on the order of the file.
-    tier = min((item for item in tiers if item["validFrom"] == tier_day),
-               key=lambda item: item["id"])
-    return tier, max(fx, key=lambda item: item["validFrom"])
-
-
-def rate_ref(tier, fx_entry):
-    """The label of one (tier, fx) pair: `tier:<id>@<validFrom>/fx@<validFrom>`."""
-    return "tier:%s@%s/fx@%s" % (tier["id"], tier["validFrom"], fx_entry["validFrom"])
-
-
-def rate_of(tier, fx_entry):
-    """RUB per credit: the one formula the estimate and the tooltip both use."""
-    return tier["usdPerCredit"] * fx_entry["rubPerUsd"]
-
-
-def rate_at(pricing, day):
-    """(rubPerCredit, rateRef) for a UTC day, or (None, None) before the first period."""
-    tier, fx_entry = rate_selection(pricing, day)
-    if tier is None:
-        return None, None
-    return rate_of(tier, fx_entry), rate_ref(tier, fx_entry)
-
+# `rate_selection`, `rate_ref`, `rate_of` and `rate_at` moved to
+# `harness.domain.credits`; imported above.
 
 def credit_rows(ledger, overhead_rows, repo_of=None):
     """The rows the estimate covers: ledger `credits` and overhead `kind=kiro`.
@@ -958,19 +808,6 @@ def credit_repo_index(ledger):
         index[str(row.get("key") or "")] = row.get("repo") or ""
     return index
 
-
-def row_credit_day(row):
-    """The UTC day of a credit line, whichever shape it arrives in.
-
-    `credit_rows` has already turned the ledger `createdAt` into `date`; the raw
-    ledger rows that `build_specs` groups keep only the stamp, so both are read
-    here, and an overhead row falls back to its own `at`. No date, no estimate.
-    """
-    day = row.get("date")
-    if day:
-        return day
-    stamp = parse_ts(row.get("createdAt"))
-    return stamp.date().isoformat() if stamp else pricing_day(row.get("at"))
 
 
 def credit_split(rows, pricing):
@@ -1030,152 +867,14 @@ def project_credit_index(rows, pricing):
     return index
 
 
-def row_estimates(rows, pricing):
-    """One estimate per ledger row, joined onto `/api/state` rows by `key`.
-
-    It reads the very same `rate_at` and the same UTC day as the aggregate, so
-    the per-row figure cannot pick a different period than `estimatedRub`. A row
-    without credits, without a period, or without a date carries `rub = null`
-    and the reason instead of a made-up zero. A duplicate `key` keeps the last
-    row, as every other source does.
-    """
-    out = {}
-    for row in rows:
-        if row.get("ledger") is False:
-            continue
-        key = str(row.get("key") or row.get("source") or "")
-        credits = row.get("credits") or 0.0
-        day = row.get("date")
-        entry = {"key": key, "date": day, "credits": round4(credits),
-                 "rub": None, "rateRef": None,
-                 "estimateConfidence": "estimate", "reason": None}
-        if not credits:
-            entry["reason"] = "no-credits"
-        elif not day:
-            entry["reason"] = "no-date"
-        else:
-            rate, ref = rate_at(pricing, day)
-            if rate is None:
-                entry["reason"] = "no-pricing-period"
-            else:
-                entry["rub"] = round2(credits * rate)
-                entry["rateRef"] = ref
-        # Re-insert so the winner of a duplicate key is also in its row's place.
-        out.pop(key, None)
-        out[key] = entry
-    return list(out.values())
-
-
-def build_valuation(rows, pricing):
-    """`summary.credits.valuation`: a dated estimate that never claims to be a bill.
-
-    Rubles accumulate unrounded and are rounded once on the way out, so a rate
-    change cannot move an unrelated row by a rounding step. Each rate group also
-    carries the tier price and the FX rate it was priced with, unrounded and with
-    their own dates, so the tooltip can show the numbers instead of guessing them
-    from `rateRef`.
-    """
-    if not pricing:
-        return None
-    total = estimated = rub = 0.0
-    estimated_rows = 0
-    credited_rows = 0
-    refs, unpriced, days = {}, [], []
-    for row in rows:
-        credits = row.get("credits") or 0.0
-        if not credits:
-            continue
-        credited_rows += 1
-        total += credits
-        day = row.get("date")
-        if not day:
-            unpriced.append({"date": None, "source": row["source"], "credits": credits,
-                             "unpricedReason": "no-date"})
-            continue
-        days.append(day)
-        tier, fx_entry = rate_selection(pricing, day)
-        if tier is None:
-            unpriced.append({"date": day, "source": row["source"], "credits": credits,
-                             "unpricedReason": "no-pricing-period"})
-            continue
-        rate = rate_of(tier, fx_entry)
-        ref = rate_ref(tier, fx_entry)
-        estimated += credits
-        estimated_rows += 1
-        rub += credits * rate
-        bucket = refs.setdefault(ref, {"rateRef": ref, "credits": 0.0, "rub": 0.0,
-                                       "estimateConfidence": "estimate",
-                                       "usdPerCredit": tier["usdPerCredit"],
-                                       "rubPerUsd": fx_entry["rubPerUsd"],
-                                       "tierValidFrom": tier["validFrom"],
-                                       "fxValidFrom": fx_entry["validFrom"]})
-        bucket["credits"] += credits
-        bucket["rub"] += credits * rate
-
-    warnings = []
-    if not credited_rows:
-        warnings.append("no-credit-rows")
-    elif total and not estimated:
-        # A price file that starts after the first credits prices nothing; the
-        # UI shows two numbers, so zero coverage has to be said out loud.
-        warnings.append("credits-pricing-zero-coverage")
-
-    rate_refs = sorted(refs.values(), key=lambda item: item["rateRef"])
-    for entry in rate_refs:
-        entry["credits"] = round4(entry["credits"])
-        entry["rub"] = round2(entry["rub"])
-    return {
-        "estimatedRub": round2(rub) if estimated else None,
-        "credits": round4(total),
-        "estimatedCredits": round4(estimated),
-        "estimatedRows": estimated_rows,
-        "rows": credited_rows,
-        "coveragePct": round2(100.0 * estimated / total) if total else None,
-        "rateRefs": rate_refs,
-        # The same estimate cut into ledger rows, joined by `key` onto
-        # `/api/state`; the aggregate above is still summed from its own
-        # unrounded products.
-        "rowEstimates": row_estimates(rows, pricing),
-        "unpricedCredits": round4(sum(item["credits"] for item in unpriced)),
-        "unpriced": unpriced,
-        "estimateConfidence": "estimate",
-        # The period of every accounted row, priced or not: a bound that only
-        # covered priced rows would shrink when a price file is late.
-        "periodStart": min(days) if days else None,
-        "periodEnd": max(days) if days else None,
-        "warnings": warnings,
-    }
-
+# `row_estimates` and `build_valuation` moved to `harness.domain.credits`.
 
 # --------------------------------------------------------------------------- #
 # spend: one unit on screen, and only what can be proven
 # --------------------------------------------------------------------------- #
 
-def currency_for_provider(provider):
-    """`RUB`, `USD` or None for a provider name; unknown is unpriced, not guessed."""
-    return PROVIDER_CURRENCY.get(str(provider or "").strip().lower())
-
-
-def is_kiro_model(name):
-    """A Kiro model name carries no `provider/` prefix: `claude-*`, `glm-*`, ..."""
-    text = str(name or "").strip()
-    return bool(text) and "/" not in text
-
-
-def currency_for_work(model):
-    """The currency of the work part of a row, read from its model, by role.
-
-    A composed model (`claude-opus-5.5,deepseek/...`) is split on the comma and
-    the first part with a provider prefix decides: the Kiro name in front of it
-    belongs to the credit half, and the gates are rubles whatever the model was.
-    """
-    for part in str(model or "").split(","):
-        text = part.strip()
-        if not text or is_kiro_model(text):
-            continue
-        return currency_for_provider(text.split("/", 1)[0])
-    return None
-
+# `currency_for_provider`, `is_kiro_model` and `currency_for_work` moved to
+# `harness.domain.money`.
 
 def rub_per_usd(pricing, day):
     """The dated FX rate and its `validFrom`, from `rate_selection` - one rate, one place."""
@@ -1218,129 +917,11 @@ def subscriptions_for_day(day, pricing):
     return out
 
 
-def session_currency(row):
-    """A session row's currency: its own `currency`, else its provider, else None."""
-    value = row.get("currency")
-    if isinstance(value, str) and value.strip():
-        return value.strip().upper()
-    return currency_for_provider(row.get("provider"))
+# `session_currency`, `work_breakdown`, `session_parts`, `implied_price`,
+# `median_price_index` and `price_flag` moved to `harness.domain.rates`.
 
-
-def work_breakdown(row):
-    """`(rub, usd, credits, unpriced_rows)` for one ledger row, by role.
-
-    The work part takes its currency from the model; the gates always went
-    through PlusVibe, so they are rubles - the assumption is counted in
-    `gate-currency-defaulted:<n>` and never made silently.
-    """
-    if not row_is_priced(row):
-        return 0.0, 0.0, 0.0, 0
-    rub = usd = 0.0
-    work = row.get("costWorkRub")
-    if work:
-        currency = currency_for_work(row.get("model"))
-        if currency == "RUB":
-            rub += work
-        elif currency == "USD":
-            usd += work
-        else:
-            return rub, usd, row.get("credits") or 0.0, 1
-    gates = (row.get("costGateRoutineRub") or 0.0) + (row.get("costGateDeepRub") or 0.0)
-    rub += gates
-    return rub, usd, row.get("credits") or 0.0, 0
-
-
-def session_parts(row):
-    """`(rub, usd, unreconciled)` of a session row split per message, or None.
-
-    The producer writes `parts = {rub, usd}` and the remainder `unreconciled`
-    when a session switched providers mid-flight; a row without a well-formed
-    `parts` object has no split and returns None. `unreconciled` is a unit-less
-    remainder, not money: it never enters either currency part.
-    """
-    parts = row.get("parts")
-    if not isinstance(parts, dict):
-        return None
-    rub = as_num(parts.get("rub")) or 0.0
-    usd = as_num(parts.get("usd")) or 0.0
-    remainder = as_num(row.get("unreconciled")) or 0.0
-    if remainder < 0:
-        remainder = 0.0
-    return rub, usd, remainder
-
-
-def implied_price(row):
-    """`costRub / ((tokensIn + cacheRead) / 1e6)`, or None when it has no scale."""
-    tokens = (as_num(row.get("tokensIn")) or 0.0) + (as_num(row.get("cacheRead")) or 0.0)
-    cost = as_num(row.get("costRub"))
-    if tokens <= 0 or not cost or cost <= 0:
-        return None
-    return cost / (tokens / 1e6)
-
-
-def median_price_index(overhead):
-    """The median implied price per `(provider, model)` over the window.
-
-    Only rows that the split paged could be trusted go in: a row with `parts`
-    and nothing left unreconciled. A historical row without `parts` cannot be
-    used to judge its own kind, and an empty pair or a row with no price scale
-    says nothing about the pair. The list stays a list, so `len` of it is the
-    pair's sample count when a `(provider, model)` pair is checked.
-    """
-    samples = {}
-    for row in overhead or ():
-        if row.get("kind") != "session":
-            continue
-        parts = session_parts(row)
-        if parts is None or parts[2]:
-            continue
-        provider = str(row.get("provider") or "").strip()
-        model = str(row.get("model") or "").strip()
-        if not provider or not model:
-            continue
-        price = implied_price(row)
-        if price is None:
-            continue
-        samples.setdefault((provider, model), []).append(price)
-    return samples
-
-
-def price_flag(row, medians):
-    """`(flag, verdict)` for one session row that has no `parts`.
-
-    `flag` is `"inconsistent"` when the implied price is more than 5x off its
-    pair's median or less than a fifth of it, else None. `verdict` explains a
-    skip - "unpriced" for a row or pair that cannot be judged at all, "thin"
-    for a pair below `MIN_CHECKED_SESSION_ROWS` - and is "clean" otherwise.
-    """
-    provider = str(row.get("provider") or "").strip()
-    model = str(row.get("model") or "").strip()
-    if not provider or not model:
-        return None, "unpriced"
-    samples = medians.get((provider, model))
-    if not samples:
-        return None, "unpriced"
-    if len(samples) < MIN_CHECKED_SESSION_ROWS:
-        return None, "thin"
-    price = implied_price(row)
-    if price is None:
-        return None, "clean"
-    ratio = price / statistics.median(samples)
-    if ratio > INCONSISTENT_HIGH or ratio < INCONSISTENT_LOW:
-        return "inconsistent", "clean"
-    return None, "clean"
-
-
-# A model's rate is derived from a priced dispatch only once **at least one** of
-# its rows carries this many tokens: a single 100 000+ token dispatch is real
-# evidence, while a handful of short rows that merely add up to the same figure
-# would let one rounding step set the price. Below it the rate is not guessed.
-MIN_RATE_TOKENS = 100000
-# The label every derived rate carries. A single priced row cannot separate the
-# input, output and cache parts of the bill, so the rate is blended over all
-# three - and says so instead of pretending to be three true prices.
-BLENDED_CONFIDENCE = "blended"
-ESTIMATE_REASON = "rate-from-priced-dispatches"
+# `MIN_RATE_TOKENS`, `BLENDED_CONFIDENCE` and `ESTIMATE_REASON` moved to
+# `harness.domain.rates` with `derive_model_rates`; imported above.
 
 
 def session_total_tokens(row):
@@ -1354,61 +935,6 @@ def session_total_tokens(row):
         return None
     return sum(part for part in parts if part)
 
-
-def derive_model_rates(rows):
-    """A blended ruble rate per model, from the ledger rows that were priced.
-
-    The evidence is the dispatches whose money is known: a row with
-    `costWorkRub > 0`, a `model` and tokens. For each model the rate is the
-    ratio of the totals, never the mean of per-row ratios:
-
-        rate = SUM costWorkRub / SUM (tokensIn + tokensOut + cacheRead)
-
-    The rate is **blended** across input, output and cache tokens because a
-    single priced row cannot separate them: the provider publishes one figure
-    for the whole request, so any three-way split would be invented. The rate
-    is therefore labelled `confidence: "blended"` and the estimate built from
-    it is an approximation, never a measurement.
-
-    Only a row whose work part is rubles is evidence: a dollar-priced row is
-    divided by the same token count and would poison the blended rate, so a row
-    with `currency_for_work(row["model"]) != "RUB"` is skipped.
-
-    A model is derived only when at least one of its priced rows carries
-    `MIN_RATE_TOKENS` (100 000) tokens or more - the stricter reading, not a
-    sum over all rows: a short row's rounding must never set the price. Below
-    that its rate is not guessed and the model stays unestimated. Each model
-    keeps its row count and token total so the caller can report how strong the
-    evidence is. The result maps `model -> {rate, rows, tokens}`.
-    """
-    sums = {}
-    for row in rows or ():
-        cost = as_num(row.get("costWorkRub"))
-        if cost is None or cost <= 0:
-            continue
-        model = str(row.get("model") or "").strip()
-        if not model:
-            continue
-        if currency_for_work(model) != "RUB":
-            continue
-        tokens = session_total_tokens(row)
-        if not tokens:
-            continue
-        bucket = sums.setdefault(model, {"rub": 0.0, "tokens": 0.0, "rows": 0,
-                                         "maxTokens": 0.0})
-        bucket["rub"] += cost
-        bucket["tokens"] += tokens
-        bucket["rows"] += 1
-        bucket["maxTokens"] = max(bucket["maxTokens"], tokens)
-    rates = {}
-    for model, bucket in sums.items():
-        if bucket["maxTokens"] < MIN_RATE_TOKENS:
-            continue
-        rates[model] = {"rate": bucket["rub"] / bucket["tokens"],
-                        "rows": bucket["rows"],
-                        "tokens": int(bucket["tokens"]),
-                        "confidence": BLENDED_CONFIDENCE}
-    return rates
 
 
 def estimate_session_rub(row, rates):
@@ -1529,169 +1055,6 @@ def estimated_sessions(overhead, rates, dates=None):
     return block, by_day
 
 
-def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
-    """The parts of every day of the window, unrounded, plus what could not be priced.
-
-    `rows` are the ledger rows; `overhead` is the raw overhead file, which is
-    where the residual invoice and the Kiro credit rows live. A day's rubles
-    prefer the provider invoice over the PlusVibe rows of that day, and the
-    invoice is never added on top of them; other ruble providers (RouterAI) are
-    added either way. When the price file did not pass validation there is no
-    rate and no tariff, so every estimated part is None and the day keeps only
-    the rubles it measured.
-    """
-    provider_day = {}
-    for row in overhead or ():
-        if row.get("kind") == "residual" and row.get("providerTotalRub") is not None:
-            provider_day[row["at"]] = row["providerTotalRub"]
-
-    # Requirement 10.5: the median implied price is built once, before any row
-    # is summed, from the rows that the paged split already reconciled.
-    medians = median_price_index(overhead)
-    thin_pairs = 0
-    unverified_units = 0.0
-    unverified_sessions = 0
-    unverified_by_day = {}
-
-    def blank():
-        return {"rub": 0.0, "plusvibe": 0.0, "usd": 0.0, "rubRows": 0,
-                "credits": 0.0, "kiro": 0.0, "unpricedRows": 0}
-
-    def add_rub(bucket, amount):
-        """A ruble part exists only when a row actually contributed one.
-
-        `rub` is rounded and reported on the strength of this counter, not of
-        the sum: no ruble row and ruble rows that happen to cancel out to zero
-        are different answers, and only the first one is `null`.
-        """
-        bucket["rub"] += amount
-        if amount:
-            bucket["rubRows"] += 1
-
-    def unverify(day, amount):
-        """Count an amount the split could not attribute to a currency."""
-        nonlocal unverified_units, unverified_sessions
-        unverified_units += amount
-        unverified_sessions += 1
-        unverified_by_day[day] = unverified_by_day.get(day, 0.0) + amount
-
-    parts, unpriced_rows, defaulted_gates = {}, 0, 0
-    for row in rows:
-        day = row_credit_day(row)
-        if not day:
-            continue
-        rub, usd, credits, unpriced = work_breakdown(row)
-        unpriced_rows += unpriced
-        # Requirement 1.2: a priced row's gates are rubles, and a row that does
-        # not say so is defaulted - which the warnings count.
-        if row_is_priced(row) and (row.get("costGateRoutineRub") or row.get("costGateDeepRub")):
-            evidence = row.get("currencyEvidence")
-            if not evidence or evidence == "gate-default-rub":
-                defaulted_gates += 1
-        bucket = parts.setdefault(day, blank())
-        add_rub(bucket, rub)
-        bucket["usd"] += usd
-        bucket["credits"] += credits
-        bucket["unpricedRows"] += unpriced
-
-    for row in overhead or ():
-        kind = row.get("kind")
-        day = pricing_day(row.get("at"))
-        if not day:
-            continue
-        bucket = parts.setdefault(day, blank())
-        if kind == "session":
-            if not row.get("priced") or row.get("costRub") is None:
-                if session_currency(row) is None:
-                    bucket["unpricedRows"] += 1
-                    unpriced_rows += 1
-                continue
-            # Requirement 10.4: the per-message split wins over `currency`. The
-            # row's remainder is not money and is counted apart from both sums.
-            split = session_parts(row)
-            if split is not None:
-                part_rub, part_usd, remainder = split
-                add_rub(bucket, part_rub)
-                provider = str(row.get("provider") or "").strip().lower()
-                if provider in ("", RESIDUAL_PROVIDER):
-                    bucket["plusvibe"] += part_rub
-                bucket["usd"] += part_usd
-                if remainder:
-                    unverify(day, remainder)
-                continue
-            flag, verdict = price_flag(row, medians)
-            if verdict == "thin":
-                thin_pairs += 1
-            if flag == "inconsistent":
-                # Requirement 10.5: a row whose price is off its pair's median
-                # is not folded into a currency - its whole cost is unverified.
-                unverify(day, row["costRub"])
-                continue
-            currency = session_currency(row)
-            if currency == "USD":
-                bucket["usd"] += row["costRub"]
-            elif currency == "RUB":
-                # A PlusVibe session is the same bill as the account invoice. A
-                # row that names no provider is the old producer and is the
-                # PlusVibe shape too.
-                provider = str(row.get("provider") or "").strip().lower()
-                if provider in ("", RESIDUAL_PROVIDER):
-                    bucket["plusvibe"] += row["costRub"]
-                add_rub(bucket, row["costRub"])
-            else:
-                bucket["unpricedRows"] += 1
-                unpriced_rows += 1
-        elif kind == "kiro":
-            bucket["kiro"] += row.get("credits") or 0.0
-
-    # Requirement 4.2: the invoice replaces the PlusVibe rows of its own day -
-    # it is never added to them, and every other ruble provider stays as is.
-    for day, total in provider_day.items():
-        bucket = parts.get(day)
-        if bucket is None:
-            continue
-        bucket["rub"] = bucket["rub"] - bucket["plusvibe"] + total
-        bucket["basis"] = "provider"
-
-    # A subscription runs on days that carry no rows at all, so the days of the
-    # window are made here, not by whatever the rows happened to touch.
-    for day in dates or ():
-        if day not in parts:
-            parts[day] = blank()
-
-    days = {}
-    for day, bucket in parts.items():
-        credits = max(bucket["kiro"], bucket["credits"])
-        # Requirement 10.4: a ruble part exists only when a row contributed a
-        # ruble amount. A day whose only money is unverified has `rub: null`,
-        # never a rounded 0.0, and `unverified` never makes a day `measured`.
-        known_rub = bucket["rubRows"] or bucket.get("basis") == "provider"
-        rub = round4(bucket["rub"]) if known_rub else None
-        unverified_day = round4(unverified_by_day.get(day, 0.0))
-        usd_rub = rub_from_usd(bucket["usd"], day, pricing) if bucket["usd"] else None
-        credits_rub = None
-        if credits and valuation_ok:
-            rate, _ref = rate_at(pricing, day)
-            credits_rub = credits * rate if rate is not None else None
-        subs = subscriptions_for_day(day, pricing) if valuation_ok else []
-        subs_rub = round4(sum(item["rub"] for item in subs)) if subs else None
-        days[day] = {
-            "rub": rub,
-            "usdRub": round4(usd_rub),
-            "creditsRub": round4(credits_rub),
-            "subscriptionsRub": subs_rub,
-            "unverified": unverified_day or None,
-            "basis": bucket.get("basis", "rows"),
-            "unpricedRows": bucket["unpricedRows"],
-            "parts": {"rub": rub, "usd": round4(usd_rub), "credits": round4(credits_rub),
-                      "subscriptions": [{"id": item["id"], "usd": item["usd"],
-                                         "rub": round4(item["rub"])} for item in subs]},
-        }
-    return days, {"rows": unpriced_rows, "gateDefaulted": defaulted_gates,
-                  "unverified": {"units": round4(unverified_units),
-                                 "sessions": unverified_sessions},
-                  "thinPairs": thin_pairs}
-
 
 def load_account(cache, path, today=None, strict=False):
     """The provider's newest account row, or (None, [warning]).
@@ -1731,26 +1094,8 @@ def load_account(cache, path, today=None, strict=False):
     return _account_row(row), []
 
 
-def _account_plusvibe(row):
-    """The PlusVibe part of an account line, flat legacy form included.
-
-    The current producer nests it under `plusvibe`; the flat form carried the
-    same five fields at the top level and is still read, because an old file
-    must never break the page. A row with neither shape has no PlusVibe entry.
-    """
-    nested = row.get("plusvibe")
-    if isinstance(nested, dict):
-        return nested
-    if any(name in row for name in ("spendTodayRub", "spendMonthRub", "balanceRub")):
-        return row
-    return None
-
-
-def _account_deepseek(row):
-    """The DeepSeek part of an account line, or None when it is not there."""
-    part = row.get("deepseek")
-    return part if isinstance(part, dict) else None
-
+# `_account_plusvibe` and `_account_deepseek` moved to `harness.domain.account`;
+# `_account_currency` below is imported from there.
 
 def _account_row_problem(row):
     """Why a line cannot be read, or None. A legacy line must still be whole."""
@@ -1765,16 +1110,6 @@ def _account_row_problem(row):
         return "row %s has a non-numeric spend" % row.get("at")
     return None
 
-
-def _account_currency(row, plusvibe):
-    """The one order a line's ruble currency is resolved in, for every reader.
-
-    The nested producer block is the authoritative part; the top-level
-    `currency` is the legacy location of the same fact. Both `_account_row` and
-    `account_block` resolve it through this function, so a row whose two places
-    disagree cannot be read two different ways depending on the caller.
-    """
-    return (plusvibe or {}).get("currency") or row.get("currency")
 
 
 def _account_row(row):
@@ -1816,107 +1151,6 @@ def _account_row(row):
     return entry
 
 
-def _today_day(days, now=None, stamp=None):
-    """The spend day of *today*, or None when the window does not reach it.
-
-    `now` is the clock: a datetime is read in UTC, a date is taken as is.
-    `stamp` is kept only because callers pass it; the day is never read off it -
-    it is looked up by `now` in the window and is null when absent, which covers
-    both a window that ends yesterday and an account line from another day (the
-    latter is `_today_is_account_day`'s verdict, not this function's).
-    """
-    if now is None:
-        today = dt.datetime.now(dt.timezone.utc).date()
-    elif isinstance(now, dt.datetime):
-        today = now.astimezone(dt.timezone.utc).date()
-    else:
-        today = now
-    for entry in days or ():
-        if entry.get("date") == today.isoformat():
-            return entry
-    return None
-
-
-def _today_is_account_day(account, now=None):
-    """True when the account line was written today (UTC)."""
-    stamp = parse_ts(account.get("at")) if isinstance(account, dict) else None
-    if stamp is None:
-        return False
-    if now is None:
-        today = dt.datetime.now(dt.timezone.utc).date()
-    elif isinstance(now, dt.datetime):
-        today = now.astimezone(dt.timezone.utc).date()
-    else:
-        today = now
-    return stamp.date() == today
-
-
-def _gap(provider_rub, measured_rub):
-    """provider - measured, sign kept; null when either side is unknown."""
-    if provider_rub is None or measured_rub is None:
-        return None
-    return round4(provider_rub - measured_rub)
-
-
-def provider_entries(account, days, now=None):
-    """One entry per provider that has data, for `summary.spend.providers`.
-
-    Every measured figure is read off the same day bucket `days[-1].totalRub`
-    comes from, so the list can never disagree with the day series: PlusVibe's
-    share is the ruble part, DeepSeek's is the dollar part converted at the
-    day's rate. A provider whose own API publishes no per-day figure
-    (`deepseek`) carries `providerTodayRub: null` and therefore `gapRub: null`
-    too - a missing figure never becomes a zero, and a zero gap would be a lie
-    of its own. No provider figure below the measured one is clamped: an
-    over-estimated day shows a negative gap, which is the honest answer.
-
-    A day with no rows of a provider still lists it with `measuredTodayRub`
-    `0.0`, because the absence of a row is a measurement of zero here - the
-    provider is present in the account line. A day with no bucket at all (a
-    window that does not reach today, or an account line from another day)
-    leaves both sides null instead.
-    """
-    if not isinstance(account, dict) or account.get("source") != "provider":
-        return []
-    if not _today_is_account_day(account, now):
-        return []
-    day = _today_day(days, now)
-    if day is None:
-        return []
-    has_rows = day.get("measured") is True or day.get("totalRub") is not None
-    plusvibe = account.get("plusvibe") or {}
-    entries = [{
-        "id": "plusvibe",
-        "currency": plusvibe.get("currency") or "RUB",
-        "providerTodayRub": as_num(plusvibe.get("spendTodayRub")),
-        "measuredTodayRub": (day.get("rub") or 0.0) if has_rows else None,
-        "gapRub": _gap(as_num(plusvibe.get("spendTodayRub")),
-                       (day.get("rub") or 0.0) if has_rows else None),
-        "balanceRub": as_num(plusvibe.get("balanceRub")),
-        "balanceUsd": None,
-        "requestsToday": plusvibe.get("requestsToday"),
-    }]
-    deepseek = account.get("deepseek")
-    if isinstance(deepseek, dict):
-        measured_usd = (day.get("usdRub") or 0.0) if has_rows else None
-        entries.append({
-            "id": "deepseek",
-            "currency": deepseek.get("currency") or "USD",
-            # No per-day endpoint on the provider: null, never 0.
-            "providerTodayRub": None,
-            # Today every USD row in the ledger is the conductor's own DeepSeek
-            # session, so the day's converted USD bucket stands in for this
-            # vendor's figure. That is an assumption, not a measurement: a
-            # second USD provider would be counted here as DeepSeek too.
-            "measuredTodayRub": measured_usd,
-            # A provider with no figure never produces a gap.
-            "gapRub": None,
-            "balanceRub": None,
-            "balanceUsd": as_num(deepseek.get("balanceUsd")),
-            "requestsToday": None,
-        })
-    return entries
-
 
 def provider_totals(entries, days, now=None):
     """(totalProviderTodayRub, totalMeasuredTodayRub, totalGapRub).
@@ -1947,57 +1181,6 @@ def provider_totals(entries, days, now=None):
     total_gap = round4(gaps) if gaps is not None else None
     return total_provider, total_measured, total_gap
 
-
-def account_block(account, days, now=None):
-    """(provider, measuredTodayRub, unattributedTodayRub) for `summary.spend`.
-
-    The board can only see what it priced itself; the provider bills every
-    request of the day, including a worker still running, a session that
-    belongs to no task, and pricing it counts slightly differently. The gap is
-    the honest answer and is handed over as a number, not hidden: when the
-    provider reports less than the board an over-estimated day, the negative
-    value is returned as is. A row from a day other than today is not today's
-    spend, so all three keys go null instead of showing yesterday's total.
-
-    `unattributedTodayRub` and `plusvibe.gapRub` are deliberately not the same
-    number: this one compares the provider with the *whole* day (`totalRub`),
-    the entry's gap compares it with that provider's own measured part
-    (`day["rub"]`). The two part company as soon as the day carries dollars,
-    credits or a subscription - money the PlusVibe bill cannot include - and
-    collapsing them into one figure would hide exactly that difference.
-    """
-    if not isinstance(account, dict) or account.get("source") != "provider":
-        return None, None, None
-    stamp = parse_ts(account.get("at"))
-    if stamp is None:
-        return None, None, None
-    if not _today_is_account_day(account, now):
-        return None, None, None
-
-    day = _today_day(days, now)
-    measured = day.get("totalRub") if day else None
-    plusvibe = account.get("plusvibe") or {}
-    provider_rub = as_num(plusvibe.get("spendTodayRub"))
-    unattributed = round4(provider_rub - measured) \
-        if provider_rub is not None and measured is not None else None
-    entries = provider_entries(account, days, now)
-    plusvibe_entry = entries[0] if entries else None
-    provider = {
-        "at": account.get("at"),
-        "spendTodayRub": provider_rub,
-        "spendMonthRub": as_num(plusvibe.get("spendMonthRub")),
-        "requestsToday": plusvibe.get("requestsToday"),
-        "balanceRub": as_num(plusvibe.get("balanceRub")),
-        "currency": _account_currency(account, plusvibe),
-        "source": "provider",
-        # The same entry the `providers` list carries, so the two can never
-        # drift: the scalar block is the PlusVibe one, kept for compatibility.
-        "providerTodayRub": plusvibe_entry["providerTodayRub"] if plusvibe_entry else None,
-        "measuredTodayRub": plusvibe_entry["measuredTodayRub"] if plusvibe_entry else None,
-        "gapRub": plusvibe_entry["gapRub"] if plusvibe_entry else None,
-        "balanceUsd": None,
-    }
-    return provider, measured, unattributed
 
 
 def build_spend(rows, overhead, pricing, valuation_ok, dates, account=None, now=None):
@@ -4015,11 +3198,7 @@ def iso_week_start(moment):
     return day - dt.timedelta(days=day.weekday())
 
 
-def row_is_priced(row):
-    """costReported counts the dispatches the billing could price. Zero means
-    unknown, and an unknown price is not zero rubles."""
-    return (row.get("costReported") or 0) > 0
-
+# `row_is_priced` moved to `harness.domain.money`.
 
 def add_bucket_cost(bucket, row):
     """Rubles only, and only from rows whose price is known."""
@@ -4031,6 +3210,10 @@ def add_bucket_cost(bucket, row):
     bucket["costGate"] += (row.get("costGateRoutineRub") or 0.0) + (row.get("costGateDeepRub") or 0.0)
     if row.get("outcome") == "merged":
         bucket["pricedMerged"] += 1
+
+
+# `_sum_known` stays in the carrier: `build_overhead` and the summary blocks read
+# it inside their own bodies, so W1 does not move it (it is not in the table).
 
 
 def _sum_known(values):
