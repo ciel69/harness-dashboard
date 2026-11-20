@@ -86,7 +86,7 @@ _Tests: yes_
 
 ## Tasks
 
-- [~] 1. W0: каркас, шим, паритет-гейт
+- [x] 1. W0: каркас, шим, паритет-гейт
   - Файлы: `serve.py`, `_legacy/serve_core.py` (переезд `git mv`), `harness/__init__.py`,
     `harness/__main__.py`, `harness/app/cli.py`, `harness/config.py`,
     `tests/test_state_parity.py`, `tests/test_layering.py`, `tests/test_readonly.py`,
@@ -107,7 +107,7 @@ _Tests: yes_
     поднимается и отдаёт `/api/state`; `serve.py` ≤ 25 строк; `_legacy/` вне `harness/`.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.2, 3.3, 5.1, 5.2, 5.3, 5.4_
 
-- [ ] 2. W1: `util` + `domain`
+- [x] 2. W1: `util` + `domain`
   - Файлы: `harness/util/*.py`, `harness/domain/*.py`, `tests/test_domain_*.py`,
     `tests/fixtures/credits-sample.jsonl` (образец накопительных `usage_summary`).
   - Перенос без правки логики; деньги и кредиты — с тестами на литералах фикстуры; лимиты в
