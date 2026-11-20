@@ -1,0 +1,5 @@
+# The fixture repository: its `.opencode/specs` tree is force-added because the
+# main repository ignores `.opencode/`, and its empty `.git` directory cannot be
+# committed at all (git refuses any path component named `.git`) - the test
+# recreates it with `stamp_fixture.ensure_git()`.
+repos/demo-showcase/.git/

@@ -1,0 +1,5 @@
+# SQLite creates these next to `harness.db` on every read; they are a WAL
+# cache of this machine, not fixture data, and the carrier regenerates them.
+harness.db-shm
+harness.db-wal
+__pycache__/

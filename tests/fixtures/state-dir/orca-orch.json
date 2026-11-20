@@ -1,0 +1,53 @@
+{
+  "version": 3,
+  "tasks": {
+    "demo-showcase/1.1": {
+      "task": "1.1",
+      "repo": "demo-showcase",
+      "branch": "refs/heads/bs-1.1",
+      "spec": ".opencode/specs/demo-green/tasks.md",
+      "taskNum": "1.1",
+      "path": "<FIXTURE>/repos/demo-showcase",
+      "createdAt": "2026-11-05T10:00:00",
+      "closedAt": "2026-11-05T10:44:00",
+      "mergedAt": "2026-11-05T10:44:00",
+      "mergeHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "lastCommitAt": "2026-11-05T10:40:00",
+      "lastCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "parent": null,
+      "status": "closed"
+    },
+    "demo-showcase/1.2": {
+      "task": "1.2",
+      "repo": "demo-showcase",
+      "branch": "refs/heads/bs-1.2",
+      "spec": ".opencode/specs/demo-green/tasks.md",
+      "taskNum": "1.2",
+      "path": "<FIXTURE>/repos/demo-showcase",
+      "createdAt": "2026-11-07T10:00:00",
+      "closedAt": "2026-11-07T11:01:00",
+      "mergedAt": "2026-11-07T11:01:00",
+      "mergeHead": "cccccccccccccccccccccccccccccccccccccccc",
+      "lastCommitAt": "2026-11-07T10:58:00",
+      "lastCommitSha": "dddddddddddddddddddddddddddddddddddddddd",
+      "parent": null,
+      "status": "closed"
+    },
+    "demo-showcase/2.2": {
+      "task": "2.2",
+      "repo": "demo-showcase",
+      "branch": "refs/heads/bs-2.2",
+      "spec": ".opencode/specs/demo-green/tasks.md",
+      "taskNum": "2.2",
+      "path": "<FIXTURE>/repos/demo-showcase",
+      "createdAt": "2026-11-17T08:00:00",
+      "closedAt": null,
+      "mergedAt": null,
+      "mergeHead": null,
+      "parent": null,
+      "status": "active"
+    }
+  },
+  "runs": {},
+  "archive": []
+}

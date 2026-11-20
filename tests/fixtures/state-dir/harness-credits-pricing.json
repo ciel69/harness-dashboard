@@ -1,0 +1,13 @@
+{
+  "currency": "USD",
+  "tiers": [
+    { "id": "fixture-1000", "credits": 1000, "usd": 20, "validFrom": "2026-10-01" }
+  ],
+  "overage": null,
+  "fx": [
+    { "rubPerUsd": 92.5, "validFrom": "2026-10-01" }
+  ],
+  "subscriptions": [
+    { "id": "fixture-plan", "name": "Kiro Pro", "usd": 20, "period": "month", "validFrom": "2026-09-01" }
+  ]
+}

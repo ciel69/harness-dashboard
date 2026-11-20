@@ -1,0 +1,113 @@
+[ok]   ledger    6 rows (active=1, closed=1, merged=3, open=1)
+[ok]   rules     3 rules (active=2, legacy=1)
+[ok]   reviews   1 file(s), latest 2026-11-18
+[ok]   evals     1 rows
+[ok]   overhead  4 row(s): 2 session(s), 1 priced, 0 covered, 1 unpriced; residual -1.25 RUB over 1 priced day(s) of 1; credits 1.20
+       warning: overhead-negative-residual: 2026-11-07
+       warning: overhead-unpriced: session-cost-missing (1 row(s))
+[ok]   overhead-sum sum(projects[].overheadRub) 2.7500 == overhead.sessionRub 2.7500 over 1 project(s)
+[ok]   credits-sum 1 project(s): totalRub == costRub + overheadRub + creditsRub within 0.01
+[ok]   credits-pricing live       1 tier(s), 1 fx rate(s) from <FIXTURE>
+[ok]   credits-pricing sample     3 tier(s) on 2026-10-01, 2 fx rate(s) 2026-10-01 -> 2026-10-15
+[ok]   credits-pricing select     2026-10-20 -> tier:sub-1000@2026-10-01/fx@2026-10-15 at 1.9000 RUB/credit (tier dated 2026-10-01, fx dated 2026-10-15)
+[ok]   credits-pricing unpriced   before the first period -> no-pricing-period, no date -> no-date; 200.00 credit(s) stay out of the estimate
+[ok]   credits-pricing coverage   1900.0 of 2100.0 credit(s) priced (90.48%), 3560.00 RUB over 3 of 5 row(s); nothing priced -> estimatedRub null, coveragePct null
+[ok]   credits-pricing contract   14 keys, every rateRef and the block are 'estimate', period 2026-09-20..2026-11-05
+[ok]   credits-pricing per-row    5 row estimate(s) sum to 3560.0 RUB against estimatedRub 3560.0 RUB (drift 0.0000 <= 0.0250); before-period -> no-pricing-period, no date -> no-date, both null
+[ok]   credits-pricing row-join   ledger rows carry {rub, rateRef, estimateConfidence, reason}; duplicate key keeps the last row (11.4 RUB), creditless row -> no-credits, costRub untouched
+[ok]   credits-pricing rates      2 rate group(s) carry the tier price and the FX rate they were priced with, not a reading of rateRef
+       tier:sub-1000@2026-10-01/fx@2026-10-01: usdPerCredit=0.02, rubPerUsd=92.5, tierValidFrom=2026-10-01, fxValidFrom=2026-10-01 -> 1.85 RUB/credit
+       tier:sub-1000@2026-10-01/fx@2026-10-15: usdPerCredit=0.02, rubPerUsd=95, tierValidFrom=2026-10-01, fxValidFrom=2026-10-15 -> 1.9 RUB/credit
+[ok]   credits-pricing append     tier 2026-11-01 appended: earlier rows unchanged (tier:sub-1000@2026-10-01/fx@2026-10-15 stays 950.0 RUB), 2026-11-05 tier:sub-1000@2026-10-01/fx@2026-10-15 760.0 RUB -> tier:sub-20000@2026-11-01/fx@2026-10-15 722.0 RUB, total 3560.0 -> 3522.0 RUB
+[ok]   credits-pricing invalid    expected refusal: credits-pricing-invalid:fx.validFrom from credits.pricing.invalid.json
+[ok]   credits-pricing property-1 cost 7.5 RUB and overhead 4.45 RUB identical with and without a price file; valuationStatus missing -> ok, estimatedRub stays outside cost; creditsRub None -> 12.73 RUB, totalWithCreditsRub 7.5 -> 20.23 RUB
+[ok]   credits-pricing overhead-split rowEstimates sums to 10.45 RUB (ledger part), aggregate 12.73 RUB adds 2.28 RUB of kind=kiro overhead rows that are not duplicated
+[ok]   credits-total   project    credit-repo: costRub 12.0 + overheadRub null + creditsRub 285.0 = 297.0 RUB over 2 merged row(s) -> 148.5 RUB each
+[ok]   credits-total   overhead-only kiro-only: no task and no rubles measured, creditsRub and totalRub carry the credit estimate alone (47.5 RUB), perMergedRub null
+[ok]   credits-total   spec       credit-spec: costRub 12.0 + creditsRub 190.0 = 202.0 RUB - the task half only, no overhead
+[ok]   credits-total   cost       totalRub stays 12.0; creditsRub 332.5 = tasks 190.0 + overhead 142.5; totalWithCreditsRub 344.5 RUB
+[ok]   credits-total   per-repo   overhead.perRepo[] carries the Kiro estimate per repo: 95.0 / 47.5 RUB
+[ok]   credits-total   no-valuation valuationStatus=invalid -> every creditsRub null, totals are the measured sum (12.0 RUB), an overhead-only repo totals null
+[ok]   credits-total   total-sum  2 project(s) with credits: totalRub == costRub + overheadRub + creditsRub within 0.01
+[ok]   specs-on-disk fixture   3 entr(ies) from 3 dir(s), 3 undispatched; warning: spec-unreadable:<FIXTURE>
+[ok]   specs-on-disk counters  with-tasks 3/7 done (3 open, 1 in progress, 2 optional); empty all zeros; open+inProgress+done == total everywhere; mode null
+[ok]   specs-on-disk dispatched 3 of 3 undispatched without a ledger; one ledger row flips with-tasks to dispatched (2 left)
+[ok]   specs-on-disk repo-scoped one ledger row for repo-a -> repo-a dispatched (1 row), repo-b False with 0 row(s)
+[ok]   specs-on-disk no-collision 6 entr(ies) for 2 repos, no name-collision warning: spec-unreadable:<FIXTURE>
+[ok]   specs-on-disk sub-items 7 top-level rows (3 x, 1 ~) + 3 sub-item x rows -> 3 of 7 (total unchanged); a sub-item-only spec stays done 0; a repo's marker moves its own twin only (twin-a=1, twin-b=0)
+[ok]   specs-on-disk read-only broken tasks.md -> entry with zeros + spec-unreadable:<FIXTURE>
+[ok]   specs-on-disk stale     mtime 2020-01-01 without a dispatch -> stale; with one -> not stale
+[ok]   freshness    fresh     ledger newer than orca, 2 rows / 2 tasks -> fresh, behind 0, no command
+[ok]   freshness    behind    5 tasks / 2 rows -> stale, behind 3, ledger-stale:3, command present
+[ok]   freshness    mtime     ledger 2 min older, equal counts -> stale with behind 0 (no grace period)
+[ok]   freshness    no-ledger no harness-ledger.jsonl -> unknown, stale, behind null, ledger-missing
+[ok]   freshness    bad-ledger unparsable ledger line -> unknown, stale, ledger-unreadable
+[ok]   freshness    no-orca   ledger reads, orca state gone -> unknown, stale, orca-missing
+[ok]   freshness    db-history 5 tasks / 2 rows: db -> stale false, status fresh, behind 3 still reported, command present; files on the same data -> stale
+[ok]   sync         claim-stale      [~] 75 min no commit stale=True; 10 min False; commit after start False
+[ok]   sync         no-dispatch      no dispatch row -> startedAt null, minutes null, stale False
+[ok]   sync         source           no harness.db -> files; one row -> db with tasks=1
+[ok]   sync         state            open task, last event 15 min ago, nothing running -> idle; 1 min ago -> fresh
+[ok]   sync         sync idle-vs-stale running + 300 s lag -> stale; no running -> idle; 30 s lag -> fresh; started 13 h ago -> not counted; 1 live + 5 rows breaking status, finished_at, 60 min, task outcome, no started_at -> 1, not 6, and fresh not stale; each alone -> 0; runningKeys names the live one once, even when a worker and a gate are both live on it (two dispatches, one name); 45 min in flight, no commit -> stalledKeys ['demo/s'], 45 min, stale; same with a commit after start -> fresh; 20 min in flight -> fresh; phantom next to a live worker on the same key -> fresh, no stalled keys; nothing running + 700 s -> idle
+[ok]   sync         money-null       no costs row -> costRub None, credits None (not 0)
+[ok]   sync         money-null-model no costs row -> model None, runtime None (stays unpriced)
+[ok]   sync         model-currency   costs.model -> row.model; work 8.16 RUB -> day rub 8.16, 1 unpriced row (the model-less one); breakdown (8.16, 0.0, 0.0, 0)
+[ok]   sync         marker-per-num   num 3 -> x, num 4 -> ~, no num -> None
+[ok]   sync         marker-by-name   spec path + spec name -> x for .kiro/, absolute and bare
+[ok]   sync         marker-sub-num   task 1.1 vs marker row 1 -> None (known gap: num shape, the path half of the join is correct)
+[ok]   sync         outcome-status   merged -> merged (no merged_at); closed -> closed; running -> active; other -> open; empty status -> merged_at fallback
+[ok]   sync         history-borrow   None fixRounds borrows 2, continuation 1 -> continue-after-gate; measured 0 stays 0; 2 rows borrowed
+[ok]   sync         history-sync     borrowed rows -> sync.historyFromFiles=2; no snapshot -> 0
+[ok]   build-status fresh     matched manifest -> ok, no changed paths, command present
+[ok]   build-status stale     source resized after the build -> stale, changed ['app.js']
+[ok]   build-status unlisted  a src module the manifest never listed -> stale
+[ok]   build-status missing   no dist/ -> missing, both artefacts named, builtAt null
+[ok]   build-status broken    unparsable build.json -> missing, never a crash
+[ok]   account          today                  today's row -> provider 508.91, measured 94.8187 == days[-1] 94.8187, gap +414.0888
+[ok]   account          legacy-flat            top-level spendTodayRub -> plusvibe 508.91, deepseek absent, no warning
+[ok]   account          both                   two entries: plusvibe gap 554.5330, deepseek 164.4562 RUB measured, total provider 594.533 / measured 204.4562 / gap 554.5330
+[ok]   account          subscription-day       day total 259.2749 = 40.0000 + 164.4562 + sub 54.8187; measured 204.4562 excludes it; plusvibe 40.00 / deepseek 164.4562 measured
+[ok]   account          deepseek-bare          no available/no balance -> balance null, entry listed, measured 164.4562
+[ok]   account          deepseek-empty-day     no USD rows -> deepseek measured 0.0, gap null, total measured 40.0000
+[ok]   account          provider-scalar        provider block unchanged: gap 554.5330; totalMeasured 204.4562 includes deepseek 164.4562
+[ok]   account          currency-order         row USD / plusvibe RUB -> entry RUB == scalar RUB
+[ok]   account          yesterday              row from 2026-11-19 -> provider null, measuredTodayRub null, unattributedTodayRub null (yesterday is not today)
+[ok]   account          missing                no file -> all three null, providers [], one warning: account-missing
+[ok]   account          over-estimated         provider 10.00 below measured 94.8187 -> gap -84.8187 kept, not clamped
+[ok]   account          newest                 three rows -> newest 09:00 wins: provider 123.00, gap 28.1813
+[ok]   account          unreadable             unparsable line -> provider null, warning: account-unreadable: harness-account.jsonl: <FIXTURE>
+[ok]   spend            property-01            totalRub 271.9168 == sum(days[].totalRub) 271.9168 over 2 day(s)
+[ok]   spend            property-02            no rows, no subscription -> totalRub null, measured false, rub null (never 0)
+[ok]   spend            property-03            residual 100 over PlusVibe rows 300 + RouterAI 50 + task 40 -> rub 190.00, basis provider
+[ok]   spend            property-03b           no invoice -> rub 390.00 = rows 300 + 50 + 40, basis rows
+[ok]   spend            property-04            rub 3.52 (gates only), creditsRub 13.4273 over 7.258 credit(s), total 16.9473
+[ok]   spend            property-05            USD 1.00 -> usdRub 92.5000 (fx 92.5000), estimated true, measured true, rub null
+[ok]   spend            property-06            day 61.6667 = 20 * 92.5000 / 30; measured false; 31 days -> 1849.9994 = 20 * fx
+[ok]   spend            property-07            2 unpriced row(s), rubIfKnown None, rub 2.00 keeps only the priced row
+[ok]   spend            property-08            valuation not ok -> credits/usd/subscriptions null, estimated false, totalRub 4.52 = the measured ruble gates only
+[ok]   spend            property-09            cost.totalRub 14.0000, overhead.sessionRub 6.0000, 1 project(s) unchanged after build_spend; 2 row(s) untouched
+[ok]   spend            property-10            summary.days = spend.days = activity.days: 2026-11-06..2026-11-19, 14 date(s)
+[ok]   spend            property-10b           same fixture at 2027-03-05: 2027-02-20..2027-03-05, 14 date(s), all three lists identical
+[ok]   spend            property-11            371 dates, each exactly one day after the previous one
+[ok]   spend            property-12            days.length 371 == 371, first date 2025-11-17 is a Monday: True
+[ok]   spend            property-13            activeDays 2 == 2 days with actions; totalActions 4 == sum 4
+[ok]   spend            property-14            maxActions 3 == max 3; maxSpendRub 66.6667 == max measured day 66.6667
+[ok]   spend            property-15            2026-06-01 present: actions 0, spendRub None, measured False
+[ok]   spend            property-16            year 2025-11-17..2026-11-19 keeps 2026-11-18, drops 2025-01-05 and 2027-01-05
+[ok]   spend            property-17            14/14 shared day(s): year spendRub/measured equal the 14-day totalRub within 0.01
+[ok]   spend            property-18            spend.days 14, activity.days 14, activity.year.days 371
+[ok]   spend            property-10.7          parts rub 167.50 + usd 83.2500 -> rub 167.50, usdRub 83.2500; unreconciled 168.13 -> unverified 168.13 over 1 session(s)
+[ok]   spend            property-10.9          rub 167.5000 + usd 0.9000 + unverified 168.1300 = 336.5300 == rows' cost 336.5300 (2 row(s))
+[ok]   spend            property-10.11         50x outlier 25.00 -> unverified 25.00, rub None, measured True, totalRub 277.50 = its six clean rows; alone on its day: rub None, measured False, totalRub None
+[ok]   spend            property-10.12         rate 3.000e-06 RUB/token from 2 priced row(s) -> 150 000 tokens = 0.45 RUB; unrated model None, zero tokens None; dollar row and 2 x 60 000 tokens derive nothing: ['plusvibe/m']
+[ok]   spend            property-10.13         totalRub 2.6 unchanged by the estimate; estimatedRub 0.45 over 1 session(s), 1 day(s)
+[ok]   spend            property-10.13b        window 2026-11-16..19 + a session a year before: estimatedRub 0.45, 1 session(s), 1 day(s) ['2026-11-18'], models ['plusvibe/m']
+[ok]   spend            property-10.13c        estimatedRub 1.2900 == sum(days) 1.2900 == sum(models) 1.2900 over 3 session(s); unrated model kept as [('plusvibe/m', 4e-06, 0.84, 2), ('plusvibe/n', 4.5e-06, 0.45, 1), ('plusvibe/z', None, None, 1)]
+[ok]   spend            property-10.14         range keys ['days', 'estimatedDayCount', 'estimatedDays', 'from', 'measuredDays', 'to', 'unpricedDays']; estimatedDays 0 == estimatedDayCount 0 (int)
+[ok]   summary   merged=1 workP90=28.6 min (n=4, yellow) fixShare=0.0% (yellow) violations=2 credits=2.75
+       warning: repo-missing:demo-showcase
+[ok]   freshness ledger <volatile>
+[ok]   cost      0 priced row(s), n/a RUB (work n/a, routine n/a, deep n/a = n/a of the bill); coverage n/a of 0 row(s); n/a foreign request(s); 0 task(s) with 0 unfiltered request(s)
+[ok]   tokens    4900 in / 800 out / 20200 cache over 3 row(s) (coverage 50.0%)
+SELFTEST ok
+# exit: 0
