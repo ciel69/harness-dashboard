@@ -82,9 +82,31 @@ def _is_readonly_uri(call: ast.Call) -> bool:
     return argument.value.startswith("file:") and "mode=ro" in argument.value
 
 
-def scan(root: Path) -> list[str]:
-    """Walk ``<root>/**/*.py`` and return one message per write operation found."""
+def exception_problems(exceptions: dict[str, str]) -> list[str]:
+    """Requirement 3.2: every entry names a ``.py`` path and a non-blank reason.
+
+    The check is a function so the closed list is judged by the same rule the
+    self-test proves can fail, instead of a loop that iterates an empty dict and
+    asserts nothing.
+    """
+    problems: list[str] = []
+    for path, reason in exceptions.items():
+        if not path.endswith(".py"):
+            problems.append(f"{path}: not a .py module path")
+        if not reason.strip():
+            problems.append(f"{path}: empty reason")
+    return problems
+
+
+def scan(root: Path, exceptions: dict[str, str] | None = None) -> list[str]:
+    """Walk ``<root>/**/*.py`` and return one message per write operation found.
+
+    ``exceptions`` defaults to the module-level ``EXCEPTIONS`` list; the
+    self-test passes its own synthetic map so the suppression mechanism is
+    exercised instead of assumed.
+    """
     root = Path(root)
+    exceptions = EXCEPTIONS if exceptions is None else exceptions
     violations: list[str] = []
     if not root.is_dir():
         return violations
@@ -93,7 +115,7 @@ def scan(root: Path) -> list[str]:
         if "__pycache__" in path.parts:
             continue
         rel = _rel(root, path)
-        if rel in EXCEPTIONS:
+        if rel in exceptions:
             continue
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -179,9 +201,28 @@ class ReadOnlyTests(unittest.TestCase):
 
     def test_exception_list_is_closed(self):
         """Requirement 3.2: every exception carries its own reason, none is blank."""
-        for path, reason in EXCEPTIONS.items():
-            self.assertTrue(path.endswith(".py"), path)
-            self.assertTrue(reason.strip(), f"{path} has an empty reason")
+        self.assertEqual(exception_problems(EXCEPTIONS), [])
+
+    def test_exception_entry_suppresses_its_finding(self):
+        """Requirement 3.1/3.2: a listed path is skipped, everything else still fires."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "domain").mkdir()
+            (root / "domain" / "x.py").write_text(PLANTED, encoding="utf-8")
+            (root / "domain" / "y.py").write_text(PLANTED, encoding="utf-8")
+            exceptions = {"domain/x.py": "self-test: the listed path is exempted"}
+            found = scan(root, exceptions)
+            self.assertEqual(len(found), 3, found)
+            self.assertTrue(all(f.startswith("domain/y.py:") for f in found), found)
+
+    def test_blank_exception_reason_is_rejected(self):
+        """Requirement 3.2: an exception without a reason is not an exception."""
+        self.assertTrue(exception_problems(EXCEPTIONS) == [], exception_problems(EXCEPTIONS))
+        self.assertTrue(exception_problems({"domain/x.py": "   "}), "a blank reason passed the check")
+        self.assertTrue(exception_problems({"domain/x.txt": "reason"}), "a non-.py path passed the check")
+        self.assertEqual(
+            exception_problems({"domain/x.py": "why"}), [], "a well-formed entry was rejected"
+        )
 
     def test_empty_package_is_clean(self):
         """W0 ships before the package fills up: an empty root is silent."""

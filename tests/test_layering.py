@@ -5,27 +5,14 @@
 
     py -3 tests/test_layering.py
 
-Layer rules, exactly as the spec table states them:
-
-* ``util``      may import ``util`` only
-* ``domain``    may import ``util``, ``domain``
-* ``sources``   may import ``util``, ``domain.models``, ``sources``
-* ``views``     may import ``util``, ``domain``, ``views``
-* ``telemetry`` may import ``util``, ``domain``, ``sources.base``, ``telemetry``
-* ``app``       may import anything (the shim is part of the transport layer)
-
-A module sitting directly under ``harness/`` (``config.py``, ``__init__.py``) is app-level.
-
-Any other intra-package edge is a violation. On top of the table:
-
-* ``domain`` must not import ``os``, ``json`` or ``sqlite3`` (2.2);
-* nothing outside ``app`` may import ``http.server`` (2.3);
-* ``subprocess`` may appear only in ``app/jobs.py`` and under ``sources/external/`` (2.4);
-* ``_legacy`` may be imported only from ``app/`` (2.6).
-
 `scan()` takes the scan root as a parameter so a planted file in a temporary
-package is really picked up: the self-test below is the proof that this file
+package is really picked up: the self-tests below are the proof that this file
 can fail, not a wish.
+
+Relative imports are resolved to the importing module's package before the
+table is consulted - ``from ..domain import money`` in ``sources/usage.py`` is
+the same edge as ``from domain import money``, and a level that walks above the
+package root is reported rather than dropped.
 
 Stdlib only, no network, no writes outside temp dirs.
 """
@@ -39,6 +26,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "harness"
+
+# The package's own name: a resolved relative import is rewritten to carry it,
+# so it goes through the same edge rules as an absolute import.
+PACKAGE_NAME = PACKAGE.name
 
 # Requirement 2.1 - the allowed intra-package edges.
 ALLOWED_EDGES: dict[str, frozenset[str]] = {
@@ -56,11 +47,22 @@ DOUBLED_LAYER = "app"
 DOMAIN_FORBIDDEN = frozenset({"os", "json", "sqlite3"})
 
 # Requirement 2.4 - only the process runner and the external probes may spawn.
-SUBPROCESS_ALLOWED = ("app/jobs.py", "sources/external/")
+# A file is matched by its exact path; a directory only by a trailing-slash
+# prefix, so `app/jobs.py` never admits `app/jobs.pyextra.py`.
+SUBPROCESS_FILES = ("app/jobs.py",)
+SUBPROCESS_DIRS = ("sources/external/",)
 
 # Requirement 2.6 - the transitional carrier is reachable from the shim only.
 CARRIER = "_legacy"
 CARRIER_ALLOWED_LAYER = "app"
+
+# Requirement 2.3 - the exact module the transport layer owns, not the whole
+# `http` distribution: `import http.client` is nobody's business here.
+HTTP_MODULE = "http.server"
+
+# A relative import that walks above the package root cannot be resolved; it is
+# reported under this prefix instead of being silently dropped.
+ESCAPES_PACKAGE = "<escapes package: "
 
 
 def _rel(root: Path, path: Path) -> str:
@@ -76,53 +78,92 @@ def _layer(rel: str) -> str:
     return parts[0]
 
 
-def _imported_names(tree: ast.AST, rel: str) -> list[tuple[str, int]]:
-    """Every module name this file imports, as ``(dotted_name, lineno)``.
+def _package_of(rel: str) -> list[str]:
+    """The package parts of a package-relative module path.
 
-    ``from x import y`` yields ``x`` and, when the leaf may be a module rather
-    than a name, ``x.y`` too - the AST alone cannot tell ``from domain import
-    money`` (module) from ``from domain import Snapshot`` (class). Both are
-    reported, and a violation is only raised for the longer name when the
-    shorter one would already be legal, so a legal import never turns red.
+    ``sources/usage.py`` -> ``["sources"]``; ``config.py`` -> ``[]``.
     """
-    names: list[tuple[str, int]] = []
+    return rel.split("/")[:-1]
+
+
+def _resolve_relative(rel: str, level: int, module: str | None) -> str | None:
+    """Resolve a relative import to a name measured from the package root.
+
+    ``from ..domain import money`` in ``sources/usage.py``: one dot is the
+    importing package itself, each further dot climbs one package, so
+    ``level=2`` lands on the root and the base becomes ``harness.domain``.
+    ``from . import util`` lands on ``harness.sources`` and the caller appends
+    the alias. A level above the root returns None and is reported, never
+    ignored.
+    """
+    parts = _package_of(rel)
+    climb = level - 1
+    if climb > len(parts):
+        return None
+    package = parts[: len(parts) - climb]
+    if module:
+        package = package + module.split(".")
+    return PACKAGE_NAME + ("." + ".".join(package) if package else "")
+
+
+def _imported_names(tree: ast.AST, rel: str) -> list[tuple[str, int, str | None]]:
+    """Every module name this file imports, as ``(dotted_name, lineno, alias)``.
+
+    ``from x import y`` yields ``x`` (alias None) and ``x.y`` (alias ``y``) too:
+    the AST cannot tell ``from domain import money`` (a module) from ``from
+    domain import Snapshot`` (a class), so ``_is_allowed`` judges both readings.
+
+    A relative import is resolved *before* any rule looks at the name, so
+    ``from ..domain import money`` in ``sources/`` is the same edge as ``from
+    domain import money``. One that escapes the package root is reported as
+    ``"<escapes package: ...>"``.
+    """
+    names: list[tuple[str, int, str | None]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                names.append((alias.name, node.lineno))
+                names.append((alias.name, node.lineno, None))
         elif isinstance(node, ast.ImportFrom):
             if node.level == 0:
                 base = node.module or ""
             else:
-                # Relative import: resolve against this module's package.
-                parts = rel.split("/")[:-1]
-                if node.level > 1:
-                    parts = parts[: len(parts) - (node.level - 1)] or []
-                base = ".".join(parts + ([node.module] if node.module else []))
+                resolved = _resolve_relative(rel, node.level, node.module)
+                if resolved is None:
+                    dots = "." * node.level
+                    escaped = f"{dots}{node.module or ''}"
+                    names.append((f"{ESCAPES_PACKAGE}{escaped}", node.lineno, None))
+                    continue
+                base = resolved
             if base:
-                names.append((base, node.lineno))
-            elif node.level and rel.split("/")[:-1]:
-                names.append((".".join(rel.split("/")[:-1]), node.lineno))
+                names.append((base, node.lineno, None))
             for alias in node.names:
                 if alias.name != "*":
-                    names.append((f"{base}.{alias.name}" if base else alias.name, node.lineno))
+                    leaf = f"{base}.{alias.name}" if base else alias.name
+                    names.append((leaf, node.lineno, alias.name))
     return _dedupe(names)
 
 
-def _dedupe(names: list[tuple[str, int]]) -> list[tuple[str, int]]:
-    """Drop a doubled name when its base is already in the list.
+def _dedupe(names: list[tuple[str, int, str | None]]) -> list[tuple[str, int, str | None]]:
+    """Keep the base of a doubled name and carry the leaf's alias onto it.
 
-    ``from harness.domain import money`` yields both ``harness.domain`` and
-    ``harness.domain.money``; ``from _legacy import serve_core`` yields
-    ``_legacy`` and ``_legacy.serve_core``. One statement is one violation, so
-    the shorter (base) name wins and the leaf is dropped.
+    ``from harness.domain import money`` yields ``harness.domain`` and
+    ``harness.domain.money``; one statement is one violation, so the base wins -
+    but its alias stays attached, so ``from domain import models`` is still
+    judged as the submodule ``domain.models`` by ``_is_allowed``.
     """
-    bases = set(names)
-    kept: list[tuple[str, int]] = []
-    for name, lineno in names:
-        if "." in name and (name.rsplit(".", 1)[0], lineno) in bases:
+    aliases: dict[tuple[str, int], str | None] = {}
+    leaves: set[tuple[str, int]] = set()
+    for name, lineno, alias in names:
+        if "." in name:
+            head = (name.rsplit(".", 1)[0], lineno)
+            if any(other_name == head[0] and other_lineno == lineno for other_name, other_lineno, _ in names):
+                leaves.add((name, lineno))
+                aliases[head] = name.rsplit(".", 1)[1]
+    kept: list[tuple[str, int, str | None]] = []
+    for name, lineno, alias in names:
+        if (name, lineno) in leaves:
             continue
-        kept.append((name, lineno))
+        kept.append((name, lineno, aliases.get((name, lineno), alias)))
     return kept
 
 
@@ -135,27 +176,103 @@ def _edge_target(name: str, layer: str) -> str | None:
     return name[len("harness."):]
 
 
-def _is_allowed(source_layer: str, target: str) -> bool:
-    """True when a module in ``source_layer`` may import ``target``.
+def _layer_entry_allows(entries: frozenset[str], target: str) -> bool:
+    """True when one candidate target path is admitted by a row's entries.
 
     The table name in a row is either a package (``domain``) or a single module
     (``domain.models``, ``sources.base``). A legal target must start with one of
     the source layer's entries: ``sources`` importing ``domain.models.money`` is
-    legal, ``sources`` importing ``domain.money`` is not, ``util`` importing
-    ``domain`` is not, and ``app`` imports anything.
+    legal, ``sources`` importing ``domain.money`` is not, and ``util`` importing
+    ``domain`` is not.
     """
     if not target:
         return True  # `import harness` - the package root
-    entries = ALLOWED_EDGES.get(source_layer)
-    if not entries:
-        return False  # an unknown layer has no edges at all
-    if source_layer == DOUBLED_LAYER:
-        return True  # app imports everything
     parts = target.split(".")
     for size in range(len(parts), 0, -1):
         if ".".join(parts[:size]) in entries:
             return True
     return False
+
+
+def _is_allowed(source_layer: str, target: str, alias: str | None = None) -> bool:
+    """True when a module in ``source_layer`` may import ``target``.
+
+    Judged both ways, because the AST cannot tell a submodule from a class: the
+    base package must be allowed, or ``base + "." + alias`` (so ``sources``
+    importing ``from domain import models`` stays green through
+    ``domain.models``, while ``domain`` alone is not in its row).
+    """
+    entries = ALLOWED_EDGES.get(source_layer)
+    if not entries:
+        return False  # an unknown layer has no edges at all
+    if source_layer == DOUBLED_LAYER:
+        return True  # app imports everything
+    if _layer_entry_allows(entries, target):
+        return True
+    if alias:
+        return _layer_entry_allows(entries, f"{target}.{alias}" if target else alias)
+    return False
+
+
+def _path_allowed(rel: str, allowed: str) -> bool:
+    """Requirement 2.4: exact file match, or a directory prefix that ends in ``/``.
+
+    ``app/jobs.py`` is one file; a bare ``startswith`` would also admit
+    ``app/jobs.pyextra.py``. ``sources/external/`` is a directory, so the
+    trailing slash makes the prefix match a real subdirectory and not a
+    sibling such as ``sources/external_probe.py``.
+    """
+    if allowed.endswith("/"):
+        return rel.startswith(allowed)
+    return rel == allowed
+
+
+def _violation_message(
+    rel: str, layer: str, name: str, lineno: int, alias: str | None
+) -> str | None:
+    """The message for one import, or None when the import is legal.
+
+    Section 2 is one branch per requirement, and the carrier (2.6) is checked
+    before the table because it lives outside the package and never matches as
+    an intra-package edge.
+    """
+    if name.startswith(ESCAPES_PACKAGE):
+        return (
+            f"{rel}:{lineno}: relative import {name[len(ESCAPES_PACKAGE):-1]!r} "
+            f"escapes the package root"
+        )
+
+    head = name.split(".")[0]
+
+    if layer == "domain" and head in DOMAIN_FORBIDDEN:
+        return f"{rel}:{lineno}: domain imports {head!r} (domain must not import os, json or sqlite3)"
+
+    # Keyed on the exact module, so `import http.client` stays legal: the
+    # message names what is actually checked.
+    if name == HTTP_MODULE and layer != "app":
+        return f"{rel}:{lineno}: {layer} imports {name!r} (only app may import http.server)"
+
+    if head == "subprocess":
+        if not any(_path_allowed(rel, allowed) for allowed in SUBPROCESS_FILES + SUBPROCESS_DIRS):
+            return (
+                f"{rel}:{lineno}: {layer} imports 'subprocess' "
+                f"(allowed only in app/jobs.py and sources/external/)"
+            )
+        return None
+
+    if head == CARRIER:
+        if layer != CARRIER_ALLOWED_LAYER:
+            return f"{rel}:{lineno}: {layer} imports {CARRIER!r} (allowed only from app/)"
+        return None
+
+    target = _edge_target(name, layer)
+    if target is None:
+        return None  # an external import: not an intra-package edge
+
+    if _is_allowed(layer, target, alias):
+        return None
+    allowed = ", ".join(sorted(ALLOWED_EDGES.get(layer, ()))) or "none"
+    return f"{rel}:{lineno}: {layer} imports {name!r} (allowed edges for {layer}: {allowed})"
 
 
 def scan(root: Path) -> list[str]:
@@ -181,126 +298,109 @@ def scan(root: Path) -> list[str]:
             violations.append(f"{rel}: does not parse ({exc.msg}, line {exc.lineno})")
             continue
 
-        for name, lineno in _imported_names(tree, rel):
-            target = _edge_target(name, layer)
-
-            # Extra rule 2.2: domain must not import os/json/sqlite3.
-            if layer == "domain" and name.split(".")[0] in DOMAIN_FORBIDDEN:
-                violations.append(
-                    f"{rel}:{lineno}: domain imports {name.split('.')[0]!r} "
-                    f"(domain must not import os, json or sqlite3)"
-                )
-                continue
-
-            # Extra rule 2.3: http.server only in app.
-            if name.split(".")[0] == "http" and layer != "app":
-                violations.append(
-                    f"{rel}:{lineno}: {layer} imports {name!r} "
-                    f"(only app may import http.server)"
-                )
-                continue
-
-            # Extra rule 2.4: subprocess only in app/jobs.py and sources/external/.
-            if name.split(".")[0] == "subprocess":
-                if not any(rel == allowed or rel.startswith(allowed) for allowed in SUBPROCESS_ALLOWED):
-                    violations.append(
-                        f"{rel}:{lineno}: {layer} imports 'subprocess' "
-                        f"(allowed only in app/jobs.py and sources/external/)"
-                    )
-                continue
-
-            # Extra rule 2.6: the transitional carrier is app-only. It lives at
-            # the repository root, outside the package, so it never matches as
-            # an intra-package edge and must be checked before that `continue`.
-            if name.split(".")[0] == CARRIER:
-                if layer != CARRIER_ALLOWED_LAYER:
-                    violations.append(
-                        f"{rel}:{lineno}: {layer} imports {CARRIER!r} "
-                        f"(allowed only from app/)"
-                    )
-                continue
-
-            if target is None:
-                continue  # an external import: not an intra-package edge
-
-            if not _is_allowed(layer, target):
-                violations.append(
-                    f"{rel}:{lineno}: {layer} imports {name!r} "
-                    f"(allowed edges for {layer}: "
-                    f"{', '.join(sorted(ALLOWED_EDGES.get(layer, ()))) or 'none'})"
-                )
+        for name, lineno, alias in _imported_names(tree, rel):
+            message = _violation_message(rel, layer, name, lineno, alias)
+            if message:
+                violations.append(message)
 
     return violations
 
 
 class LayeringTests(unittest.TestCase):
+    """Every planted case builds a throwaway package and scans it."""
+
+    def scan_files(self, **files: str) -> list[str]:
+        """Write ``{rel: source}`` into a temp package and return the violations."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, source in files.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source, encoding="utf-8")
+            return scan(root)
+
+    def assert_one(self, found: list[str], *fragments: str) -> None:
+        self.assertEqual(len(found), 1, found)
+        for fragment in fragments:
+            self.assertIn(fragment, found[0])
+
     def test_real_package_is_clean(self):
         """Requirement 2: the shipped package holds no forbidden edge."""
         self.assertEqual(scan(PACKAGE), [])
 
     def test_planted_domain_import_os_is_reported(self):
         """Requirement 2.2/2.5: the self-test - planted `import os` in domain fails."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "domain").mkdir()
-            (root / "domain" / "x.py").write_text("import os\n", encoding="utf-8")
-            found = scan(root)
-            self.assertEqual(len(found), 1, found)
-            self.assertIn("domain/x.py:1", found[0])
-            self.assertIn("domain", found[0])
+        self.assert_one(self.scan_files(**{"domain/x.py": "import os\n"}), "domain/x.py:1", "domain")
 
     def test_clean_module_is_not_reported(self):
         """Requirement 2.5: a clean module in util passes the same scanner."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "util").mkdir()
-            (root / "util" / "y.py").write_text("import json\n", encoding="utf-8")
-            self.assertEqual(scan(root), [])
+        self.assertEqual(self.scan_files(**{"util/y.py": "import json\n"}), [])
 
     def test_planted_wrong_layer_edge_is_reported(self):
         """Requirement 2.1: util may not import domain."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "util").mkdir()
-            (root / "util" / "a.py").write_text("from harness.domain import money\n", encoding="utf-8")
-            found = scan(root)
-            self.assertEqual(len(found), 1, found)
-            self.assertIn("util imports", found[0])
+        found = self.scan_files(**{"util/a.py": "from harness.domain import money\n"})
+        self.assert_one(found, "util imports")
 
     def test_http_server_outside_app_is_reported(self):
         """Requirement 2.3."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "views").mkdir()
-            (root / "views" / "s.py").write_text("import http.server\n", encoding="utf-8")
-            found = scan(root)
-            self.assertEqual(len(found), 1, found)
-            self.assertIn("http.server", found[0])
+        self.assert_one(self.scan_files(**{"views/s.py": "import http.server\n"}), "http.server")
+
+    def test_other_http_modules_are_not_reported(self):
+        """Requirement 2.3 keys on http.server exactly: http.client is fine."""
+        found = self.scan_files(**{"views/s.py": "import http.client\nfrom http import client\n"})
+        self.assertEqual(found, [])
+
+    def test_relative_forbidden_edge_is_reported(self):
+        """Requirement 2.5: `from ..domain import money` in sources/ is an edge."""
+        found = self.scan_files(**{"sources/usage.py": "from ..domain import money\n"})
+        self.assert_one(found, "sources/usage.py:1", "sources imports 'harness.domain'")
+
+    def test_relative_legal_edge_is_not_reported(self):
+        """Requirement 2.1: `from . import util` in sources/ resolves to sources.util."""
+        self.assertEqual(self.scan_files(**{"sources/usage.py": "from . import util\n"}), [])
+
+    def test_relative_import_above_package_root_is_reported(self):
+        """Requirement 2.1: a level that walks above the root cannot be ignored."""
+        found = self.scan_files(**{"sources/usage.py": "from ... import x\n"})
+        self.assert_one(found, "sources/usage.py:1", "escapes the package root")
+
+    def test_submodule_alias_of_an_allowed_package_is_not_reported(self):
+        """Requirement 2.1: sources may import domain.models, so `from domain import models` passes."""
+        source = "from harness.domain import models\nfrom ..domain import models\n"
+        self.assertEqual(self.scan_files(**{"sources/usage.py": source}), [])
 
     def test_subprocess_only_in_allowed_places(self):
         """Requirement 2.4."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "app").mkdir()
-            (root / "sources" / "external").mkdir(parents=True)
-            (root / "app" / "jobs.py").write_text("import subprocess\n", encoding="utf-8")
-            (root / "sources" / "external" / "probe.py").write_text("import subprocess\n", encoding="utf-8")
-            (root / "sources" / "usage.py").write_text("import subprocess\n", encoding="utf-8")
-            found = scan(root)
-            self.assertEqual(len(found), 1, found)
-            self.assertIn("sources/usage.py:1", found[0])
+        found = self.scan_files(
+            **{
+                "app/jobs.py": "import subprocess\n",
+                "sources/external/probe.py": "import subprocess\n",
+                "sources/usage.py": "import subprocess\n",
+            }
+        )
+        self.assert_one(found, "sources/usage.py:1")
+
+    def test_subprocess_allowlist_does_not_leak_by_prefix(self):
+        """Requirement 2.4: `app/jobs.pyextra.py` is not `app/jobs.py`."""
+        found = self.scan_files(
+            **{
+                "app/jobs.pyextra.py": "import subprocess\n",
+                "sources/external_probe.py": "import subprocess\n",
+            }
+        )
+        self.assertEqual(len(found), 2, found)
+        self.assertIn("app/jobs.pyextra.py:1", found[0])
+        self.assertIn("sources/external_probe.py:1", found[1])
 
     def test_carrier_is_app_only(self):
         """Requirement 2.6."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "app").mkdir()
-            (root / "domain").mkdir()
-            (root / "app" / "shim.py").write_text("import _legacy.serve_core\n", encoding="utf-8")
-            (root / "domain" / "z.py").write_text("from _legacy import serve_core\n", encoding="utf-8")
-            found = scan(root)
-            self.assertEqual(len(found), 1, found)
-            self.assertIn("domain/z.py:1", found[0])
+        found = self.scan_files(
+            **{
+                "app/shim.py": "import _legacy.serve_core\n",
+                "domain/z.py": "from _legacy import serve_core\n",
+            }
+        )
+        self.assert_one(found, "domain/z.py:1")
 
     def test_empty_package_is_clean(self):
         """W0 ships before the package fills up: an empty or missing root is silent."""

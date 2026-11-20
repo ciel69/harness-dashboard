@@ -46,13 +46,51 @@ def count_lines(text: str) -> int:
 
 
 def count_top_classes(tree: ast.AST) -> int:
-    """Classes defined at module level (not nested inside a class or function)."""
-    return sum(1 for node in tree.body if isinstance(node, ast.ClassDef))
+    """Classes defined at module level (not nested inside a class or function).
+
+    "Module level" includes what runs at module level through a guard:
+    ``if TYPE_CHECKING:``, ``try: ... except ImportError:`` and
+    ``with ...:`` blocks all execute at import time, so a class wrapped in one
+    still counts towards the budget. Only class bodies and function bodies stop
+    the walk - a class nested in a class is a part of its outer class.
+    """
+    counter = 0
+    stack: list[ast.AST] = list(tree.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.ClassDef):
+            counter += 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        else:
+            stack.extend(ast.iter_child_nodes(node))
+    return counter
 
 
-def scan(root: Path) -> list[str]:
-    """Walk ``<root>/**/*.py`` and return one message per over-budget module."""
+def allowed_problems(allowed: dict[str, str]) -> list[str]:
+    """Requirement 5.3: every entry names a ``.py`` module and a non-blank reason.
+
+    A function, not an inline loop, so the closed list is judged by the same
+    rule the self-test proves can fail.
+    """
+    problems: list[str] = []
+    for path, reason in allowed.items():
+        if not path.endswith(".py"):
+            problems.append(f"{path}: not a .py module path")
+        if not reason.strip():
+            problems.append(f"{path}: empty reason or missing wave")
+    return problems
+
+
+def scan(root: Path, allowed: dict[str, str] | None = None) -> list[str]:
+    """Walk ``<root>/**/*.py`` and return one message per over-budget module.
+
+    ``allowed`` defaults to the module-level ``ALLOWED`` list; the self-test
+    passes its own synthetic map so the admission mechanism is exercised
+    instead of assumed.
+    """
     root = Path(root)
+    allowed = ALLOWED if allowed is None else allowed
     violations: list[str] = []
     if not root.is_dir():
         return violations
@@ -61,7 +99,7 @@ def scan(root: Path) -> list[str]:
         if "__pycache__" in path.parts:
             continue
         rel = _rel(root, path)
-        if rel in ALLOWED:
+        if rel in allowed:
             continue
         text = path.read_text(encoding="utf-8")
         lines = count_lines(text)
@@ -135,9 +173,37 @@ class ModuleBudgetTests(unittest.TestCase):
 
     def test_allowed_list_is_closed(self):
         """Requirement 5.3: every entry names a module and its splitting wave."""
-        for path, reason in ALLOWED.items():
-            self.assertTrue(path.endswith(".py"), path)
-            self.assertTrue(reason.strip(), f"{path} has an empty reason")
+        self.assertEqual(allowed_problems(ALLOWED), [])
+        self.assertTrue(allowed_problems({"big.py": ""}), "a blank reason passed the check")
+        self.assertTrue(allowed_problems({"big.txt": "W5"}), "a non-.py path passed the check")
+        self.assertEqual(allowed_problems({"big.py": "W5"}), [], "a well-formed entry was rejected")
+
+    def test_allowed_entry_admits_an_over_budget_module(self):
+        """Requirement 5.3/5.4: a listed module passes, its unlisted twin does not."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "carrier.py").write_text("x = 1\n" * 401, encoding="utf-8")
+            (root / "other.py").write_text("x = 1\n" * 401, encoding="utf-8")
+            allowed = {"carrier.py": "split in W5, the day the carrier moves"}
+            found = scan(root, allowed)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("other.py: 401 lines", found[0])
+
+    def test_classes_guarded_by_if_or_try_still_count(self):
+        """Requirement 5.2: a class under a module-level `if` or `try` is still top-level."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = (
+                "class A:\n    pass\n\n"
+                "if True:\n    class B:\n        pass\n\n"
+                "try:\n    class C:\n        pass\nexcept ImportError:\n    pass\n\n"
+                "class D:\n    pass\n"
+            )
+            (root / "guarded.py").write_text(source, encoding="utf-8")
+            self.assertEqual(count_top_classes(ast.parse(source)), 4)
+            found = scan(root)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("guarded.py: 4 top-level classes", found[0])
 
     def test_empty_package_is_clean(self):
         """W0 ships before the package fills up: an empty root is silent."""
