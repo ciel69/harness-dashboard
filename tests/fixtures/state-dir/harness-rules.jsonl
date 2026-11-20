@@ -1,0 +1,3 @@
+{"id":"work-limit","title":"No dispatch over 30 minutes","status":"active","metric":"violations:task-over-30min","text":"A dispatch longer than 30 minutes is a planning defect, not bad luck.","thresholds":{"max":30},"adoptedAt":"2026-11-02","evidence":"fixture row"}
+{"id":"first-gate","title":"Time box to the first gate","status":"active","metric":"violations:over-90min-to-gate","text":"90 minutes from dispatch to the first gate, then stop and re-plan.","thresholds":{"max":90},"adoptedAt":"2026-11-03","evidence":"fixture row"}
+{"id":"no-continue","title":"A fix round is a fresh dispatch","status":"legacy","metric":"violations:continue-after-gate","text":"Never continue a session after a gate.","thresholds":{"max":0},"adoptedAt":"2026-10-20","evidence":"fixture row"}

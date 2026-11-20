@@ -1,0 +1,30 @@
+{
+  "date": "2026-11-18",
+  "history": {
+    "workOver30": 1,
+    "continueAfterGate": 1,
+    "firstGateOver90": 0,
+    "tasks": 4
+  },
+  "propose": [
+    {
+      "id": "first-gate",
+      "metric": "violations:over-90min-to-gate",
+      "threshold": 90,
+      "reason": "fixture proposal"
+    }
+  ],
+  "decide": [
+    {
+      "id": "work-limit",
+      "verdict": "keep",
+      "reason": "fixture decision"
+    }
+  ],
+  "revert": [],
+  "regressions": [],
+  "evals": {
+    "runs": 1,
+    "pass": 1
+  }
+}
