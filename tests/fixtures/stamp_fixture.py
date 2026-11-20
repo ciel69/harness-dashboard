@@ -19,8 +19,8 @@ REPO = os.path.join(ROOT, "repos", "demo-showcase")
 
 
 def fixture_path():
-    """The absolute POSIX path of the fixture repository in this checkout."""
-    return os.path.join(REPO).replace(os.sep, "/")
+    """The actual POSIX path of the repository, as orca-orch.json records one."""
+    return REPO.replace(os.sep, "/")
 
 
 def stamp(path=None):

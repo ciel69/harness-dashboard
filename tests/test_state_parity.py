@@ -166,21 +166,51 @@ def reference_now():
 
 
 @contextlib.contextmanager
+def unstamped_fixture():
+    """The fixture with `<FIXTURE>/repos/demo-showcase` on disk, put back after.
+
+    The exact bytes read before the run are written back on the way out, so a
+    run leaves the tree as it found it: unstamped when it started unstamped,
+    and still stamped when the caller had stamped it by hand. Restoring a
+    re-serialization instead would end every run with a modified tracked file,
+    and a later `git add -A` would commit this checkout's absolute path.
+    """
+    with open(ORCA_STATE, "rb") as handle:
+        original = handle.read()
+    try:
+        stamp_fixture.unstamp()
+        yield
+    finally:
+        with open(ORCA_STATE, "wb") as handle:
+            handle.write(original)
+
+
+@contextlib.contextmanager
 def stamped_fixture():
     """The fixture with a real repository path on disk, put back afterwards.
 
     `load_orca_repos` resolves a repository only from an existing absolute
     path, and a committed fixture may not carry one, so `orca-orch.json` is
     stamped for the duration of the run - the CLI reads it twice, so patching
-    a single read is not enough - and restored to `<FIXTURE>/...` on the way
-    out, even when the run raises.
+    a single read is not enough - and put back on the way out, even when the
+    run raises.
+
+    The restore writes back the exact bytes read before stamping, not a
+    re-serialization: `stamp` round-trips the JSON through `json.dump`, which
+    changes line endings and spacing, and this fixture is a tracked file -
+    every run would leave a modification behind, and a later `git add -A`
+    would commit this checkout's absolute path. A run therefore ends with the
+    tree exactly as it started, stamped by hand or not.
     """
     stamp_fixture.ensure_git()
-    stamp_fixture.stamp()
+    with open(ORCA_STATE, "rb") as handle:
+        original = handle.read()
     try:
+        stamp_fixture.stamp()
         yield
     finally:
-        stamp_fixture.unstamp()
+        with open(ORCA_STATE, "wb") as handle:
+            handle.write(original)
 
 
 def dump_state():
@@ -214,8 +244,9 @@ def selftest_run():
     is the state the golden records - a stamped run would bake this machine's
     directory listing into a file meant for every checkout.
     """
-    stamp_fixture.unstamp()
-    out, code = run_serve("--state-dir", STATE_DIR, "--evals", EVALS, "--selftest")
+    with unstamped_fixture():
+        out, code = run_serve("--state-dir", STATE_DIR, "--evals", EVALS,
+                              "--selftest")
     return fold_text(out), code
 
 
