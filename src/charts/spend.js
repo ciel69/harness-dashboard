@@ -10,6 +10,10 @@ import { registerCursor, setCursorDay, getCursorDay } from './cursor.js';
 export function renderSpendChart(summary) {
   const host = document.getElementById('chart-spend');
   if (!host) return;
+  /* A hidden host measures zero width; drawing here would bake a fallback width
+     into the viewBox and CSS would then stretch the narrow chart into the card.
+     The overview draws this chart again as soon as it is shown. */
+  if (!host.clientWidth && host.closest('[hidden]')) return;
 
   host.innerHTML = '';
   host.classList.remove('ready');
