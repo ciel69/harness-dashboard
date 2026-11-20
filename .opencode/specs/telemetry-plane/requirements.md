@@ -124,6 +124,32 @@ Kiro против 216.
    (спул), даже если дашборд не запущен; WHEN спула нет THE `join_kind` SHALL быть `dir-window`,
    а не `hook`.
 
+## Requirement 8: Живой слой (плагин и хуки)
+
+Транскрипт отвечает «что было» и даёт деньги; живой слой отвечает «что происходит» и даёт
+инструменты, MCP и разрешения. Это разные вопросы, и слои не заменяют друг друга.
+
+### Acceptance Criteria
+
+1. WHEN установлен плагин OpenCode THE события `session.next.tool.called`,
+   `session.next.tool.progress`, `message.updated` (`part.type = "tool"`), `permission.asked`,
+   `question.asked`, `session.idle` SHALL попадать в `state/harness-spans.jsonl` в виде спанов,
+   не мешая плагину Орки (`orca-opencode-status.js`) и не заменяя его.
+2. WHEN инструмент завершился THE спан SHALL содержать `tool_name`, `tool_call_id`, `status`
+   (`ok|error`), `duration_ms` и `parent_span_id` хода; WHEN вызов MCP THE — `mcp.server` и
+   `mcp.tool` раздельно.
+3. WHEN пришло `permission.asked` THE спан `interaction` SHALL быть закрыт только парным
+   `permission.replied`; WHEN ответа нет дольше 10 минут — `status: "timeout"`.
+4. WHEN записи плагина нет (рантайм без хука) THE работа SHALL продолжаться на транскрипте, а
+   `join_kind` честно остаётся `dir-window`/`dir`.
+5. WHEN спаны из плагина и из транскрипта описывают одно и то же THE ключ SHALL совпадать
+   (`<runtime>:<session>:tool:<callID>`), и запись SHALL быть идемпотентной.
+6. WHEN добавляется RAG любой формы (MCP-сервер, свой код, внешний сервис) THE спан SHALL
+   использовать `kind = "retriever"` с атрибутами `retriever.top_k`, `retriever.returned`,
+   `retriever.score_max` и без изменения схемы.
+7. WHEN спаны экспортируются наружу THE `openinference.span.kind` SHALL быть заполнен из нашего
+   `kind` по таблице соответствия, а `cost` SHALL NOT экспортироваться.
+
 ## Non-goals
 
 - Не строим real-time (отдельная спека `realtime`).

@@ -23,12 +23,17 @@ _Tests: yes_
 1 (писатель: схема v2) ──> 2 (маркер диспатча) ──┐
         │                                          ├─> 5 (ingest + расписание)
         ├─> 3 (сессии из overhead) ────────────────┤
-        └─> 4 (контракт адаптера + envelope) ──> 6 (opencode) ──> 7 (kiro)
-                                                   │                │
-                                           8 (reportTail + METRICS) ┴─> 9 (KPI + экран) ──> 10 (судья) ──> 11 (drill-down)
+        └─> 4 (контракт адаптера + envelope) ──> 6 (opencode) ──> 7 (плагин: живой слой)
+                                                   │                 │
+                                           8 (kiro) ─────────────────┤
+                                           9 (reportTail + METRICS) ─┴─> 10 (KPI + экран) ──> 11 (судья) ──> 12 (drill-down)
 ```
 
 1 и 2 — блокирующие: без писателя нет таблиц, без маркера нет точной привязки.
+7 (плагин) идёт сразу после 6 (адаптер): живой слой даёт спаны инструментов и разрешений в
+реальном времени, а история нужна для бэкфилла и денег — это разные вопросы, и порядок между ними
+не случаен.
+
 
 ## Tasks
 
@@ -89,7 +94,21 @@ _Tests: yes_
     валит; маркер даёт `join_kind = session-id` на свежем диспатче.
   - _Requirements: 3.4, 2.2, 2.3, 4.1_
 
-- [ ] 7. Адаптер Kiro
+- [ ] 7. Плагин OpenCode (живой слой)
+  - Файлы: `~/.config/opencode/plugins/harness-spans.js` (вне git; снимок в
+    `.opencode/specs/telemetry-plane/opencode-plugin-snippet.js`), `harness/telemetry/live.py`
+    (читатель спула), `tests/test_live_spans.py`.
+  - Второй плагин рядом с `orca-opencode-status.js`, не заменяя его: подписка на
+    `session.next.tool.called`, `session.next.tool.progress`, `message.updated`
+    (`part.type="tool"`), `permission.asked`/`replied`, `question.*`, `session.idle`; запись
+    спана одной строкой JSON в `state/harness-spans.jsonl`.
+  - Приёмка: вызов `shell` в живой сессии даёт спан с `tool_name`, `status`, `duration_ms`;
+    MCP-вызов даёт `mcp.server` и `mcp.tool` раздельно; `permission.asked` без ответа через
+    10 минут закрывается `timeout`; плагин Орки продолжает работать (воркер по-прежнему
+    сообщает `worker_done`); без плагина всё падает обратно на транскрипт.
+  - _Requirements: 8.1–8.5, 4.1_
+
+- [ ] 8. Адаптер Kiro
   - Файлы: `harness/sources/runtimes/kiro.py`, `tests/test_adapter_kiro.py`.
   - `turn_start`/`turn_end`, `tool_call`/`tool_result` (`success`, `durationMs`),
     `pending_interaction` → `interaction`, `usage_summary` → кредиты финальным значением.
@@ -97,7 +116,7 @@ _Tests: yes_
     `tool_error_rate` считается; кредиты — финальные, не сумма.
   - _Requirements: 2.3, 3.2_
 
-- [ ] 8. `reportTail` и разбор блока `METRICS:`
+- [ ] 9. `reportTail` и разбор блока `METRICS:`
   - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git; снимок в спеке),
     `harness/telemetry/claims.py`, `tests/test_claims.py`.
   - На завершении диспатча — сохранить последние ≤8 КБ вывода в запись; парсер `METRICS:` →
@@ -107,7 +126,7 @@ _Tests: yes_
     форме.
   - _Requirements: 5.4, 5.5, 7.3_
 
-- [ ] 9. Контракт KPI и экран Agents
+- [ ] 10. Контракт KPI и экран Agents
   - Файлы: `harness/views/agents.py`, `harness-agents.jsonl` (образец в спеке), `src/main.js`,
     `src/i18n.js`, `styles.css`.
   - Чтение контракта; агрегация только по `origin = dispatch` и сильной привязке; строка
@@ -116,7 +135,7 @@ _Tests: yes_
     возможности ячейка говорит «нет в рантайме»; unknown-рантайм показывает конверт.
   - _Requirements: 5.1–5.3_
 
-- [ ] 10. Судья
+- [ ] 11. Судья
   - Файлы: `harness/telemetry/{triggers,judge}.py`, `tests/test_judge.py`.
   - Шесть триггеров + 10 % случайных; рубрика и версия; бюджет 100 ₽/мес; калибровка на 30
     сессиях; запрет самооценки.
@@ -124,7 +143,7 @@ _Tests: yes_
     самооценка отвергается; вердикт без калибровки помечается `uncalibrated`.
   - _Requirements: 6.1–6.5_
 
-- [ ] 11. Drill-down по сессии
+- [ ] 12. Drill-down по сессии
   - Файлы: `src/main.js`, `src/i18n.js`, `styles.css`.
   - Дерево `turn → tool`, TTFT, токены, ошибки инструментов, `interaction`, `join_kind`,
     `liveness`, блок `claimed` рядом с `measured`.
@@ -132,7 +151,7 @@ _Tests: yes_
     сессию работает.
   - _Requirements: 1.2, 5.5_
 
-- [ ] 12. (отложено, P2) Спyл хуков для claude и codex
+- [ ] 13. (отложено, P2) Спyл хуков для claude и codex
   - Файлы: `harness/telemetry/hooks.py`, `~/.config/opencode/hooks/*.cmd` (вне git).
   - Своя обёртка в цепочке хуков пишет событие в `state/harness-hooks.jsonl` и не мешает обёртке
     Орки. Сейчас не делается: в диспатчах Орки этих рантаймов 2 против 890.
