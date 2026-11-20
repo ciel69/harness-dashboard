@@ -83,8 +83,69 @@ const holes = {
   totalGapRub: null,
 };
 
+/* One provider publishes a daily figure and one does not: the total names the
+   providers it could not include, so "attributed" may legitimately exceed the
+   provider figure without the line reading as a mistake. */
+const oneWithOneWithout = {
+  providers: [
+    {
+      id: 'plusvibe', currency: 'RUB', providerTodayRub: 699.92, measuredTodayRub: 429.09,
+      gapRub: 270.83, balanceRub: 864.07, balanceUsd: null, requestsToday: 2520,
+    },
+    {
+      id: 'deepseek', currency: 'USD', providerTodayRub: null, measuredTodayRub: 287.23,
+      gapRub: 0.55, balanceRub: null, balanceUsd: 0.55, requestsToday: null,
+    },
+  ],
+  totalProviderTodayRub: 699.92,
+  totalMeasuredTodayRub: 716.32,
+  totalGapRub: 270.83,
+};
+
+/* Every provider published its figure: nothing is missing from the sum, so the
+   total keeps the plain three-part sentence. */
+const allWithFigures = {
+  providers: [
+    {
+      id: 'plusvibe', currency: 'RUB', providerTodayRub: 500, measuredTodayRub: 400,
+      gapRub: 100, balanceRub: 864.07, balanceUsd: null, requestsToday: 2520,
+    },
+    {
+      id: 'deepseek', currency: 'USD', providerTodayRub: 20, measuredTodayRub: 19,
+      gapRub: 1, balanceRub: null, balanceUsd: 0.55, requestsToday: null,
+    },
+  ],
+  totalProviderTodayRub: 520,
+  totalMeasuredTodayRub: 419,
+  totalGapRub: 101,
+};
+
+/* Two providers without a figure out of three: the suffix carries a count, not
+   a yes/no, so it cannot be satisfied by a flag. */
+const twoWithoutFigures = {
+  providers: [
+    {
+      id: 'plusvibe', currency: 'RUB', providerTodayRub: 300, measuredTodayRub: 300,
+      gapRub: 0, balanceRub: 864.07, balanceUsd: null, requestsToday: 2520,
+    },
+    {
+      id: 'deepseek', currency: 'USD', providerTodayRub: null, measuredTodayRub: null,
+      gapRub: null, balanceRub: null, balanceUsd: 0.55, requestsToday: null,
+    },
+    {
+      id: 'routerai', currency: 'RUB', providerTodayRub: null, measuredTodayRub: 10,
+      gapRub: null, balanceRub: 50, balanceUsd: null, requestsToday: null,
+    },
+  ],
+  totalProviderTodayRub: 300,
+  totalMeasuredTodayRub: 310,
+  totalGapRub: 0,
+};
+
 /* Nothing the server could measure today: the list is there, every figure is
-   not, and the total prints its own words instead of a zero. */
+   not, and the total prints its own words instead of a zero. The suffix still
+   counts the providers the sum could not include - the rule keys on the entries,
+   not on whether a total survived, and it is the same sentence either way. */
 const nothingMeasured = {
   providers: [
     { id: 'plusvibe', currency: 'RUB', providerTodayRub: null, measuredTodayRub: null, gapRub: null, balanceRub: null, balanceUsd: null },
@@ -100,12 +161,50 @@ const expected = {
     ru: [
       'PlusVibe: провайдер 594.53 \u20bd \u00b7 распределено 404.59 \u20bd \u00b7 не отнесено 189.95 \u20bd',
       'DeepSeek: распределено 17.37 \u20bd \u00b7 баланс 0.70 $ \u00b7 провайдер дневную сумму не отдаёт',
-      'итого: провайдер 594.53 \u20bd \u00b7 распределено 422.00 \u20bd \u00b7 не отнесено 189.95 \u20bd',
+      'итого: провайдер 594.53 \u20bd + 1 без дневной цифры \u00b7 распределено 422.00 \u20bd \u00b7 не отнесено 189.95 \u20bd',
     ],
     en: [
       'PlusVibe: provider 594.53 \u20bd \u00b7 attributed 404.59 \u20bd \u00b7 unattributed 189.95 \u20bd',
       'DeepSeek: attributed 17.37 \u20bd \u00b7 balance 0.70 $ \u00b7 the provider does not publish a daily figure',
-      'total: provider 594.53 \u20bd \u00b7 attributed 422.00 \u20bd \u00b7 unattributed 189.95 \u20bd',
+      'total: provider 594.53 \u20bd + 1 without a daily figure \u00b7 attributed 422.00 \u20bd \u00b7 unattributed 189.95 \u20bd',
+    ],
+  },
+  'one-with-one-without': {
+    ru: [
+      'PlusVibe: провайдер 699.92 \u20bd \u00b7 распределено 429.09 \u20bd \u00b7 не отнесено 270.83 \u20bd',
+      'DeepSeek: распределено 287.23 \u20bd \u00b7 баланс 0.55 $ \u00b7 провайдер дневную сумму не отдаёт',
+      'итого: провайдер 699.92 \u20bd + 1 без дневной цифры \u00b7 распределено 716.32 \u20bd \u00b7 не отнесено 270.83 \u20bd',
+    ],
+    en: [
+      'PlusVibe: provider 699.92 \u20bd \u00b7 attributed 429.09 \u20bd \u00b7 unattributed 270.83 \u20bd',
+      'DeepSeek: attributed 287.23 \u20bd \u00b7 balance 0.55 $ \u00b7 the provider does not publish a daily figure',
+      'total: provider 699.92 \u20bd + 1 without a daily figure \u00b7 attributed 716.32 \u20bd \u00b7 unattributed 270.83 \u20bd',
+    ],
+  },
+  'all-with-figures': {
+    ru: [
+      'PlusVibe: провайдер 500.00 \u20bd \u00b7 распределено 400.00 \u20bd \u00b7 не отнесено 100.00 \u20bd',
+      'DeepSeek: провайдер 20.00 \u20bd \u00b7 распределено 19.00 \u20bd \u00b7 не отнесено 1.00 \u20bd',
+      'итого: провайдер 520.00 \u20bd \u00b7 распределено 419.00 \u20bd \u00b7 не отнесено 101.00 \u20bd',
+    ],
+    en: [
+      'PlusVibe: provider 500.00 \u20bd \u00b7 attributed 400.00 \u20bd \u00b7 unattributed 100.00 \u20bd',
+      'DeepSeek: provider 20.00 \u20bd \u00b7 attributed 19.00 \u20bd \u00b7 unattributed 1.00 \u20bd',
+      'total: provider 520.00 \u20bd \u00b7 attributed 419.00 \u20bd \u00b7 unattributed 101.00 \u20bd',
+    ],
+  },
+  'two-without-figures': {
+    ru: [
+      'PlusVibe: провайдер 300.00 \u20bd \u00b7 распределено 300.00 \u20bd \u00b7 не отнесено 0.00 \u20bd',
+      'DeepSeek: распределено не измерено \u00b7 баланс 0.55 $ \u00b7 провайдер дневную сумму не отдаёт',
+      'routerai: провайдер не измерено \u00b7 распределено 10.00 \u20bd \u00b7 не отнесено не измерено',
+      'итого: провайдер 300.00 \u20bd + 2 без дневной цифры \u00b7 распределено 310.00 \u20bd \u00b7 не отнесено 0.00 \u20bd',
+    ],
+    en: [
+      'PlusVibe: provider 300.00 \u20bd \u00b7 attributed 300.00 \u20bd \u00b7 unattributed 0.00 \u20bd',
+      'DeepSeek: attributed not measured \u00b7 balance 0.55 $ \u00b7 the provider does not publish a daily figure',
+      'routerai: provider not measured \u00b7 attributed 10.00 \u20bd \u00b7 unattributed not measured',
+      'total: provider 300.00 \u20bd + 2 without a daily figure \u00b7 attributed 310.00 \u20bd \u00b7 unattributed 0.00 \u20bd',
     ],
   },
   'old-single': {
@@ -120,30 +219,33 @@ const expected = {
     ru: [
       'PlusVibe: провайдер 594.53 \u20bd \u00b7 распределено 404.59 \u20bd \u00b7 не отнесено не измерено',
       'DeepSeek: распределено 17.37 \u20bd \u00b7 баланс не измерено \u00b7 провайдер дневную сумму не отдаёт',
-      'итого: провайдер 594.53 \u20bd \u00b7 распределено 422.00 \u20bd \u00b7 не отнесено не измерено',
+      'итого: провайдер 594.53 \u20bd + 1 без дневной цифры \u00b7 распределено 422.00 \u20bd \u00b7 не отнесено не измерено',
     ],
     en: [
       'PlusVibe: provider 594.53 \u20bd \u00b7 attributed 404.59 \u20bd \u00b7 unattributed not measured',
       'DeepSeek: attributed 17.37 \u20bd \u00b7 balance not measured \u00b7 the provider does not publish a daily figure',
-      'total: provider 594.53 \u20bd \u00b7 attributed 422.00 \u20bd \u00b7 unattributed not measured',
+      'total: provider 594.53 \u20bd + 1 without a daily figure \u00b7 attributed 422.00 \u20bd \u00b7 unattributed not measured',
     ],
   },
   'nothing-measured': {
     ru: [
       'PlusVibe: провайдер не измерено \u00b7 распределено не измерено \u00b7 не отнесено не измерено',
       'DeepSeek: распределено не измерено \u00b7 баланс не измерено \u00b7 провайдер дневную сумму не отдаёт',
-      'итого: провайдер не измерено \u00b7 распределено не измерено \u00b7 не отнесено не измерено',
+      'итого: провайдер не измерено + 2 без дневной цифры \u00b7 распределено не измерено \u00b7 не отнесено не измерено',
     ],
     en: [
       'PlusVibe: provider not measured \u00b7 attributed not measured \u00b7 unattributed not measured',
       'DeepSeek: attributed not measured \u00b7 balance not measured \u00b7 the provider does not publish a daily figure',
-      'total: provider not measured \u00b7 attributed not measured \u00b7 unattributed not measured',
+      'total: provider not measured + 2 without a daily figure \u00b7 attributed not measured \u00b7 unattributed not measured',
     ],
   },
 };
 
 const fixtures = {
   'two-providers': twoProviders,
+  'one-with-one-without': oneWithOneWithout,
+  'all-with-figures': allWithFigures,
+  'two-without-figures': twoWithoutFigures,
   'old-single': oldSingle,
   'old-single-holes': oldSingleHoles,
   holes,
@@ -218,6 +320,32 @@ try {
 } catch (error) {
   failures += 1;
   console.error(`empty FAILED: ${error.message}`);
+}
+
+/* The count keys on the figure itself, read through the same coercion as the
+   rest of the caption: a numeric string is a figure, a real zero is a figure,
+   and a missing one is not - so the suffix cannot be produced or suppressed by
+   the shape of the payload rather than by its content. */
+try {
+  state.lang = 'en';
+  const suffix = (providers) => providerBlockView({ providers, totalProviderTodayRub: 500 }, TODAY).lines.at(-1);
+  assert.equal(
+    suffix([{ id: 'plusvibe', providerTodayRub: '594.533' }, { id: 'deepseek', providerTodayRub: '0' }]),
+    'total: provider 500.00 \u20bd \u00b7 attributed not measured \u00b7 unattributed not measured',
+  );
+  assert.equal(
+    suffix([{ id: 'plusvibe', providerTodayRub: 0 }, { id: 'deepseek' }]),
+    'total: provider 500.00 \u20bd + 1 without a daily figure \u00b7 attributed not measured \u00b7 unattributed not measured',
+  );
+  state.lang = 'ru';
+  assert.equal(
+    suffix([{ id: 'plusvibe', providerTodayRub: '' }, { id: 'deepseek', providerTodayRub: null }]),
+    'итого: провайдер 500.00 \u20bd + 2 без дневной цифры \u00b7 распределено не измерено \u00b7 не отнесено не измерено',
+  );
+  console.log('figure-shape');
+} catch (error) {
+  failures += 1;
+  console.error(`figure-shape FAILED: ${error.message}`);
 }
 
 if (failures) {
