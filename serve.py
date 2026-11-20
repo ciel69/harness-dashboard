@@ -2968,6 +2968,9 @@ def build_db_rows(tasks, dispatches, gates, costs, spec_map):
             "baseCommit": task.get("base_commit") or "",
             "mergeHead": task.get("merge_head") or "",
             "parent": task.get("parent") or "",
+            # The journal's own "produced something" stamp, read by the stall
+            # rule in `summary.sync`. Missing means no commit was ever taken.
+            "lastCommitAt": task.get("last_commit_at"),
             "outcome": outcome,
             "attempts": len(mine) or None,
             "continuations": None,
@@ -3078,6 +3081,10 @@ def load_orca_task_keys(cache, path):
 SYNC_STALE_LAG_SECONDS = 120.0
 SYNC_IDLE_LAG_SECONDS = 600.0
 SYNC_LIVE_DISPATCH_AGE_SECONDS = 60 * 60.0
+# A dispatch stalls only past the harness ceiling for one dispatch: a worker
+# still inside its 40-minute budget has produced nothing yet, and that is the
+# normal shape of work, not a stall. Same cut as `CLAIM_STALE_MINUTES`.
+SYNC_STALL_MINUTES = 40.0
 SYNC_FINISHED_OUTCOMES = ("merged", "closed")
 
 
@@ -3124,6 +3131,66 @@ def count_running_dispatches(dispatches, rows, now=None):
     return len(running_dispatch_keys(dispatches, rows, now))
 
 
+def stalled_dispatch_starts(dispatches, rows, now=None):
+    """`task_key -> start` for the dispatches that stalled, oldest start to task.
+
+    Silence is not a stall: a worker writes no journal event between its start
+    and its finish, so elapsed lag alone says nothing about its health. A row is
+    stalled only when all six hold, and the first four are the very same tests
+    `running_dispatch_keys` applies - a row can be stalled only if it would also
+    be counted as running:
+
+    1. `status` is `running`;
+    2. `finished_at` is empty;
+    3. `started_at` is within the last `SYNC_LIVE_DISPATCH_AGE_SECONDS` (60 min),
+       so a dispatch already past the live cutoff counts as running nowhere and
+       its silence never turns the board red;
+    4. the row's task outcome is neither `merged` nor `closed`;
+    5. `started_at` is more than `SYNC_STALL_MINUTES` (40 min) ago - the harness
+       ceiling for one dispatch;
+    6. the task has no commit after that start: `last_commit_at` is empty or not
+       newer than `started_at` - the journal's own measure of "produced nothing".
+
+    The four live conditions are tested on the row itself, never through the set
+    of keys `running_dispatch_keys` returns: that set only proves *some* dispatch
+    on the task is alive. A 61-minute phantom row and a 5-minute live worker on
+    one key both land in that set, so testing the key would read the phantom as
+    live and paint a healthy task red. A row with no `started_at` proves neither
+    elapsed time nor a commit ordering, so it cannot stall. The value is the
+    earliest start per task, so `stallMinutes` reads from the dispatch that has
+    been silent longest.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    commits = {row.get("key"): parse_ts(row.get("lastCommitAt")
+                                        or row.get("last_commit_at"))
+               for row in rows or []}
+    outcomes = {row.get("key"): row.get("outcome") for row in rows or []}
+    oldest = {}
+    for item in dispatches or []:
+        key = item.get("task_key")
+        # Conditions 1-4, verbatim the tests `running_dispatch_keys` applies, but
+        # on this row rather than on the task key: a phantom is skipped by its own
+        # 61-minute start even while a live worker holds the same key.
+        if str(item.get("status") or "").strip().lower() != "running":
+            continue
+        started = parse_ts(item.get("started_at"))
+        if started is None or parse_ts(item.get("finished_at")) is not None:
+            continue
+        if (now - started).total_seconds() > SYNC_LIVE_DISPATCH_AGE_SECONDS:
+            continue
+        if outcomes.get(key) in SYNC_FINISHED_OUTCOMES:
+            continue
+        # Conditions 5-6: past the 40-minute budget with no commit since it began.
+        if (now - started).total_seconds() <= SYNC_STALL_MINUTES * 60.0:
+            continue
+        commit = commits.get(key)
+        if commit is not None and commit > started:
+            continue
+        if key not in oldest or started < oldest[key]:
+            oldest[key] = started
+    return oldest
+
+
 def distinct_keys(keys):
     """`keys` without repeats, in order of first appearance.
 
@@ -3149,13 +3216,22 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
     `lastEventAt` is the newest thing the journal knows - its events or a task
     update, whichever is later. On the db path `state` says what the lag means:
 
-    - `stale` - something is running (`runningDispatches > 0`) and nothing was
-      recorded for `SYNC_STALE_LAG_SECONDS` (120 s). This is the only meaning of
-      red: work is in flight and the journal has gone quiet.
-    - `idle` - nothing is running and the lag passed
-      `SYNC_IDLE_LAG_SECONDS` (600 s): a quiet harness, which is normal and must
-      render quietly, never red.
-    - `fresh` - anything else.
+    - `stale` - at least one dispatch is stalled (`stalledKeys` is not empty):
+      work in flight past its budget that has committed nothing. This is the
+      only meaning of red.
+    - `idle` - nothing is running and the lag passed `SYNC_IDLE_LAG_SECONDS`
+      (600 s): a quiet harness, which is normal and must render quietly, never
+      red.
+    - `fresh` - anything else, and silence with a live worker is `fresh`:
+      a worker writes no journal event between its start and its finish, so
+      elapsed silence alone is never a stall.
+
+    `stalledKeys` lists the task keys of the stalled dispatches - distinct, in
+    order of first appearance - and `stallMinutes` is the whole minutes since
+    the oldest stalled start, `null` when nothing is stalled.
+    `stalled_dispatch_starts` owns the rule: a live dispatch whose start is more
+    than `SYNC_STALL_MINUTES` (40 min) ago and whose task has no commit after
+    that start.
 
     `runningDispatches` counts only dispatches that are alive by
     `running_dispatch_keys`: `status='running'`, no `finished_at`, a `started_at`
@@ -3178,23 +3254,26 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
     state = "fresh"
     running = 0
     running_rows = []
+    stalled = {}
     open_tasks = 0
     if source == "db":
-        stale_after = SYNC_STALE_LAG_SECONDS
         idle_after = SYNC_IDLE_LAG_SECONDS
         running_rows = running_dispatch_keys(dispatches, rows, now)
         open_tasks = sum(1 for row in rows
                          if row.get("outcome") not in ("merged", "closed"))
         running = len(running_rows)
-        # Red needs a dispatch in flight and two minutes of silence; a board that
-        # is merely quiet for ten minutes is `idle`, never red. `lag` is already
-        # rounded to two decimals, so both cuts compare against it as it is.
+        # Red needs a stalled dispatch, not silence: a quiet journal with a live
+        # worker is `fresh`. `idle` is only about a harness with nothing running.
+        stalled = stalled_dispatch_starts(dispatches, rows, now)
         quiet = lag is not None and lag >= idle_after
-        late = lag is not None and lag > stale_after
-        if running > 0 and late:
+        if stalled:
             state = "stale"
         elif running == 0 and quiet:
             state = "idle"
+    stall_minutes = None
+    if stalled:
+        oldest = min(stalled.values())
+        stall_minutes = int((now - oldest).total_seconds() // 60)
     return {
         "source": source,
         # The files path reports its own freshness in `summary.freshness`; here
@@ -3202,6 +3281,11 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
         "state": state,
         "lastEventAt": info.get("lastEventAt"),
         "lagSeconds": lag,
+        # Stalled work: in flight past its budget with nothing committed since it
+        # started. The keys are task names, the minutes read from the oldest of
+        # them. Empty and null on the files path (no dispatch table there).
+        "stalledKeys": distinct_keys(stalled),
+        "stallMinutes": stall_minutes,
         # Work in flight, and what `idle` is idle about. On the files path there
         # is no dispatch table to read, so both are 0 there.
         "runningDispatches": running,
@@ -5251,15 +5335,23 @@ def selftest_sync():
     # hold: `status='running'`, no `finished_at`, a `started_at` within the last
     # hour, and a task that is not finished.
     #
+    # These demo tasks carry no `last_commit_at`, so a live row past 40 minutes
+    # would be red by the stall rule below. The violators here all start 5
+    # minutes ago, so none of them is stalled and the mixed case is fresh; the
+    # colour is pinned separately by `over_budget` and by
+    # `phantom_next_to_live` (a 61-minute phantom next to a live worker on the
+    # same key must stay fresh, because a stalled row must first be a running
+    # one).
+    #
     # Mutation coverage: one live row plus four rows that each break exactly one
     # condition (and one row with no `started_at`). Dropping any single condition
     # lets its own row through, so the count becomes 2 instead of 1 and this case
     # fails - the expected `1` below is the only thing standing between a dropped
     # filter and a silent regression.
-    def sync_for(minutes, dispatches=()):
+    def sync_for(minutes, dispatches=(), commits=None, tasks=None):
         journal = load_db_state(
-            make_db(tasks=[task("demo/s", status="active"),
-                           task("demo/m", status="merged")],
+            make_db(tasks=tasks or [task("demo/s", status="active", **(commits or {})),
+                                    task("demo/m", status="merged")],
                     dispatches=list(dispatches), last_event=ago(minutes))["db"], set())
         rows = journal["rows"]
         for row in rows:
@@ -5312,13 +5404,29 @@ def selftest_sync():
     quiet_idle = sync_for(15)
     fresh_sync2 = sync_for(0.5, dispatches=[live("fresh", started=0.1)])
     crashed = sync_for(15, dispatches=[live("crashed", started=13 * 60)])
+    # The stall rule: silence is not a stall, elapsed budget plus no commit is.
+    # A task with a commit after the dispatch start is the healthy in-flight
+    # worker the owner's board used to turn red on.
+    caught_up = [task("demo/s", status="active", last_commit_at=ago(10))]
+    stopped = sync_for(15, dispatches=[live("s45", started=45)], tasks=caught_up)
+    over_budget = sync_for(15, dispatches=[live("s45", started=45)])
+    inside_budget = sync_for(15, dispatches=[live("s20", started=20)])
+    # The pathology this stall rule exists to survive: the producer's backfill
+    # left a phantom row (INSERT OR IGNORE, status `running`, no `finished_at`)
+    # whose start is 61 minutes old, sitting on the SAME key as the live worker
+    # started 5 minutes ago. The phantom passes every stall test; the task must
+    # stay fresh, because a row can be stalled only if it would count as running,
+    # and the 61-minute phantom counts as running nowhere.
+    phantom_next_to_live = sync_for(
+        5, dispatches=[live("phantom", started=61), live("live", started=5)])
+    quiet_700 = sync_for(700 / 60.0)
     keys_ok = (running_stale["runningKeys"] == ["demo/s"]
                and mixed_keys == ["demo/s"]
                and same_task["runningKeys"] == ["demo/s"]
                and same_task["runningDispatches"] == 2
                and quiet_idle["runningKeys"] == []
                and crashed["runningKeys"] == [])
-    live_ok = (running_stale["state"] == "stale"
+    live_ok = (running_stale["state"] == "fresh"
                and running_stale["runningDispatches"] == 1
                and running_stale["openTasks"] == 1
                and quiet_idle["state"] == "idle" and quiet_idle["runningDispatches"] == 0
@@ -5326,21 +5434,53 @@ def selftest_sync():
                and fresh_sync2["runningDispatches"] == 1
                and crashed["state"] == "idle" and crashed["runningDispatches"] == 0
                and crashed["lagSeconds"] > 600)
+    # 45 min in flight with no commit: named and red. The same dispatch with a
+    # commit after its start: fresh, silence notwithstanding. 20 min in flight
+    # with no commit: inside the 40-minute budget, fresh. Nothing running and
+    # 700 s of silence: idle, never red.
+    stall_ok = (over_budget["state"] == "stale"
+                and over_budget["stalledKeys"] == ["demo/s"]
+                and over_budget["stallMinutes"] == 45
+                and stopped["state"] == "fresh"
+                and stopped["stalledKeys"] == []
+                and stopped["stallMinutes"] is None
+                and inside_budget["state"] == "fresh"
+                and inside_budget["stalledKeys"] == []
+                and inside_budget["runningDispatches"] == 1
+                and quiet_700["state"] == "idle"
+                and quiet_700["lagSeconds"] > 600
+                and quiet_700["stalledKeys"] == [])
+    # A phantom next to a live worker on one key: the phantom is 61 minutes old
+    # and commits nothing, but it is not running anywhere, so the healthy task
+    # stays fresh. This is the assertion that stops the old key-based rule from
+    # coming back: under it this case is `stale` with stalledKeys ['demo/s'].
+    phantom_ok = (phantom_next_to_live["state"] == "fresh"
+                  and phantom_next_to_live["stalledKeys"] == []
+                  and phantom_next_to_live["stallMinutes"] is None
+                  and phantom_next_to_live["runningDispatches"] == 1
+                  and phantom_next_to_live["runningKeys"] == ["demo/s"])
     # One live row and one row per broken condition: only the live row is
     # counted, so the count stays 1 - drop any condition and its row joins it,
-    # the count becomes 2 and this fails.
-    mixed_ok = (mixed["state"] == "stale" and mixed["runningDispatches"] == 1
-                and mixed["openTasks"] == 1)
+    # the count becomes 2 and this fails. The colour follows the row, not the
+    # key: every violator here carries a 5-minute start, so no row is stalled
+    # and the state is `fresh` even though the journal's own lag is 15 minutes.
+    mixed_ok = (mixed["state"] == "fresh" and mixed["runningDispatches"] == 1
+                and mixed["openTasks"] == 1 and mixed["stalledKeys"] == []
+                and mixed["stallMinutes"] is None)
     alone_ok = all(case["runningDispatches"] == 0 and case["runningKeys"] == []
                    and case["state"] == "idle" for case in alone.values())
-    report(live_ok and mixed_ok and alone_ok and keys_ok,
+    report(live_ok and mixed_ok and alone_ok and keys_ok and stall_ok and phantom_ok,
            "sync idle-vs-stale", "".join(
                ("running + 300 s lag -> stale; no running -> idle; ",
                 "30 s lag -> fresh; started 13 h ago -> not counted; ",
                 "1 live + 5 rows breaking status, finished_at, 60 min, task outcome, ",
-                "no started_at -> 1, not 6; each alone -> 0; ",
+                "no started_at -> 1, not 6, and fresh not stale; each alone -> 0; ",
                 "runningKeys names the live one once, even when a worker and a gate "
-                "are both live on it (two dispatches, one name)")))
+                "are both live on it (two dispatches, one name); ",
+                "45 min in flight, no commit -> stalledKeys ['demo/s'], 45 min, stale; ",
+                "same with a commit after start -> fresh; 20 min in flight -> fresh; ",
+                "phantom next to a live worker on the same key -> fresh, no stalled "
+                "keys; nothing running + 700 s -> idle")))
 
     # 5. Money without a `costs` row is null, never 0.
     money_paths = make_db(tasks=[task("demo/m")],
