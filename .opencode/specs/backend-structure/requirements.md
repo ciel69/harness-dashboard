@@ -21,15 +21,27 @@ Scope: один серверный слой (`serve.py` → пакет `harness/
 
 1. WHEN создаётся пакет THE `serve.py` SHALL остаться точкой входа не длиннее 25 строк и
    вызывать `harness.app.cli.main`, сохраняя `py -3 serve.py --port N --state-dir … --selftest`.
-2. WHEN запускается `py -3 serve.py --dump-state <dir>` THE сервер SHALL напечатать JSON
-   состояния в stdout и завершиться с кодом 0, не открывая порт.
-3. WHEN сравнивается новый код со старым THE `tests/test_state_parity.py` SHALL сравнивать
-   вывод `--dump-state` на фикстуре `tests/fixtures/state-dir/` с `tests/fixtures/golden/state.json`
-   после нормализации только полей из явного списка (`generatedAt`, `freshness.*`, `build.mtime`).
-4. WHEN поле нормализуется THE оно SHALL быть перечислено в одном списке с причиной; тест SHALL
+2. WHEN запускается `py -3 serve.py --dump-state <dir> [--now <ISO8601>]` THE сервер SHALL
+   напечатать в stdout ровно один JSON-объект — `json.dumps(state, sort_keys=True,
+   ensure_ascii=False, indent=2)` плюс один завершающий перевод строки, кодировка UTF-8 —
+   завершиться с кодом 0 и не открывать порт.
+3. WHEN состояние зависит от текущего времени THE `build_state` SHALL принимать необязательный
+   `now` и передавать его в `build_sync` и `build_summary`; при `now=None` поведение SHALL
+   оставаться прежним (реальные UTC-часы).
+4. WHEN сравнивается новый код со старым THE `tests/test_state_parity.py` SHALL сравнивать
+   вывод `--dump-state tests/fixtures/state-dir --now 2026-11-20T12:00:00Z` с
+   `tests/fixtures/golden/state.json` после нормализации **только** полей из закрытого списка:
+   `generatedAt`, `summary.build.mtime`, `summary.freshness.*`,
+   `summary.specsOnDisk.items[].stale`, `summary.specsOnDisk.stale`. Тест SHALL запускаться
+   через `py -3 tests/test_state_parity.py` (unittest; pytest в окружении нет, а non-goals
+   запрещают новые зависимости).
+5. WHEN поле нормализуется THE оно SHALL быть перечислено в одном списке с причиной; тест SHALL
    падать, если список изменился без правки golden-файла.
-5. WHEN поведение изменяется намеренно THE golden-файл SHALL обновляться отдельным коммитом,
+6. WHEN поведение изменяется намеренно THE golden-файл SHALL обновляться отдельным коммитом,
    который явно называет изменённые поля.
+7. WHEN `--selftest` переносится в пакет (W5) THE его вывод на фикстуре SHALL сравниваться с
+   `tests/fixtures/golden/selftest.txt`, снятым в W0 с того же кода, и коды возврата SHALL
+   совпадать; без сохранённого эталона критерий «печатать те же строки» не проверяем.
 
 ### Requirement 2: Границы слоёв
 
@@ -64,6 +76,9 @@ Scope: один серверный слой (`serve.py` → пакет `harness/
    известные дефекты денег** (суммирование накопительных кредитов, траты по проекту из строк
    задач, отсутствие сортов): переезд сохраняет поведение, а не исправляет его. Исправление —
    спека `money-truth`, которая выполняется после волны 5 и обновляет паритет намеренно.
+   Дефекты закрепляются литеральными тестами с текущими числами, чтобы переезд не «улучшил» их
+   молча: сумма накопительных `usage_summary` по 419 сессиям = 17 645 при финальных 2 762;
+   леджер 1 008,86 ₽ против журнала 5 878,09 ₽ на одних и тех же задачах.
 
 2. WHEN переезжают источники THE каждый SHALL отдавать `SourceResult{data, problems, present}`
    и `fingerprint()` (mtime+size или `MAX(events.id)`), не меняя формата данных.
@@ -71,17 +86,34 @@ Scope: один серверный слой (`serve.py` → пакет `harness/
    блокам ответа, а `Snapshot` SHALL стать единственным входом представлений.
 4. WHEN переезжает транспорт THE `StateService` SHALL держать мемо на 2 с и мьютекс; глобальные
    `DashboardHandler.paths/.cache/.allow_run` SHALL исчезнуть.
-5. WHEN делится selftest THE `--selftest` SHALL печатать те же строки и возвращать те же коды,
-   что до переезда; появляется `--selftest-<group>`.
+5. WHEN делится selftest THE `--selftest` на фикстуре SHALL печатать те же строки и возвращать
+   те же коды, что до переезда, — сверка идёт с `tests/fixtures/golden/selftest.txt`, снятым в
+   W0; появляется `--selftest-<group>`.
 6. WHEN волна завершена THE старый код SHALL удаляться только после совпадения паритета.
 
 ### Requirement 5: Бюджет модуля
 
 #### Acceptance Criteria
 
-1. WHEN модуль превышает 400 строк THE гейт SHALL требовать обоснования или разбиения.
-2. WHEN модуль содержит больше трёх классов THE это SHALL быть поводом проверить, не два ли
-   модуля внутри.
+1. WHEN проверяется размер модуля THE `tests/test_module_budget.py` SHALL падать на любом
+   модуле пакета длиннее 400 строк, которого нет в закрытом списке `ALLOWED` (модуль → причина
+   и волна, в которой он делится).
+2. WHEN модуль содержит больше трёх классов верхнего уровня THE тот же тест SHALL падать, если
+   модуль не внесён в `ALLOWED` с причиной «один модуль, классы — части одного значения».
+3. WHEN список `ALLOWED` меняется THE это SHALL быть видно в диффе приёмки: запись добавляется
+   только вместе с причиной, а не молча.
+4. WHEN волна завершена THE каждая запись `ALLOWED` для модулей этой волны SHALL исчезнуть.
+
+### Requirement 6: Писатель журнала переезжает в пакет
+
+#### Acceptance Criteria
+
+1. WHEN переезжает `scripts/harness-db.py` THE код SHALL жить в `harness/journal_writer.py`, а
+   `scripts/harness-db.py` SHALL остаться точкой входа на старом пути (тонкий шим с тем же CLI).
+2. WHEN `orca-orch.ps1` вызывает писатель THE он SHALL продолжать работать без правок скрипта —
+   путь, аргументы и вывод не меняются.
+3. WHEN создаётся чистая база THE `harness-db.py init` SHALL создавать ту же схему, и
+   `tests/test_harness_db.py` SHALL оставаться зелёным без правок.
 
 ## Non-Goals
 - Не меняется контракт `/api/state` (кроме аддитивных полей, объявленных в спеке).
