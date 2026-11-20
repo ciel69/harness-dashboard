@@ -1,0 +1,5 @@
+# The fixture is a contract, not source: the goldens and `harness.db` are
+# compared byte-for-byte, so git must never rewrite their line endings. With
+# `core.autocrlf=true` and no rule, a fresh checkout turns every LF in
+# `golden/selftest.txt` into CRLF and the parity gate fails only after a merge.
+tests/fixtures/** -text
