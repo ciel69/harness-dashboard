@@ -3594,9 +3594,12 @@ def build_overhead(rows, ledger_rows, dispatches, pricing=None):
 
 def build_summary(rows, rules, reviews, evals, overhead, warnings,
                   pricing=None, pricing_problems=None, overhead_rows=None,
-                  spec_items=None, spec_problems=None):
+                  spec_items=None, spec_problems=None, now=None):
     # The overhead block travels next to the task bill and never inside it: the
     # four money fields below are copies, `perMergedRub` keeps its own inputs.
+    # `now` is an injected reference clock (a `datetime` or a `date`) for the
+    # 14-day window, so the properties can be proven on a fixed day; absent, the
+    # real UTC clock is used exactly as before.
     overhead = overhead if isinstance(overhead, dict) else build_overhead([], [], [])
     warnings = list(warnings or []) + list(spec_problems or [])
     merged = [row for row in rows if row.get("outcome") == "merged"]
@@ -3641,7 +3644,12 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
         })
     total_violations = sum(entry["count"] for entry in kinds.values() if entry["computable"])
 
-    now = dt.datetime.now(dt.timezone.utc)
+    if now is None:
+        now = dt.datetime.now(dt.timezone.utc)
+    elif isinstance(now, dt.datetime):
+        now = now.astimezone(dt.timezone.utc)
+    else:
+        now = dt.datetime(now.year, now.month, now.day, tzinfo=dt.timezone.utc)
     stamps = [row.get("createdAtParsed") for row in rows if row.get("createdAtParsed")]
     days_seen = sorted({stamp[:10] for stamp in stamps})
     window = {
@@ -5874,9 +5882,12 @@ def selftest_spend(live_pricing=None):
                summary9["cost"]["totalRub"] or 0.0, summary9["overhead"]["sessionRub"] or 0.0,
                len(summary9["projects"]), len(after)))
 
-    # Property 10: spend, activity and summary carry one list of dates.
+    # Property 10: spend, activity and summary carry one list of dates. The
+    # window ends at the injected clock, never at the day the check is run, and
+    # the same fixture under a far-away clock proves the check is date-free.
+    frozen = dt.datetime(2026, 11, 19, 12, tzinfo=dt.timezone.utc)
     summary10 = build_summary(ledger9, [], [], [], build_overhead(overhead9, ledger9, []),
-                              [], pricing=pricing, overhead_rows=overhead9)
+                              [], pricing=pricing, overhead_rows=overhead9, now=frozen)
     summary_dates = [item["start"] for item in summary10["days"]]
     first = summary_dates[0]
     aligned = (len(summary_dates) == 14 and summary_dates[-1] == today
@@ -5885,6 +5896,20 @@ def selftest_spend(live_pricing=None):
     report(aligned, "property-10",
            "summary.days = spend.days = activity.days: %s..%s, %d date(s)" % (
                first, summary_dates[-1] if summary_dates else "n/a", len(summary_dates)))
+
+    # Property 10b: a clock far from the fixture's rows moves the labels, not the
+    # alignment: still one identical list of 14 dates, now ending at that clock.
+    far = dt.datetime(2027, 3, 5, 12, tzinfo=dt.timezone.utc)
+    summary10b = build_summary(ledger9, [], [], [], build_overhead(overhead9, ledger9, []),
+                               [], pricing=pricing, overhead_rows=overhead9, now=far)
+    dates10b = [item["start"] for item in summary10b["days"]]
+    aligned10b = (len(dates10b) == 14 and dates10b[-1] == "2027-03-05"
+                  and [item["date"] for item in summary10b["spend"]["days"]] == dates10b
+                  and [item["date"] for item in summary10b["activity"]["days"]] == dates10b)
+    report(aligned10b, "property-10b",
+           "same fixture at 2027-03-05: %s..%s, %d date(s), all three lists identical" % (
+               dates10b[0] if dates10b else "n/a",
+               dates10b[-1] if dates10b else "n/a", len(dates10b)))
 
     # Properties 11-18: the activity year, on the same fixed "today" and
     # synthetic rows. The rows sit inside and on both edges of the year, plus one
