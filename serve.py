@@ -2643,13 +2643,9 @@ def scan_specs(repos, spec_dirs=SPEC_DIRS, cache=None):
                 items.append(entry)
                 warnings.extend(problems)
     items.sort(key=lambda item: (item["repo"].lower(), item["spec"].lower()))
-    names_seen = {}
-    for item in items:
-        names_seen.setdefault(spec_name(item["path"])[0], set()).add(item["repo"].lower())
-    for key, owners in names_seen.items():
-        if len(owners) > 1:
-            label = next(item["spec"] for item in items if spec_name(item["path"])[0] == key)
-            warnings.append("spec-name-collision:%s" % label)
+    # No `spec-name-collision` warning: a shared name is not a defect. Two
+    # repositories are allowed to name their specs alike, and every join into
+    # this list is repo-scoped (`(repo, name)`), so the repeat costs nothing.
     return items, warnings
 
 
@@ -2662,11 +2658,19 @@ def apply_journal_markers(items, spec_rows):
     at least that count: the marker is a floor, never a replacement, because the
     file may hold completed items the journal has simply not been told about.
     An item no journal row can be joined to is returned untouched.
+
+    Only top-level rows are folded in: the scan counts top-level checkboxes, so
+    a sub-item row (a `num` with a dot, `1.1`, `2.3`) is a different unit and
+    would push `done` past `total`. Sub-items stay in `spec_items`, where they
+    feed the per-item claim, and never move `total`/`done`/`inProgress`.
     """
     if not spec_rows:
         return items
     counts = {}
     for row in spec_rows:
+        num = _spec_item_number(row.get("num"))
+        if num is None or "." in num:
+            continue
         key = _spec_key(row.get("repo"), row.get("spec"))
         bucket = counts.setdefault(key, {"inProgress": 0, "done": 0})
         marker = row.get("marker")
@@ -2687,23 +2691,26 @@ def apply_journal_markers(items, spec_rows):
 
 
 def build_specs_on_disk(items, rows, warnings=None):
-    """`summary.specsOnDisk`: the disk scan joined with the ledger by spec name.
+    """`summary.specsOnDisk`: the disk scan joined with the ledger by repository.
 
     The ledger keeps a spec as a path and a disk entry is a directory name, so
-    the join is the spec's own name: `spec_join_name` takes the parent directory
-    of `.../<name>/tasks.md` and keeps a bare name as is. `dispatched` is simply
-    "the ledger knows this name", and a plan untouched for 30 days without a
-    dispatch is marked stale.
+    the name goes through `spec_join_name`: the parent directory of
+    `.../<name>/tasks.md`, a bare name as is. The join key is `(repo, name)`,
+    the very normalisation `_spec_key` uses for the claim join, both parts
+    lowercased and trimmed: a name may repeat across repositories, and a ledger
+    row of one repository must never label the same-named spec of another.
+    `dispatched` is "the ledger knows this spec in this repository"; a plan
+    untouched for 30 days without a dispatch is marked stale.
     """
     counts = {}
     for row in rows:
-        key = spec_join_name(row.get("spec")).lower()
-        if key:
+        key = _spec_key(row.get("repo"), row.get("spec"))
+        if key[1]:
             counts[key] = counts.get(key, 0) + 1
     now = dt.datetime.now(dt.timezone.utc)
     out = []
     for item in items:
-        key = spec_join_name(item.get("spec") or item.get("path")).lower()
+        key = _spec_key(item.get("repo"), item.get("spec") or item.get("path"))
         ledger_rows = counts.get(key, 0)
         dispatched = ledger_rows > 0
         moment = parse_ts(item["mtime"])
@@ -4878,8 +4885,10 @@ def selftest_specs():
                with_tasks.get("open", -1), with_tasks.get("inProgress", -1),
                with_tasks.get("optional", -1)))
 
-    # Property 3: undispatched is exactly "the ledger has no row for this name".
-    ledger = [{"spec": "E:\\fixtures\\specs\\with-tasks\\tasks.md", "repo": "fixture"}]
+    # Property 3: undispatched is exactly "the ledger has no row for this spec in
+    # this repository". The ledger stores a path, the scan a bare name: the pair
+    # goes through `spec_join_name` and the repository is part of the key.
+    ledger = [{"spec": "E:\\fixtures\\specs\\with-tasks\\tasks.md", "repo": " Fixture "}]
     joined = build_specs_on_disk(items, ledger, warnings)
     joined_by_name = {item["spec"]: item for item in joined["items"]}
     mismatched = [item["spec"] for item in joined["items"]
@@ -4893,17 +4902,66 @@ def selftest_specs():
            "flips with-tasks to dispatched (%d left)" % (
                block["undispatched"], block["count"], joined["undispatched"]))
 
-    # Error handling: two repos may hold a spec with the same name. Both entries
-    # stay on the board, and the shared name is named in a warning.
+    # The join is repo-scoped: two disks items with the same name in different
+    # repositories, one ledger row for one of them. The other keeps
+    # `dispatched: false` and `ledgerRows: 0` - its counters, not its twin's.
+    same_name = [dict(with_tasks, repo="repo-a"), dict(with_tasks, repo="repo-b")]
+    scoped = build_specs_on_disk(
+        same_name, [{"spec": ".opencode/specs/with-tasks/tasks.md", "repo": "REPO-A"}])
+    by_repo = {item["repo"]: item for item in scoped["items"]}
+    report(by_repo["repo-a"]["dispatched"] is True
+           and by_repo["repo-a"]["ledgerRows"] == 1
+           and by_repo["repo-b"]["dispatched"] is False
+           and by_repo["repo-b"]["ledgerRows"] == 0
+           and scoped["undispatched"] == 1,
+           "repo-scoped", "one ledger row for repo-a -> repo-a dispatched (%d row), "
+           "repo-b %s with %d row(s)" % (
+               by_repo["repo-a"]["ledgerRows"],
+               by_repo["repo-b"]["dispatched"], by_repo["repo-b"]["ledgerRows"]))
+
+    # A shared spec name is not a warning: two repositories may name their specs
+    # alike, and every join is repo-scoped, so both entries stay on the board
+    # with no `spec-name-collision` noise.
     twin_items, twin_warnings = scan_specs(
         [("fixture", fixture_root), ("fixture-twin", fixture_root)],
         spec_dirs=(fixture_dir,), cache=cache)
     collisions = [code for code in twin_warnings if str(code).startswith("spec-name-collision:")]
-    report(len(twin_items) == 2 * block["count"]
-           and all(("spec-name-collision:%s" % item["spec"]) in collisions
-                   for item in block["items"]),
-           "collision", "%d entr(ies) for two repos, one warning per shared name: %s" % (
-               len(twin_items), ", ".join(collisions) or "none"))
+    twin_repos = {item["repo"] for item in twin_items}
+    report(len(twin_items) == 2 * block["count"] and len(twin_repos) == 2 and not collisions,
+           "no-collision", "%d entr(ies) for %d repos, no name-collision warning: %s" % (
+               len(twin_items), len(twin_repos), ", ".join(twin_warnings) or "none"))
+
+    # Fold-in units: the journal holds top-level rows AND sub-item rows for one
+    # spec. The scan counts top-level checkboxes only (`total` 7, 3 done), and
+    # the sub-items must not raise `done` past it - `done <= total` is the whole
+    # point. A sub-item-only spec leaves the entry untouched, and a journal row
+    # of one repository never marks the same-named spec of another.
+    journal_rows = [{"repo": "fixture", "spec": "with-tasks", "num": num, "marker": mark}
+                    for num, mark in (("1", "x"), ("2", "x"), ("3", "x"), ("4", "~"),
+                                      ("5", " "), ("6", " "), ("7", " "),
+                                      ("1.1", "x"), ("2.3", "x"), ("2.4", "x"))]
+    marked = {item["spec"]: item for item in apply_journal_markers(items, journal_rows)}
+    subs_only = [dict(empty, repo="fixture", spec="empty", done=0, inProgress=0, total=0)]
+    subs_marked = apply_journal_markers(
+        subs_only, [{"repo": "fixture", "spec": "empty", "num": "1.1", "marker": "x"}])
+    # The same fold-in on two repos: the file has no markers at all, so the one
+    # journal row must raise `done` in its own repo and leave the twin at zero.
+    twins = apply_journal_markers(
+        [dict(empty, repo="twin-a", spec="with-tasks", total=7),
+         dict(empty, repo="twin-b", spec="with-tasks", total=7)],
+        [{"repo": " TWIN-A ", "spec": "with-tasks", "num": "1", "marker": "x"}])
+    twin_done = {item["repo"]: item["done"] for item in twins}
+    report(marked["with-tasks"]["done"] == 3
+           and marked["with-tasks"]["total"] == 7
+           and marked["with-tasks"]["inProgress"] == 1
+           and marked["with-tasks"]["done"] <= marked["with-tasks"]["total"]
+           and subs_marked[0]["done"] == 0 and subs_marked[0]["inProgress"] == 0
+           and twin_done == {"twin-a": 1, "twin-b": 0},
+           "sub-items", "7 top-level rows (3 x, 1 ~) + 3 sub-item x rows -> %d of %d "
+           "(total unchanged); a sub-item-only spec stays done 0; a repo's marker "
+           "moves its own twin only (%s)" % (
+               marked["with-tasks"]["done"], marked["with-tasks"]["total"],
+               ", ".join("%s=%d" % pair for pair in sorted(twin_done.items()))))
 
     # Property 4: a broken plan is data about a plan, never an exception, and the
     # scanner is read-only: the bytes below are not UTF-8 at all.
