@@ -178,7 +178,8 @@ export const I18N = {
     'spend.prov': '{name}: provider {total} \u00b7 attributed {measured} \u00b7 unattributed {gap}',
     'spend.provNoFigure': '{name}: attributed {measured} \u00b7 balance {balance} \u00b7 the provider does not publish a daily figure',
     'spend.total': 'total: provider {total} \u00b7 attributed {measured} \u00b7 unattributed {gap}',
-    'spend.providerWhy': 'provider total comes from /api/key/usage; attribution comes from session logs, so a running worker and sessions outside tasks land there only after they close; the DeepSeek balance comes from api.deepseek.com/user/balance, and its daily figure is derived from session logs because the provider publishes none',
+    'spend.totalNoFigure': '+ {n} without a daily figure',
+    'spend.providerWhy': 'provider total comes from /api/key/usage; attribution comes from session logs, so a running worker and sessions outside tasks land there only after they close; the DeepSeek balance comes from api.deepseek.com/user/balance, and its daily figure is derived from session logs because the provider publishes none; the total\'s provider figure cannot include a provider that publishes no daily spend, which is why the attributed sum can be larger',
     'money.recordedVsSpend': 'Sum of recorded rows; may differ from spend where a row mixed currencies',
 
     'heat.title': 'Activity calendar',
@@ -785,7 +786,8 @@ export const I18N = {
     'spend.prov': '{name}: провайдер {total} \u00b7 распределено {measured} \u00b7 не отнесено {gap}',
     'spend.provNoFigure': '{name}: распределено {measured} \u00b7 баланс {balance} \u00b7 провайдер дневную сумму не отдаёт',
     'spend.total': 'итого: провайдер {total} \u00b7 распределено {measured} \u00b7 не отнесено {gap}',
-    'spend.providerWhy': 'сумма провайдера — из /api/key/usage; распределение — из логов сессий: работающий воркер и сессии вне задач попадают туда только после закрытия; баланс DeepSeek — из api.deepseek.com/user/balance, а дневная сумма считается по логам сессий, потому что провайдер её не публикует',
+    'spend.totalNoFigure': '+ {n} без дневной цифры',
+    'spend.providerWhy': 'сумма провайдера — из /api/key/usage; распределение — из логов сессий: работающий воркер и сессии вне задач попадают туда только после закрытия; баланс DeepSeek — из api.deepseek.com/user/balance, а дневная сумма считается по логам сессий, потому что провайдер её не публикует; сумма провайдера в итоге не может включать провайдера, который не публикует дневную трату, поэтому распределённое может оказаться больше',
     'money.recordedVsSpend': 'Сумма по записанным строкам; может отличаться от трат там, где строка смешала валюты',
 
     'heat.title': 'Календарь активности',

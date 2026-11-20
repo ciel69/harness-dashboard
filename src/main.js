@@ -1118,9 +1118,21 @@ function providerEntryLine(entry) {
   });
 }
 
-function providerTotalLine(spend) {
+/* The total's provider figure covers only the providers that published one,
+   while the attributed sum covers all of them - so the attributed figure can
+   exceed it, and a reader who is not told why reads that as a broken total.
+   The count of providers without a figure is what explains the gap; when every
+   provider has one there is nothing to explain and the line keeps its plain
+   form. */
+function providerTotalLine(spend, list) {
+  const missing = Array.isArray(list)
+    ? list.filter((entry) => figure(entry && entry.providerTodayRub) === null).length
+    : 0;
+  const total = rubles(spend.totalProviderTodayRub);
   return t('spend.total', {
-    total: rubles(spend.totalProviderTodayRub),
+    total: missing
+      ? `${total} ${t('spend.totalNoFigure', { n: missing })}`
+      : total,
     measured: rubles(spend.totalMeasuredTodayRub),
     gap: rubles(spend.totalGapRub),
   });
@@ -1175,7 +1187,7 @@ export function providerBlockView(spend, now) {
     return view;
   }
   view.lines = list.map(providerEntryLine);
-  view.lines.push(providerTotalLine(spend));
+  view.lines.push(providerTotalLine(spend, list));
   return view;
 }
 
