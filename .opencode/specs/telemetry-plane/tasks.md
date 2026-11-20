@@ -151,7 +151,18 @@ _Tests: yes_
     сессию работает.
   - _Requirements: 1.2, 5.5_
 
-- [ ] 13. (отложено, P2) Спyл хуков для claude и codex
+- [ ] 13. Источник логов: ошибки и ретраи провайдера
+  - Файлы: `harness/sources/logs.py`, `tests/test_logs.py`.
+  - Разбор logfmt из `~/.local/share/opencode/log/opencode.log` и `~/.kiro/logs/*/kiro.log`;
+    классификация `error_class` (`provider-5xx`, `usage-limit`, `timeout`, `transport`, `mcp`,
+    `catalog`); строки без `directory`/`run` — без адреса, но в счётчике; `status` спана лог не
+    переопределяет.
+  - Приёмка: 48 МБ живого лога разбираются меньше чем за 2 с; `ECONNRESET` у MCP не попадает в
+    `provider-5xx_per_1k`; `429` и `retrying` считаются отдельно; на экране есть «без сессии»
+    вместо догадки по времени; при отсутствии каталога логов — пустое состояние, не ошибка.
+  - _Requirements: 2.3, 8.4_
+
+- [ ] 14. (отложено, P2) Спyл хуков для claude и codex
   - Файлы: `harness/telemetry/hooks.py`, `~/.config/opencode/hooks/*.cmd` (вне git).
   - Своя обёртка в цепочке хуков пишет событие в `state/harness-hooks.jsonl` и не мешает обёртке
     Орки. Сейчас не делается: в диспатчах Орки этих рантаймов 2 против 890.
