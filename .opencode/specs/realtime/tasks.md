@@ -1,6 +1,6 @@
 # Implementation Plan: realtime
 
-Mode: feature
+Mode: stabilize
 
 _Tests: yes_
 

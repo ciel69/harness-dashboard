@@ -1,6 +1,6 @@
 # Implementation Plan: backend-structure
 
-Mode: refactor
+Mode: stabilize
 
 _Tests: yes_
 
@@ -86,7 +86,7 @@ _Tests: yes_
 
 ## Tasks
 
-- [ ] 1. W0: каркас, шим, паритет-гейт
+- [~] 1. W0: каркас, шим, паритет-гейт
   - Файлы: `serve.py`, `_legacy/serve_core.py` (переезд `git mv`), `harness/__init__.py`,
     `harness/__main__.py`, `harness/app/cli.py`, `harness/config.py`,
     `tests/test_state_parity.py`, `tests/test_layering.py`, `tests/test_readonly.py`,

@@ -1,6 +1,6 @@
 # Implementation Plan: telemetry-plane
 
-Mode: feature
+Mode: stabilize
 
 _Tests: yes_
 
