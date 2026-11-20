@@ -74,7 +74,8 @@ ensure_ascii=False, indent=2)` плюс завершающий перевод с
   `summary.spend.providers[]`, `summary.spend.unattributedTodayRub`,
   `claim.minutesSinceStart`, `claim.stale`, `summary.sync.stalledKeys`,
   `summary.sync.stallMinutes`, `summary.specsOnDisk.items[].stale`.
-- Нормализуются шесть записей, каждая производна от mtime файла, а mtime в свежем клоне другой:
+- Нормализуются восемь записей. У каждой один источник изменчивости: mtime файла, наличие `dist/`
+  или состояние **вне фикстуры** — то, что инжектировать значило бы инжектировать всю машину:
 
 | Запись | Почему (и почему вайлдкард) |
 |---|---|
@@ -84,6 +85,8 @@ ensure_ascii=False, indent=2)` плюс завершающий перевод с
 | `summary.specsOnDisk.items[].mtime` | mtime `tasks.md` в клоне |
 | `summary.specsOnDisk.items[].stale` | тот же mtime против «сегодня» |
 | `summary.specsOnDisk.stale` | счётчик того же |
+| `orcaSpaces` | читает машинный `ORCA_STATE` (`orca-orch.json`), а не файл фикстуры — на другой машине список другой |
+| `evalTasks` | читает `tasks.json` харнесс-лабы, а не файл фикстуры |
 
 Golden хранит **нормализованный** дамп: `normalize()` заменяет каждую перечисленную запись
 литералом `<volatile>`, и тест падает, если в списке появился путь, который нормализация не

@@ -36,14 +36,16 @@ Scope: один серверный слой (`serve.py` → пакет `harness/
    `tests/fixtures/golden/state.json` после нормализации **только** полей из закрытого списка:
    `generatedAt`; `summary.build.*`; `summary.freshness.*`;
    `summary.specsOnDisk.items[].mtime`; `summary.specsOnDisk.items[].stale`;
-   `summary.specsOnDisk.stale`. Golden хранит **нормализованный** дамп, а не сырой. Тест SHALL
-   запускаться через `py -3 tests/test_state_parity.py` (unittest; pytest в окружении нет, а
-   non-goals запрещают новые зависимости).
+   `summary.specsOnDisk.stale`; `orcaSpaces`; `evalTasks`. Golden хранит **нормализованный**
+   дамп, а не сырой. Тест SHALL запускаться через `py -3 tests/test_state_parity.py` (unittest;
+   pytest в окружении нет, а non-goals запрещают новые зависимости).
 5. WHEN поле нормализуется THE каждая запись списка SHALL иметь причину; вайлдкард разрешён
-   только для целого блока, который целиком производен от mtime (`summary.freshness.*`) или от
-   mtime вместе с наличием `dist/` (`summary.build.*`), и считается одной записью. Тест SHALL
-   падать, если список изменился без правки golden-файла, и SHALL проверять, что каждый
-   перечисленный путь действительно заменён маркером в нормализованном выводе.
+   только для целого блока, у которого один источник изменчивости — mtime (`summary.freshness.*`),
+   mtime вместе с наличием `dist/` (`summary.build.*`) или состояние **вне фикстуры**
+   (`orcaSpaces` читает машинный `orca-orch.json`, `evalTasks` — `tasks.json` харнесс-лабы), — и
+   считается одной записью. Тест SHALL падать, если список изменился без правки golden-файла, и
+   SHALL проверять, что каждый перечисленный путь действительно заменён маркером в нормализованном
+   выводе.
 6. WHEN поведение изменяется намеренно THE golden-файл SHALL обновляться отдельным коммитом,
    который явно называет изменённые поля.
 7. WHEN `--selftest` переносится в пакет (W5) THE его вывод на фикстуре SHALL сравниваться с
