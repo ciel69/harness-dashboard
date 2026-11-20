@@ -87,31 +87,36 @@ _Tests: yes_
 ## Tasks
 
 - [ ] 1. W0: каркас, шим, паритет-гейт
-  - Файлы: `serve.py`, `harness/legacy.py` (переезд `git mv`), `harness/__init__.py`,
+  - Файлы: `serve.py`, `_legacy/serve_core.py` (переезд `git mv`), `harness/__init__.py`,
     `harness/__main__.py`, `harness/app/cli.py`, `harness/config.py`,
     `tests/test_state_parity.py`, `tests/test_layering.py`, `tests/test_readonly.py`,
-    `tests/fixtures/state-dir/**`, `tests/fixtures/golden/state.json`,
-    `tests/fixtures/golden/selftest.txt`.
-  - `git mv serve.py harness/legacy.py` без правок логики; новый `serve.py` — шим на
-    `sys.exit(main())`; `cli.py` разбирает argv, обслуживает `--dump-state`/`--now`, а во всех
-    остальных случаях вызывает `legacy.main(argv)`; `build_state(paths, cache=None, now=None)`
-    передаёт `now` в `build_sync` и `build_summary`; дамп — `json.dumps(state, sort_keys=True,
-    ensure_ascii=False, indent=2)` + `\n`, UTF-8, код 0; golden снят с того же кода на фикстуре;
-    список нормализуемых полей — в одном месте; тесты — `unittest` (`py -3 tests/<файл>.py`).
+    `tests/test_module_budget.py`, `tests/fixtures/state-dir/**`,
+    `tests/fixtures/golden/state.json`, `tests/fixtures/golden/selftest.txt`.
+  - Три диспатча: W0a — `git mv serve.py _legacy/serve_core.py` без правок логики, шим на
+    `sys.exit(main())`, `cli.py` (argv, `--dump-state`/`--now`, делегирование в
+    `serve_core.main(argv)`, `allow_run=False` в дампе), проброс `now` из `build_state` в
+    `build_sync`/`build_summary`/`build_claims`/`build_specs_on_disk`; W0b — фикстура
+    `state-dir`, `normalize()`, `golden/state.json` (нормализованный), `test_state_parity`;
+    W0c — `test_layering`, `test_readonly`, `test_module_budget` (self-test на tempfile,
+    корень сканирования — параметр) и `golden/selftest.txt`.
   - Приёмка: `py -3 serve.py --dump-state tests/fixtures/state-dir --now 2026-11-20T12:00:00Z`
-    совпадает с golden, второй прогон побайтово равен первому; `--selftest` на фикстуре
-    совпадает с `golden/selftest.txt`; `test_layering` и `test_readonly` зелёные и падают на
-    подложенном нарушении во временном пакете (корень сканирования — параметр); сервер
-    поднимается и отдаёт `/api/state`; `serve.py` ≤ 25 строк.
-  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.2, 3.3_
+    совпадает с golden, второй прогон побайтово равен первому; каждый перечисленный в списке
+    нормализации путь действительно заменён в выводе; `--selftest` на фикстуре совпадает с
+    `golden/selftest.txt` после замены пути на `<FIXTURE>`; `test_layering`, `test_readonly` и
+    `test_module_budget` зелёные и падают на подложенном нарушении во временном пакете; сервер
+    поднимается и отдаёт `/api/state`; `serve.py` ≤ 25 строк; `_legacy/` вне `harness/`.
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 2.1, 2.2, 2.3, 2.4, 2.5, 3.1, 3.2, 3.3, 5.1, 5.2, 5.3, 5.4_
 
 - [ ] 2. W1: `util` + `domain`
-  - Файлы: `harness/util/*.py`, `harness/domain/*.py`, `tests/test_domain_*.py`.
-  - Перенос без правки логики; деньги и кредиты — с тестами на литералах; лимиты в одном модуле.
+  - Файлы: `harness/util/*.py`, `harness/domain/*.py`, `tests/test_domain_*.py`,
+    `tests/fixtures/credits-sample.jsonl` (образец накопительных `usage_summary`).
+  - Перенос без правки логики; деньги и кредиты — с тестами на литералах фикстуры; лимиты в
+    одном модуле.
   - Приёмка: паритет; юнит-тесты покрывают `money` (сорта, раздача, курс), `credits` (ставки,
     покрытие), `limits` (чипы), `violations` (вычисляемость); дефекты денег закреплены
-    литералами — 17 645 при финальных 2 762 по 419 сессиям, леджер 1 008,86 ₽ против журнала
-    5 878,09 ₽; импортов `os`/`json`/`sqlite3` в `domain` нет.
+    литералами на фикстуре (`usage_summary` суммируется, а не берётся финальное значение;
+    строки леджера и журнала по одной задаче расходятся) — живые числа в тестах не
+    используются; импортов `os`/`json`/`sqlite3` в `domain` нет.
   - _Requirements: 4.1, 2.2_
 
 - [ ] 3. W2: `sources`
@@ -140,15 +145,14 @@ _Tests: yes_
   - _Requirements: 4.4, 3.3_
 
 - [ ] 6. W5: `selftest` и удаление старого кода
-  - Файлы: `harness/selftest/*.py`, `harness/legacy.py`, `serve.py`,
+  - Файлы: `harness/selftest/*.py`, `_legacy/serve_core.py` (удаление), `serve.py`,
     `tests/test_module_budget.py`.
   - 2 415 строк → модули по группам (`pricing`, `spend`, `sync`, `specs`, `account`, `overhead`,
-    `freshness`, `status`); `--selftest-<group>`; `harness/legacy.py` удаляется; `test_module_budget`
-    с закрытым `ALLOWED` появляется и требует снять запись `legacy.py`.
+    `freshness`, `status`); `--selftest-<group>`; `_legacy/` удаляется целиком.
   - Приёмка: `--selftest` на фикстуре совпадает с `golden/selftest.txt` построчно и по кодам;
-    каждая группа запускается отдельно; `serve.py` ≤ 25 строк; `legacy.py` больше нет; паритет
-    зелёный; `test_module_budget` зелёный.
-  - _Requirements: 4.5, 4.6, 5.1, 5.2, 5.3, 5.4_
+    каждая группа запускается отдельно; `serve.py` ≤ 25 строк; `_legacy/` больше нет; паритет
+    зелёный; `test_module_budget` зелёный, `ALLOWED` пуст.
+  - _Requirements: 4.5, 4.6, 5.4_
 
 - [ ] 7. W8: писатель журнала в пакет
   - Файлы: `harness/journal_writer.py`, `scripts/harness-db.py` (шим), `tests/test_harness_db.py`.

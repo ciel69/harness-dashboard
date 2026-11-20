@@ -13,8 +13,8 @@
 
 ```
 serve.py                     # 25 строк: from harness.app.cli import main; sys.exit(main())
+_legacy/serve_core.py        # переходный носитель: git mv serve.py, живёт до W5, вне пакета
 harness/
-  legacy.py                  # переходный носитель: git mv serve.py, живёт до W5
   config.py                  # Settings, resolve_paths
   util/       numbers.py timeutil.py paths.py jsonl.py
   domain/     models.py limits.py violations.py money.py credits.py account.py efficiency.py
@@ -31,13 +31,19 @@ tests/
 ```
 
 **Носитель старого кода.** `serve.py` обязан стать шимом на 25 строк уже в W0, но 7 537 строк
-никуда не денутся до W5. Решение: `git mv serve.py harness/legacy.py` — код переезжает без правок
-(перенос истории git, а не копия), а волны W1–W5 вырезают из него куски по карте переезда.
-`harness/app/cli.py` разбирает argv, обслуживает `--dump-state`/`--now` и во всех остальных
-случаях вызывает `legacy.main(argv)` — то есть ровно тот `main`, что был в `serve.py`, включая
-`--selftest` и запуск сервера. Ни `test_layering`, ни `test_readonly` не считают `legacy.py`
-нарушением: он внесён в исключения с причиной «переходный носитель, пустеет по волнам и исчезает
-после W5».
+никуда не денутся до W5. Решение: `git mv serve.py _legacy/serve_core.py` — код переезжает без
+правок (перенос истории git, а не копия), а волны W1–W5 вырезают из него куски по карте переезда.
+
+**Носитель лежит вне пакета, и это принципиально.** Если положить 7 537 строк внутрь `harness/`,
+придётся внести файл в исключения `test_layering`, `test_readonly` и `test_module_budget` — и все
+три теста на пять волн перестанут что-либо проверять, потому что весь живой код будет в
+исключении. Поэтому `_legacy/` — каталог в корне репозитория: тесты сканируют только `harness/`,
+исключений не нужно ни одного, а на W5 `_legacy/` удаляется целиком.
+
+`harness/app/cli.py` разбирает argv, обслуживает `--dump-state`/`--now` и во всех остальных случаях
+вызывает `serve_core.main(argv)` — то есть ровно тот `main`, что был в `serve.py`, включая
+`--selftest` и запуск сервера.
+
 
 
 ## Паритет
@@ -50,33 +56,38 @@ py -3 tests/test_state_parity.py          # unittest, pytest в окружени
 `--dump-state` печатает ровно один JSON-объект: `json.dumps(state, sort_keys=True,
 ensure_ascii=False, indent=2)` плюс завершающий перевод строки, UTF-8, код возврата 0, порт не
 открывается. Точка вставки — до `resolve_paths`/`serve_forever`, рядом с `--selftest`.
+Перед сборкой состояния дамп выставляет `allow_run = False`: CLI — не сервер, и без этого поле
+приходило бы из глобального атрибута обработчика (сегодня `False` случайно, после W4 — как
+получится).
 
 ### Часы: инъекция вместо нормализации
 
 Тест, который сравнивает два чтения реальных часов, падает на первом же прогоне в другой день.
 Поэтому часы инжектируются, а нормализуется только то, что действительно происходит от mtime:
 
-- `build_state(paths, cache=None, now=None)` принимает `now` и передаёт его в `build_sync` и
-  `build_summary` — обе функции **уже** принимают `now` (проверено: `build_summary(…, now=None)`,
-  `build_sync(…, now=None)`, `build_spend(…, now=None)`, `account_block(…, now=None)`,
-  `_today_day(…, now=None)`); не хватало только передачи из `build_state`. При `now=None`
-  поведение прежнее.
+- `build_state(paths, cache=None, now=None)` передаёт `now` в `build_sync`, `build_summary`,
+  `build_claims` и `build_specs_on_disk`. Первые три (кроме `build_claims`) уже принимают `now`;
+  `build_claims(tasks, spec_map, starts=None)` и `build_specs_on_disk(items, rows, warnings=None)`
+  читают часы внутри (проверено: `dt.datetime.now(dt.timezone.utc)` в теле обеих) и получают
+  параметр `now=None` в этой же волне. При `now=None` поведение прежнее.
 - Инъекция закрывает: `summary.activity.year`, `summary.days[]`, `summary.weeks[]`,
   `summary.spend.providers[]`, `summary.spend.unattributedTodayRub`,
-  `claim.minutesSinceStart`, `summary.sync.stalledKeys`, `summary.sync.stallMinutes`.
-- Нормализуются ровно пять полей, каждое производно от mtime файла, а mtime в свежем клоне другой:
+  `claim.minutesSinceStart`, `claim.stale`, `summary.sync.stalledKeys`,
+  `summary.sync.stallMinutes`, `summary.specsOnDisk.items[].stale`.
+- Нормализуются шесть записей, каждая производна от mtime файла, а mtime в свежем клоне другой:
 
-| Поле | Почему |
+| Запись | Почему (и почему вайлдкард) |
 |---|---|
-| `generatedAt` | часы запроса; при `--now` он тоже фиксирован, но серверный путь идёт по реальным часам |
-| `summary.build.mtime` | mtime собранного бандла |
-| `summary.freshness.*` | производное от mtime фикстуры |
-| `summary.specsOnDisk.items[].stale` | сравнивает mtime `tasks.md` с «сегодня» |
+| `generatedAt` | часы запроса; при `--now` фиксирован, но серверный путь идёт по реальным часам |
+| `summary.build.*` | весь блок описывает `dist/`: `changed[]` зависит от mtime исходников против манифеста, `builtAt` — из манифеста, `status` — от наличия `dist/` (в свежем клоне его нет) |
+| `summary.freshness.*` | весь блок производен от mtime файлов состояния |
+| `summary.specsOnDisk.items[].mtime` | mtime `tasks.md` в клоне |
+| `summary.specsOnDisk.items[].stale` | тот же mtime против «сегодня» |
 | `summary.specsOnDisk.stale` | счётчик того же |
 
-Любое другое поле — часть контракта: расхождение валит тест. Тест `test_state_parity` дополнительно
-прогоняет дамп **дважды** и требует побайтового совпадения — так протёкшие реальные часы видны
-сразу, а не через сутки.
+Golden хранит **нормализованный** дамп: `normalize()` заменяет каждую перечисленную запись
+литералом `<volatile>`, и тест падает, если в списке появился путь, который нормализация не
+заменила. Любое другое поле — часть контракта: расхождение валит тест.
 
 Фикстура `state-dir`: леджер 6 строк, правила 3, отзыв 1, эвал 1, overhead 4 строки, журнал на 3
 задачи, цена кредитов 1 тариф + 1 FX, две спеки на диске (одна битая). Рядом —
@@ -93,10 +104,11 @@ ensure_ascii=False, indent=2)` плюс завершающий перевод с
 `import os`, и тест на нём падает. То же для `test_readonly`: параметр `root` и temp-пакет с
 `open(path, "w")` внутри `domain/`.
 
-`tests/test_module_budget.py` — реальный тест, а не пожелание: любой модуль длиннее 400 строк или
-с более чем тремя классами верхнего уровня падает, если его нет в закрытом словаре `ALLOWED`
-(путь → причина и волна, в которой он делится). `legacy.py` — первая запись в `ALLOWED`, и она
-исчезает вместе с файлом после W5.
+`tests/test_module_budget.py` — реальный тест, а не пожелание: любой модуль `harness/` длиннее
+400 строк или с более чем тремя классами верхнего уровня падает, если его нет в закрытом словаре
+`ALLOWED` (путь → причина и волна, в которой он делится). Появляется в W0 вместе с пакетом: в W0
+пакет пуст, `ALLOWED` пуст, тест зелёный — и остаётся зелёным на каждой волне. `_legacy/` вне
+сканирования, поэтому исключение для носителя не нужно.
 
 
 ## Контракты, которые меняются
@@ -159,13 +171,19 @@ class StateService:
 
 | # | Волна | Гейт |
 |---|---|---|
-| W0 | `git mv serve.py → harness/legacy.py` + шим, `--dump-state --now`, golden (state + selftest), `test_layering`, `test_readonly` | снимок совпадает |
+| W0 | `git mv serve.py → _legacy/serve_core.py` + шим, `--dump-state --now`, golden (state + selftest), `test_layering`, `test_readonly`, `test_module_budget` | снимок совпадает |
 | W1 | `util` + `domain` — **переезд как есть**, дефекты денег сохраняются | юнит-тесты (литералы) + снимок |
 | W2 | `sources` (8 источников, `fingerprint`, контракты) | снимок + контракты |
 | W3 | `views` (`Snapshot`, `SourceResult`, `SECTION_REGISTRY`) | снимок |
 | W4 | `app` (`StateService`, handlers, jobs) | снимок + `test_http` |
-| W5 | `selftest` (2 415 → 9 модулей) + `test_module_budget` | идентичный вывод и коды |
+| W5 | `selftest` (2 415 → 9 модулей), удаление `_legacy/` | идентичный вывод и коды |
 | W8 | писатель журнала в пакет + шим | `orca-orch.ps1` не меняется |
+
+W0 распадается на три диспатча, потому что один воркер этого не вытянет (и это проверено гейтом):
+**W0a** — носитель, шим, `cli.py`, `--dump-state`/`--now`, приёмка «дамп идемпотентен на живом
+state-dir»; **W0b** — фикстура `state-dir` + `golden/state.json` + `normalize()` +
+`test_state_parity`; **W0c** — `test_layering`, `test_readonly`, `test_module_budget`,
+`golden/selftest.txt`. Файлы W0c не пересекаются с W0b, поэтому W0c идёт параллельно.
 
 **После W5** выполняется спека `money-truth`: она меняет поведение денег уже в новой структуре и
 обновляет golden-снимок отдельным коммитом. До неё числа остаются прежними — это осознанно:
