@@ -521,38 +521,109 @@ function renderFreshnessLine(summary) {
 /* sync line (summary.sync)                                           */
 /* ------------------------------------------------------------------ */
 
+/* How many stalled keys the red line can name before it counts the rest. The
+   line is one row of chrome: three names keep it readable, the tooltip carries
+   the whole list. */
+const STALLED_SHOWN = 3;
+
+/* A number the server did not send is not zero: `null` and a missing field both
+   fall back to the caller's own arithmetic. Negative values clamp to 0 the way
+   the server clamps its own lag, so a clock skew never prints "-30s ago". */
+function finiteOr(value, fallback) {
+  if (value === null || value === undefined) return fallback;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return number < 0 ? 0 : number;
+}
+
+/* Task keys as the line and the tooltip can print them: strings only, trimmed,
+   blanks dropped. A non-array (`stalledKeys: "a/1"`) names no work at all, which
+   keeps the caller on its honest fallback instead of printing a stray name. */
+function stalledKeyList(keys) {
+  return (Array.isArray(keys) ? keys : [])
+    .filter((key) => typeof key === 'string')
+    .map((key) => key.trim())
+    .filter(Boolean);
+}
+
+/* `stalledKeys` as the text of the red line: the first three names, then the
+   count of the rest, so a long queue never pushes the sentence off the row. */
+function stalledKeysShort(keys) {
+  const list = stalledKeyList(keys);
+  if (!list.length) return DASH;
+  const head = list.slice(0, STALLED_SHOWN).join(', ');
+  const rest = list.length - STALLED_SHOWN;
+  return rest > 0 ? `${head} +${rest}` : head;
+}
+
+/* The sync line as data, so the three states can be read from a fixture instead
+   of through the DOM. Returns null when the line has nothing to say.
+   
+   `stale` names the work that stalled, not the silence: a live worker that keeps
+   writing screenshots into its worktree moves the journal and still commits
+   nothing. `{n}` is the stall in minutes and `{keys}` the stalled tasks; a
+   server that sends no `stalledKeys` yet (older backend) falls back to the
+   journal silence, which is the only thing it can honestly say. */
+export function syncLineView(sync) {
+  if (!sync) return null;
+
+  const lag = finiteOr(sync.lagSeconds, null);
+  const hasLag = lag !== null;
+  const source = sync.source === 'files' ? t('sync.files') : 'db';
+  const keys = stalledKeyList(sync.stalledKeys);
+
+  const historyFromFiles = finiteOr(sync.historyFromFiles, 0);
+  const titleParts = [];
+  if (historyFromFiles > 0) titleParts.push(t('sync.history', { n: int(historyFromFiles) }));
+  /* The line shortens a long list; the tooltip never does. */
+  if (keys.length > STALLED_SHOWN) titleParts.push(keys.join(', '));
+  const title = titleParts.join(' \u00b7 ');
+
+  if (sync.state === 'stale') {
+    /* The line names the work that stalled. Without `stalledKeys` (a backend
+       that does not send them yet) there is no work to name, so the fallback is
+       the journal silence — `{n}` from `lagSeconds`, `{keys}` a dash. */
+    const hasKeys = keys.length > 0;
+    const stallMinutes = finiteOr(sync.stallMinutes, null);
+    const minutes = hasKeys && stallMinutes !== null
+      ? Math.round(stallMinutes)
+      : (hasLag ? Math.round(lag / 60) : null);
+    /* Nothing to measure at all: the line has nothing to say. */
+    if (minutes === null) return null;
+    return {
+      text: t('sync.stalled', { n: minutes, keys: hasKeys ? stalledKeysShort(keys) : DASH }),
+      className: 'sync-line stale',
+      title,
+    };
+  }
+
+  if (!hasLag) return null;
+
+  if (sync.state === 'idle') {
+    return {
+      text: t('sync.idle', { n: Math.max(1, Math.round(lag / 60)), source }),
+      className: 'sync-line quiet',
+      title,
+    };
+  }
+
+  return {
+    text: t('sync.line', { n: int(lag), source }),
+    className: 'sync-line',
+    title,
+  };
+}
+
 function renderSyncLine(summary) {
   const line = $('sync-line');
-  if (!summary || !summary.sync) {
+  const view = syncLineView(summary && summary.sync);
+  if (!view) {
     line.hidden = true;
     return;
   }
-  
-  const sync = summary.sync;
-  const lag = sync.lagSeconds;
-  
-  if (lag === null || lag === undefined) {
-    line.hidden = true;
-    return;
-  }
-  
-  let source = sync.source === 'files' ? t('sync.files') : 'db';
-  const syncState = sync.state;
-  const minutes = Math.max(1, Math.round(lag / 60));
-  
-  if (syncState === 'stale') {
-    line.textContent = t('sync.stale', { n: minutes, source });
-    line.className = 'sync-line stale';
-  } else if (syncState === 'idle') {
-    line.textContent = t('sync.idle', { n: minutes, source });
-    line.className = 'sync-line quiet';
-  } else {
-    line.textContent = t('sync.line', { n: int(lag), source });
-    line.className = 'sync-line';
-  }
-  
-  const historyFromFiles = sync.historyFromFiles;
-  line.title = historyFromFiles > 0 ? t('sync.history', { n: int(historyFromFiles) }) : '';
+  line.textContent = view.text;
+  line.className = view.className;
+  line.title = view.title;
   line.hidden = false;
 }
 

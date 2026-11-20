@@ -399,6 +399,7 @@ export const I18N = {
     'sync.line': 'synchronized {n}s ago · {source}',
     'sync.idle': 'harness quiet for {n} min · {source}',
     'sync.stale': 'no journal write for {n} min while work is in flight · {source}',
+    'sync.stalled': 'no commit for {n} min: {keys}',
     'sync.history': 'friction (rework, minutes, violations) for {n} rows came from the producer snapshot, not the journal',
     'sync.files': 'files',
 
@@ -994,6 +995,7 @@ export const I18N = {
     'sync.line': 'синхронизировано {n}с назад · {source}',
     'sync.idle': 'харнесс молчит {n} мин · {source}',
     'sync.stale': 'нет записи {n} мин при работе в полёте · {source}',
+    'sync.stalled': 'нет коммита {n} мин: {keys}',
     'sync.history': 'трение (переделки, минуты, нарушения) для {n} строк взято из снимка продюсера, а не из журнала',
     'sync.files': 'файлы',
 
