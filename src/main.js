@@ -1163,8 +1163,49 @@ export function providerLineView(spend, now) {
   return view;
 }
 
+/* The sessions OpenCode stored without a `cost`, priced by the rate the server
+   blended from the priced dispatches of the same model. It is an estimate by
+   construction - one priced row cannot separate input, output and cache tokens -
+   so it keeps its own line and never enters a measured total.
+
+   The `≈` lives in the sentence, not in the figure: a reader must not be able
+   to lift the number out of the line and take it for a measured one.
+
+   A block that prices nothing - absent, `null`, or a real 0 - renders no line at
+   all. `0 ₽` would claim the unpriced work is worth nothing, and an empty line
+   is noise; the session count is required for the same reason, because the
+   sentence states how many sessions the figure covers and inventing that number
+   is exactly what this block exists to avoid. */
+function estimateView(spend) {
+  const rub = figure(spend && spend.estimatedRub);
+  const models = Array.isArray(spend && spend.estimatedByModel)
+    ? spend.estimatedByModel.filter((entry) => entry && typeof entry === 'object')
+    : [];
+  const stated = figure(spend && spend.estimatedSessions);
+  /* A payload without the count still carries it per model, and those are the
+     same sessions cut by model rather than a second measurement. */
+  const sessions = stated === null
+    ? models.reduce((sum, entry) => sum + (figure(entry.sessions) || 0), 0)
+    : stated;
+  if (rub === null || rub <= 0 || sessions < 1) return null;
+  const tooltip = models.map((entry) => t('spend.estimateModel', {
+    model: String(entry.model === null || entry.model === undefined ? '' : entry.model).trim() || DASH,
+    rub: moneyCell(figure(entry.rub)),
+    tokens: exactNum(figure(entry.tokens)),
+    sessions: int(figure(entry.sessions)),
+  }));
+  /* The sentence that keeps the block out of every measured total, so a reader
+     hovering the breakdown cannot mistake the sum for the day's bill. */
+  tooltip.push(t('spend.estimateWhy'));
+  return {
+    line: t('spend.estimate', { rub: moneyCell(rub), n: int(sessions) }),
+    tooltip,
+  };
+}
+
 /* The whole caption block: one line per provider in the list's order, then the
-   total under them. Three payload shapes are honest and all are read:
+   total under them, then the estimate when the server priced unpriced sessions.
+   Three payload shapes are honest and all are read:
    - no list at all (a server older than this block) keeps the single line it
      can fill, so a stale server never blanks the caption;
    - an empty list is the server saying it has no provider for today (an account
@@ -1180,14 +1221,20 @@ export function providerBlockView(spend, now) {
     : null;
   if (!list) {
     view.lines = [providerLineView(spend, now).text];
-    return view;
-  }
-  if (!list.length) {
+  } else if (!list.length) {
     view.lines = [t('spend.providerUnknown')];
-    return view;
+  } else {
+    view.lines = list.map(providerEntryLine);
+    view.lines.push(providerTotalLine(spend, list));
   }
-  view.lines = list.map(providerEntryLine);
-  view.lines.push(providerTotalLine(spend, list));
+  /* The caption is one <p> with one title, so the estimate's breakdown joins the
+     provider explanation instead of needing a second element: a native tooltip
+     breaks on the newline, and the provider lines stay explained. */
+  const estimate = estimateView(spend);
+  if (estimate) {
+    view.lines.push(estimate.line);
+    view.title = [view.title].concat(estimate.tooltip).join('\n');
+  }
   return view;
 }
 
