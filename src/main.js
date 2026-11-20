@@ -32,6 +32,23 @@ function init() {
   document.querySelectorAll('.tabs button').forEach((button) => {
     button.addEventListener('click', () => setView(button.dataset.view));
   });
+
+  /* A project card is a plain `href="#projects/<repo>"` link: a fragment
+     navigation pushes a history entry by itself, so Back returns to the index
+     while a tab click only replaces the hash and never grows the history. */
+
+  /* "All projects" is also a plain hash link, but a hash equal to the current
+     one fires no hashchange, so the index never came back. The click is handled
+     here instead of relying on the router. */
+  const backLink = document.querySelector('#projects-detail .back-link');
+  if (backLink) {
+    backLink.addEventListener('click', (event) => {
+      event.preventDefault();
+      state.project = null;
+      history.replaceState(null, '', '#projects');
+      renderProjects();
+    });
+  }
   $('refresh').addEventListener('click', () => loadData());
 
   $('lang-switch').addEventListener('click', (event) => {
@@ -191,10 +208,10 @@ function init() {
     if (!state.data) return;
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
-      renderChart();
-      renderViolationChart();
-      renderEfficiency();
-      renderMoney();
+      /* Charts bake their measured width into the viewBox, so a resize has to
+         redraw the visible view: the same one renderer setView uses. */
+      const render = VIEW_RENDERERS[state.view];
+      if (render) render();
     }, 120);
   });
 
@@ -305,8 +322,25 @@ function syncDensityButtons() {
 }
 
 
+/* Every view has exactly one renderer, the one renderAll uses too: showing a
+   view must draw the whole view, not a hand-picked subset of it (the spend
+   chart and the activity calendar used to stay stale that way). */
+const VIEW_RENDERERS = {
+  overview: renderOverview,
+  tasks: renderTasks,
+  money: renderMoney,
+  projects: renderProjects,
+  rules: renderRules,
+  evals: renderEvals,
+  review: renderReview,
+};
+
 function setView(view, push = true) {
   state.view = view;
+  /* A tab click is fresh navigation, not "return to the page I left": the
+     Projects tab means the index. A hash-driven call (push === false) keeps the
+     deep-linked project page. */
+  if (push && view === 'projects') state.project = null;
   document.querySelectorAll('.tabs button').forEach((button) => {
     button.setAttribute('aria-selected', String(button.dataset.view === view));
   });
@@ -316,13 +350,8 @@ function setView(view, push = true) {
   if (view !== 'tasks') hidePanel();
   if (push) history.replaceState(null, '', `#${view}`);
   if (!state.data) return;
-  if (view === 'overview') {
-    renderChart();
-    renderViolationChart();
-    renderEfficiency();
-  }
-  if (view === 'money') renderMoney();
-  if (view === 'projects') renderProjects();
+  const render = VIEW_RENDERERS[view];
+  if (render) render();
 }
 actions.setView = setView;
 
@@ -530,6 +559,16 @@ function renderSyncLine(summary) {
 /* ------------------------------------------------------------------ */
 /* render the overhead bucket (spend no task record owns)              */
 /* ------------------------------------------------------------------ */
+
+/* A chart host inside a hidden section measures zero width, so the renderer
+   would fall back to a hard-coded width and bake it into the viewBox; CSS then
+   stretches that narrow drawing into a wide card and everything inside it looks
+   scaled down. `renderAll` runs over every view on every refresh, so the guard
+   skips the draw instead: `setView` renders the view again once it is visible. */
+function chartHostHidden(host) {
+  if (!host || host.clientWidth > 0) return false;
+  return !!(host.closest('[hidden]'));
+}
 
 function renderAll() {
   const data = state.data;
@@ -925,6 +964,7 @@ function renderOverview() {
 function renderChart() {
   if (!state.data) return;
   const host = $('chart-tasks');
+  if (chartHostHidden(host)) return;
   host.innerHTML = '';
   const summary = state.data.summary;
   const allBuckets = state.grain === 'week' ? summary.weeks : summary.days;
@@ -1024,6 +1064,7 @@ function renderChart() {
 function renderViolationChart() {
   if (!state.data) return;
   const host = $('chart-violations');
+  if (chartHostHidden(host)) return;
   host.innerHTML = '';
   const violations = state.data.summary.violations;
 
@@ -1113,6 +1154,7 @@ const MIN_COST_SAMPLE = 8;
 function renderCostChart(opts) {
   const host = $(opts.host);
   if (!host) return false;
+  if (chartHostHidden(host)) return false;
   host.innerHTML = '';
   const all = state.costGrain === 'week' ? state.data.summary.weeks : state.data.summary.days;
   const windowed = visibleBuckets(all);
@@ -1320,6 +1362,7 @@ function efficiencyDays() {
 
 function renderEfficiencyTrend() {
   const host = $('chart-cost');
+  if (chartHostHidden(host)) return;
   const legend = $('cost-legend');
   const scale = $('eff-scale');
   host.innerHTML = '';
@@ -1954,6 +1997,7 @@ function renderProjectChart(project) {
   const caption = $('project-chart-caption');
   const note = $('project-chart-note');
   if (!host) return;
+  if (chartHostHidden(host)) return;
   host.innerHTML = '';
 
   const rows = projectRows(project.repo);
