@@ -44,6 +44,9 @@ RULES_FILE = "harness-rules.jsonl"
 REVIEWS_DIR = "harness-reviews"
 OVERHEAD_FILE = "harness-overhead.jsonl"
 ORCA_FILE = "orca-orch.json"
+# The provider's own account line - one JSON object per sync run, the newest row
+# winning. Written by the sync wrapper, read here and never called for.
+ACCOUNT_FILE = "harness-account.jsonl"
 # The orchestrator writes this SQLite journal at the moment of each event; the
 # server only ever opens it `mode=ro`. Missing is a state (the files fallback),
 # never an error - the hooks that create it land independently of this server.
@@ -168,6 +171,9 @@ PROVIDER_CURRENCY = {
 RESIDUAL_PROVIDER = "plusvibe"
 # The price file may record a monthly subscription the LLM bill never shows.
 SUBSCRIPTIONS_NOT_DECLARED = "subscriptions-not-declared"
+# The provider account line could not be read. The block it feeds goes null and
+# the request still answers: the money it qualifies is already on the board.
+ACCOUNT_UNREADABLE = "account-unreadable: "
 # `summary.cost` fields the credit valuation adds (Requirements 9.3 and 9.8):
 # `totalRub` and `perMergedRub` must keep their measured values exactly. They stay
 # out of that comparison and are covered by their own property instead.
@@ -457,6 +463,10 @@ def resolve_paths(state_dir, evals_path, pricing_path=None):
         # and the dispatches it already subtracted come from the same state dir.
         "overhead": os.path.join(state_dir, OVERHEAD_FILE),
         "orca": os.path.join(state_dir, ORCA_FILE),
+        # The provider's own account line, rewritten every 15 minutes by the
+        # sync wrapper. Read-only and optional: `summary.spend.provider` is null
+        # until it exists, and nothing else in the board changes.
+        "account": os.path.join(state_dir, ACCOUNT_FILE),
         # The price file is owner-authored and optional: without it the summary
         # says "missing" and prints no ruble estimate at all.
         "pricing": os.path.abspath(pricing_path) if pricing_path
@@ -1480,7 +1490,99 @@ def spend_components(rows, overhead, pricing, valuation_ok, dates=None):
                   "thinPairs": thin_pairs}
 
 
-def build_spend(rows, overhead, pricing, valuation_ok, dates):
+def load_account(cache, path, today=None, strict=False):
+    """The provider's newest account row, or (None, [warning]).
+
+    The file is a JSONL of sync runs and the newest row wins - a row written
+    yesterday is still the newest, and it is `build_spend` that refuses to call
+    it today's spend. A malformed shape is reported and yields no row: this
+    block qualifies the money, it never blocks the request.
+    """
+    today = today if isinstance(today, dt.date) else dt.datetime.now(dt.timezone.utc).date()
+    try:
+        rows = cache.read_jsonl(path)
+    except (OSError, UnicodeDecodeError, DataError) as exc:
+        message = ACCOUNT_UNREADABLE + "%s: %s" % (os.path.basename(path), exc)
+        if strict:
+            raise DataError(message) from exc
+        return None, [message]
+    if rows is None:
+        return None, ["account-missing"]
+    if not rows:
+        return None, [ACCOUNT_UNREADABLE + os.path.basename(path) + ": no rows"]
+
+    stamps = [(parse_ts(row.get("at")), row) for row in rows]
+    dated = [(stamp, row) for stamp, row in stamps if stamp is not None]
+    if not dated:
+        message = ACCOUNT_UNREADABLE + os.path.basename(path) + ": no row carries a readable at"
+        if strict:
+            raise DataError(message)
+        return None, [message]
+    stamp, row = max(dated, key=lambda item: (item[0], str(item[1].get("at"))))
+    problem = None
+    for name in ("at", "spendTodayRub", "spendMonthRub", "requestsToday",
+                 "balanceRub", "currency"):
+        if name not in row:
+            problem = "row %s is missing %s" % (row.get("at"), name)
+            break
+    if problem is None and (as_num(row.get("spendTodayRub")) is None
+                            or as_num(row.get("spendMonthRub")) is None):
+        problem = "row %s has a non-numeric spend" % row.get("at")
+    if problem:
+        message = ACCOUNT_UNREADABLE + problem
+        if strict:
+            raise DataError(message)
+        return None, [message]
+    return {"at": row.get("at"), "spendTodayRub": as_num(row.get("spendTodayRub")),
+            "spendMonthRub": as_num(row.get("spendMonthRub")),
+            "requestsToday": row.get("requestsToday"),
+            "balanceRub": as_num(row.get("balanceRub")),
+            "currency": row.get("currency"), "source": "provider"}, []
+
+
+def account_block(account, days, now=None):
+    """(provider, measuredTodayRub, unattributedTodayRub) for `summary.spend`.
+
+    The board can only see what it priced itself; the provider bills every
+    request of the day, including a worker still running, a session that
+    belongs to no task, and pricing it counts slightly differently. The gap is
+    the honest answer and is handed over as a number, not hidden: when the
+    provider reports less than the board an over-estimated day, the negative
+    value is returned as is. A row from a day other than today is not today's
+    spend, so all three keys go null instead of showing yesterday's total.
+    """
+    if not isinstance(account, dict) or account.get("source") != "provider":
+        return None, None, None
+    stamp = parse_ts(account.get("at"))
+    if stamp is None:
+        return None, None, None
+    if now is None:
+        today = dt.datetime.now(dt.timezone.utc).date()
+    elif isinstance(now, dt.datetime):
+        today = now.astimezone(dt.timezone.utc).date()
+    else:
+        today = now
+    if stamp.date() != today:
+        return None, None, None
+
+    day = [entry for entry in days or () if entry.get("date") == today.isoformat()]
+    measured = day[0].get("totalRub") if day else None
+    provider_rub = as_num(account.get("spendTodayRub"))
+    unattributed = round4(provider_rub - measured) \
+        if provider_rub is not None and measured is not None else None
+    provider = {
+        "at": account.get("at"),
+        "spendTodayRub": provider_rub,
+        "spendMonthRub": as_num(account.get("spendMonthRub")),
+        "requestsToday": account.get("requestsToday"),
+        "balanceRub": as_num(account.get("balanceRub")),
+        "currency": account.get("currency"),
+        "source": "provider",
+    }
+    return provider, measured, unattributed
+
+
+def build_spend(rows, overhead, pricing, valuation_ok, dates, account=None, now=None):
     """`summary.spend`: the daily row and the account total, in rubles.
 
     `dates` is the window `summary.days` is built from - the same list, so the
@@ -1490,6 +1592,11 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates):
     subscription alone is background spend, not a measurement of work. Anything
     whose currency could not be proven is kept out of the sums and counted in
     `unpricedCurrency` instead, with a warning that names it.
+
+    `account` is the provider's newest account row (see `load_account`) and
+    `now` the clock `today` is read from; together they add the three keys that
+    say how much of the provider's own bill the board could not attribute. They
+    never change `days[]`: the measured day totals stay exactly as they were.
     """
     by_day, meta = spend_components(rows, overhead, pricing, valuation_ok, dates)
 
@@ -1538,6 +1645,12 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates):
     if meta.get("thinPairs"):
         warnings.append("median-thin:%d" % meta["thinPairs"])
 
+    # The provider's own bill next to the board's own: three keys, all null when
+    # the account line is missing, unreadable or not from today. `measured` is
+    # the rubric of the day that is *today*, never the last day of the window -
+    # the two are the same only when the window ends today.
+    provider, measured_today, unattributed = account_block(account, days, now)
+
     return {
         "days": days,
         "range": {"from": days[0]["date"] if days else None,
@@ -1555,6 +1668,9 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates):
         # The field exists so the UI never tries to price it: a sum we could
         # know would already be in rubles.
         "unpricedCurrency": {"rows": meta["rows"], "rubIfKnown": None},
+        "provider": provider,
+        "measuredTodayRub": measured_today,
+        "unattributedTodayRub": unattributed,
         "warnings": warnings,
     }
 
@@ -3678,7 +3794,7 @@ def build_overhead(rows, ledger_rows, dispatches, pricing=None):
 
 def build_summary(rows, rules, reviews, evals, overhead, warnings,
                   pricing=None, pricing_problems=None, overhead_rows=None,
-                  spec_items=None, spec_problems=None, now=None):
+                  spec_items=None, spec_problems=None, now=None, account=None):
     # The overhead block travels next to the task bill and never inside it: the
     # four money fields below are copies, `perMergedRub` keeps its own inputs.
     # `now` is an injected reference clock (a `datetime` or a `date`) for the
@@ -3920,7 +4036,7 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
     # very bucket `summary.days` was built from - one window, one definition.
     spend_ok = status == "ok"
     spend = build_spend(rows, overhead_rows or (), pricing, spend_ok,
-                        [bucket["start"] for bucket in days])
+                        [bucket["start"] for bucket in days], account=account, now=now)
     activity = build_activity(rows, overhead_rows or (), spend,
                               [bucket["start"] for bucket in days])
     # The calendar reads a year of the same rows while the chart keeps the
@@ -4238,9 +4354,15 @@ def build_state(paths, cache=None):
     spec_items, spec_problems = scan_specs(repos, cache=cache)
     pricing_path = paths.get("pricing") or os.path.join(paths["state_dir"], PRICING_FILE)
     pricing, pricing_problems = load_pricing(cache, pricing_path)
+    # The provider's own spend, written by the sync wrapper every 15 minutes.
+    # Read here so the warning lands on the board exactly once, next to the
+    # file it is about, whether the block ends up built from the journal or
+    # from the files.
+    account_path = paths.get("account") or os.path.join(paths["state_dir"], ACCOUNT_FILE)
+    account, account_problems = load_account(cache, account_path)
     warnings = ledger_problems + rule_problems + review_problems + eval_problems
     warnings += overhead_problems + dispatch_problems + pricing_problems
-    warnings += repo_problems + spec_problems
+    warnings += repo_problems + spec_problems + account_problems
 
     # Requirement 2.1/2.2: the journal is the source of "what is happening
     # now"; the ledger file stays the money and history source and the fallback
@@ -4274,7 +4396,8 @@ def build_state(paths, cache=None):
                             pricing=pricing, pricing_problems=pricing_problems,
                             overhead_rows=overhead_rows,
                             spec_items=summary_spec_items,
-                            spec_problems=repo_problems + spec_problems)
+                            spec_problems=repo_problems + spec_problems,
+                            account=account)
     # Sits next to the numbers it qualifies: every figure below was computed from
     # the snapshot, and the block says whether that snapshot is still current -
     # and, on the db path, that it is no longer what the lifecycle runs on.
@@ -4305,6 +4428,8 @@ def build_state(paths, cache=None):
             "pricingPresent": os.path.exists(pricing_path),
             "db": db_path,
             "dbPresent": bool(journal["info"].get("present")),
+            "account": account_path,
+            "accountPresent": account is not None,
         },
         "ledger": rows,
         "rules": rules,
@@ -5787,6 +5912,7 @@ def selftest(paths):
     failures += selftest_freshness()
     failures += selftest_sync()
     failures += selftest_build_status()
+    failures += selftest_account()
     failures += selftest_spend(load_pricing(cache, paths["pricing"])[0] if paths.get("pricing")
                                else None)
 
@@ -5851,6 +5977,117 @@ def selftest(paths):
         return 1
     print("SELFTEST ok")
     return 0
+
+
+def selftest_account():
+    """The provider block of `summary.spend`, one line per situation.
+
+    No live file: each case is a tiny state dir with one account line, so the
+    date rule is proven against a fixed clock instead of whatever the day is.
+    The board's own number comes from the same `build_spend` the window uses.
+    """
+    failures = 0
+    holders = []
+
+    def report(ok, name, text):
+        nonlocal failures
+        if not ok:
+            failures += 1
+        print("%s %-16s %-22s %s" % ("[ok]  " if ok else "[fail]", "account", name, text))
+
+    def close(a, b, tolerance=0.01):
+        return (a is None and b is None) or (
+            a is not None and b is not None and abs(a - b) <= tolerance)
+
+    today = dt.date(2026, 11, 20)
+    dates = ["2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20"]
+    rows = [{"key": "a1/today", "repo": "synthetic", "task": "a1/today", "outcome": "merged",
+             "costReported": 1, "costRub": 40.0, "costWorkRub": 40.0,
+             "costGateRoutineRub": 0.0, "costGateDeepRub": 0.0, "credits": None,
+             "model": "plusvibe/x",
+             "createdAt": "2026-11-20T10:00:00Z",
+             "createdAtParsed": "2026-11-20T10:00:00+00:00"}]
+    pricing = {"tiers": [], "fx": [{"rubPerUsd": 82.2281, "validFrom": "2026-01-01"}],
+               "subscriptions": []}
+
+    def spend_for(account_rows=None, text=None):
+        """A throwaway state dir; the account file is absent until a case writes it."""
+        holder = tempfile.TemporaryDirectory(prefix="account-")
+        holders.append(holder)
+        path = os.path.join(holder.name, ACCOUNT_FILE)
+        if account_rows is not None or text is not None:
+            with open(path, "w", encoding="utf-8") as handle:
+                if text is not None:
+                    handle.write(text)
+                for row in account_rows or ():
+                    handle.write(json.dumps(row) + "\n")
+        return path
+
+    def block(path):
+        account, problems = load_account(SourceCache(), path, today=today)
+        spend = build_spend(rows, [], pricing, True, dates, account=account, now=today)
+        return spend, problems
+
+    live = {"at": "2026-11-20T07:57:27.1995639Z", "spendTodayRub": 508.90749,
+            "spendMonthRub": 2150.30525436, "requestsToday": 2165,
+            "balanceRub": 949.69, "currency": "RUB"}
+
+    spend, problems = block(spend_for([live]))
+    provider = spend["provider"] or {}
+    # `measured` is copied from the day the window ends on, which is the one
+    # `days[-1].totalRub` of the live board carries - that is what must agree.
+    measured = spend["days"][-1]["totalRub"]
+    report(not problems and provider.get("source") == "provider"
+           and close(provider.get("spendTodayRub"), 508.90749)
+           and provider.get("requestsToday") == 2165
+           and close(spend["measuredTodayRub"], measured)
+           and close(spend["unattributedTodayRub"], 508.90749 - measured)
+           and spend["unattributedTodayRub"] > 0, "today",
+           "today's row -> provider %.2f, measured %.4f == days[-1] %.4f, gap +%.4f" % (
+               provider.get("spendTodayRub") or 0.0, spend["measuredTodayRub"] or 0.0,
+               measured or 0.0, spend["unattributedTodayRub"] or 0.0))
+
+    yesterday = dict(live, at="2026-11-19T23:59:00Z")
+    spend, problems = block(spend_for([yesterday]))
+    report(spend["provider"] is None and spend["measuredTodayRub"] is None
+           and spend["unattributedTodayRub"] is None and not problems, "yesterday",
+           "row from 2026-11-19 -> provider null, measuredTodayRub null, "
+           "unattributedTodayRub null (yesterday is not today)")
+
+    spend, problems = block(spend_for())
+    report(spend["provider"] is None and spend["measuredTodayRub"] is None
+           and spend["unattributedTodayRub"] is None and problems == ["account-missing"],
+           "missing",
+           "no file -> all three null, one warning: %s" % (
+               ", ".join(problems) if problems else "none"))
+
+    over = dict(live, spendTodayRub=10.0)
+    spend, problems = block(spend_for([over]))
+    report(close(spend["unattributedTodayRub"], 10.0 - measured)
+           and spend["unattributedTodayRub"] < 0, "over-estimated",
+           "provider 10.00 below measured %.4f -> gap %.4f kept, not clamped" % (
+               measured or 0.0, spend["unattributedTodayRub"] or 0.0))
+
+    newest = dict(live, at="2026-11-20T09:00:00Z", spendTodayRub=123.0)
+    spend, problems = block(spend_for([live, newest,
+                                       dict(live, at="2026-11-20T01:00:00Z",
+                                            spendTodayRub=999.0)]))
+    report(not problems and close((spend["provider"] or {}).get("spendTodayRub"), 123.0)
+           and close(spend["unattributedTodayRub"], 123.0 - measured), "newest",
+           "three rows -> newest 09:00 wins: provider %.2f, gap %.4f" % (
+               (spend["provider"] or {}).get("spendTodayRub") or 0.0,
+               spend["unattributedTodayRub"] or 0.0))
+
+    spend, problems = block(spend_for(text='{"at": "2026-11-20T0\n'))
+    report(spend["provider"] is None and spend["unattributedTodayRub"] is None
+           and len(problems) == 1
+           and str(problems[0]).startswith("account-unreadable"), "unreadable",
+           "unparsable line -> provider null, warning: %s" % (
+               (problems[0] if problems else "none")[:48]))
+
+    if failures:
+        print("SELFTEST-ACCOUNT failed: %d propert(ies)" % failures, file=sys.stderr)
+    return failures
 
 
 def selftest_spend(live_pricing=None):
