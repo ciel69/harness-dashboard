@@ -1,0 +1,107 @@
+# Requirements: telemetry-plane
+
+## Цель
+
+Дашборд должен видеть работу агентов внутри сессии, а не только конверт задачи. Корень
+трассировки — **сессия** (диспатч — её частный случай), потому что больше половины агентской
+работы не имеет записи диспатча: 2 270 сессий opencode против 674 диспатчей на нём, 432 сессии
+Kiro против 216.
+
+Нормативные документы: `docs/telemetry-plane.md` (что собираем), `docs/money-rules.md` (деньги).
+
+Основание: эта самая сессия видна в `overhead` как `session:ses_e071…`, без диспатча, без роли,
+без задачи и без измеренного рубля; оценка падает в `null` из-за имени модели `…-1017-think`
+против `…-1017` в леджере.
+
+## Requirement 1: Сессия как корень трассировки
+
+### Acceptance Criteria
+
+1. WHEN читается любая сессия рантайма THE она SHALL получить `origin` из множества
+   `dispatch | interactive | automation | subagent | probe`.
+2. WHEN у сессии есть `dispatch_id` THE `origin` SHALL быть `dispatch`, а `role` — из диспатча;
+   WHEN диспатча нет THE `origin` SHALL определяться каталогом и родителем
+   (`parent_id` → `subagent`, каталог вне worktree задачи и без родителя → `interactive`).
+3. WHEN каталог сессии указывает на проект THE `repo` SHALL быть заполнен по правилу
+   `money-truth` 2.1; неизвестный каталог → `null`, а не выдуманное имя.
+4. WHEN у сессии есть заголовок (`session_v2.title`) THE `purpose` SHALL быть его нормализованным
+   значением; WHEN заголовка нет — первый пользовательский текст, усечённый до 120 символов.
+5. WHEN сессия меняет модель THE `models[]` SHALL содержать все модели, а `model` — последнюю.
+6. WHEN статус задачи в Орке `running` THE `liveness` SHALL быть `live` только если процесс жив
+   И последнее сообщение сессии свежее 5 минут; иначе `stale` с возрастом.
+
+## Requirement 2: Хранение спанов
+
+### Acceptance Criteria
+
+1. WHEN создаётся схема версии 2 THE `harness.db` SHALL получить таблицы `sessions`, `spans`,
+   `judgements`, `telemetry_meta` и колонки `dispatches.session_id`, `join_kind`, `capability`,
+   не ломая версию 1.
+2. WHEN пишется спан THE ключ SHALL быть `<runtime>:<session_id>:<kind>:<ordinal>`; повторный
+   разбор того же транскрипта SHALL NOT плодить строки.
+3. WHEN рантайм не отдаёт величину (TTFT у Kiro, деньги у Claude) THE поле SHALL быть `null`,
+   а не `0`.
+4. WHEN считаются деньги сессии THE они SHALL подчиняться `money-rules`: `cost_rub` +
+   `cost_kind` (`measured | estimate | covered-by-residual | unknown`).
+
+## Requirement 3: Контракт адаптера
+
+### Acceptance Criteria
+
+1. WHEN добавляется рантайм THE он SHALL реализовать `probe()`, `sessions(since)`,
+   `spans(session)`, `capability` и зарегистрироваться одним декоратором; ядро SHALL NOT знать
+   имён рантаймов.
+2. WHEN рантайм неизвестен THE `envelope`-адаптер SHALL вернуть сессии без спанов,
+   `capability: "envelope"`, и SHALL NOT бросать исключений.
+3. WHEN `probe()` возвращает `available: false` THE дашборд SHALL показать «нет в рантайме», а
+   не `0` и не ошибку.
+4. WHEN адаптер opencode читает данные THE токены сессии SHALL совпадать с материализованными
+   `session_v2.tokens_*`; расхождение — дефект адаптера.
+
+## Requirement 4: Привязка сессии к диспатчу
+
+### Acceptance Criteria
+
+1. WHEN привязка возможна THE порядок SHALL быть: `session-id` (1.0) → `hook` (0.9) →
+   `dir-window` (0.8) → `dir` (0.5) → `none` (0.0), и `join_kind` попадает в строку.
+2. WHEN привязка `dir-window` THE условие SHALL быть: каталог равен worktree задачи И создание
+   сессии в окне `[startedAt−60 c, finishedAt+120 c]`.
+3. WHEN привязка `none` THE сессия SHALL попадать в overhead и SHALL NOT приписываться задаче.
+4. WHEN лаунчер пишет `.harness/dispatch.json` в worktree THE привязка SHALL быть `session-id` или
+   `hook`; отсутствие маркера — предупреждение, а не догадка.
+
+## Requirement 5: Метрики и контракт агентов
+
+### Acceptance Criteria
+
+1. WHEN считается KPI агента THE выборка SHALL ограничиваться `origin = dispatch` и
+   `join_kind ∈ {session-id, hook}`.
+2. WHEN у рантайма нет возможности THE ячейка SHALL печатать «нет в рантайме», а строка агента —
+   «KPI частичный: 3 из 4».
+3. WHEN в контракте `harness-agents.jsonl` нет агента THE его KPI SHALL NOT считаться (файл
+   принадлежит владельцу, дашборд только читает).
+4. WHEN воркер закончил отчёт без блока `METRICS:` THE диспатч SHALL получить нарушение
+   `claim_missing` (если у агента не `"report": false`).
+5. WHEN блок `METRICS:` есть THE его значения SHALL храниться с `capability: "claimed"` и
+   показываться отдельно от `measured`; расхождение даёт метрику `claim_accuracy`.
+
+## Requirement 6: LLM-as-judge
+
+### Acceptance Criteria
+
+1. WHEN сессия попадает в разбор THE условие SHALL быть одно из шести: провал гейта,
+   `tool_error_rate > 5 %`, `tool_repeat_max > 10`, цена выше p90, `interventions > 0`,
+   `error_class = usage-limit`; плюс 10 % случайных и ручная кнопка.
+2. WHEN судья выносит вердикт THE он SHALL сохраняться в `judgements` с `rubric_version`,
+   `rationale` (цитаты, не пересказ) и стоимостью прогона.
+3. WHEN суммарная трата судьи достигает 100 ₽/мес THE он SHALL выключиться и сказать об этом.
+4. WHEN ответы судьи расходятся с ручной разметкой больше чем на 20 % THE вердикты SHALL
+   помечаться `uncalibrated` и не входить в KPI.
+5. WHEN судья оценивает сессию той же модели, что он сам THE он SHALL отказаться (правило P7).
+
+## Non-goals
+
+- Не строим real-time (отдельная спека `realtime`).
+- Не читаем claude и codex адаптерами (фаза P2 отложена; контракт и заглушки — здесь).
+- Не заменяем Орку и не переносим её состояние.
+- Не храним тексты промптов и ответов в спанах.
