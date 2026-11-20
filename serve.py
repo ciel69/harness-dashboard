@@ -1563,6 +1563,17 @@ def _account_row_problem(row):
     return None
 
 
+def _account_currency(row, plusvibe):
+    """The one order a line's ruble currency is resolved in, for every reader.
+
+    The nested producer block is the authoritative part; the top-level
+    `currency` is the legacy location of the same fact. Both `_account_row` and
+    `account_block` resolve it through this function, so a row whose two places
+    disagree cannot be read two different ways depending on the caller.
+    """
+    return (plusvibe or {}).get("currency") or row.get("currency")
+
+
 def _account_row(row):
     """One normalized account line: every provider that carries data.
 
@@ -1573,6 +1584,7 @@ def _account_row(row):
     """
     plusvibe = _account_plusvibe(row) or {}
     deepseek = _account_deepseek(row)
+    currency = _account_currency(row, plusvibe)
     entry = {
         "at": row.get("at"),
         "plusvibe": {
@@ -1580,7 +1592,7 @@ def _account_row(row):
             "spendMonthRub": as_num(plusvibe.get("spendMonthRub")),
             "requestsToday": plusvibe.get("requestsToday"),
             "balanceRub": as_num(plusvibe.get("balanceRub")),
-            "currency": plusvibe.get("currency") or row.get("currency"),
+            "currency": currency,
         },
         "deepseek": None,
         # The legacy flattening, kept because callers and the selftest pin the
@@ -1589,7 +1601,7 @@ def _account_row(row):
         "spendMonthRub": as_num(plusvibe.get("spendMonthRub")),
         "requestsToday": plusvibe.get("requestsToday"),
         "balanceRub": as_num(plusvibe.get("balanceRub")),
-        "currency": row.get("currency") or plusvibe.get("currency"),
+        "currency": currency,
         "source": "provider",
     }
     if deepseek is not None:
@@ -1604,9 +1616,11 @@ def _account_row(row):
 def _today_day(days, now=None, stamp=None):
     """The spend day of *today*, or None when the window does not reach it.
 
-    `stamp` (the account line's own date) and `now` do not both decide: the day
-    is looked up in the window and null when it is absent, which covers both a
-    window that ends yesterday and an account line from another day.
+    `now` is the clock: a datetime is read in UTC, a date is taken as is.
+    `stamp` is kept only because callers pass it; the day is never read off it -
+    it is looked up by `now` in the window and is null when absent, which covers
+    both a window that ends yesterday and an account line from another day (the
+    latter is `_today_is_account_day`'s verdict, not this function's).
     """
     if now is None:
         today = dt.datetime.now(dt.timezone.utc).date()
@@ -1687,6 +1701,10 @@ def provider_entries(account, days, now=None):
             "currency": deepseek.get("currency") or "USD",
             # No per-day endpoint on the provider: null, never 0.
             "providerTodayRub": None,
+            # Today every USD row in the ledger is the conductor's own DeepSeek
+            # session, so the day's converted USD bucket stands in for this
+            # vendor's figure. That is an assumption, not a measurement: a
+            # second USD provider would be counted here as DeepSeek too.
             "measuredTodayRub": measured_usd,
             # A provider with no figure never produces a gap.
             "gapRub": None,
@@ -1701,7 +1719,9 @@ def provider_totals(entries, days, now=None):
     """(totalProviderTodayRub, totalMeasuredTodayRub, totalGapRub).
 
     `totalMeasuredTodayRub` is the day's `totalRub` minus its subscription
-    part: money measured from work and providers, not the flat charge. The gap
+    part: money measured from work and providers, not the flat charge. A day
+    without a subscription part is simply `totalRub` - only a present part is
+    subtracted, and an absent one is no charge, not a zero to guess at. The gap
     total adds only the measured portions of providers that publish a figure,
     so it is `plusvibe.gapRub` while PlusVibe is the only one reporting - a
     null is left out of a sum, never treated as a number.
@@ -1714,8 +1734,10 @@ def provider_totals(entries, days, now=None):
     if day is not None:
         total = day.get("totalRub")
         if total is not None:
+            # `None` is "this day declares no subscription", not a missing
+            # number: only a present part is subtracted.
             subs = day.get("subscriptionsRub")
-            total_measured = round4(total - (subs or 0.0))
+            total_measured = round4(total - subs) if subs is not None else round4(total)
 
     gaps = _sum_known([entry["gapRub"] for entry in entries
                        if entry["providerTodayRub"] is not None])
@@ -1733,6 +1755,13 @@ def account_block(account, days, now=None):
     provider reports less than the board an over-estimated day, the negative
     value is returned as is. A row from a day other than today is not today's
     spend, so all three keys go null instead of showing yesterday's total.
+
+    `unattributedTodayRub` and `plusvibe.gapRub` are deliberately not the same
+    number: this one compares the provider with the *whole* day (`totalRub`),
+    the entry's gap compares it with that provider's own measured part
+    (`day["rub"]`). The two part company as soon as the day carries dollars,
+    credits or a subscription - money the PlusVibe bill cannot include - and
+    collapsing them into one figure would hide exactly that difference.
     """
     if not isinstance(account, dict) or account.get("source") != "provider":
         return None, None, None
@@ -1756,7 +1785,7 @@ def account_block(account, days, now=None):
         "spendMonthRub": as_num(plusvibe.get("spendMonthRub")),
         "requestsToday": plusvibe.get("requestsToday"),
         "balanceRub": as_num(plusvibe.get("balanceRub")),
-        "currency": plusvibe.get("currency") or account.get("currency"),
+        "currency": _account_currency(account, plusvibe),
         "source": "provider",
         # The same entry the `providers` list carries, so the two can never
         # drift: the scalar block is the PlusVibe one, kept for compatibility.
@@ -6268,9 +6297,17 @@ def selftest_account():
                  "createdAt": "2026-11-20T11:00:00Z",
                  "createdAtParsed": "2026-11-20T11:00:00+00:00"}]
     fx = 82.2281
+    # The live price file declares exactly this subscription (the Codex CLI at
+    # 20 USD a month), so the fixture must too: a day that carries background
+    # spend is the only way `totalMeasuredTodayRub` can prove it excludes it.
     pricing = {"tiers": [{"id": "t1", "validFrom": "2026-01-01", "usdPerCredit": 0.004}],
                "fx": [{"rubPerUsd": fx, "validFrom": "2026-01-01"}],
-               "subscriptions": []}
+               "subscriptions": [{"id": "codex", "name": "Codex CLI", "usd": 20,
+                                  "period": "month", "validFrom": "2026-01-01",
+                                  "activeUntil": None}]}
+    # 2026-11-20 is one day of a 30-day month: 20 USD * fx / 30, rounded to four
+    # places exactly as `subscriptions_for_day` and `spend_components` do.
+    subs_day = round(20 * fx / 30, 4)
 
     def spend_for(account_rows=None, text=None):
         """A throwaway state dir; the account file is absent until a case writes it."""
@@ -6320,14 +6357,18 @@ def selftest_account():
     flat = block(spend_for([dict(live)]))
     flat_spend = flat[0]
     legacy_entry = entry(flat_spend, "plusvibe")
+    # This date declares no subscription, so the measured total is the day total.
+    flat_day = flat_spend["days"][-1]
+    flat_measured = flat_spend["totalMeasuredTodayRub"]
     report(not flat[1] and len(flat_spend["providers"]) == 1
            and legacy_entry is not None
            and entry(flat_spend, "deepseek") is None
            and close(legacy_entry["providerTodayRub"], 508.90749)
            and close(legacy_entry["balanceRub"], 949.69)
            and close(flat_spend["totalProviderTodayRub"], 508.90749)
-           and close(flat_spend["totalGapRub"], 508.90749 - measured)
-           and close(flat_spend["totalMeasuredTodayRub"], measured), "legacy-flat",
+           and close(flat_spend["totalGapRub"], 508.90749 - (flat_day.get("rub") or 0.0))
+           and close(flat_measured, 40.0),
+           "legacy-flat",
            "top-level spendTodayRub -> plusvibe %.2f, deepseek absent, no warning" % (
                (legacy_entry or {}).get("providerTodayRub") or 0.0))
 
@@ -6342,7 +6383,11 @@ def selftest_account():
     ds = entry(spend, "deepseek") or {}
     day = spend["days"][-1]
     expected_usd = round4((day.get("usdRub") or 0.0))
-    expected_measured = round4(day["totalRub"] - (day["subscriptionsRub"] or 0.0))
+    # Three literal numbers, not the expression under test: 40.00 RUB of
+    # PlusVibe work and 2.00 USD of DeepSeek work at fx 82.2281 -> 164.4562 RUB
+    # are the measured day; this date declares no subscription, so the day total
+    # is that measurement unchanged.
+    day_work = 40.0 + round(2.0 * fx, 4)
     report(not problems and len(spend["providers"]) == 2
            and close(pv.get("providerTodayRub"), 594.533)
            and close(pv.get("measuredTodayRub"), day.get("rub"))
@@ -6354,15 +6399,46 @@ def selftest_account():
            and close(ds.get("balanceUsd"), 0.70) and ds.get("balanceRub") is None
            and ds.get("requestsToday") is None and ds.get("currency") == "USD"
            and close(spend["totalProviderTodayRub"], 594.533)
-           and close(spend["totalMeasuredTodayRub"], expected_measured)
+           # The day carries the subscription, so its total is work + subs.
+           and close(day["totalRub"], day_work + subs_day)
+           and close(spend["totalMeasuredTodayRub"], day_work)
            # Only PlusVibe publishes a figure, so the total gap is its own.
            and close(spend["totalGapRub"], pv.get("gapRub"))
-           and close(spend["provider"]["gapRub"], pv.get("gapRub")), "both",
+           and close(spend["provider"]["gapRub"], pv.get("gapRub")),
+           "both",
            "two entries: plusvibe gap %.4f, deepseek %.4f RUB measured, "
            "total provider %.3f / measured %.4f / gap %.4f" % (
                pv.get("gapRub") or 0.0, ds.get("measuredTodayRub") or 0.0,
                spend["totalProviderTodayRub"] or 0.0,
                spend["totalMeasuredTodayRub"] or 0.0, spend["totalGapRub"] or 0.0))
+
+    # The subscription part is real background spend: it sits in the day total,
+    # is excluded from the measured total, and from every provider's own
+    # measured figure too. Each expected number is a literal expression, so
+    # dropping the subtraction in `provider_totals` fails by exactly `subs_day`.
+    subs_spend, _ = block(spend_for([nested]), ledger_rows=rows + usd_rows)
+    subs_day = round(20 * fx / 30, 4)
+    subs_day_total = subs_spend["days"][-1]
+    subs_pv = entry(subs_spend, "plusvibe") or {}
+    subs_ds = entry(subs_spend, "deepseek") or {}
+    report(close(subs_day_total["subscriptionsRub"], subs_day)
+           and close(subs_day_total["totalRub"], day_work + subs_day)
+           and close(subs_spend["totalMeasuredTodayRub"], day_work)
+           and close(subs_pv.get("measuredTodayRub"), 40.0)
+           and close(subs_ds.get("measuredTodayRub"), round(2.0 * fx, 4))
+           and close(subs_spend["unattributedTodayRub"], 594.533 - (day_work + subs_day))
+           and close(subs_pv.get("gapRub"), 594.533 - 40.0)
+           # The day's whole bill and the PlusVibe-only shortfall are different
+           # questions once the day carries USD and a subscription: a future edit
+           # must not quietly collapse them into one number.
+           and not close(subs_spend["unattributedTodayRub"], subs_pv.get("gapRub")),
+           "subscription-day",
+           "day total %.4f = 40.0000 + %.4f + sub %.4f; measured %.4f excludes "
+           "it; plusvibe %.2f / deepseek %.4f measured" % (
+               subs_day_total["totalRub"] or 0.0, round(2.0 * fx, 4), subs_day,
+               subs_spend["totalMeasuredTodayRub"] or 0.0,
+               subs_pv.get("measuredTodayRub") or 0.0,
+               subs_ds.get("measuredTodayRub") or 0.0))
 
     # DeepSeek known, but without `available` and without a balance: still an
     # entry, still measured, its balance null - the producer's silence is not 0.
@@ -6385,10 +6461,10 @@ def selftest_account():
     day_plain = spend["days"][-1]
     report(not problems and len(spend["providers"]) == 2
            and close(ds.get("measuredTodayRub"), 0.0) and ds.get("gapRub") is None
-           # The total measured is the same day total: no dollar rows, nothing
-           # to convert - the very case where a zero must not become a gap.
-           and close(spend["totalMeasuredTodayRub"],
-                     round4(day_plain["totalRub"] - (day_plain["subscriptionsRub"] or 0.0)))
+           # No dollar rows, so this day carries no charge to subtract: the
+           # measured total is the day's own 40.00 RUB of work, unchanged.
+           and close(spend["totalMeasuredTodayRub"], 40.0)
+           and close(day_plain["totalRub"], 40.0 + subs_day)
            and close(pv_without_usd.get("gapRub"),
                      594.533 - (day_plain.get("rub") or 0.0)),
            "deepseek-empty-day",
@@ -6404,24 +6480,32 @@ def selftest_account():
     report(close(with_usd["provider"]["gapRub"],
                  594.533 - (with_usd_day.get("rub") or 0.0))
            and close(with_usd["provider"]["spendTodayRub"], 594.533)
-           # The scalar `measuredTodayRub` is the whole day (as before this
-           # change); the PlusVibe-only figure lives on the provider entry.
-           and close(with_usd["measuredTodayRub"],
-                     round4(with_usd_day["totalRub"]
-                            - (with_usd_day["subscriptionsRub"] or 0.0)))
+           # The scalar `measuredTodayRub` is the whole day minus the
+           # subscription; the PlusVibe-only figure lives on the provider entry.
+           and close(with_usd["measuredTodayRub"], day_work + subs_day)
            and close(entry(with_usd, "plusvibe")["measuredTodayRub"],
                      with_usd_day.get("rub") or 0.0)
            and (with_usd["totalMeasuredTodayRub"] or 0.0)
            > (with_usd["provider"]["measuredTodayRub"] or 0.0)
-           and close(with_usd["totalMeasuredTodayRub"],
-                     round4(with_usd_day["totalRub"]
-                            - (with_usd_day["subscriptionsRub"] or 0.0))),
+           and close(with_usd["totalMeasuredTodayRub"], day_work),
            "provider-scalar",
            "provider block unchanged: gap %.4f; totalMeasured %.4f includes "
            "deepseek %.4f" % (
                with_usd["provider"]["gapRub"] or 0.0,
                with_usd["totalMeasuredTodayRub"] or 0.0,
                entry(with_usd, "deepseek")["measuredTodayRub"] or 0.0))
+
+    # The two orders this block used to read `currency` in - `row.currency or
+    # nested` against `nested or row.currency` - must never disagree again: a
+    # line whose two places contradict resolves through one function, and the
+    # nested producer block wins in both the entry and the scalar block.
+    split = dict(nested, currency="USD")
+    spend, problems = block(spend_for([split]), ledger_rows=rows + usd_rows)
+    split_pv = entry(spend, "plusvibe") or {}
+    report(not problems and split_pv.get("currency") == "RUB"
+           and (spend["provider"] or {}).get("currency") == "RUB", "currency-order",
+           "row USD / plusvibe RUB -> entry %s == scalar %s" % (
+               split_pv.get("currency"), (spend["provider"] or {}).get("currency")))
 
     yesterday = dict(live, at="2026-11-19T23:59:00Z")
     spend, problems = block(spend_for([yesterday]))
@@ -6441,9 +6525,11 @@ def selftest_account():
 
     over = dict(live, spendTodayRub=10.0)
     spend, problems = block(spend_for([over]))
-    report(close(spend["unattributedTodayRub"], 10.0 - measured)
+    over_day = spend["days"][-1]["totalRub"]
+    report(close(spend["unattributedTodayRub"], 10.0 - over_day)
            and spend["unattributedTodayRub"] < 0
-           and close((entry(spend, "plusvibe") or {}).get("gapRub"), 10.0 - measured),
+           and close((entry(spend, "plusvibe") or {}).get("gapRub"),
+                     10.0 - (spend["days"][-1].get("rub") or 0.0)),
            "over-estimated",
            "provider 10.00 below measured %.4f -> gap %.4f kept, not clamped" % (
                measured or 0.0, spend["unattributedTodayRub"] or 0.0))
