@@ -1326,8 +1326,10 @@ def price_flag(row, medians):
     return None, "clean"
 
 
-# A model's rate is derived from its priced dispatches only once they carry this
-# many tokens in total: below it one short row's rounding would set the price.
+# A model's rate is derived from a priced dispatch only once **at least one** of
+# its rows carries this many tokens: a single 100 000+ token dispatch is real
+# evidence, while a handful of short rows that merely add up to the same figure
+# would let one rounding step set the price. Below it the rate is not guessed.
 MIN_RATE_TOKENS = 100000
 # The label every derived rate carries. A single priced row cannot separate the
 # input, output and cache parts of the bill, so the rate is blended over all
@@ -1363,10 +1365,16 @@ def derive_model_rates(rows):
     is therefore labelled `confidence: "blended"` and the estimate built from
     it is an approximation, never a measurement.
 
-    A model needs at least `MIN_RATE_TOKENS` total tokens to be derived at all;
-    below that its rate is not guessed and the model stays unestimated. Each
-    model keeps its row count and token total so the caller can report how
-    strong the evidence is. The result maps `model -> {rate, rows, tokens}`.
+    Only a row whose work part is rubles is evidence: a dollar-priced row is
+    divided by the same token count and would poison the blended rate, so a row
+    with `currency_for_work(row["model"]) != "RUB"` is skipped.
+
+    A model is derived only when at least one of its priced rows carries
+    `MIN_RATE_TOKENS` (100 000) tokens or more - the stricter reading, not a
+    sum over all rows: a short row's rounding must never set the price. Below
+    that its rate is not guessed and the model stays unestimated. Each model
+    keeps its row count and token total so the caller can report how strong the
+    evidence is. The result maps `model -> {rate, rows, tokens}`.
     """
     sums = {}
     for row in rows or ():
@@ -1376,16 +1384,20 @@ def derive_model_rates(rows):
         model = str(row.get("model") or "").strip()
         if not model:
             continue
+        if currency_for_work(model) != "RUB":
+            continue
         tokens = session_total_tokens(row)
         if not tokens:
             continue
-        bucket = sums.setdefault(model, {"rub": 0.0, "tokens": 0.0, "rows": 0})
+        bucket = sums.setdefault(model, {"rub": 0.0, "tokens": 0.0, "rows": 0,
+                                         "maxTokens": 0.0})
         bucket["rub"] += cost
         bucket["tokens"] += tokens
         bucket["rows"] += 1
+        bucket["maxTokens"] = max(bucket["maxTokens"], tokens)
     rates = {}
     for model, bucket in sums.items():
-        if not bucket["tokens"] or bucket["tokens"] < MIN_RATE_TOKENS:
+        if bucket["maxTokens"] < MIN_RATE_TOKENS:
             continue
         rates[model] = {"rate": bucket["rub"] / bucket["tokens"],
                         "rows": bucket["rows"],
@@ -1422,32 +1434,62 @@ def estimate_session_rub(row, rates):
     return round4(known["rate"] * tokens)
 
 
-def estimated_sessions(overhead, rates):
+def estimated_sessions(overhead, rates, dates=None):
     """(block, byDay) for the sessions the account invoice covers only in bulk.
 
     `block` is `summary.spend.estimated`: the sum of the known estimates only,
     cut per model. `byDay` maps a UTC day to `{rub, sessions}` for the days that
-    carry at least one estimate. A model without a derived rate contributes
-    nothing and is counted nowhere - `rub` sums the known estimates, and
-    `sessions` counts exactly the sessions that produced them.
+    carry at least one estimate.
+
+    The estimate covers the window, and only the window: a session counts when
+    its `pricing_day(row["at"])` is in `dates`, the same list `build_spend` builds
+    `summary.days` from. A session from a day outside it is priced for no part of
+    this block - otherwise the total would quietly grow with history while
+    `byDay` kept listing the window's days, and the two would disagree by
+    construction. A `dates` of None means no window was asked for and every
+    session counts.
+
+    `estimatedRub`, `estimatedSessions`, `estimatedByModel[].{rub,sessions,rows,
+    tokens}` and `estimatedDays` are all computed over that exact set, so the
+    invariant holds by construction:
+
+        estimatedRub == sum(estimatedDays[].rub) == sum(estimatedByModel[].rub)
+
+    A model with no derivable rate is still reported, with `rate: null,
+    rub: null` and its session count, so a reader sees what could not be
+    estimated instead of it silently vanishing. Money is rounded with `round4`,
+    the same step the measured fields use.
     """
+    window = None if dates is None else set(dates)
     models, per_day = {}, {}
     total_rub, sessions = 0.0, 0
     for row in overhead or ():
+        day = pricing_day(row.get("at"))
+        if window is not None and day not in window:
+            continue
+        model = str(row.get("model") or "").strip()
+        if not model:
+            continue
         estimate = estimate_session_rub(row, rates)
         if estimate is None:
+            # A model with no derivable rate is named, never dropped: it enters
+            # `byModel` with `rate: null, rub: null` and its session count, so
+            # the page can say what could not be estimated. Its money is outside
+            # every sum - `null` rub is an unknown, not a zero.
+            if row.get("kind") == "session" and not row.get("priced") \
+                    and str(row.get("provider") or "").strip().lower() in PROVIDER_CURRENCY:
+                models.setdefault(model, {"rub": None, "sessions": 0})
+                models[model]["sessions"] += 1
             continue
-        models_seen = models.setdefault(str(row.get("model") or "").strip(),
-                                        {"rub": 0.0, "sessions": 0})
-        models_seen["rub"] += estimate
-        models_seen["sessions"] += 1
+        bucket = models.setdefault(model, {"rub": 0.0, "sessions": 0})
+        bucket["rub"] = (bucket["rub"] or 0.0) + estimate
+        bucket["sessions"] += 1
         total_rub += estimate
         sessions += 1
-        day = pricing_day(row.get("at"))
         if day:
-            bucket = per_day.setdefault(day, {"rub": 0.0, "sessions": 0})
-            bucket["rub"] += estimate
-            bucket["sessions"] += 1
+            day_bucket = per_day.setdefault(day, {"rub": 0.0, "sessions": 0})
+            day_bucket["rub"] += estimate
+            day_bucket["sessions"] += 1
 
     by_model = []
     for model in sorted(models):
@@ -1458,18 +1500,18 @@ def estimated_sessions(overhead, rates):
             "rate": known.get("rate"),
             "rows": known.get("rows"),
             "tokens": known.get("tokens"),
-            "rub": round2(entry["rub"]),
+            "rub": round4(entry["rub"]) if entry["rub"] is not None else None,
             "sessions": entry["sessions"],
-            "confidence": BLENDED_CONFIDENCE,
+            "confidence": BLENDED_CONFIDENCE if known else None,
         })
-    by_model.sort(key=lambda item: (-item["rub"], item["model"]))
+    by_model.sort(key=lambda item: (-(item["rub"] or 0.0), item["model"]))
     by_day = []
     for day in sorted(per_day):
         bucket = per_day[day]
-        by_day.append({"date": day, "rub": round2(bucket["rub"]),
+        by_day.append({"date": day, "rub": round4(bucket["rub"]),
                        "sessions": bucket["sessions"]})
     block = {
-        "rub": round2(total_rub) if sessions else None,
+        "rub": round4(total_rub) if sessions else None,
         # A count of rows and a count of sessions happen to be the same thing
         # today: one estimate per overhead session row. Both are reported so a
         # consumer never has to guess which one it is reading.
@@ -1972,7 +2014,9 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates, account=None, now=
     `estimatedRub`, `estimatedByModel` and `estimatedDays` are the one block that
     prices the PlusVibe sessions the invoice only covers in bulk. The rate is
     blended from the priced dispatches (`derive_model_rates`) and the estimate is
-    built by `estimate_session_rub`; neither reads nor writes a measured field.
+    built by `estimated_sessions`, which is limited to the same `dates` window as
+    the day series - so `estimatedRub == sum(estimatedDays[].rub) ==
+    sum(estimatedByModel[].rub)`. Neither reads nor writes a measured field.
     """
     by_day, meta = spend_components(rows, overhead, pricing, valuation_ok, dates)
 
@@ -1983,7 +2027,7 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates, account=None, now=
     # and every provider/gap figure below are computed from the measured parts
     # alone, exactly as they were before this block existed.
     rates = derive_model_rates(rows)
-    estimate_block, estimated_by_day = estimated_sessions(overhead, rates)
+    estimate_block, estimated_by_day = estimated_sessions(overhead, rates, dates)
 
     days, warnings = [], []
     totals = {"measured": 0, "estimated": 0, "unpriced": 0}
@@ -2048,7 +2092,7 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates, account=None, now=
                   "to": days[-1]["date"] if days else None,
                   "days": len(days),
                   "measuredDays": totals["measured"],
-                  "estimatedDays": totals["estimated"],
+                  "estimatedDayCount": totals["estimated"],
                   "unpricedDays": totals["unpriced"]},
         "totalRub": round4(known_total),
         "estimated": bool(totals["estimated"]),
@@ -7127,6 +7171,18 @@ def selftest_spend(live_pricing=None):
                                   priced_dispatch("p10.12/b", "plusvibe/m", 0.20,
                                                   100000, 0) ])
     want_rate = 0.6 / 200000
+    # (d) a dollar-priced row is not evidence: `deepseek/` is USD, and its cost
+    # would be divided by tokens as if they were rubles, poisoning the blend.
+    # (e) `MIN_RATE_TOKENS` is "one row of 100 000+ tokens", not a sum: two
+    # 60 000-token rows of one model add up to 120 000 and still derive nothing.
+    usd_dispatch = priced_dispatch("p10.12/usd", "deepseek/flash", 5.0, 300000, 0)
+    thin_rows = [priced_dispatch("p10.12/t1", "plusvibe/thin", 0.30, 60000, 0),
+                 priced_dispatch("p10.12/t2", "plusvibe/thin", 0.30, 60000, 0)]
+    rates14c = derive_model_rates([priced_dispatch("p10.12/a", "plusvibe/m", 0.40,
+                                                   60000, 40000),
+                                   priced_dispatch("p10.12/b", "plusvibe/m", 0.20,
+                                                   100000, 0),
+                                   usd_dispatch] + thin_rows)
     # (a) a synthetic session of 150 000 tokens -> 0.45 RUB.
     syn = covered("p10.12/s", "2026-11-18", "plusvibe/m", 100000, 50000)
     # (b) a model with no priced row, (c) a session with zero tokens.
@@ -7136,16 +7192,23 @@ def selftest_spend(live_pricing=None):
     report(close(rates14["plusvibe/m"]["rate"], want_rate, 1e-12)
            and got_syn == 0.45
            and estimate_session_rub(unrated, rates14) is None
-           and estimate_session_rub(zero, rates14) is None,
+           and estimate_session_rub(zero, rates14) is None
+           and set(rates14c) == {"plusvibe/m"}
+           and close(rates14c["plusvibe/m"]["rate"], want_rate, 1e-12),
            "property-10.12",
            "rate %.3e RUB/token from 2 priced row(s) -> 150 000 tokens = %s RUB; "
-           "unrated model %s, zero tokens %s" % (
+           "unrated model %s, zero tokens %s; dollar row and 2 x 60 000 tokens "
+           "derive nothing: %s" % (
                rates14["plusvibe/m"]["rate"], got_syn,
-               estimate_session_rub(unrated, rates14), estimate_session_rub(zero, rates14)))
+               estimate_session_rub(unrated, rates14),
+               estimate_session_rub(zero, rates14), sorted(rates14c)))
 
-    # Property 10.13: the estimate never enters a measured number. The same
-    # window with and without the covered session keeps days[].totalRub,
-    # days[].measured and totalRub identical, and the block reports the estimate.
+    # Property 10.13: the estimate never enters a measured number, and it covers
+    # the window and nothing else. The same window with and without the covered
+    # session keeps days[].totalRub, days[].measured and totalRub identical; the
+    # block reports the estimate; two unpriced sessions of a priced model - one
+    # inside the window, one a year before it - leave only the inside one; and
+    # estimatedRub == sum(estimatedDays[].rub) == sum(estimatedByModel[].rub).
     base14_rows = [priced_dispatch("p10.13/a", "plusvibe/m", 0.40, 60000, 40000),
                    priced_dispatch("p10.13/b", "plusvibe/m", 0.20, 100000, 0)]
     base14_overhead = [session("p10.13/meas", "2026-11-18", 2.0, "routerai", "RUB")]
@@ -7166,6 +7229,57 @@ def selftest_spend(live_pricing=None):
            "%d day(s)" % (
                with_text["totalRub"], with_text["estimatedRub"],
                with_text["estimatedSessions"], len(with_text["estimatedDays"])))
+
+    # Property 10.13b: the estimate is limited to the window. `syn` (2026-11-18,
+    # 150 000 tokens, 0.45 RUB) is inside `dates`; the same model a year before
+    # it is outside. Only the inside one may be counted - Blocker 1's fixture.
+    old_session = covered("p10.13/old", "2025-11-18", "plusvibe/m", 100000, 50000)
+    windowed = build_spend(base14_rows, base14_overhead + [syn, old_session],
+                           no_subs, True, dates)
+    windowed_models = [item["model"] for item in windowed["estimatedByModel"]]
+    report(windowed["estimatedRub"] == 0.45
+           and windowed["estimatedSessions"] == 1
+           and [item["date"] for item in windowed["estimatedDays"]] == ["2026-11-18"]
+           and sum(item["rub"] for item in windowed["estimatedDays"]) == 0.45
+           and "p10.13/old" not in json.dumps(windowed["estimatedDays"])
+           and windowed["estimatedDays"] == [{"date": "2026-11-18", "rub": 0.45,
+                                              "sessions": 1}]
+           and windowed_models == ["plusvibe/m"],
+           "property-10.13b",
+           "window 2026-11-16..19 + a session a year before: estimatedRub %s, "
+           "%d session(s), %d day(s) %s, models %s" % (
+               windowed["estimatedRub"], windowed["estimatedSessions"],
+               len(windowed["estimatedDays"]),
+               [item["date"] for item in windowed["estimatedDays"]], windowed_models))
+
+    # Property 10.13c: estimatedRub == sum(estimatedDays[].rub) ==
+    # sum(estimatedByModel[].rub) on a live-shaped fixture: several models over
+    # several days of the window, one of them with no derivable rate.
+    live_rows = [priced_dispatch("p10.13c/m1", "plusvibe/m", 0.40, 60000, 40000),
+                 priced_dispatch("p10.13c/m2", "plusvibe/n", 0.90, 200000, 0)]
+    live_overhead = [covered("p10.13c/a", "2026-11-16", "plusvibe/m", 100000, 50000),
+                     covered("p10.13c/b", "2026-11-18", "plusvibe/m", 60000, 0),
+                     covered("p10.13c/c", "2026-11-17", "plusvibe/n", 100000, 0),
+                     covered("p10.13c/d", "2026-11-19", "plusvibe/z", 100000, 0)]
+    live_shaped = build_spend(live_rows, live_overhead, no_subs, True, dates)
+    sum_days = sum(item["rub"] for item in live_shaped["estimatedDays"])
+    sum_models = sum(item["rub"] or 0.0 for item in live_shaped["estimatedByModel"])
+    unrated_model = [item for item in live_shaped["estimatedByModel"]
+                     if item["model"] == "plusvibe/z"]
+    report(close(live_shaped["estimatedRub"], sum_days)
+           and close(live_shaped["estimatedRub"], sum_models)
+           and live_shaped["estimatedSessions"] == 3
+           and len(live_shaped["estimatedDays"]) == 3
+           and unrated_model == [{"model": "plusvibe/z", "rate": None, "rows": None,
+                                  "tokens": None, "rub": None, "sessions": 1,
+                                  "confidence": None}],
+           "property-10.13c",
+           "estimatedRub %.4f == sum(days) %.4f == sum(models) %.4f over %d "
+           "session(s); unrated model kept as %s" % (
+               live_shaped["estimatedRub"] or 0.0, sum_days, sum_models,
+               live_shaped["estimatedSessions"],
+               [(item["model"], item["rate"], item["rub"], item["sessions"])
+                for item in live_shaped["estimatedByModel"]]))
 
     if failures:
         print("SELFTEST-SPEND failed: %d propert(ies)" % failures, file=sys.stderr)
