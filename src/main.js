@@ -1023,30 +1023,116 @@ function renderOverview() {
 }
 
 /* ------------------------------------------------------------------ */
-/* the provider's own bill, under the spend chart                      */
+/* the providers' own bills, under the spend chart                     */
 /* ------------------------------------------------------------------ */
 
-/* The one line under "Траты по дням" that stops the board from pretending the
-   priced rows are the whole bill: the provider's own spend for today next to
-   what the board could attribute to work. `spend.provider` is the provider
-   account line (source `/api/key/usage`), `measuredTodayRub` the day it ends on
-   and `unattributedTodayRub` the difference, which keeps its sign - a day the
-   board over-estimated prints a negative gap instead of a clamped zero.
+/* The lines under "Траты по дням" that stop the board from pretending the
+   priced rows are the whole bill: one short line per provider - what it charged
+   for today next to what the board could attribute to work - and the total
+   under them. The gap keeps its sign: a day the board over-estimated prints a
+   negative value instead of a clamped zero.
 
-   A stale account line is not today's spend, so a `provider.at` from another
-   day renders the same honest empty state as a missing block: "не измерено",
-   never `0 ₽`. The frontend repeats that check because it reads a payload it
-   does not build; the server nulls the block on its own clock. */
+   `spend.providers` is the list the backend builds, one entry per provider
+   account it can read. `spend.provider` is the single PlusVibe line that came
+   before it and is still rendered when the list is absent, so a stale server
+   never blanks the caption.
+
+   The three totals are read from the payload, never summed from the entries:
+   the server totals what it could see for the day, which is not always the sum
+   of the numbers it prints per provider, and a client-side total would then
+   contradict the line above it. */
 const PROVIDER_DAY_KEYS = 10; // "YYYY-MM-DD" of an ISO stamp, no date parsing
+const RUB_SYMBOL = '\u20bd';
+const USD_SYMBOL = '$';
+
+/* Provider ids are display names, not translated: they are the vocabulary the
+   invoice and the ledger use, and a name that followed the language switch
+   would stop matching them. An id the map does not know prints as it came. */
+const PROVIDER_NAMES = { plusvibe: 'PlusVibe', deepseek: 'DeepSeek' };
 
 function utcDayKey(now) {
   if (now instanceof Date) return now.toISOString().slice(0, PROVIDER_DAY_KEYS);
   return String(now || new Date().toISOString()).slice(0, PROVIDER_DAY_KEYS);
 }
 
+/* One way to read a figure out of the payload: a number is a number, a string
+   that parses is a number, and anything else - `null`, `""`, a word - is
+   unknown, never 0. */
+function figure(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+/* A ruble figure with its sign, or the words that say it was not measured:
+   `null` must never print as `0 ₽`. The symbol travels inside the value rather
+   than in the sentence, so a missing figure leaves no stray sign behind it. */
+function rubles(value) {
+  const number = figure(value);
+  return number === null ? t('spend.notMeasured') : `${moneyCell(number)} ${RUB_SYMBOL}`;
+}
+
+function providerName(id) {
+  const key = String(id === null || id === undefined ? '' : id).trim();
+  if (!key) return DASH;
+  return PROVIDER_NAMES[key.toLowerCase()] || key;
+}
+
+/* A balance is printed in the currency the account is kept in, and in the other
+   one only when the first is missing: a ruble float is not a dollar balance. */
+function balanceText(entry) {
+  const currency = String((entry && entry.currency) || '').trim().toUpperCase();
+  const rub = figure(entry && entry.balanceRub);
+  const usd = figure(entry && entry.balanceUsd);
+  const order = currency === 'USD'
+    ? [[usd, USD_SYMBOL], [rub, RUB_SYMBOL]]
+    : [[rub, RUB_SYMBOL], [usd, USD_SYMBOL]];
+  for (const [value, symbol] of order) {
+    if (value !== null) return `${num(value, 2)} ${symbol}`;
+  }
+  return t('spend.notMeasured');
+}
+
+/* Providers whose own API publishes no per-day figure: their line names the
+   measured part and the balance instead of a total they never sent. A provider
+   missing from this set that merely failed to send a figure today keeps the
+   three-part line with "не измерено" in it - a line that claimed it publishes
+   nothing would be a false statement about a provider that does. */
+const NO_DAILY_FIGURE = ['deepseek'];
+
+/* A provider that publishes its daily figure gets the three-part line; one that
+   does not (DeepSeek) says so and shows the measured part and its balance
+   instead of a total it never sent. */
+function providerEntryLine(entry) {
+  const id = String((entry && entry.id) || '').trim().toLowerCase();
+  const name = providerName(entry && entry.id);
+  const measured = rubles(entry && entry.measuredTodayRub);
+  if (figure(entry && entry.providerTodayRub) === null && NO_DAILY_FIGURE.includes(id)) {
+    return t('spend.provNoFigure', { name, measured, balance: balanceText(entry) });
+  }
+  return t('spend.prov', {
+    name,
+    total: rubles(entry && entry.providerTodayRub),
+    measured,
+    gap: rubles(entry && entry.gapRub),
+  });
+}
+
+function providerTotalLine(spend) {
+  return t('spend.total', {
+    total: rubles(spend.totalProviderTodayRub),
+    measured: rubles(spend.totalMeasuredTodayRub),
+    gap: rubles(spend.totalGapRub),
+  });
+}
+
 /* `now` is the snapshot clock (`summary.generatedAt`), not the browser's: the
    server decided today from its own UTC clock, and a page must not disagree
-   with the payload it was handed about what "today" means. */
+   with the payload it was handed about what "today" means.
+
+   Kept for a payload without `spend.providers`: it renders the figures through
+   the same `rubles` rule as the list, so an unmeasured side reads "не измерено"
+   here too instead of a bare dash. */
 export function providerLineView(spend, now) {
   const today = utcDayKey(now);
   const provider = spend && spend.provider;
@@ -1058,10 +1144,38 @@ export function providerLineView(spend, now) {
   const view = { text: t('spend.providerUnknown'), title: t('spend.providerWhy') };
   if (!Number.isFinite(total) || stamped !== today) return view;
   view.text = t('spend.provider', {
-    total: moneyCell(total),
-    measured: moneyCell(spend.measuredTodayRub),
-    gap: moneyCell(spend.unattributedTodayRub),
+    total: rubles(total),
+    measured: rubles(spend.measuredTodayRub),
+    gap: rubles(spend.unattributedTodayRub),
   });
+  return view;
+}
+
+/* The whole caption block: one line per provider in the list's order, then the
+   total under them. Three payload shapes are honest and all are read:
+   - no list at all (a server older than this block) keeps the single line it
+     can fill, so a stale server never blanks the caption;
+   - an empty list is the server saying it has no provider for today (an account
+     line from another day), which is the same empty state the single line had;
+   - a list renders its entries and always a total: a total the payload did not
+     carry prints "не измерено" per its own figures instead of disappearing,
+     because a missing line reads as "no providers" and that would be a lie. */
+export function providerBlockView(spend, now) {
+  const view = { lines: [], title: t('spend.providerWhy') };
+  if (!spend) return view;
+  const list = Array.isArray(spend.providers)
+    ? spend.providers.filter((entry) => entry && typeof entry === 'object')
+    : null;
+  if (!list) {
+    view.lines = [providerLineView(spend, now).text];
+    return view;
+  }
+  if (!list.length) {
+    view.lines = [t('spend.providerUnknown')];
+    return view;
+  }
+  view.lines = list.map(providerEntryLine);
+  view.lines.push(providerTotalLine(spend));
   return view;
 }
 
@@ -1069,9 +1183,12 @@ function renderProviderLine(summary) {
   const line = $('spend-provider');
   if (!line) return;
   const clock = (state.data && state.data.generatedAt) || new Date();
-  const view = providerLineView(summary && summary.spend, clock);
-  line.textContent = view.text;
+  const view = providerBlockView(summary && summary.spend, clock);
+  /* One <p>, one line per entry, the total last: a block-level child would need
+     its own container, and the caption already is one. */
+  line.innerHTML = view.lines.map(esc).join('<br>');
   line.title = view.title;
+  line.hidden = !view.lines.length;
 }
 
 /* ------------------------------------------------------------------ */

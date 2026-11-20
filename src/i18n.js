@@ -171,9 +171,14 @@ export const I18N = {
     'spend.caption': '{days} day(s) \u00b7 {measured} measured \u00b7 {estimated} with estimate',
     'spend.captionEstimated': 'dollars, credits and subscriptions converted at the day\'s rate',
     'spend.range': '{from} – {to} \u00b7 {days} day(s)',
-    'spend.provider': 'provider: {total} \u20bd today \u00b7 attributed {measured} \u20bd \u00b7 unattributed {gap} \u20bd',
+    'spend.provider': 'provider: {total} today \u00b7 attributed {measured} \u00b7 unattributed {gap}',
     'spend.providerUnknown': 'provider: not measured',
-    'spend.providerWhy': 'provider total comes from /api/key/usage; attribution comes from session logs, so a running worker and sessions outside tasks land there only after they close',
+    /* The currency travels inside {total}/{measured}/{gap}, so a figure the
+       payload did not carry prints "not measured" and leaves no stray sign. */
+    'spend.prov': '{name}: provider {total} \u00b7 attributed {measured} \u00b7 unattributed {gap}',
+    'spend.provNoFigure': '{name}: attributed {measured} \u00b7 balance {balance} \u00b7 the provider does not publish a daily figure',
+    'spend.total': 'total: provider {total} \u00b7 attributed {measured} \u00b7 unattributed {gap}',
+    'spend.providerWhy': 'provider total comes from /api/key/usage; attribution comes from session logs, so a running worker and sessions outside tasks land there only after they close; the DeepSeek balance comes from api.deepseek.com/user/balance, and its daily figure is derived from session logs because the provider publishes none',
     'money.recordedVsSpend': 'Sum of recorded rows; may differ from spend where a row mixed currencies',
 
     'heat.title': 'Activity calendar',
@@ -773,9 +778,14 @@ export const I18N = {
     'spend.caption': '{days} дн. \u00b7 {measured} измерено \u00b7 {estimated} с оценкой',
     'spend.captionEstimated': 'доллары, кредиты и подписки конвертированы по курсу даты',
     'spend.range': '{from} – {to} \u00b7 {days} дн.',
-    'spend.provider': 'провайдер: {total} \u20bd сегодня \u00b7 распределено {measured} \u20bd \u00b7 не отнесено {gap} \u20bd',
+    'spend.provider': 'провайдер: {total} сегодня \u00b7 распределено {measured} \u00b7 не отнесено {gap}',
     'spend.providerUnknown': 'провайдер: не измерено',
-    'spend.providerWhy': 'сумма провайдера — из /api/key/usage; распределение — из логов сессий: работающий воркер и сессии вне задач попадают туда только после закрытия',
+    /* Валюта едет внутри {total}/{measured}/{gap}: фигура, которой не было в
+       ответе, печатает «не измерено» и не оставляет за собой знак валюты. */
+    'spend.prov': '{name}: провайдер {total} \u00b7 распределено {measured} \u00b7 не отнесено {gap}',
+    'spend.provNoFigure': '{name}: распределено {measured} \u00b7 баланс {balance} \u00b7 провайдер дневную сумму не отдаёт',
+    'spend.total': 'итого: провайдер {total} \u00b7 распределено {measured} \u00b7 не отнесено {gap}',
+    'spend.providerWhy': 'сумма провайдера — из /api/key/usage; распределение — из логов сессий: работающий воркер и сессии вне задач попадают туда только после закрытия; баланс DeepSeek — из api.deepseek.com/user/balance, а дневная сумма считается по логам сессий, потому что провайдер её не публикует',
     'money.recordedVsSpend': 'Сумма по записанным строкам; может отличаться от трат там, где строка смешала валюты',
 
     'heat.title': 'Календарь активности',
