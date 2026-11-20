@@ -2088,10 +2088,18 @@ def build_spend(rows, overhead, pricing, valuation_ok, dates, account=None, now=
 
     return {
         "days": days,
+        # `estimatedDays` and `estimatedDayCount` are the same number, kept under
+        # both names for compatibility: `src/charts/spend.js` reads
+        # `range.estimatedDays` for the caption and the "estimate" mark, and
+        # `estimatedDayCount` is the unambiguous name. They must stay equal -
+        # property-10.14 asserts the key set so a rename cannot pass silently.
+        # This is a count of days, not the top-level `estimatedDays` list, which
+        # is a different object (one entry per estimated day) and keeps its name.
         "range": {"from": days[0]["date"] if days else None,
                   "to": days[-1]["date"] if days else None,
                   "days": len(days),
                   "measuredDays": totals["measured"],
+                  "estimatedDays": totals["estimated"],
                   "estimatedDayCount": totals["estimated"],
                   "unpricedDays": totals["unpriced"]},
         "totalRub": round4(known_total),
@@ -7280,6 +7288,24 @@ def selftest_spend(live_pricing=None):
                live_shaped["estimatedSessions"],
                [(item["model"], item["rate"], item["rub"], item["sessions"])
                 for item in live_shaped["estimatedByModel"]]))
+
+    # Property 10.14: `spend.range` carries `estimatedDays` and
+    # `estimatedDayCount`, the same integer under both names. The chart
+    # caption reads `range.estimatedDays`; a rename that kept only the new
+    # name left that read undefined and the caption silently printed 0. The
+    # key set is asserted explicitly so a future rename fails here rather
+    # than in the browser.
+    range_keys = set(with_text["range"])
+    range_est = with_text["range"].get("estimatedDays")
+    range_count = with_text["range"].get("estimatedDayCount")
+    report("estimatedDays" in range_keys
+           and "estimatedDayCount" in range_keys
+           and type(range_est) is int and type(range_count) is int
+           and range_est == range_count,
+           "property-10.14",
+           "range keys %s; estimatedDays %r == estimatedDayCount %r (%s)" % (
+               sorted(range_keys), range_est, range_count,
+               type(range_est).__name__))
 
     if failures:
         print("SELFTEST-SPEND failed: %d propert(ies)" % failures, file=sys.stderr)
