@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Owner test for the currency map and the four kinds of a number (money-truth 2).
+
+`.opencode/specs/money-truth/requirements.md` 1.1-1.4 and 3.1-3.3:
+
+    py -3 tests/test_money_currency.py
+
+Criterion 1.1 says the map lives in **one** place, and it did not: the same
+`PROVIDER_CURRENCY` literal was written out in `domain/money.py`,
+`domain/rates.py`, `views/spend_days.py` and `selftest/fixtures.py`, and two of
+the four copies had already drifted (`opencode` was missing). The first class
+below is the test that would have caught that drift, and the rest pin the four
+sorts of number on the block itself:
+
+* a known provider has its currency, an unknown one has none and a warning;
+* the rate is the last `fx[]` entry at or before the row's day, two dates give
+  two amounts, and a day before the first entry gives `null` plus `fx-missing`;
+* `estimate` never enters `confirmedRub`, and `upperBoundRub` is their sum;
+* the hero figure is `null` when nothing was confirmed, never the estimate.
+
+Synthetic rows, a fixed price file, no network, no writes.
+"""
+from __future__ import annotations
+
+import ast
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+PACKAGE = os.path.join(ROOT, "harness")
+
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from harness.domain import currency, money, rates  # noqa: E402
+from harness.views import money as money_view, spend_days as spend_days_view  # noqa: E402
+from harness.selftest import fixtures as selftest_fixtures  # noqa: E402
+
+# The price file the money tests read: two FX periods, so a row on either side
+# of the second one converts to a different number of rubles.
+PRICING = {
+    "tiers": [{"id": "t", "credits": 1000, "usd": 20, "usdPerCredit": 0.02,
+               "validFrom": "2026-10-01"}],
+    "fx": [{"rubPerUsd": 90.0, "validFrom": "2026-10-01"},
+           {"rubPerUsd": 95.0, "validFrom": "2026-11-15"}],
+    "subscriptions": [],
+}
+NO_COUNTER = None
+
+
+def session(key, day, provider, cost, priced=True, model="deepseek/deepseek-flash"):
+    """One `kind=session` overhead row, in the shape `load_overhead` returns."""
+    return {"key": key, "kind": "session", "at": day, "provider": provider,
+            "model": model, "costRub": cost, "priced": priced,
+            "tokensIn": 1000, "tokensOut": 100, "cacheRead": 0,
+            "currency": None, "unpricedReason": None if priced else "cost-missing"}
+
+
+class Snapshot:
+    """The two fields `build_money_block` reads off a `Snapshot`."""
+
+    def __init__(self, overhead, pricing=PRICING):
+        self.overhead = overhead
+        self.pricing = pricing
+
+
+def money_block(rows, account=None, dates=None):
+    """The block for a row list, with the estimate half switched off."""
+    return money_view.build_money_block(Snapshot(rows), rows, dates=dates,
+                                        account=account)
+
+
+class MapInOnePlaceTests(unittest.TestCase):
+    """Requirement 1.1: `PROVIDER_CURRENCY` has one definition, not four."""
+
+    def test_the_map_is_the_one_from_the_contract(self):
+        self.assertEqual(currency.PROVIDER_CURRENCY, {
+            "plusvibe": "RUB", "routerai": "RUB", "deepseek": "USD",
+            "lmstudio": "RUB", "opencode": None})
+
+    def test_every_reader_reads_the_same_object(self):
+        """Four modules, one dict: a copy would be a different object."""
+        self.assertIs(money.PROVIDER_CURRENCY, currency.PROVIDER_CURRENCY)
+        self.assertIs(rates.PROVIDER_CURRENCY, currency.PROVIDER_CURRENCY)
+        self.assertIs(spend_days_view.PROVIDER_CURRENCY, currency.PROVIDER_CURRENCY)
+        self.assertIs(selftest_fixtures.PROVIDER_CURRENCY, currency.PROVIDER_CURRENCY)
+
+    def test_no_second_literal_survives_in_the_package(self):
+        """A `provider: currency` dict under another name is the drift itself."""
+        offenders = []
+        for directory, dirs, names in os.walk(PACKAGE):
+            dirs[:] = [name for name in dirs if name != "__pycache__"]
+            for name in names:
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.join(directory, name)
+                with open(path, "r", encoding="utf-8") as handle:
+                    tree = ast.parse(handle.read(), filename=path)
+                offenders.extend(_currency_literals(tree, path))
+        self.assertEqual(offenders, [], "a second copy of the map: %s" % offenders)
+
+
+def _currency_literals(tree, path):
+    """Files holding a `provider -> currency` dict, under any name.
+
+    The shape that drifted is exact: several string keys that are provider
+    names, and every one of them mapped to a currency. `domain/account.py`
+    builds a provider *entry* (`"id": "deepseek"`, `"currency": "USD"`) and a
+    `provider: rubles` block; neither is a map, and both must not trip this.
+    """
+    found = []
+    base = os.path.basename(path)
+    if base == "currency.py":
+        return found
+    currencies = {"RUB", "USD"}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        mapped = [(key.value, value.value) for key, value in zip(node.keys, node.values)
+                  if isinstance(key, ast.Constant) and isinstance(key.value, str)
+                  and isinstance(value, ast.Constant)]
+        providers = [(key, value) for key, value in mapped
+                     if key in currency.PROVIDER_CURRENCY and value in currencies | {None}]
+        if len(providers) >= 2:
+            found.append("%s:%d" % (base, getattr(node, "lineno", 0)))
+    return found
+
+
+class LookupTests(unittest.TestCase):
+    """Requirement 1.1/1.2: a currency is looked up, never guessed."""
+
+    def test_known_providers(self):
+        self.assertEqual(currency.currency_for_provider("routerai"), "RUB")
+        self.assertEqual(currency.currency_for_provider("DeepSeek"), "USD")
+        self.assertEqual(currency.currency_for_provider("lmstudio"), "RUB")
+
+    def test_opencode_is_explicitly_unpriced_and_silent(self):
+        """`None` by design is an answer: no warning, and no ruble."""
+        self.assertIsNone(currency.currency_for_provider("opencode"))
+        self.assertEqual(currency.currency_warnings("opencode"), [])
+
+    def test_an_unknown_provider_is_unpriced_with_a_warning(self):
+        self.assertIsNone(currency.currency_for_provider("brand-new"))
+        self.assertEqual(currency.currency_warnings("brand-new"),
+                         ["currency-unknown:brand-new"])
+        self.assertEqual(currency.currency_warnings(""), [])
+
+
+class FxTests(unittest.TestCase):
+    """Requirement 1.4: the rate is the last `fx[]` entry at or before the day."""
+
+    def test_two_dates_give_two_amounts(self):
+        early, _ = currency.rub_from_usd_or_none(10.0, "2026-11-10", PRICING)
+        late, _ = currency.rub_from_usd_or_none(10.0, "2026-11-20", PRICING)
+        self.assertAlmostEqual(early, 900.0)
+        self.assertAlmostEqual(late, 950.0)
+        self.assertNotEqual(early, late)
+
+    def test_the_boundary_day_takes_the_new_rate(self):
+        """`validFrom <= day`, so the entry's own day already uses it."""
+        rub, _ = currency.rub_from_usd_or_none(1.0, "2026-11-15", PRICING)
+        self.assertAlmostEqual(rub, 95.0)
+
+    def test_a_day_before_the_first_period_has_no_rate(self):
+        rub, warnings = currency.rub_from_usd_or_none(10.0, "2026-09-01", PRICING)
+        self.assertIsNone(rub, "a missing rate was turned into a number")
+        self.assertEqual(warnings, ["fx-missing:2026-09-01"])
+
+    def test_the_helpers_are_the_ones_the_page_already_uses(self):
+        """One FX implementation: this module exports `domain.credits`' own."""
+        from harness.domain import credits
+        self.assertIs(currency.rub_from_usd, credits.rub_from_usd)
+        self.assertIs(currency.rate_at, credits.rate_at)
+        self.assertIs(currency.pricing_day, credits.pricing_day)
+
+
+class KindTests(unittest.TestCase):
+    """Requirement 3.1/3.3: four sorts, and a missing number is `unknown`."""
+
+    def test_the_four_sorts(self):
+        self.assertEqual(currency.MONEY_KINDS,
+                         ("measured", "estimate", "weight", "unknown"))
+
+    def test_a_missing_amount_is_unknown_whatever_it_was_called(self):
+        self.assertEqual(currency.kind_of(None, "measured"), "unknown")
+        self.assertEqual(currency.kind_of(0.0, "measured"), "measured")
+
+    def test_an_unknown_label_is_not_an_empty_string(self):
+        self.assertTrue(currency.UNKNOWN_LABEL.strip())
+
+
+class BlockTests(unittest.TestCase):
+    """Requirement 1.2/1.4/3.2/3.3 on `summary.money` itself."""
+
+    def test_an_unknown_provider_gives_a_warning_not_a_ruble(self):
+        block = money_block([session("s:1", "2026-11-10", "mystery", 7.0)])
+        self.assertIsNone(block["confirmedRub"])
+        self.assertEqual([row["kind"] for row in block["rows"]], ["unknown"])
+        self.assertIn("currency-unknown:mystery", block["warnings"])
+
+    def test_a_day_without_fx_gives_null_and_the_day_named(self):
+        block = money_block([session("s:1", "2026-09-01", "deepseek", 4.0)])
+        row = block["rows"][0]
+        self.assertIsNone(row["amountRub"], "a missing rate became a number")
+        self.assertIsNone(block["confirmedRub"])
+        self.assertIn("fx-missing:2026-09-01", block["warnings"])
+
+    def test_measured_dollars_are_converted_at_their_own_day(self):
+        rows = [session("s:1", "2026-11-10", "deepseek", 2.0),
+                session("s:2", "2026-11-20", "deepseek", 2.0)]
+        block = money_block(rows)
+        self.assertEqual(block["rows"][0]["kind"], "measured")
+        self.assertEqual(block["rows"][0]["currency"], "USD")
+        self.assertAlmostEqual(block["confirmedRub"], 2 * 90.0 + 2 * 95.0)
+        self.assertIn("no-counter:deepseek", block["warnings"])
+
+    def test_the_bill_is_the_measured_figure_and_the_counter(self):
+        rows = [session("s:1", "2026-11-10", "plusvibe", 12.5)]
+        block = money_block(rows, account={"plusvibe": {"spendMonthRub": 400.0}})
+        row = block["rows"][0]
+        self.assertEqual(row["source"], "bill")
+        self.assertEqual(row["counter"], 400.0)
+        self.assertAlmostEqual(block["confirmedRub"], 400.0)
+
+    def test_estimate_never_enters_confirmed_and_the_bound_is_the_sum(self):
+        rows = [session("s:1", "2026-11-10", "plusvibe", 12.5)]
+        block = money_view.build_money_block(
+            Snapshot(rows), rows,
+            estimator=lambda rows, rates, dates: (
+                {"rub": 61.5}, [], {}),
+            account={"plusvibe": {"spendMonthRub": 400.0}})
+        self.assertAlmostEqual(block["confirmedRub"], 400.0)
+        self.assertAlmostEqual(block["estimatedRub"], 61.5)
+        self.assertAlmostEqual(block["upperBoundRub"], 461.5)
+        self.assertAlmostEqual(block["upperBoundRub"],
+                               block["confirmedRub"] + block["estimatedRub"])
+
+    def test_a_row_with_no_provider_is_not_a_provider_of_its_own(self):
+        """The old producer's shape: its money is the bill's, not a blank row."""
+        rows = [session("s:1", "2026-11-10", "", 5.0)]
+        block = money_block(rows)
+        self.assertEqual(block["rows"], [], "a nameless provider row was printed")
+        self.assertIsNone(block["confirmedRub"])
+
+    def test_the_hero_is_null_when_nothing_was_confirmed(self):
+        """Requirement 6.2: an estimate is never promoted to the hero figure."""
+        rows = [session("s:1", "2026-11-10", "plusvibe", None, priced=False)]
+        block = money_view.build_money_block(
+            Snapshot(rows), rows,
+            estimator=lambda rows, rates, dates: (
+                {"rub": 61.5}, [], {}))
+        self.assertIsNone(block["confirmedRub"])
+        self.assertIsNone(block["upperBoundRub"], "a bound over nothing")
+        self.assertAlmostEqual(block["estimatedRub"], 61.5)
+
+    def test_nothing_at_all_is_null_and_an_empty_warning_list(self):
+        block = money_block([])
+        self.assertEqual(block, {"confirmedRub": None, "estimatedRub": None,
+                                 "upperBoundRub": None, "rows": [], "warnings": []})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

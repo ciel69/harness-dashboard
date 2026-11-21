@@ -35,9 +35,10 @@ if str(HERE) not in sys.path:
 
 import test_state_parity as parity  # noqa: E402  (the golden reader and the clock)
 from harness.sources.cache import SourceCache  # noqa: E402
-from harness.views import activity as activity_view, overhead as overhead_view, \
-    projects as projects_view, specs as specs_view, spend as spend_view, \
-    spend_days as spend_days_view, status as status_view, sync as sync_view  # noqa: E402
+from harness.views import activity as activity_view, money as money_view, \
+    overhead as overhead_view, projects as projects_view, specs as specs_view, \
+    spend as spend_view, spend_days as spend_days_view, status as status_view, \
+    sync as sync_view  # noqa: E402
 from harness.views.summary import build_summary  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.timezone.utc)
@@ -97,6 +98,18 @@ class BlockTests(unittest.TestCase):
         self.assertEqual(block["range"]["days"], 14)
         self.assertEqual([day["date"] for day in block["days"]], self.dates)
         self.assertEqual(block["estimatedRub"], self.golden["spend"]["estimatedRub"])
+
+    def test_money_block(self):
+        """`money` keeps the four sorts apart and adds itself beside `cost`."""
+        block = money_view.build_money_block(
+            self.snapshot, self.snapshot.overhead,
+            dates=self.dates, account=self.golden["spend"].get("provider"))
+        self.assertEqual(block, self.golden["money"])
+        self.assertAlmostEqual(block["upperBoundRub"],
+                               (block["confirmedRub"] or 0.0)
+                               + (block["estimatedRub"] or 0.0))
+        self.assertEqual([row["provider"] for row in block["rows"]],
+                         [row["provider"] for row in self.golden["money"]["rows"]])
 
     def test_activity_block(self):
         """`activity` is the same window, and `year` counts a calendar inside it."""

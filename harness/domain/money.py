@@ -22,6 +22,7 @@ expression, and says so at the call site. W5b put the three in
 """
 from harness.domain.credits import pricing_day, rate_at, row_credit_day, rub_from_usd, \
     subscriptions_for_day
+from harness.domain.currency import PROVIDER_CURRENCY, currency_for_provider
 from harness.domain.rates import median_price_index, price_flag
 from harness.util.numbers import as_num, round4
 
@@ -29,24 +30,14 @@ from harness.util.numbers import as_num, round4
 # imported above; this module re-exports the same object under the same name, so
 # its own call sites read unchanged and there is never a second body to drift.
 # `money -> credits` is an allowed edge; the reverse must not appear.
-
-PROVIDER_CURRENCY = {
-    "plusvibe": "RUB",
-    "routerai": "RUB",
-    "deepseek": "USD",
-    "lmstudio": "RUB",
-    # Explicitly unpriced: `opencode` inside a session is a runtime name, not a
-    # bill, so it gets no currency instead of a guessed ruble.
-    "opencode": None,
-}
+#
+# `PROVIDER_CURRENCY` and `currency_for_provider` are the same deal one layer
+# over: `domain.currency` is the one place the map lives (requirement 1.1), and
+# this module re-exports both names so its own callers - `session_currency`,
+# `currency_for_work` and the selftest fixture - read one map, never a copy.
 
 # A PlusVibe session is the same bill as the provider invoice of its day.
 RESIDUAL_PROVIDER = "plusvibe"
-
-
-def currency_for_provider(provider):
-    """`RUB`, `USD` or None for a provider name; unknown is unpriced, not guessed."""
-    return PROVIDER_CURRENCY.get(str(provider or "").strip().lower())
 
 
 def is_kiro_model(name):

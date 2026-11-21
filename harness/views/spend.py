@@ -203,6 +203,13 @@ def pricing_problems(snapshot):
     return own or list(snapshot.problems or ())
 
 
+def cost_sum(rows, field):
+    """Sum of one money field over the priced rows, `None` when nothing is priced."""
+    values = [row.get(field) for row in rows
+              if row_is_priced(row) and row.get(field) is not None]
+    return sum(values) if values else None
+
+
 def build_credits_block(snapshot, rows=None):
     """`summary.credits`: Kiro credits and what they would cost as an estimate.
 
@@ -238,12 +245,4 @@ def build_credits_block(snapshot, rows=None):
         "valuationStatus": status,
         "valuation": valuation,
     }
-
-
-def cost_sum(rows, field):
-    """Sum of one money field over the priced rows, `None` when nothing is priced."""
-    values = [row.get(field) for row in rows
-              if row_is_priced(row) and row.get(field) is not None]
-    return sum(values) if values else None
-
 
