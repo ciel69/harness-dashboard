@@ -6,6 +6,8 @@ both to a fresh `StateService`. Nothing is remembered between calls - the
 service owns its own memo, and a caller that wants a second, independent memo
 asks for a second service. That is the opposite of a global, and it is why the
 handler, the CLI and a test can each hold their own without seeing one another.
+The revision is not part of a service: it belongs to the payload `build_state`
+assembles, and `harness.app.service.revision_of` hashes that.
 
 `paths` is the resolved path map `resolve_paths` produces (`state_dir`, the
 named files, the optional `pricing`/`account`/`db` override). `now` is a
