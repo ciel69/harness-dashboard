@@ -62,8 +62,7 @@ from harness.sources import account as account_source, evals as evals_source, \
 from harness.sources.cache import DataError, SourceCache
 from harness.sources.journal import (CLAIM_STALE_MINUTES, DB_FILE, DB_SCHEMA_VERSION,
                                      DB_TIMEOUT_SEC, HISTORY_FIELDS, MONEY_FIELDS,
-                                     build_claims, build_db_rows, db_available,
-                                     load_db_state, open_db)
+                                     build_claims, build_db_rows, db_available, open_db)
 from harness.sources.ledger import as_bool
 from harness.sources.specs_on_disk import (_spec_item_key, _spec_item_number,
                                            _spec_key, _scan_spec_key, spec_stamp)
@@ -81,6 +80,10 @@ from harness.sources.overhead import (OVERHEAD_BY_DESIGN, OVERHEAD_HOT_RUB,
 from harness.sources.pricing import PRICING_INVALID, PRICING_REQUIRED
 from harness.sources.rules import RULES_REQUIRED, RULE_STATUSES
 from harness.sources.orca import repo_root
+# W3a: the reading half of `build_state` lives in `harness/views/state.py` as
+# `SnapshotBuilder`; `Snapshot` is the only new name this file imports from it.
+from harness.views.state import Snapshot
+from harness.views.state import SnapshotBuilder as _snapshot_builder
 
 
 def load_orca_repos(cache, path):
@@ -2937,37 +2940,39 @@ def build_freshness(cache, paths, source="files"):
 
 
 def build_state(paths, cache=None, now=None):
-    cache = cache or SourceCache()
-    ledger, ledger_problems = load_ledger(cache, paths["ledger"])
-    rules, rule_problems = load_rules(cache, paths["rules"])
-    reviews, review_problems = load_reviews(cache, paths["reviews_dir"])
-    evals, eval_problems = load_evals(cache, paths["evals"])
-    overhead_rows, overhead_problems = load_overhead(cache, paths["overhead"])
-    dispatches, dispatch_problems = load_dispatches(cache, paths["orca"])
-    repos, repo_problems = load_orca_repos(cache, paths["orca"])
-    spec_items, spec_problems = scan_specs(repos, cache=cache)
-    pricing_path = paths.get("pricing") or os.path.join(paths["state_dir"], PRICING_FILE)
-    pricing, pricing_problems = load_pricing(cache, pricing_path)
-    # The provider's own spend, written by the sync wrapper every 15 minutes.
-    # Read here so the warning lands on the board exactly once, next to the
-    # file it is about, whether the block ends up built from the journal or
-    # from the files.
-    account_path = paths.get("account") or os.path.join(paths["state_dir"], ACCOUNT_FILE)
-    account, account_problems = load_account(cache, account_path)
-    warnings = ledger_problems + rule_problems + review_problems + eval_problems
-    warnings += overhead_problems + dispatch_problems + pricing_problems
-    warnings += repo_problems + spec_problems + account_problems
+    """`/api/state`: the reading half from a `Snapshot`, the container built here.
 
-    # Requirement 2.1/2.2: the journal is the source of "what is happening
-    # now"; the ledger file stays the money and history source and the fallback
-    # when the journal is missing or empty. One read, `mode=ro`, never a write.
-    db_path = paths.get("db") or os.path.join(paths["state_dir"], DB_FILE)
-    orca_keys = load_orca_task_keys(cache, paths["orca"])
-    journal = load_db_state(db_path, orca_keys,
-                            file_rows={row.get("key"): row for row in ledger},
-                            now=now)
-    if journal.get("warning"):
-        warnings.append(journal["warning"])
+    `SnapshotBuilder(now).build(paths, cache)` owns every source read and every
+    problem string, in the order the sources have always been read; this function
+    only assembles the payload out of what the `Snapshot` carries. The two
+    resolved source paths (`pricing`, `account`, `db`) stay here because they are
+    what the `sources` block prints: the builder reads exactly the files these
+    strings name.
+    """
+    cache = cache or SourceCache()
+    # The three optional paths are resolved here and handed to the builder: the
+    # `sources` block prints exactly the files the snapshot was read from, so the
+    # two can never name different files.
+    state_dir = paths["state_dir"]
+    pricing_path = paths.get("pricing") or os.path.join(state_dir, PRICING_FILE)
+    account_path = paths.get("account") or os.path.join(state_dir, ACCOUNT_FILE)
+    db_path = paths.get("db") or os.path.join(state_dir, DB_FILE)
+    snapshot = _snapshot_builder(now).build(
+        dict(paths, pricing=pricing_path, account=account_path, db=db_path), cache)
+    ledger = snapshot.ledger
+    rules = snapshot.rules
+    reviews = snapshot.reviews
+    evals = snapshot.evals
+    overhead_rows = snapshot.overhead
+    dispatches = snapshot.dispatches
+    spec_items = snapshot.spec_items
+    pricing = snapshot.pricing
+    account = snapshot.account
+    journal = snapshot.journal
+    warnings = snapshot.problems
+    ledger_problems = _problems_about(snapshot, ledger)
+    pricing_problems = _problems_about(snapshot, pricing)
+
     db_rows_by_key = journal["rows"]
     # Every row carries a claim: the journal's for a task it knows, the empty
     # one otherwise. `source` says where the lifecycle came from, so the page
@@ -2992,7 +2997,9 @@ def build_state(paths, cache=None, now=None):
                             pricing=pricing, pricing_problems=pricing_problems,
                             overhead_rows=overhead_rows,
                             spec_items=summary_spec_items,
-                            spec_problems=repo_problems + spec_problems,
+                            spec_problems=_problems_about(snapshot, _read_data(
+                                snapshot, "repos"))
+                            + _problems_about(snapshot, _read_data(snapshot, "specs")),
                             now=now,
                             account=account)
     # Sits next to the numbers it qualifies: every figure below was computed from
@@ -3036,6 +3043,37 @@ def build_state(paths, cache=None, now=None):
         "summary": summary,
         "warnings": warnings,
     }
+
+
+def _problems_about(snapshot, value):
+    """The problems of the one read that produced `value`.
+
+    By identity, never by name: the `Snapshot` keeps the reads in the order they
+    happened, and `ledger` and `pricing` are handed to `build_summary` as the
+    sources' own lists, so the strings it appends are the very ones the summary
+    has always appended.
+    """
+    for entry in snapshot.problem_lists:
+        if entry["data"] is value:
+            return entry["problems"]
+    return []
+
+
+def _read_data(snapshot, name):
+    """The value the read the builder labelled `name` returned.
+
+    The builder's own labels (`ledger`, `repos`, `specs`, `journal`, ...) are
+    module-private bookkeeping, so a caller must not depend on them - this is the
+    one place a label is read, and it is here only because the spec scan's data
+    is not a `Snapshot` field of its own: `snapshot.spec_items` holds exactly the
+    value of the `specs` read.
+    """
+    if name == "specs":
+        return snapshot.spec_items
+    for entry in snapshot.problem_lists:
+        if entry["name"] == name:
+            return entry["data"]
+    return None
 
 
 # --------------------------------------------------------------------------- #

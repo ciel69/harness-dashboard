@@ -1,0 +1,11 @@
+"""Views: what the payload is built from, one module each.
+
+`.opencode/specs/backend-structure/design.md`: `views/` assembles the board out
+of the `sources` layer. It may import `harness.util`, `harness.domain` and itself;
+it must not import `harness.app`, the carrier (`_legacy`) or `sqlite3` - the
+tests hold this (`test_layering`, `test_readonly`, `test_module_budget`).
+
+`state.py` is the first module: `Snapshot` is the one typed value the reading
+half of `build_state` hands to whoever assembles the final dict, and
+`SnapshotBuilder` is the one place that reads a source.
+"""

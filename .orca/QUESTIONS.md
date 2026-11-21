@@ -1,104 +1,53 @@
-# Questions for the coordinator
+# QUESTIONS - W3a (`Snapshot` / `SnapshotBuilder`), dispatch ctx_7c07efef3aea
 
-Task: money and tokens in the dashboard, plus an efficiency signal on the main page.
+## Q1 (blocking the 17th layering assertion): `views` needs `harness.sources`
 
----
+**State on disk now: all other acceptance gates are green, this one is not.**
 
-## 1. RESOLVED — per-task tokens and rubles
+- `py -3 tests/test_state_parity.py` -> 4 OK, golden untouched.
+- `py -3 tests/test_readonly.py` -> 10 OK.
+- `py -3 tests/test_module_budget.py` -> 9 OK (`views/state.py` 258 lines).
+- `py -3 tests/test_snapshot.py` -> 3 OK.
+- `py -3 tests/test_layering.py` -> 16 OK, 1 FAIL:
+  `views/state.py:27: views imports 'harness.sources' (allowed edges for views: domain, util, views)`.
 
-The ledger carries `tokensIn`, `tokensOut`, `cacheRead`, `costRub`, `costReported`, `costWorkRub`,
-`costGateRoutineRub`, `costGateDeepRub`, `costPriced`, `costUnpriced`, `costForeign`,
-`costUnfiltered`. The dashboard sums rubles over `costReported > 0` only, never derives rubles from
-tokens, and shows Kiro credits as their own unit. Verified: dd-2-1 = 36.5391 (work 6.7183, routine
-1.9528, deep 27.868, 8 priced of 9), t3_contract = 0.2807, t2_behaviour = 0.7434 with
-`costForeign = 3`, dd-6-1 unpriced.
+**Why it cannot be satisfied as the table stands.** The dispatch says
+`SnapshotBuilder.build` "takes over the reading half of today's `build_state`: it
+calls the `sources/*` functions". The layer table in `tests/test_layering.py`
+(`ALLOWED_EDGES`) predates that and gives `views` exactly `{util, domain, views}` -
+no `sources`. Requirement 2.1 of `.opencode/specs/backend-structure/requirements.md`
+states the same table verbatim: ``views -> util, domain, views``. A builder that
+reads sources is therefore impossible under the current table, and the design.md
+mapping ("`build_state` -> `views/state.py` (`SnapshotBuilder`)") contradicts it.
 
----
+**Options, cheapest first:**
 
-## 2. Is the efficiency formula the one you want?
+1. **Extend the row to `{"util", "domain", "sources", "views"}` in
+   `tests/test_layering.py`** (and Requirement 2.1 in the spec). One line, matches
+   design.md's W3 mapping; `views` still may not import `http.server`, `subprocess`
+   or `_legacy`, so nothing that the test guards is lost. This is a spec change, so
+   the conductor owns it - I did not touch the owner test.
+2. Keep the table and make `SnapshotBuilder.build` take the already-read sources
+   as arguments. That is not a reading half any more and needs a different
+   signature from the one in the dispatch text - a design change, W3b scope.
+3. A `views` module that imports `sources` transitively through an injected
+   factory (`paths -> callables`) - costs an indirection for one assertion, and
+   the test's plain-import detector would still be satisfied only if every
+   `sources.*` import disappears, so the builder could not name a single source.
 
-**Blocks:** nothing — the chart works; this is a product decision I took because the brief asked for a
-percentage rather than raw numbers.
+**Recommendation: option 1.** I have left the worktree in that state (the module
+imports `harness.sources`, the 16 other layering assertions and all other gates are
+green) so that flipping the one row is the whole remaining change. If the
+conductor prefers option 2 or 3, say so and I will restructure instead.
 
-**What ships.** `days[].eff` = `100 − weighted sum of five frictions`, each measured against the level
-where it costs the whole bucket:
+## Note: two task-spec items I had to resolve - flagging, not asking
 
-| Friction | Measured | Zero point | Weight |
-|---|---|---|---|
-| rework | share of rows with rework | 50% | 0.40 |
-| work time | mean work minutes per task | 60 min | 0.25 |
-| continuations | share of rows continued after a gate | 50% | 0.15 |
-| violations | share of rows that broke a rule | 50% | 0.10 |
-| gate latency | share of rows waiting > 90 min | 50% | 0.10 |
-
-The work-time friction needs five measured rows, otherwise the day is scored on the rest.
-
-**Open point.** The ledger has no diff size, so "a long task" is measured in minutes, not minutes per
-100 lines of change. If the producer can write `diffLines` (or similar), the time friction can become
-minutes per 100 lines, which is the metric you described.
-
-For the current ledger the index reads 67.9, 64.3, 46.9, 51.4, 31.6, 46.7 over 13–18 Nov (median 49%);
-the 17th is the worst day, and its tip shows why: rework 53%, violations 27%, gate latency 20%.
-
-**What to check.** The weights and the zero points are my choice, not a rule from AGENTS.md. If rework
-should sink a day harder, that is `EFF_WEIGHTS["rework"]` and one table row in the README.
-Recommendation: keep them for a week, compare with the weekly review's verdict, and adjust only if the
-two disagree.
-
----
-
-## 3. Price coverage limits the money side of the page`costReported > 0` on 10 of 188 rows, all in one week, so "cost per merge" is 19.25 ₽ over 7 merges and
-the Money chart has one priced bucket. The efficiency index does not depend on it, which is why the
-main page still shows a usable trend. Recommendation: keep pricing every dispatch; nothing in the UI
-needs to change when coverage grows.
-
----
-
----
-
-## 4. RESOLVED — eval runs from the page
-
-The owner overruled the read-only rule on 18 Nov: the dashboard is the entry point for the harness, so
-it must also start runs, not only show them. Shipped as `POST /api/eval-run`:
-
-* modes are a whitelist (`control`, `live`, `check`, `compare`) and each maps to fixed argv;
-* a task id must match `^[A-Za-z0-9_.-]{1,64}$` and exist in `harness-lab/tasks.json`;
-* `record` is a boolean that only applies to `check`;
-* runs are allowed only when the server binds to loopback, `--no-run` disables them;
-* the paid `live` mode additionally asks for a second click in the button itself.
-
-`--selftest` still proves the read-only contract for data: the server never opens a ledger or review
-file for writing. What changed is that the page may now execute a script, which is a deliberate product
-decision recorded here so a later reviewer does not "fix" it back.
-
----
-
-## 5. How does the page learn that a dispatched worker finished?
-
-**Blocks:** the single "Run" button. It dispatches a worker, then has to wait before it can judge and
-record; without a completion signal it can only wait for its timeout (45 min) and then judge whatever
-the worktree holds.
-
-**What was tried.** Polling `orca-orch.json` for the dispatch record. It does not work for a
-terminal-launched worker: after `t1_data` reported `worker_done` and committed `53a8631`, the record
-still reads `status: running`, `finishedAt: null`, no `exitFile`. The record flips only when Orca
-notices the terminal is gone, which is not when the work ends.
-
-**The precise signal exists but is destructive.** `orca orchestration check --run run_...` prints the
-`worker_done` message — and consumes it: a second call answers "No messages." A dashboard that polls it
-would eat the human's inbox, so the current code deliberately does not.
-
-**Options, in my order of preference.**
-
-1. A non-destructive read: `orca orchestration peek --run <id>` (or `check --no-ack`) that prints
-   without consuming. The dashboard polls it every 10 s and stops the moment `worker_done` for the task
-   appears. One CLI flag, no other change.
-2. Have `orca-orch` write the exit marker it already promises (`exitFile`, `finishedAt`) for the
-   terminal launcher too. The record then flips honestly and the page needs no inbox at all.
-3. Let the dashboard own the inbox for fixture runs only: it calls `check` first and re-publishes what
-   it consumed. Cheap, but it makes the page a participant in the message bus instead of a reader —
-   I would rather not without your call.
-
-Until one of these lands, the button works end to end, but the "wait" leg burns its timeout when the
-dispatch record never flips.
-
+- `spec_items` comes back `[]` on the committed fixture: its `orca-orch.json`
+  points at `<FIXTURE>/repos/demo-showcase`, which exists in no checkout. That is
+  the state the golden records, so the Snapshot is correct; the test asserts the
+  empty list and the `repo-missing:demo-showcase` problem rather than pretending
+  the fixture ships spec items.
+- An absent ledger yields `ledger == []` with no problem string of its own
+  (`present=False` is an empty state, requirement 4.2); a *broken* ledger still
+  raises `DataError` at the builder, exactly where the carrier raised it. The
+  test pins both.
