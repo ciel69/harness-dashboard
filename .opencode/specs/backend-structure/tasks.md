@@ -119,7 +119,7 @@ _Tests: yes_
     используются; импортов `os`/`json`/`sqlite3` в `domain` нет.
   - _Requirements: 4.1, 2.2_
 
-- [ ] 3. W2: `sources`
+- [x] 3. W2: `sources`
   - Файлы: `harness/sources/*.py`, `tests/test_sources_*.py`.
   - Восемь источников, `SourceResult`, `fingerprint()` на каждый; каталог `sources/external/`
     не создаётся до `telemetry-plane`.
