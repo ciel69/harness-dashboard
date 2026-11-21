@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 8465325684961472489,
+  "revision": 12387404193245714471,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -7274,6 +7274,13 @@
       "warnings": []
     },
     "spendByProject": {
+      "allocation": {
+        "allocatedRub": 0,
+        "billRub": 412.6,
+        "sessions": 0,
+        "weightSource": "tokens",
+        "window": "2026-11"
+      },
       "currencyUnknown": {
         "amount": 3.5,
         "sessions": 1
@@ -7290,6 +7297,7 @@
       },
       "rows": [
         {
+          "allocatedRub": null,
           "kind": "measured",
           "parts": {
             "USD": 1.75
@@ -7300,6 +7308,7 @@
           "unpricedSessions": 0
         },
         {
+          "allocatedRub": null,
           "kind": "measured",
           "parts": {
             "RUB": 7.2022,
@@ -7311,6 +7320,7 @@
           "unpricedSessions": 0
         },
         {
+          "allocatedRub": null,
           "kind": "measured",
           "parts": {
             "RUB": 51.3826
@@ -7321,6 +7331,7 @@
           "unpricedSessions": 0
         },
         {
+          "allocatedRub": null,
           "kind": "unknown",
           "parts": {
             "USD": 2.0

@@ -1,0 +1,9 @@
+{
+  "sessions": [
+    {"id": "ses_cc_a", "cost": 12.5, "totalCost": 12.5, "model": "claude-opus-5.5"},
+    {"id": "ses_cc_b", "cost": 5.25, "totalCost": 5.25, "model": "deepseek-v4.1-flash-1017"},
+    {"id": "ses_cc_c", "cost": 0, "totalCost": 0, "model": "lmstudio"},
+    {"id": "ses_cc_d", "totalCost": 2.0, "model": "gpt-6.1-sol"},
+    {"id": "ses_cc_no_cost", "model": "unknown"}
+  ]
+}

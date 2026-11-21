@@ -24,9 +24,8 @@ The assignment is:
 
 Nothing is renamed, reordered within a block or recomputed: the numbers are the
 carrier's, and `tests/test_state_parity.py` holds the golden byte for byte.
-`warnings` keeps `PROBLEM_ORDER`'s sequence and appends the spec-scan problems,
-exactly as before. Nothing here reads a source: `Snapshot` is the input, and
-`views/state.py` is the only module allowed to read one (requirement 2.7).
+`warnings` keeps `PROBLEM_ORDER` and appends the spec-scan problems. `ccusage`
+is the one source read (money-truth 2.3), via `sources/external/`.
 """
 from __future__ import annotations
 
@@ -34,6 +33,7 @@ import datetime as dt
 
 from harness.domain.limits import limit_status
 from harness.domain.violations import VIOLATION_KINDS
+from harness.sources.external import ccusage
 from harness.views.state import OUTCOMES
 from harness.util.numbers import percentile, round2, round4
 # The weekly and daily buckets, and the money they carry, are built here from
@@ -134,12 +134,12 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
             snapshot, spend, [bucket["start"] for bucket in state["days"]], now,
             rows=rows),
         "tokens": state["tokens"],
-        # The store's money per project, from the rows the builder read into
-        # the snapshot; a view never reads the store itself.
+        # Per project off the snapshot; `account` and `ccusage` are the bill's (2.3).
         "spendByProject": spend_project_view.build_block(
             (snapshot.sessions or {}).get("rows") or [], money.get("confirmedRub"),
             day=now.date().isoformat(), pricing=snapshot.pricing,
-            warnings=(snapshot.sessions or {}).get("warnings") or []),
+            warnings=(snapshot.sessions or {}).get("warnings"),
+            account=snapshot.account, external=ccusage.read()),
         "evals": state["evals"],
         "limits": state["limits"],
         "warnings": state["warnings"],
