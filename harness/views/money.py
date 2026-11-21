@@ -355,10 +355,11 @@ def build_money_block(snapshot, overhead, dates=None, estimator=None, rates=None
     (requirement 5.3). `confirmedRub` is null - not zero - when nothing was
     confirmed, and `upperBoundRub` is the sum of the two sides (6.2/6.3).
 
-    The reconciliation codes of task 5 (`counter-gap`, `bill-mismatch`,
-    `book-over-bill`, `store-divergence`) are deliberately absent: this task
-    emits only the three codes it owns. `gapPct` per row is the counter gap as a
-    number, which is the input those codes will read.
+    This block emits the three codes it owns. The reconciliation codes of task 5
+    (`counter-gap`, `bill-mismatch`, `book-over-bill`, `store-divergence`) are
+    appended to the same list by `views/reconcile.py`, which reads this block's
+    `rows[]` and `gapPct` - the number it compares against is the input those
+    codes consume.
     """
     pricing = getattr(snapshot, "pricing", None)
     rows = getattr(snapshot, "overhead", None) or overhead or ()
