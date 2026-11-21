@@ -1,0 +1,244 @@
+"""`views/state.py` - `Snapshot` and `SnapshotBuilder`.
+
+The reading half of the carrier's `build_state`, moved as is: the builder calls
+the `sources/*` functions in the order the carrier always called them, renders
+every `Problem` through `Problem.render()` the moment it is collected, and
+flattens the reads in the carrier's own `warnings` order (`PROBLEM_ORDER`), so
+the `warnings` list is the exact string list `/api/state` has always printed,
+one string per finding, and returns the whole read as one frozen `Snapshot`.
+
+The writing half - the final dict with `allowRun`, `evalTasks`, `orcaSpaces`,
+`sources` and `summary` - stays in the carrier for this dispatch (W3b re-points
+it at the `Snapshot`). Nothing here assembles a container: a field either comes
+straight off a source or is the journal's own return value, unchanged.
+
+What this module may import is the carrier's own reading set: `harness.util`,
+`harness.domain` and `harness.sources` - the modules that read the state files
+and the journal, plus the two file-name constants their sources publish.
+Requirement 2.7 names this file as the one exception in the layer table: `views`
+may import `sources`, and this is the only module of `views/` that may. Every
+other module here renders and takes a `Snapshot` instead of reading a source.
+
+Read-only by construction: every source it calls opens a file with `mode=ro`
+or not at all.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+from dataclasses import dataclass
+
+from harness.domain.account import _account_currency, _account_deepseek, _account_plusvibe
+from harness.domain.credits import pricing_day
+from harness.domain.violations import outcome_of, row_violations
+from harness.sources import account as account_source, evals as evals_source, \
+    ledger as ledger_source, orca as orca_source, overhead as overhead_source, \
+    pricing as pricing_source, reviews as reviews_source, rules as rules_source, \
+    specs_on_disk as specs_source
+from harness.sources.account import ACCOUNT_FILE
+from harness.sources.cache import SourceCache
+from harness.sources.journal import DB_FILE, load_db_state
+from harness.sources.pricing import PRICING_FILE
+
+
+# The one `warnings` order `/api/state` has always printed. The carrier built
+# the list by hand - `ledger + rules + reviews + evals + overhead + dispatches +
+# pricing + repos + specs + account + journal["warning"]` - and that order is a
+# contract, not a by-product of the read order: the journal is read last, but its
+# own strings sort before `pricing`, `repos` and `specs`. One pass over this
+# sequence flattens the collected lists, so a read added elsewhere cannot move a
+# string `/api/state` already carried.
+PROBLEM_ORDER = ("ledger", "rules", "reviews", "evals", "overhead", "dispatches",
+                 "pricing", "repos", "specs", "account", "journal")
+
+
+def _flatten(problem_lists):
+    """The carrier's `warnings` order: `PROBLEM_ORDER`, one read at a time."""
+    problems = []
+    by_label = {entry["name"]: entry for entry in problem_lists}
+    for label in PROBLEM_ORDER:
+        problems.extend(by_label.get(label, {}).get("problems") or ())
+    return problems
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """One read of every source the board is built from.
+
+    `problem_lists` is the builder's own bookkeeping, not a board field: one
+    `{"name", "data", "problems"}` entry per read, in the order the reads
+    happened (a scan may feed a later read, and the journal renders its own
+    list), with the strings that read contributed and the value it returned.
+    `problems` is those lists flattened in `PROBLEM_ORDER` - exactly the
+    `warnings` list `/api/state` carries today, each string once, in the
+    carrier's order rather than the read order.
+
+    `journal` is `load_db_state`'s dict verbatim: `info`, `tasks`, `rows`,
+    `claims`, `specItems` and the rest, so nothing has to reach through a second
+    shape to get at what the journal knows.
+    """
+
+    generated_at: str
+    ledger: list[dict]
+    rules: list[dict]
+    reviews: list[dict]
+    evals: list[dict]
+    overhead: list[dict]
+    dispatches: list[dict]
+    journal: dict | None
+    pricing: dict | None
+    account: dict | None
+    spec_items: list[dict]
+    problems: list[str]
+    problem_lists: list[dict]
+
+
+class SnapshotBuilder:
+    """Read every source once and hand back a `Snapshot`.
+
+    `now` is the clock the journal and the account read: `None` means "the wall
+    clock at build time", exactly as the carrier's `build_state(paths, cache)`
+    behaved. One builder may be reused; each `build` is a fresh read.
+    """
+
+    def __init__(self, now=None):
+        self.now = now
+        self.generated_at = ""
+        self.problems = []
+        self.problem_lists = []
+
+    def build(self, paths, cache=None):
+        """Read every source once and flatten the problems in `PROBLEM_ORDER`."""
+        cache = cache or SourceCache()
+        self.generated_at = self._generated_at()
+        self.problem_lists = []
+        ledger = self._read("ledger", ledger_source.load_ledger(
+            cache, paths["ledger"], violations_of=row_violations))
+        rules = self._read("rules", rules_source.load_rules(
+            cache, paths["rules"], outcome_of=outcome_of))
+        reviews = self._read("reviews",
+                             reviews_source.load_reviews(cache, paths["reviews_dir"]))
+        evals = self._read("evals", evals_source.load_evals(cache, paths["evals"]))
+        overhead = self._read("overhead",
+                              overhead_source.load_overhead(cache, paths["overhead"]))
+        dispatches = self._read("dispatches",
+                                orca_source.load_dispatches(cache, paths["orca"]))
+        repos = self._read("repos", orca_source.load_orca_repos(cache, paths["orca"]))
+        # The spec scan walks the roots that were just resolved, and it is the
+        # one source a caller could point at another directory list; the carrier
+        # always took the default, so the default is what is asked for here.
+        spec_items = self._read("specs", specs_source.scan_specs(repos, cache=cache))
+        state_dir = paths.get("state_dir") or ""
+        # The price file is owner-authored and optional: the path may be given
+        # directly, and otherwise it sits in the state directory.
+        pricing_path = paths.get("pricing") or os.path.join(state_dir, PRICING_FILE)
+        pricing = self._read("pricing", pricing_source.load_pricing(
+            cache, pricing_path, pricing_day=pricing_day))
+        # The provider's own spend, written by the sync wrapper every 15 minutes.
+        # Read here so the warning lands on the board exactly once, next to the
+        # file it is about, whether the block is built from the journal or the files.
+        account_path = paths.get("account") or os.path.join(state_dir, ACCOUNT_FILE)
+        account = self._read("account", account_source.load_account(
+            cache, account_path,
+            today=self._today(),
+            plusvibe_of=_account_plusvibe,
+            deepseek_of=_account_deepseek,
+            currency_of=_account_currency))
+        journal = self._read_journal(cache, paths, ledger)
+        # Flattened once, at the end, in `PROBLEM_ORDER`: the read order decides
+        # when a string is rendered, never where it lands in `warnings`.
+        self.problems = _flatten(self.problem_lists)
+        return Snapshot(
+            generated_at=self.generated_at,
+            ledger=ledger,
+            rules=rules,
+            reviews=reviews,
+            evals=evals,
+            overhead=overhead,
+            dispatches=dispatches,
+            journal=journal,
+            pricing=pricing,
+            account=account,
+            spec_items=spec_items,
+            problems=list(self.problems),
+            problem_lists=list(self.problem_lists),
+        )
+
+    # -- the clock ---------------------------------------------------------- #
+
+    def _generated_at(self):
+        """The build clock in the carrier's own spelling: UTC ISO, `Z`, no `.000`.
+
+        `datetime.isoformat()` writes microseconds only when they are non-zero and
+        the timezone as `+00:00`; the board has always printed the `Z` form of
+        exactly that string, so this is `isoformat()` and one substitution.
+        """
+        return self._moment().isoformat().replace("+00:00", "Z")
+
+    def _moment(self):
+        """`now` as an aware UTC datetime; the wall clock when it is None.
+
+        A naive datetime is read as UTC - the board has no local clock in it. A
+        plain `date` is that day's midnight UTC, exactly as the carrier's
+        `build_summary` read it; it is never promoted to the real wall clock.
+        """
+        if self.now is None:
+            return dt.datetime.now(dt.timezone.utc)
+        moment = self.now
+        if isinstance(moment, str):
+            text = moment[:-1] + "+00:00" if moment.endswith("Z") else moment
+            moment = dt.datetime.fromisoformat(text)
+        if not isinstance(moment, dt.datetime):
+            return dt.datetime(moment.year, moment.month, moment.day,
+                               tzinfo=dt.timezone.utc)
+        if moment.tzinfo is None:
+            return moment.replace(tzinfo=dt.timezone.utc)
+        return moment.astimezone(dt.timezone.utc)
+
+    def _today(self):
+        """The account source reads a date, never a stamp."""
+        return self._moment().date()
+
+    # -- the journal -------------------------------------------------------- #
+
+    def _read_journal(self, cache, paths, ledger):
+        """`load_db_state` verbatim: what it returns today, key for key.
+
+        Requirement 2.1/2.2: the journal is the source of "what is happening
+        now"; the ledger file stays the money and history source and the fallback
+        when the journal is missing or empty. One read, `mode=ro`, never a write.
+        """
+        state_dir = paths.get("state_dir") or ""
+        db_path = paths.get("db") or os.path.join(state_dir, DB_FILE)
+        # `load_orca_task_keys` is a source too; its read is kept in its own
+        # `orcaKeys` list and contributes nothing to `warnings`, exactly as the
+        # carrier's adapter did (it returned the key set, never its problems).
+        orca_keys = self._read("orcaKeys",
+                               orca_source.load_orca_task_keys(cache, paths["orca"]))
+        result = load_db_state(db_path, orca_keys,
+                               file_rows={row.get("key"): row for row in ledger},
+                               now=self.now,
+                               violations_of=row_violations)
+        journal = self._read("journal", result)
+        # The carrier appended `journal["warning"]` here and dropped the read's
+        # own problems, which carry the same text: on an unreadable journal the
+        # payload must name it once, not twice. The journal's strings are kept,
+        # so its one rendered problem is the one entry `PROBLEM_ORDER` flattens.
+        return journal
+
+    # -- problems ----------------------------------------------------------- #
+
+    def _read(self, name, result):
+        """Render and keep one source's problems; return its data, the carrier's way.
+
+        The render happens at collection time, not at the end, so the pairing of
+        a string with the read that produced it cannot be undone later. `name` is
+        this module's own label for the read and never a board field; `data` is
+        kept beside its problems so a consumer can find one read's strings by the
+        value it returned. `problems` is only flattened by `_flatten`, in
+        `PROBLEM_ORDER`, so this list is not itself the board's order.
+        """
+        rendered = [problem.render() for problem in getattr(result, "problems", None) or ()]
+        self.problem_lists.append({"name": name, "data": result.data,
+                                   "problems": rendered})
+        return result.data

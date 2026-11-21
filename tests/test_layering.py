@@ -42,7 +42,7 @@ ALLOWED_EDGES: dict[str, frozenset[str]] = {
     "util": frozenset({"util"}),
     "domain": frozenset({"util", "domain"}),
     "sources": frozenset({"util", "domain.models", "sources"}),
-    "views": frozenset({"util", "domain", "views"}),
+    "views": frozenset({"util", "domain", "sources", "views"}),
     "telemetry": frozenset({"util", "domain", "sources.base", "telemetry"}),
     "app": frozenset({"util", "domain", "sources", "views", "telemetry", "app"}),
 }
@@ -64,6 +64,13 @@ CARRIER, CARRIER_ALLOWED_LAYER = "_legacy", "app"
 # Requirement 2.3 - the exact module the transport layer owns, not the whole
 # `http` distribution: `import http.client` is nobody's business here.
 HTTP_MODULE = "http.server"
+
+# Requirement 2.7 - the reading half of `views/`. The row above opens `views ->
+# sources` for the snapshot builder; every other module of `views/` renders and
+# must take a `Snapshot` instead of reading a source. Exact file match: a
+# sibling such as `views/state_cache.py` is a rendering module, not the builder.
+SOURCES_READER = "views/state.py"
+SOURCES_LAYER = "sources"
 
 # A relative import that walks above the package root cannot be resolved; it is
 # reported under this prefix instead of being silently dropped.
@@ -238,6 +245,17 @@ def _blocked_suffix(name: str, blocked: str) -> bool:
     return any(".".join(parts[i:i + size]) == blocked for i in range(len(parts) - size + 1))
 
 
+def _reads_sources(names: list[str]) -> bool:
+    """True when a statement's candidates reach into ``harness.sources``.
+
+    Requirement 2.7 is about reading a source, not about one spelling of the
+    import: ``import harness.sources``, ``from harness import sources`` and
+    ``from ..sources import account`` all offer ``sources`` or one of its
+    submodules as a candidate.
+    """
+    return any(target.split(".")[0] == SOURCES_LAYER for target in _edges_of(names))
+
+
 def _violation_message(
     rel: str, layer: str, names: list[str], lineno: int, shown: str
 ) -> str | None:
@@ -278,6 +296,16 @@ def _violation_message(
     targets = _edges_of(names)
     if not targets:
         return None  # an external import: not an intra-package edge
+
+    # Requirement 2.7 runs before the table: `views -> sources` is in the row,
+    # so the allowance is per file, and a sibling that renders gets its own
+    # message instead of the generic one, naming what it should take instead.
+    if layer == "views" and rel != SOURCES_READER and _reads_sources(names):
+        return (
+            f"{rel}:{lineno}: views imports {_shortest(names)!r} outside "
+            f"{SOURCES_READER} (only {SOURCES_READER} may read a source; "
+            f"the presentation layer takes a Snapshot)"
+        )
 
     if _is_allowed(layer, targets):
         return None
@@ -437,6 +465,30 @@ class LayeringTests(unittest.TestCase):
             }
         )
         self.assert_one(found, "domain/z.py:1")
+
+    def test_planted_views_summary_reading_a_source_is_reported(self):
+        """Requirement 2.7: a rendering module of views/ must take a Snapshot."""
+        found = self.scan_files(
+            **{"views/summary.py": "from harness.sources import account\n"}
+        )
+        self.assert_one(found, "views/summary.py:1", "harness.sources", "Snapshot")
+
+    def test_planted_views_state_reading_a_source_is_not_reported(self):
+        """Requirement 2.7: views/state.py is the one file that builds the snapshot."""
+        found = self.scan_files(
+            **{
+                "views/state.py": "from harness.sources import account\n",
+                "views/summary.py": "from harness.views.state import Snapshot\n",
+            }
+        )
+        self.assertEqual(found, [])
+
+    def test_views_sources_allowance_does_not_leak_by_prefix(self):
+        """Requirement 2.7: the file is exact - `views/state_cache.py` is a renderer."""
+        found = self.scan_files(
+            **{"views/state_cache.py": "from ..sources import journal\n"}
+        )
+        self.assert_one(found, "views/state_cache.py:1", "Snapshot")
 
     def test_empty_package_is_clean(self):
         """W0 ships before the package fills up: an empty or missing root is silent."""
