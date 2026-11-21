@@ -154,7 +154,6 @@ class SnapshotBuilder:
         # always took the default, so the default is what is asked for here.
         spec_items = self._read("specs", specs_source.scan_specs(repos, cache=cache))
         state_dir = paths.get("state_dir") or ""
-
         # The price file is owner-authored and optional: the path may be given
         # directly, and otherwise it sits in the state directory.
         pricing_path = paths.get("pricing") or os.path.join(state_dir, PRICING_FILE)

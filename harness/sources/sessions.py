@@ -13,8 +13,12 @@ Two things this source deliberately does **not** read:
   `model` and therefore their own provider and currency.
 * `session_v2.model` is NULL on 291 sessions. Their provider is still recoverable
   from the messages, and a message without a model at all keeps its money with
-  `provider = None`: real, unnameable, and visible (`domain.currency` has no
-  currency for it, so the block prints it under `unpricedSessions`).
+  `provider = None`: real, unnameable, and visible (the view has no currency for
+  it, so the block prints it under `unpricedSessions`).
+
+A row names its `provider` and nothing else: which currency that provider bills
+in is `domain.currency`'s answer, and a source does not import `domain` (not even
+the single map) - the view that builds the block reads the map once, in one place.
 
 The connection is opened `mode=ro` through a URI and never copied: the store is
 the live one OpenCode is writing to, and a reader that opened it for writing would
@@ -119,11 +123,13 @@ def _message_parts(data):
 def read_sessions(store=None, state_dir=None):
     """`{"rows": [...], "warnings": [...]}`: one row per (session, provider) pair.
 
-    Each row is `{session, provider, currency, cost, tokens, directory, project,
+    Each row is `{session, provider, cost, tokens, directory, project,
     startedAt}`; `cost` is the sum of the session's message prices in that
     provider's own currency and `tokens` the five token counters added up. A
     session that switched provider mid-flight gives one row per provider, never
-    one mixed total - the row is the unit a currency can be attached to.
+    one mixed total - the row is the unit a currency can be attached to. Which
+    currency that is belongs to the view that prices the row: the source names
+    the provider and stops there.
     """
     path = resolve_store(store, state_dir)
     if not path or not os.path.isfile(path):
@@ -164,7 +170,6 @@ def read_sessions(store=None, state_dir=None):
         rows.append({
             "session": session,
             "provider": provider,
-            "currency": currency_for_provider(provider) if provider else None,
             "cost": cost,
             "tokens": tokens,
             "directory": directory,

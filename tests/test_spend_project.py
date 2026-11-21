@@ -147,15 +147,15 @@ class ReadSessionsTests(unittest.TestCase):
         self.assertEqual(row["cost"], 10.0)
         self.assertEqual(row["tokens"], 1 + 2 + 3 + 4 + 5)
 
-    def test_currency_comes_from_the_one_map(self):
+    def test_a_row_names_its_provider_and_no_currency(self):
+        """The map belongs to the view: the source hands over the provider only."""
         row = next(row for row in self.rows if row["session"] == "ses_e")
         self.assertEqual(row["provider"], "lmstudio")
-        self.assertEqual(row["currency"], "RUB")
+        self.assertNotIn("currency", row)
 
     def test_a_message_without_a_model_keeps_its_money_unpriced(self):
         row = next(row for row in self.rows if row["session"] == "ses_f")
         self.assertIsNone(row["provider"])
-        self.assertIsNone(row["currency"])
         self.assertEqual(row["cost"], 4.0)
         self.assertEqual(row["project"], "(unattributed)")
 
@@ -240,6 +240,18 @@ class ProjectSpendBlockTests(unittest.TestCase):
         block = build_block(self.rows, 900.0, fx_rate=90.0)
         self.assertEqual(by_project(block)["(unattributed)"]["kind"], "unknown")
         self.assertEqual(by_project(block)["kanji-flow"]["kind"], "measured")
+
+    def test_a_nameless_row_carrying_no_money_does_not_make_a_project_unknown(self):
+        """A named priced row beside an unnamed zero-cost one is still `measured`."""
+        rows = [
+            {"session": "ses_1", "provider": "plusvibe", "cost": 12.0,
+             "project": "cinderhold"},
+            {"session": "ses_2", "provider": None, "cost": 0.0,
+             "project": "cinderhold"},
+        ]
+        row = by_project(build_block(rows, 100.0))["cinderhold"]
+        self.assertEqual(row["kind"], "measured")
+        self.assertEqual(row["parts"], {"RUB": 12.0})
 
     def test_no_rate_leaves_the_usd_row_unpriced_and_names_it(self):
         block = build_block(self.rows, 900.0)

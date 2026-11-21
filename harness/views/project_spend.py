@@ -14,7 +14,9 @@ a provider bill (RouterAI's counter) has no session either, so the store always
 sees less than the money block confirmed. That number is not an error to drive
 to zero: `unexplainedRub` is what the store cannot see, and its `note` says why.
 
-Rubles come from the one map in `domain.currency`; a USD part is converted with
+Rubles come from the one map in `domain.currency`, read here in one place: the
+source names a row's provider and no currency, so `_currency_of` is what turns a
+provider into the currency its row is priced in. A USD part is converted with
 the dated `domain.credits.rub_per_usd` of its own session's day. A day with no
 `fx[]` entry leaves the row's `rub` null and names `fx-missing:<project>` - the
 USD amount stays in `parts`, never silently dropped and never priced at zero.
@@ -22,7 +24,7 @@ USD amount stays in `parts`, never silently dropped and never priced at zero.
 from __future__ import annotations
 
 from harness.domain.credits import rub_per_usd
-from harness.domain.currency import FX_MISSING
+from harness.domain.currency import FX_MISSING, currency_for_provider
 from harness.util.numbers import round2, round4
 
 # The note a residual carries: the two halves of the store's blindness.
@@ -33,6 +35,17 @@ UNATTRIBUTED = "(unattributed)"
 
 # The currencies `parts` may name, in the order a reader expects them.
 CURRENCIES = ("RUB", "USD")
+
+
+def _currency_of(row):
+    """The currency a row's money is in: the supplier of the number names it here.
+
+    The source hands over a `provider` and no currency, so the one map in
+    `domain.currency` answers for it - in this one place, before `parts` and
+    `kind` are built. A provider the map cannot price gives `None`, which is
+    every ruble and dollar of that row staying out of `parts`.
+    """
+    return currency_for_provider(row.get("provider"))
 
 
 def _group(session_rows):
@@ -60,7 +73,7 @@ def _project_row(project, rows, fx_rate):
         if not amount:
             unpriced.add(session)
             continue
-        currency = row.get("currency")
+        currency = _currency_of(row)
         if currency is None:
             # Real money with no name: it stays out of every currency part and is
             # already counted in `unpricedSessions`, never invented into RUB.
@@ -86,18 +99,27 @@ def _project_row(project, rows, fx_rate):
 
 
 def _kinds(session_rows):
-    """`{project: "measured"|"unknown"}`: false when any named part was not priced.
+    """`{project: "measured"|"unknown"}`: false when a named part was not priced.
 
     `measured` says the provider priced every session of the row, which is
     `cost > 0` on a row with a provider - a zero on `lmstudio` is a real zero,
     not an unpriced session. A row carrying no money at all (`cost == 0`) has
     not been measured, so it sorts beside the unknown ones, at the bottom.
+
+    A nameless row only spoils the row it is in when it **carries money**: an
+    unnamed `cost == 0` row is noise (a session that spent nothing), and letting
+    it flip a project whose every ruble has a named provider would print a false
+    `unknown` next to a measured figure.
     """
     kinds, priced = {}, {}
     for row in session_rows or ():
         project = row.get("project") or UNATTRIBUTED
-        named = row.get("provider") is not None and row.get("currency") is not None
-        kinds[project] = kinds.get(project, True) and named
+        named = row.get("provider") is not None and _currency_of(row) is not None
+        paid = (row.get("cost") or 0.0) != 0
+        if paid or named:
+            kinds[project] = kinds.get(project, True) and named
+        else:
+            kinds.setdefault(project, True)
         if (row.get("cost") or 0.0) > 0:
             priced[project] = True
         else:
