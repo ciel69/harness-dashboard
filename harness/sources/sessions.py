@@ -34,8 +34,6 @@ import os
 import re
 import sqlite3
 
-from harness.domain.currency import currency_for_provider
-
 # Where the store lives when nothing names it: the OpenCode data directory.
 STORE_HOME = os.path.join(".local", "share", "opencode", "opencode.db")
 
