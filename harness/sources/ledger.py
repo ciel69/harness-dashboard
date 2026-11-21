@@ -1,6 +1,6 @@
 """The ledger source: `harness-ledger.jsonl`, one task row per line.
 
-Moved verbatim from `_legacy/serve_core.py` (W2) except for the two edits
+Moved verbatim from the old `serve.py` (W2) except for the two edits
 requirement 4.2 allows: the return value is a `SourceResult` instead of a
 `(data, problems)` tuple, and each problem is a `Problem` whose `render()` is
 the string the client saw before (`ledger row 3: missing task`).

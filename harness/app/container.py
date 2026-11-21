@@ -16,9 +16,9 @@ is normalised here, once, by `parse_ts` - the same ISO rule the rest of the
 package reads every stamp with - so the builder and every source below it
 receive a real moment rather than a string one of them would subtract from a
 datetime. `parse_ts` lives in `harness.util`, not in `harness.app.cli`, because
-the CLI imports `_legacy.serve_core`, which imports this module: reaching for
-`cli.parse_now` here would close that cycle. The other two forms are handed
-over untouched - the builder already owns what a `datetime` or a `date` means.
+the CLI imports this module: reaching for `cli.parse_now` here would close that
+cycle. The other two forms are handed over untouched - the builder already owns
+what a `datetime` or a `date` means.
 
 Read-only by construction: this module opens no file; the builder it makes does.
 """

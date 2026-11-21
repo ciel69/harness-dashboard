@@ -1,6 +1,6 @@
 """The reviews source: `<state-dir>/harness-reviews/*.json` plus its markdown twin.
 
-Moved verbatim from `_legacy/serve_core.py` (W2) except for the return type
+Moved verbatim from the old `serve.py` (W2) except for the return type
 (`SourceResult`) and the problems (`Problem`):
 
 * a missing directory is `present=False` and no problem - a harness that never

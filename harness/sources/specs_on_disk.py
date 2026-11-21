@@ -1,6 +1,6 @@
 """The disk spec source: `<repo>/<spec dir>/*/tasks.md` and the journal's markers.
 
-Moved verbatim from `_legacy/serve_core.py` (W2) except for the return type
+Moved verbatim from the old `serve.py` (W2) except for the return type
 (`SourceResult`) and the problems (`Problem`):
 
 * `scan_spec_dir` - one entry for one `tasks.md`, plus the warnings it produced.

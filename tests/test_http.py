@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Owner test for the HTTP layer (W4b).
 
     py -3 tests/test_http.py
@@ -46,7 +46,7 @@ if ROOT not in sys.path:
 
 from harness.app import cli, server as web  # noqa: E402
 from harness.app.payload import build_payload  # noqa: E402
-from _legacy import serve_core  # noqa: E402
+from harness.config import resolve_paths  # noqa: E402
 
 # The fixture is stamped for a request, exactly as the parity test stamps it: a
 # committed `orca-orch.json` carries no absolute repository path, and the payload
@@ -134,7 +134,7 @@ class HttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.recorder = Recorder()
-        paths = serve_core.resolve_paths(STATE_DIR, EVALS)
+        paths = resolve_paths(STATE_DIR, EVALS)
         cls.context = cli.server_context(paths, "127.0.0.1", False)
         cls.context.evals = cls.recorder
         cls.server = web.make_server("127.0.0.1", 0, cls.context)
@@ -249,7 +249,7 @@ class EtagIsContentTests(unittest.TestCase):
         took any of them in would differ on every request - no client could ever
         be answered 304.
         """
-        paths = serve_core.resolve_paths(STATE_DIR, EVALS)
+        paths = resolve_paths(STATE_DIR, EVALS)
         first_ctx = web.context_for(paths, allow_run=False)
         second_ctx = web.context_for(paths, allow_run=False,
                                      now=first_ctx.clock() + dt.timedelta(seconds=1))
@@ -268,7 +268,7 @@ class EtagIsContentTests(unittest.TestCase):
         journal's lag), so this asserts the contract a browser relies on: ask
         twice, get one number - and the second answer is the 304.
         """
-        paths = serve_core.resolve_paths(STATE_DIR, EVALS)
+        paths = resolve_paths(STATE_DIR, EVALS)
         server = web.make_server("127.0.0.1", 0, web.context_for(paths, allow_run=False))
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)

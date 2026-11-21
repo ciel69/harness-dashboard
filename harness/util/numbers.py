@@ -1,9 +1,9 @@
 """Numeric helpers: a numeric value or a missing one, and the two roundings.
 
 `.opencode/specs/backend-structure/design.md`: `util/numbers.py`. The bodies came
-over from `_legacy/serve_core.py` unchanged - W1 moves code, it does not rewrite
-it, so a defect that lived in the carrier lives here until the wave that owns
-the fix names it.
+over from the old `serve.py` unchanged - W1 moved code, it did not rewrite it, so
+a defect that lived in the carrier lives here until the wave that owns the fix
+names it.
 """
 import math
 

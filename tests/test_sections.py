@@ -234,10 +234,11 @@ def parity_paths():
     """The fixture's path map, the way `test_state_parity` runs `--dump-state`.
 
     The CLI hands `resolve_paths` the state dir, the eval file and no price file,
-    so the map is built from the same three values.
+    so the map is built from the same three values - by `harness.config`, which
+    is the resolver the CLI itself reads since W5a.
     """
-    from _legacy import serve_core
-    return serve_core.resolve_paths(str(STATE_DIR), str(STATE_DIR / "harness-evals.jsonl"))
+    from harness.config import resolve_paths
+    return resolve_paths(str(STATE_DIR), str(STATE_DIR / "harness-evals.jsonl"))
 
 
 def _select_from_paths(paths, sections):

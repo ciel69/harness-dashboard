@@ -1,1 +1,1 @@
-"""The dashboard package. Until W5 the logic still lives in `_legacy/serve_core.py`."""
+"""The dashboard package: the whole board, no carrier (W5b closed it)."""

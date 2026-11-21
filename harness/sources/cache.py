@@ -1,6 +1,6 @@
 """Parsed JSON keyed by (mtime_ns, size). Re-reads only when the file moves.
 
-Moved verbatim from `_legacy/serve_core.py` (W2): the class is the cache every
+Moved verbatim from the old `serve.py` (W2): the class is the cache every
 source reads through, so a page request with nothing changed pays one `stat`
 per file instead of one parse. `_signature` is now the shared
 `base.file_fingerprint`, which is the same `(mtime_ns, size)` pair the

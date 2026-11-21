@@ -13,7 +13,7 @@ one place a caller looks for "which directory, which file":
 
 W5a moved `resolve_paths` here verbatim from the carrier: it reads the eight
 names above and nothing else, so it belongs with them - and the CLI no longer
-has to import `_legacy` just to find out where a file lives.
+has to import the carrier just to find out where a file lives.
 """
 import os
 
@@ -32,9 +32,9 @@ EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
 
 # The repository root: `config.py` sits one level down, so this is the directory
 # `serve.py` itself lives in. It is exactly what `dirname(abspath(__file__))`
-# returned while the carrier was `serve.py`, and the carrier spells it the same
-# way from `_legacy/`, so static files and fixtures resolve to one root either
-# way. The removal of `_legacy/` in W5b will not shift a single one.
+# returned while the carrier was `serve.py`, and the carrier spelled it the same
+# way from its own directory, so static files and fixtures resolved to one root
+# either way. W5b removed the carrier and not one of them shifted.
 BASE_DIR = os.path.dirname(os.path.abspath(os.path.dirname(__file__)))
 
 

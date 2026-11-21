@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import os
 
+from harness.views.status import build_status as status_block
+
 # The route that serves the shell: both spellings read `index.html`.
 INDEX_ROUTES = ("/", "/index.html")
 
@@ -37,12 +39,12 @@ def build_status(root):
 
     Moved here with the handler that answers for it; `unknown` is the answer for
     a root that has no bundle at all, which is the only thing this route needs.
+    The check itself is `harness/views/status.py` - the very function the summary
+    block calls, so the route and the board cannot disagree about a build.
     """
-    from _legacy import serve_core
-
     if not root:
         return {"status": "unknown"}
-    return serve_core.build_status(root)
+    return status_block(root)
 
 
 def read_file(root, name):

@@ -1,6 +1,6 @@
 """The rules source: `harness-rules.jsonl`, one rule per line.
 
-Moved verbatim from `_legacy/serve_core.py` (W2) except for the return type
+Moved verbatim from the old `serve.py` (W2) except for the return type
 (`SourceResult`) and the problems (`Problem`, rendered as `rule 2: missing id`).
 `costPerTaskMin` and `kind` are derived here, as they always were: the writer
 stores the raw row, the board needs the reading.
