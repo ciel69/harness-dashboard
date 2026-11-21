@@ -7,18 +7,16 @@ one place a caller looks for "which directory, which file":
   `EVAL_SCRIPT` point at the harness lab;
 * `PRICING_FILE`, `LEDGER_FILE`, `RULES_FILE`, `REVIEWS_DIR`, `OVERHEAD_FILE`,
   `ORCA_FILE`, `ACCOUNT_FILE` and `DB_FILE` are the names of the files inside
-  it, re-exported from `harness/sources/` so a reader never spells one twice.
+  it, re-exported from `harness/sources/` so a reader never spells one twice;
+* `resolve_paths` turns a state directory into the whole map at once, which is
+  what the CLI and the server context take.
 
-Until W4 the carrier still reads `DEFAULT_EVALS`, `DEFAULT_STATE_DIR` and
-`PRICING_FILE` from here, which is why the names and the values are exactly
-what they were when they lived in `serve.py`.
+W5a moved `resolve_paths` here verbatim from the carrier: it reads the eight
+names above and nothing else, so it belongs with them - and the CLI no longer
+has to import `_legacy` just to find out where a file lives.
 """
 import os
 
-# The carrier and this module import each other until W5 removes the carrier
-# (`_legacy/serve_core.py` cannot be imported from here at module level: it
-# reads `DEFAULT_STATE_DIR` back). The names below therefore stay defined here,
-# and the carrier re-exports these very values.
 from harness.sources.account import ACCOUNT_FILE
 from harness.sources.journal import DB_FILE
 from harness.sources.ledger import LEDGER_FILE
@@ -31,3 +29,36 @@ from harness.sources.rules import RULES_FILE
 DEFAULT_STATE_DIR = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state")
 DEFAULT_EVALS = r"E:\my-projects\harness-lab\evals.jsonl"
 EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
+
+# The repository root: `config.py` sits one level down, so this is the directory
+# `serve.py` itself lives in. It is exactly what `dirname(abspath(__file__))`
+# returned while the carrier was `serve.py`, and the carrier spells it the same
+# way from `_legacy/`, so static files and fixtures resolve to one root either
+# way. The removal of `_legacy/` in W5b will not shift a single one.
+BASE_DIR = os.path.dirname(os.path.abspath(os.path.dirname(__file__)))
+
+
+def resolve_paths(state_dir, evals_path, pricing_path=None):
+    """The path map one board run reads: the state dir and every file in it."""
+    return {
+        "state_dir": state_dir,
+        "ledger": os.path.join(state_dir, LEDGER_FILE),
+        "rules": os.path.join(state_dir, RULES_FILE),
+        "reviews_dir": os.path.join(state_dir, REVIEWS_DIR),
+        "evals": evals_path,
+        # Overhead sits next to the ledger: the producer writes both in one run,
+        # and the dispatches it already subtracted come from the same state dir.
+        "overhead": os.path.join(state_dir, OVERHEAD_FILE),
+        "orca": os.path.join(state_dir, ORCA_FILE),
+        # The provider's own account line, rewritten every 15 minutes by the
+        # sync wrapper. Read-only and optional: `summary.spend.provider` is null
+        # until it exists, and nothing else in the board changes.
+        "account": os.path.join(state_dir, ACCOUNT_FILE),
+        # The price file is owner-authored and optional: without it the summary
+        # says "missing" and prints no ruble estimate at all.
+        "pricing": os.path.abspath(pricing_path) if pricing_path
+        else os.path.join(state_dir, PRICING_FILE),
+        # The orchestrator's journal. Read-only and optional: without it every
+        # task row comes from the ledger snapshot, exactly as before.
+        "db": os.path.join(state_dir, DB_FILE),
+    }

@@ -15,7 +15,13 @@ A missing state file is `present=False`: an empty list, an empty dict, an empty
 set. Nothing can be proven to be missing from a list that was never read, so
 the orphan rule claims nothing then. A file that is there but does not parse is
 `orca-unreadable: <path>: <why>` - the same sentence the client prints today.
+
+W5a added `load_orca_spaces`: the spaces a `-Live` eval run leaves in the
+fixture repository, read for the picker. Its path is a parameter that defaults
+to this machine's orchestrator state - the picker asks for the live one, and a
+test passes its own file without touching the home directory.
 """
+import json
 import os
 
 from harness.sources.base import Problem, SourceResult, file_fingerprint
@@ -24,6 +30,11 @@ from harness.util.numbers import as_num
 from harness.util.timeutil import parse_ts
 
 ORCA_FILE = "orca-orch.json"
+# The repository a `-Live` run leaves its tasks in.
+FIXTURE_REPO = "harness-lab-fixture"
+# Where the orchestrator keeps that state on this machine: the same file the
+# producer's wrapper reads, spelled once.
+ORCA_STATE = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state", "orca-orch.json")
 
 
 def orca_problem(detail, path=""):
@@ -203,3 +214,35 @@ def load_orca_task_keys(cache, path):
     if isinstance(archive, list):
         keys |= {item.get("key") for item in archive if isinstance(item, dict)}
     return SourceResult(data={key for key in keys if key}, present=True)
+
+
+def load_orca_spaces(path=None):
+    """Orca tasks of the fixture repo: what a -Live run leaves behind.
+
+    `path` is the orchestrator's state file; the picker takes this machine's, and
+    a test passes its own. A missing or unreadable file is an empty list.
+    """
+    try:
+        with open(path or ORCA_STATE, "r", encoding="utf-8-sig") as handle:
+            state = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return []
+    tasks = state.get("tasks") or {}
+    spaces = []
+    for key, task in tasks.items():
+        if not isinstance(task, dict):
+            continue
+        if (task.get("repo") or "") != FIXTURE_REPO:
+            continue
+        path = task.get("path") or ""
+        spaces.append({
+            "key": key,
+            "task": task.get("task") or "",
+            "status": task.get("status") or "",
+            "branch": task.get("branch") or "",
+            "path": path,
+            "exists": bool(path) and os.path.isdir(path),
+            "merged": bool(task.get("merged")),
+        })
+    spaces.sort(key=lambda item: (item["status"] == "closed", item["key"]))
+    return spaces

@@ -9,7 +9,18 @@ one, and leaving a copy behind would let the two disagree. The carrier's other
 copies of these three numbers (`WORK_LIMIT_MINUTES`, `FIX_SHARE_LIMIT_PCT`,
 `FIRST_GATE_LIMIT_MINUTES`) stay where they are: `work-breakdown` and the
 overhead block still read them, and a constant moves only with its reader.
+
+W5a added `add_stale_claims`: requirement 2.4's `stale-claim` entry, which turns
+the journal's stuck claims into a violation of the same shape as the registry's
+own kinds. It reads the registry and the journal's stale-claim window, so it
+lives here rather than beside the payload that calls it; the window is spelled
+in this module because `domain` may not read `sources` (requirement 2.1).
 """
+# Requirement 2.3/2.5: a claim is stuck only past this many minutes of `[~]`
+# with no commit. The journal source owns the same number for the claims it
+# builds - the two are the two halves of one rule, and they move together.
+CLAIM_STALE_MINUTES = 40.0
+
 # The four thresholds of AGENTS.md section 0, as the violation registry sees them.
 WORK_LIMIT_MINUTES = 30.0        # "no dispatch over 30 minutes"
 FIX_SHARE_LIMIT_PCT = 10.0       # fix-round share ceiling
@@ -65,3 +76,36 @@ def outcome_of(metric):
     if metric.startswith("violations:"):
         return metric.split(":", 1)[1].strip()
     return None
+
+
+def add_stale_claims(violations, rows):
+    """Requirement 2.4: one `stale-claim` entry per stuck row, in the summary.
+
+    The shape is the one every other kind uses, so the KPI counts it without a
+    second code path. A `[~]` marker alone is not a violation: it becomes one
+    only with the 40 minutes and the missing commit `claim.stale` already
+    decided. A row the journal does not know contributes nothing.
+    """
+    violations = dict(violations or {})
+    stale = [row for row in rows if (row.get("claim") or {}).get("stale")]
+    existing = list(violations.get("byKind") or [])
+    kinds = {entry.get("kind"): dict(entry) for entry in existing}
+    kinds["stale-claim"] = {
+        "kind": "stale-claim",
+        "label": "[~] over %d min without a commit" % int(CLAIM_STALE_MINUTES),
+        "count": len(stale),
+        "computable": True,
+        "limit": 0,
+        "ruleIds": [],
+        "registered": False,
+        "tasks": [row.get("key") for row in stale],
+    }
+    # Keep the registry's order and put the journal-only kind after it, so the
+    # bar list stays stable between a files request and a db request.
+    order = list(VIOLATION_KINDS) + ["stale-claim"]
+    by_kind = [kinds[name] for name in order if name in kinds]
+    total = sum(entry["count"] for entry in by_kind if entry.get("computable"))
+    violations["byKind"] = by_kind
+    violations["total"] = total
+    violations["status"] = "green" if total == 0 else "red"
+    return violations

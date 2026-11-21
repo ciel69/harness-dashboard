@@ -25,7 +25,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from harness.sources.cache import SourceCache  # noqa: E402
-from harness.sources.evals import fingerprint, load_evals  # noqa: E402
+from harness.sources.evals import TASK_ID, fingerprint, load_evals, load_eval_tasks  # noqa: E402
+from harness.app import jobs  # noqa: E402
 
 EVALS = ROOT / "tests" / "fixtures" / "state-dir" / "harness-evals.jsonl"
 GOOD = ('{"run": "run_x", "task": "1.1", "result": "pass",'
@@ -81,6 +82,42 @@ class EvalsSourceTests(unittest.TestCase):
             os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
             self.assertNotEqual(fingerprint(str(path)), before)
         self.assertIsNone(fingerprint(str(ROOT / "no-such-evals.jsonl")))
+
+
+class EvalTasksTests(unittest.TestCase):
+    """`load_eval_tasks` (W5a): the picker's list, and the one pattern behind it."""
+
+    def tasks(self, payload):
+        """The picker's list for one `tasks.json` payload, in a temp lab dir."""
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            if payload is not None:
+                with open(Path(tmp) / "tasks.json", "w", encoding="utf-8") as handle:
+                    json.dump(payload, handle)
+            return load_eval_tasks(tmp)
+
+    def test_missing_lab_is_an_empty_picker(self):
+        """A lab with no `tasks.json` is an empty list, never an error."""
+        self.assertEqual(self.tasks(None), [])
+
+    def test_ids_are_read_from_every_shape_and_deduplicated(self):
+        """`{tasks: [...]}`, both item spellings, one id once, sorted."""
+        payload = {"tasks": [{"id": "b"}, {"task": "a"}, "c", {"name": "a"},
+                             {"id": "not a task"}, {"id": None}]}
+        self.assertEqual(self.tasks(payload), ["a", "b", "c"])
+
+    def test_bare_list_is_accepted_and_other_shapes_are_empty(self):
+        self.assertEqual(self.tasks(["x", "y"]), ["x", "y"])
+        self.assertEqual(self.tasks({"tasks": "nope"}), [])
+        self.assertEqual(self.tasks({"other": []}), [])
+
+    def test_task_pattern_matches_the_runner(self):
+        """The source may not import `app`, so its copy of the pattern is pinned here."""
+        self.assertEqual(TASK_ID.pattern, jobs.TASK_ID.pattern)
+        for value in ("fixture-1", "a.b_c", "1.1", "x" * 64):
+            self.assertIsNotNone(TASK_ID.match(value), value)
+        for value in ("", "a b", "a;b", "x" * 65):
+            self.assertIsNone(TASK_ID.match(value), value)
 
 
 if __name__ == "__main__":

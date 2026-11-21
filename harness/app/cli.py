@@ -12,11 +12,17 @@ place that decides what a process may do:
   configuration, and a test can build the same container without touching a
   module-level name;
 * `--selftest` and `--selftest-overhead` are still the carrier's, given the very
-  argv this parser already accepted (W5 moves them).
+  argv this parser already accepted (W5b moves them, and they are the only
+  reason this module still imports the carrier).
 
 `allow_run` is decided here and nowhere else: `--no-run` closes it, and a bind
 outside loopback closes it too, because the page's run button must not be
 reachable from another machine.
+
+W5a: paths, revision roots, the base directory, the version and the eval runner
+all come from `harness/` now - `resolve_paths` from `harness.config`, the roots
+from `harness.app.payload` - so a dump and a server read the same resolver the
+package owns instead of the carrier's copy of it.
 """
 import argparse
 import datetime as dt
@@ -25,9 +31,21 @@ import os
 import sys
 
 from harness.app import server as web
-from harness.app.payload import build_payload
-from harness.config import DEFAULT_EVALS, DEFAULT_STATE_DIR, PRICING_FILE
+from harness.app.jobs import EvalJobs
+from harness.app.payload import _revision_roots, build_payload
+from harness.config import (BASE_DIR, DEFAULT_EVALS, DEFAULT_STATE_DIR, PRICING_FILE,
+                            resolve_paths)
+
+# The carrier, for the two selftests only: W5b moves them into `harness/` and
+# retires this import with the file it reaches.
 from _legacy import serve_core
+
+# The read-only banner's version, spelled once for the package.
+VERSION = "1.0.0"
+# The runner one serving process owns: the CLI's own `EvalJobs`, handed to the
+# context, so `POST /api/eval-run` runs something the process actually made
+# rather than a module-level singleton the carrier happened to create.
+EVAL_JOBS = EvalJobs()
 
 # The bind addresses that mean "this machine only".
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -68,9 +86,9 @@ def dump_state(state_dir, evals, pricing, now, sections=None):
     dump is data, not a server, so `allowRun` in it is false by construction -
     not because some handler attribute was reset before the call.
     """
-    paths = serve_core.resolve_paths(os.path.abspath(state_dir), os.path.abspath(evals),
-                                     pricing)
-    ctx = web.context_for(paths, revision_roots=serve_core._revision_roots(paths["state_dir"]),
+    paths = resolve_paths(os.path.abspath(state_dir), os.path.abspath(evals),
+                          pricing)
+    ctx = web.context_for(paths, revision_roots=_revision_roots(paths["state_dir"]),
                           allow_run=False, now=parse_now(now))
     state = build_payload(ctx, sections)
     payload = json.dumps(state, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
@@ -89,17 +107,17 @@ def server_context(paths, host, allow_run, now=None, evals=None):
     """The `ServerContext` one serving process runs on.
 
     `paths` is the resolved path map, `host` the bind address (`allow_run` was
-    already narrowed by it in `main`), `evals` the carrier's job runner. The
+    already narrowed by it in `main`), `evals` the process's job runner. The
     revision roots and the static table are the repository's own, computed once
     so two requests cannot disagree about either.
     """
     return web.context_for(
         paths,
-        revision_roots=serve_core._revision_roots(paths["state_dir"]),
+        revision_roots=_revision_roots(paths["state_dir"]),
         allow_run=allow_run,
         host=host,
         static=STATIC_FILES,
-        build_root=serve_core.BASE_DIR,
+        build_root=BASE_DIR,
         evals=evals,
         started_at=dt.datetime.now(dt.timezone.utc),
         now=now,
@@ -148,8 +166,8 @@ def main(argv=None):
     if args.selftest_overhead:
         return serve_core.selftest_overhead(os.path.abspath(args.selftest_overhead))
 
-    paths = serve_core.resolve_paths(os.path.abspath(args.state_dir),
-                                     os.path.abspath(args.evals), args.credits_pricing)
+    paths = resolve_paths(os.path.abspath(args.state_dir),
+                          os.path.abspath(args.evals), args.credits_pricing)
     if args.selftest:
         return serve_core.selftest(paths)
 
@@ -157,14 +175,14 @@ def main(argv=None):
     # `--no-run`, and never to a caller that is not this machine.
     allow_run = (not args.no_run) and args.host in LOOPBACK
     ctx = server_context(paths, args.host, allow_run,
-                         evals=serve_core.EVAL_JOBS)
+                         evals=EVAL_JOBS)
     try:
         server = web.make_server(args.host, args.port, ctx)
     except OSError as exc:
         print("cannot bind %s:%d - %s" % (args.host, args.port, exc), file=sys.stderr)
         return 2
 
-    print("harness-dashboard %s  read-only" % serve_core.VERSION)
+    print("harness-dashboard %s  read-only" % VERSION)
     print("  url     http://%s:%d" % (args.host, args.port))
     print("  ledger  %s" % paths["ledger"])
     print("  rules   %s" % paths["rules"])
@@ -178,6 +196,6 @@ def main(argv=None):
         print("\nstopped")
     finally:
         # A killed dashboard must not leave an eval process tree behind.
-        serve_core.EVAL_JOBS.cancel_all()
+        EVAL_JOBS.cancel_all()
         server.server_close()
     return 0
