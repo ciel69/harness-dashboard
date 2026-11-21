@@ -246,6 +246,16 @@ def run_serve(*args):
     return done.stdout.decode("utf-8"), done.returncode
 
 
+def dumped_revision():
+    """The `revision` field of one fresh `--dump-state` subprocess."""
+    with stamped_fixture():
+        out, code = run_serve("--dump-state", STATE_DIR, "--evals", EVALS,
+                              "--now", NOW)
+    if code != 0:
+        raise AssertionError("--dump-state exited %d: %s" % (code, out[-400:]))
+    return json.loads(folded(out.strip()))["revision"]
+
+
 def selftest_run():
     """(`--selftest` output with the fixture path folded, exit code).
 
@@ -292,6 +302,23 @@ class StateParityTest(unittest.TestCase):
 
     def test_two_dumps_are_json_identical(self):
         self.assertEqual(normalize(dump_state()), normalize(dump_state()))
+
+    def test_revision_is_equal_across_two_processes(self):
+        """The revision must not depend on the process that computed it.
+
+        The snapshot carries sets, and `json.dumps(..., default=str)` renders a
+        set's `repr` in the process's hash-seed order - so two runs of the very
+        same command used to print two different revisions. A same-process test
+        cannot catch that: two snapshots built in one interpreter share one seed,
+        so they agree whether or not the hash is canonical. This test therefore
+        runs `--dump-state` twice as two separate subprocesses and compares the
+        two revisions to each other and to the golden's.
+        """
+        first = dumped_revision()
+        second = dumped_revision()
+        self.assertEqual(first, second, "two processes printed two revisions")
+        self.assertEqual(first, self.golden["revision"],
+                         "a separate process disagreed with the golden's revision")
 
     def test_every_volatile_entry_replaces_something(self):
         empty = [spec for spec, count in replaced_counts(self.state).items() if not count]

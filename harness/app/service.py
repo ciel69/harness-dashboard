@@ -15,9 +15,10 @@ Three properties, and they are the whole class:
   check-build-remember sequence, so two threads that arrive together produce
   **one** build; the second waits and reads the memoised result.
 * **revision** - a stable non-negative integer that changes exactly when the
-  snapshot's content changes: `json.dumps` of the dataclass with
-  `sort_keys=True, default=str`, then a hash truncated to an int. Two snapshots
-  with identical content carry the same revision; any changed value moves it.
+  snapshot's content changes: the snapshot is canonicalised (sets sorted at
+  every depth), `json.dumps` of it with `sort_keys=True, default=str`, then a
+  hash truncated to an int. Two snapshots with identical content carry the same
+  revision; any changed value moves it.
 
 The service owns the memo, not the builder: `builder` is a `SnapshotBuilder`
 the container has already bound to a clock, and the service calls `build` on it
@@ -31,6 +32,7 @@ anything, so the layer table is satisfied either way.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import threading
@@ -41,20 +43,52 @@ import time
 _REVISION_BITS = 64
 
 
+def _canonical(value):
+    """`value` with every unordered container turned into an ordered one.
+
+    `json.dumps(..., default=str)` renders a `set` as its `repr`, and a set's
+    iteration order depends on the interpreter's hash seed - so two processes
+    holding equal content spelled the revision differently. The rule here is
+    applied at every depth: the value is rebuilt from its parts, and a
+    `set`/`frozenset` becomes a list sorted by the canonical form of its members,
+    a `dict` keeps its keys (the encoder sorts them), a `list`/`tuple` keeps its
+    order. A dataclass is walked as a `dict` of its fields, so a set stored on
+    the snapshot is reached too - the payload lives in the dataclass's fields,
+    and `problem_lists[].data` is `load_orca_task_keys`' own set. Anything else
+    is left for `default=str`, which is deterministic for a datetime.
+    """
+    if isinstance(value, (set, frozenset)):
+        items = [_canonical(item) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True, default=str))
+    if isinstance(value, dict):
+        return {key: _canonical(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(item) for item in value]
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {field.name: _canonical(getattr(value, field.name))
+                for field in dataclasses.fields(value)}
+    return value
+
+
 def revision_of(snapshot):
     """The content hash of a `Snapshot`, as a non-negative int.
 
     The dataclass is serialized with `sort_keys=True` so two snapshots whose
-    dicts were assembled in a different order still hash the same, and
-    `default=str` so a value the encoder has no native form for (a datetime,
-    a set) renders deterministically instead of raising. Equal content gives one
-    number; any changed value gives another. `generated_at` is part of the
-    snapshot, so a rebuild under a different clock carries a different stamp and
-    therefore a different revision - which is the honest answer, because the
-    content did change. A rebuild of the same files under the same frozen clock
-    is identical content and keeps its revision.
+    dicts were assembled in a different order still hash the same, and the value
+    is passed through `_canonical` first so a set anywhere inside it (a set
+    inside a list inside a dict included) is ordered by content rather than by
+    the process's hash seed. Two processes that read the same content therefore
+    print the same number, which is what a revision has to mean across a CLI run
+    and a server process. `default=str` still covers a value the encoder has no
+    native form for (a datetime), and it is only reached for values `_canonical`
+    deliberately leaves alone. Equal content gives one number; any changed value
+    gives another. `generated_at` is part of the snapshot, so a rebuild under a
+    different clock carries a different stamp and therefore a different revision
+    - which is the honest answer, because the content did change. A rebuild of
+    the same files under the same frozen clock is identical content and keeps its
+    revision.
     """
-    payload = json.dumps(snapshot, sort_keys=True, default=str)
+    payload = json.dumps(_canonical(snapshot), sort_keys=True, default=str)
     digest = hashlib.sha256(payload.encode("utf-8")).digest()
     return int.from_bytes(digest[: _REVISION_BITS // 8], "big")
 

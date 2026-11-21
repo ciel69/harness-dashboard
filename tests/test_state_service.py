@@ -31,10 +31,12 @@ service's own contract.
 import datetime as dt
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -100,6 +102,68 @@ def copy_fixture(destination):
         source = STATE_DIR / name
         if source.is_file():
             shutil.copy2(source, destination / name)
+
+
+# A child that prints one revision for the fixture under its own process. It is
+# a script rather than an import so the child's hash seed is fixed before the
+# interpreter starts: `PYTHONHASHSEED` is read at startup and cannot be changed
+# from inside a running process.
+REVISION_CHILD = """
+import datetime as dt
+import os
+import sys
+sys.path.insert(0, sys.argv[1])
+from harness.app.container import build_service
+from harness.app.service import revision_of
+
+state_dir = sys.argv[2]
+paths = {
+    "state_dir": state_dir,
+    "ledger": os.path.join(state_dir, "harness-ledger.jsonl"),
+    "rules": os.path.join(state_dir, "harness-rules.jsonl"),
+    "reviews_dir": os.path.join(state_dir, "harness-reviews"),
+    "evals": os.path.join(state_dir, "harness-evals.jsonl"),
+    "overhead": os.path.join(state_dir, "harness-overhead.jsonl"),
+    "orca": os.path.join(state_dir, "orca-orch.json"),
+    "account": os.path.join(state_dir, "harness-account.jsonl"),
+    "pricing": os.path.join(state_dir, "harness-credits-pricing.json"),
+    "db": os.path.join(state_dir, "harness.db"),
+}
+now = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.timezone.utc)
+snapshot, _ = build_service(paths, now=now).snapshot()
+print(revision_of(snapshot))
+"""
+
+
+def revision_under_seed(seed):
+    """The fixture's revision computed in a child process with `PYTHONHASHSEED=seed`."""
+    environment = dict(os.environ, PYTHONHASHSEED=str(seed))
+    done = subprocess.run([sys.executable, "-c", REVISION_CHILD, str(ROOT), str(STATE_DIR)],
+                          cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=environment, check=False)
+    if done.returncode != 0:
+        raise AssertionError("the seeded child failed: %s" % done.stderr.decode("utf-8", "replace"))
+    return int(done.stdout.decode("utf-8").strip())
+
+
+class ContainerTests(unittest.TestCase):
+    """`build_service` accepts what its docstring advertises, a string included."""
+
+    def test_an_iso_string_now_matches_the_datetime(self):
+        """The docstring says a string is accepted, so `str - datetime` must not happen.
+
+        The builder's own `_moment` could read a string, but the journal's
+        `claims` block subtracted `now` from a parsed stamp directly and raised
+        `TypeError` on one. Normalising at the container's boundary makes the two
+        spellings of the same moment produce the same payload and revision.
+        """
+        from_string = build_service(paths_for(STATE_DIR), now="2026-11-20T12:00:00Z")
+        from_datetime = build_service(paths_for(STATE_DIR), now=NOW)
+        snapshot, revision = from_string.snapshot()
+        self.assertEqual(snapshot.generated_at, "2026-11-20T12:00:00Z")
+        self.assertTrue(snapshot.journal is not None,
+                        "a string `now` left the journal unread")
+        self.assertEqual(revision, from_datetime.snapshot()[1])
 
 
 class MemoTests(unittest.TestCase):
@@ -173,6 +237,43 @@ class RevisionTests(unittest.TestCase):
         one = build_service(paths_for(STATE_DIR), now=NOW).snapshot()[1]
         two = build_service(paths_for(STATE_DIR), now=NOW).snapshot()[1]
         self.assertEqual(one, two, "identical content produced two revisions")
+
+    def test_revision_survives_a_different_hash_seed(self):
+        """A set's `repr` order must not reach the hash.
+
+        The snapshot carries sets (`problem_lists[].data` is `load_orca_task_keys`'
+        own key set), and a set iterates in an order derived from the process's
+        hash seed. A same-process comparison cannot catch that - both snapshots
+        are built under one seed - so this test spawns subprocesses with the seed
+        pinned to two different values and insists on one revision.
+        """
+        first = revision_under_seed("0")
+        second = revision_under_seed("12345")
+        self.assertEqual(first, second, "the hash seed moved the revision")
+        self.assertEqual(first, revision_of(build_service(paths_for(STATE_DIR), now=NOW).snapshot()[0]),
+                         "a pinned seed disagreed with the default-seed revision")
+
+    def test_revision_orders_a_set_inside_a_list_inside_a_dict(self):
+        """Canonicalisation reaches every depth, not just a top-level dict value."""
+        @dataclass(frozen=True)
+        class Wrapper:
+            values: list
+
+        one = Wrapper([{"keys": {"c", "a", "b"}}])
+        two = Wrapper([{"keys": {"b", "c", "a"}}])
+        self.assertEqual(revision_of(one), revision_of(two),
+                         "a nested set decided the revision")
+
+    def test_a_nested_set_is_still_content(self):
+        """Ordering a set must not flatten its content away."""
+        @dataclass(frozen=True)
+        class Wrapper:
+            values: list
+
+        one = Wrapper([{"keys": {"a", "b"}}])
+        two = Wrapper([{"keys": {"a", "b", "c"}}])
+        self.assertNotEqual(revision_of(one), revision_of(two),
+                            "a new set member left the revision alone")
 
     def test_revision_changes_when_the_content_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
