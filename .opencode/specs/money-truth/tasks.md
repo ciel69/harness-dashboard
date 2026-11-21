@@ -226,7 +226,7 @@ _Tests: yes_
     пределе 400. Легально и зелено, но запаса нет: задача 5 (сверки) по списку файлов трогает
     этот модуль и обязана начать с освобождения строк, а не с правки вслепую.
 
-- [~] 4. Раздача счёта PlusVibe по весам
+- [x] 4. Раздача счёта PlusVibe по весам
   - _Type: backend_
   - Файлы: `harness/domain/money.py`, `harness/sources/external/ccusage.py`,
     `tests/test_money_alloc.py`.
