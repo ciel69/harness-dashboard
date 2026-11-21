@@ -814,6 +814,29 @@ function valuationView(credits, warnings, pricingPath) {
   return view;
 }
 
+/* Provider ids from `no-counter:<id>` warnings are named by providerName() below. */
+/* The one line under the hero: what the providers' counters confirm, what is only
+   an estimate, and who publishes no counter. A payload with no `confirmedRub` prints
+   dashes, never numbers - absence must not read as zero. */
+export function reconciliationLine(block) {
+  if (!block || !Number.isFinite(block.confirmedRub)) {
+    return t('money.reconConfirmed', { value: DASH });
+  }
+  const estimate = Number.isFinite(block.estimatedRub)
+    ? `\u2248 ${money(block.estimatedRub)}`
+    : t('money.reconNoData');
+  const names = (block.warnings || [])
+    .filter((code) => typeof code === 'string' && code.startsWith('no-counter:'))
+    .map((code) => code.slice('no-counter:'.length))
+    .map((id) => providerName(id));
+  const parts = [
+    t('money.reconConfirmed', { value: money(block.confirmedRub) }),
+    t('money.reconEstimate', { value: estimate }),
+  ];
+  if (names.length) parts.push(t('money.reconNoCounter', { providers: names.join(', ') }));
+  return parts.join(' \u00b7 ');
+}
+
 let heroDetailsOpen = false;
 document.addEventListener('toggle', (event) => {
   const node = event.target;
@@ -889,6 +912,7 @@ function totalSpentCard(summary, warnings) {
       <div class="kpi-value">${total === null ? DASH : `${showApprox ? '≈ ' : ''}${moneyCell(total)}<small>${esc(t('unit.rub'))}</small>`}</div>
       <ul class="kpi-lines">${lines.map(([cls, text, tip]) => `<li${cls ? ` class="${cls}"` : ''}${tip ? ` title="${esc(tip)}"` : ''}>${esc(text)}</li>`).join('')}</ul>
     </div>
+    <p class="kpi-recon" id="money-recon">${esc(reconciliationLine(summary.money))}</p>
     ${details.length ? `<details class="kpi-detail"${heroDetailsOpen ? ' open' : ''}>
       <summary>${esc(t('money.detailSummary'))}</summary>
       ${details.map((text) => `<p>${esc(text)}</p>`).join('')}
@@ -1048,7 +1072,7 @@ const USD_SYMBOL = '$';
 /* Provider ids are display names, not translated: they are the vocabulary the
    invoice and the ledger use, and a name that followed the language switch
    would stop matching them. An id the map does not know prints as it came. */
-const PROVIDER_NAMES = { plusvibe: 'PlusVibe', deepseek: 'DeepSeek' };
+const PROVIDER_NAMES = { plusvibe: 'PlusVibe', deepseek: 'DeepSeek', lmstudio: 'LM Studio' };
 
 function utcDayKey(now) {
   if (now instanceof Date) return now.toISOString().slice(0, PROVIDER_DAY_KEYS);
@@ -2396,6 +2420,7 @@ function renderMoney() {
     $('money-top-table').innerHTML = `<p class="empty-cell">${esc(t('money.empty'))}</p>`;
     note.textContent = '';
     renderOverhead();
+    renderProjectSpend();
     return;
   }
 
@@ -2496,7 +2521,80 @@ function renderMoney() {
     : t('money.foreignNone'))}`;
 
   renderOverhead();
+  renderProjectSpend();
   renderSpecs();
+}
+
+/* Spend per project: the store's own prices, the PlusVibe bill's share and the part
+   of the confirmed total the store cannot see. Rows keep the payload's order. A
+   currency or amount that is absent prints a dash, never 0. */
+function renderProjectSpend() {
+  const host = $('money-projects');
+  if (!host) return;
+  const block = (state.data.summary || {}).spendByProject || {};
+  const rows = block.rows || [];
+  const count = $('money-projects-count');
+  const alloc = $('money-projects-alloc');
+  const residual = $('money-projects-residual');
+  const unknown = $('money-projects-unknown');
+  const part = (value, symbol) => (Number.isFinite(value) ? `${moneyCell(value)} ${symbol}` : DASH);
+
+  if (!rows.length) {
+    host.innerHTML = `<p class="empty-cell">${esc(t('money.projEmpty'))}</p>`;
+    [count, alloc, residual, unknown].forEach((node) => { if (node) node.textContent = ''; });
+    return;
+  }
+
+  if (count) count.textContent = t('money.projCount', { n: rows.length });
+  host.innerHTML = `<table><thead><tr>
+      <th>${esc(t('money.projColProject'))}</th>
+      <th class="num">${esc(t('money.projColSessions'))}</th>
+      <th class="num">${esc(t('unit.rub'))}</th>
+      <th class="num">$</th>
+      <th class="num">${esc(t('money.projColRub'))}</th>
+      <th class="num">${esc(t('money.projColShare'))}</th>
+      <th>${esc(t('money.projColSort'))}</th>
+    </tr></thead><tbody>
+    ${rows.map((row) => {
+    const parts = row.parts || {};
+    const rubText = Number.isFinite(row.rub) ? moneyCell(row.rub) : DASH;
+    const shareText = Number.isFinite(row.allocatedRub) ? moneyCell(row.allocatedRub) : DASH;
+    const unpriced = row.unpricedSessions > 0
+      ? ` title="${esc(t('money.projUnpriced', { n: row.unpricedSessions }))}"` : '';
+    return `<tr>
+        <td class="strong">${esc(row.project)}</td>
+        <td class="num"${unpriced}>${int(row.sessions)}</td>
+        <td class="num">${part(parts.RUB, t('unit.rub'))}</td>
+        <td class="num">${part(parts.USD, '$')}</td>
+        <td class="num${rubText === DASH ? ' dim' : ''}" title="${esc(Number.isFinite(row.rub) ? moneyExact(row.rub) : t('value.notPriced'))}">${rubText}</td>
+        <td class="num${shareText === DASH ? ' dim' : ''}">${shareText}</td>
+        <td class="dim">${esc(t(`money.projKind.${row.kind}`) === `money.projKind.${row.kind}` ? (row.kind || DASH) : t(`money.projKind.${row.kind}`))}</td>
+      </tr>`;
+  }).join('')}
+    </tbody></table>`;
+
+  const a = block.allocation;
+  if (alloc) {
+    alloc.textContent = a && Number.isFinite(a.billRub)
+      ? t('money.projAlloc', {
+        bill: money(a.billRub), window: a.window || DASH, source: a.weightSource || DASH,
+      })
+      : '';
+  }
+  const r = block.residual;
+  if (residual) {
+    residual.textContent = r && Number.isFinite(r.unexplainedRub) && Number.isFinite(r.confirmedRub)
+      ? t('money.projResidual', {
+        value: money(r.unexplainedRub), total: money(r.confirmedRub), note: r.note || DASH,
+      })
+      : '';
+  }
+  const cu = block.currencyUnknown;
+  if (unknown) {
+    unknown.textContent = cu && cu.amount > 0
+      ? t('money.projUnknown', { amount: moneyCell(cu.amount), n: int(cu.sessions) })
+      : '';
+  }
 }
 
 /* Overhead: top sessions, gaps table. Shows empty state when no overhead data. */
