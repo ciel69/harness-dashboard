@@ -12,11 +12,14 @@ function over `summary` blocks, so nothing below reads a source.
                                   sign kept
     bill-mismatch:<provider>      `spendByProject.allocation.billRub` against
                                   its `allocatedRub`, by more than 1 %
-    book-over-bill:<day>          `days[].cost` of a day above the provider's
-                                  own `overhead.perDay[].providerTotalRub`
-    store-divergence              `cost.totalRub` (the ledger's priced tasks)
+    book-over-bill:<day>:<book>/<provider>
+                                  `days[].cost` of a day above the provider's
+                                  own `overhead.perDay[].providerTotalRub`,
+                                  both figures at 2 decimals
+    store-divergence:<ledger>/<journal>
+                                  `cost.totalRub` (the ledger's priced tasks)
                                   against `sum(days[].cost)` - the same rows,
-                                  bucketed by day
+                                  bucketed by day, both at 4 decimals
 
 Two codes cannot fire, and they are named here rather than dressed up as
 signals:
@@ -124,7 +127,8 @@ def book_over_bills(days, overhead):
     with both known is compared, and only the direction that is a
     contradiction is named: booking **less** than the provider billed is the
     ordinary gap (a task's cost lands later), booking more is a book that
-    cannot be paid for.
+    cannot be paid for. The code carries both figures - the day is the key, so
+    it comes first, and the reader gets the contradiction without a lookup.
     """
     provider_by_day = {entry.get("at"): as_num(entry.get("providerTotalRub"))
                        for entry in (overhead or {}).get("perDay") or ()}
@@ -134,12 +138,12 @@ def book_over_bills(days, overhead):
         billed = provider_by_day.get(day.get("start"))
         if booked is None or billed is None or booked <= billed:
             continue
-        out.append("%s:%s" % (BOOK_OVER_BILL, day.get("start")))
+        out.append("%s:%s:%.2f/%.2f" % (BOOK_OVER_BILL, day.get("start"), booked, billed))
     return out
 
 
 def store_divergences(cost, days):
-    """`["store-divergence"]` when the ledger's total and its day sum disagree.
+    """`["store-divergence:<ledger>/<journal>"]` when the two totals disagree.
 
     `cost.totalRub` is the ledger's priced tasks and `sum(days[].cost)` the
     same rows bucketed by day, so the two are two sums of one set: any
@@ -148,14 +152,17 @@ def store_divergences(cost, days):
     over its own 14-day window (12 632,12 against the ledger's 1 353,13 on the
     live payload), so a code over that pair would fire every day. A side that
     is `null` (nothing priced) proves nothing and fires nothing - an unknown is
-    not a disagreement.
+    not a disagreement. Both figures are printed at the sums' own precision.
     """
     ledger = as_num((cost or {}).get("totalRub"))
     bucketed = [as_num(day.get("cost")) for day in days or ()]
     bucketed = [value for value in bucketed if value is not None]
     if ledger is None or not bucketed:
         return []
-    return [STORE_DIVERGENCE] if abs(ledger - sum(bucketed)) > SAME_TO_RUB else []
+    journal = sum(bucketed)
+    if abs(ledger - journal) <= SAME_TO_RUB:
+        return []
+    return ["%s:%.4f/%.4f" % (STORE_DIVERGENCE, ledger, journal)]
 
 
 def warnings(summary):

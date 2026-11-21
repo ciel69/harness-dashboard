@@ -20,12 +20,12 @@ The assignment is:
     sync        -> views/sync.build_sync_block
     build       -> views/status.build_status_block
     freshness   -> views/freshness.build_freshness_block
-    warnings    -> views/reconcile.warnings (the four codes)
+    money.warnings -> views/reconcile.warnings (the four codes)
 
 Nothing is renamed, reordered within a block or recomputed: the numbers are the
-carrier's, and `tests/test_state_parity.py` holds the golden byte for byte.
-`warnings` keeps `PROBLEM_ORDER`'s order, adds spec-scan problems and the codes
-of `views/reconcile.py`. Nothing here reads a source: `Snapshot` is its input.
+carrier's, and `tests/test_state_parity.py` holds the golden byte for byte. The
+frame's `warnings` is the frame's own; the reconcile codes join `money.warnings`,
+beside `no-counter`, `fx-missing` and `currency-unknown`.
 """
 from __future__ import annotations
 
@@ -150,7 +150,7 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         summary["sync"] = sync_view.build_sync_block(snapshot, rows, db_rows, now)
     if build_root is not None:
         summary["build"] = status_view.build_status_block(build_root)
-    summary["warnings"] = state["warnings"] + reconcile_view.warnings(summary)
+    money["warnings"] = (money.get("warnings") or []) + reconcile_view.warnings(summary)
     return summary
 
 

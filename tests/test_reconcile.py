@@ -93,11 +93,12 @@ class BillMismatchTests(unittest.TestCase):
 
 
 class BookOverBillTests(unittest.TestCase):
-    def test_book_above_the_bill_fires_with_the_day(self):
+    def test_book_above_the_bill_fires_with_the_day_and_both_figures(self):
+        """The day is the key and comes first; book then provider, 2 decimals."""
         found = reconcile.book_over_bills(
             [{"start": "2026-11-19", "cost": 1844.78}],
             {"perDay": [{"at": "2026-11-19", "providerTotalRub": 1641.40}]})
-        self.assertEqual(found, ["book-over-bill:2026-11-19"])
+        self.assertEqual(found, ["book-over-bill:2026-11-19:1844.78/1641.40"])
 
     def test_book_below_the_bill_is_silent(self):
         """Booking less is the ordinary gap, not a contradiction."""
@@ -126,15 +127,22 @@ class StoreDivergenceTests(unittest.TestCase):
         found = reconcile.store_divergences({"totalRub": 139.7027}, days)
         self.assertEqual(found, [])
 
-    def test_rounding_of_the_last_place_is_silent(self):
+    def test_just_under_the_boundary_is_silent(self):
+        """0.004 apart is inside `SAME_TO_RUB` (0.005): the same number, rounded."""
         days = [{"start": "2026-11-17", "cost": 100.004}]
         found = reconcile.store_divergences({"totalRub": 100.008}, days)
         self.assertEqual(found, [])
 
-    def test_a_broken_sum_fires(self):
+    def test_just_over_the_boundary_fires_with_both_figures(self):
+        """0.006 apart clears `SAME_TO_RUB`: ledger then journal, 4 decimals."""
+        days = [{"start": "2026-11-17", "cost": 100.0}]
+        found = reconcile.store_divergences({"totalRub": 100.006}, days)
+        self.assertEqual(found, ["store-divergence:100.0060/100.0000"])
+
+    def test_a_broken_sum_fires_with_both_figures(self):
         days = [{"start": "2026-11-17", "cost": 1008.86}]
         found = reconcile.store_divergences({"totalRub": 5878.09}, days)
-        self.assertEqual(found, ["store-divergence"])
+        self.assertEqual(found, ["store-divergence:5878.0900/1008.8600"])
 
     def test_nothing_priced_proves_nothing(self):
         self.assertEqual(reconcile.store_divergences({"totalRub": None}, []), [])
@@ -153,19 +161,32 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual(reconcile.warnings(built), [
             "counter-gap:routerai:-35.09",
             "bill-mismatch:plusvibe",
-            "book-over-bill:2026-11-19",
-            "store-divergence",
+            "book-over-bill:2026-11-19:1844.78/1641.40",
+            "store-divergence:2000.0000/1845.7800",
         ])
 
     def test_no_rows_at_all_is_silent_and_does_not_raise(self):
         self.assertEqual(reconcile.warnings(summary()), [])
         self.assertEqual(reconcile.warnings(None), [])
 
-    def test_credit_accumulation_is_deliberately_absent(self):
-        """Task 1 was cancelled: nothing in the module emits or accepts that code."""
-        source = (ROOT / "harness" / "views" / "reconcile.py").read_text(encoding="utf-8")
-        self.assertNotIn("CREDIT_ACCUMULATION =", source)
-        self.assertIn("cancelled by the owner's ruling", source)
+    def test_credit_accumulation_is_never_emitted(self):
+        """Task 1 was cancelled: no input yields that code, and no constant names it."""
+        inputs = [
+            {},
+            summary(),
+            summary(money={"rows": [{"provider": "kiro", "gapPct": -99.0}]},
+                    allocation={"billRub": 100.0, "allocatedRub": 0.0, "sessions": 2},
+                    days=[{"start": "2026-11-19", "cost": 9.0}],
+                    per_day=[{"at": "2026-11-19", "providerTotalRub": 1.0}],
+                    cost={"totalRub": 99.0}),
+            summary(money={"rows": [{"provider": "kiro", "usage": 17645, "credits": 2762}]},
+                    cost={"totalRub": 5.0}),
+        ]
+        for payload in inputs:
+            for code in reconcile.warnings(payload):
+                self.assertNotIn("credit-accumulation", code)
+        names = [name for name in dir(reconcile) if "CREDIT" in name]
+        self.assertEqual(names, [], "the module grew a credit-accumulation constant")
 
 
 if __name__ == "__main__":
