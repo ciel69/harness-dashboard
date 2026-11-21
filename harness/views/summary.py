@@ -24,8 +24,9 @@ The assignment is:
 
 Nothing is renamed, reordered within a block or recomputed: the numbers are the
 carrier's, and `tests/test_state_parity.py` holds the golden byte for byte.
-`warnings` keeps `PROBLEM_ORDER` and appends the spec-scan problems. `ccusage`
-is the one source read (money-truth 2.3), via `sources/external/`.
+`warnings` keeps `PROBLEM_ORDER`'s sequence and appends the spec-scan problems.
+Nothing here reads a source: `Snapshot` is the input, and `views/state.py` is the
+only module allowed to read one (requirement 2.7).
 """
 from __future__ import annotations
 
@@ -33,7 +34,6 @@ import datetime as dt
 
 from harness.domain.limits import limit_status
 from harness.domain.violations import VIOLATION_KINDS
-from harness.sources.external import ccusage
 from harness.views.state import OUTCOMES
 from harness.util.numbers import percentile, round2, round4
 # The weekly and daily buckets, and the money they carry, are built here from
@@ -77,12 +77,12 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
     their claims) - the ledger when nothing passed one. `db_rows`, `cache`,
     `paths`, `source` and `build_root` are the `sync`, `freshness` and `build`
     blocks' own inputs: they describe the request, not the read. The store's
-    rows come off `snapshot.sessions`.
+    rows come off `snapshot.sessions`, its weights off `snapshot.ccusage`.
     """
     rows = snapshot.ledger if rows is None else rows
     now = _reference(now)
     state = build_frame(snapshot, rows, spec_problems, now)
-    # Every money block is cut from the journal's rows, never the ledger file.
+    session_rows = (snapshot.sessions or {}).get("rows") or []
     credits = spend_view.build_credits_block(snapshot, rows)
     overhead_block = spend_view.priced_kiro_repo_credits(overhead, snapshot.pricing)
     specs, projects = projects_view.build_projects_block(
@@ -134,12 +134,12 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
             snapshot, spend, [bucket["start"] for bucket in state["days"]], now,
             rows=rows),
         "tokens": state["tokens"],
-        # Per project off the snapshot; `account` and `ccusage` are the bill's (2.3).
+        # Per project off the snapshot; `account` and `ccusage` are its reads (2.3).
         "spendByProject": spend_project_view.build_block(
-            (snapshot.sessions or {}).get("rows") or [], money.get("confirmedRub"),
+            session_rows, money.get("confirmedRub"),
             day=now.date().isoformat(), pricing=snapshot.pricing,
-            warnings=(snapshot.sessions or {}).get("warnings"),
-            account=snapshot.account, external=ccusage.read()),
+            warnings=(snapshot.sessions or {}).get("warnings") or [],
+            account=snapshot.account, external=snapshot.ccusage),
         "evals": state["evals"],
         "limits": state["limits"],
         "warnings": state["warnings"],

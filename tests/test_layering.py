@@ -85,16 +85,6 @@ HTTP_MODULE = "http.server"
 SOURCES_READER = "views/state.py"
 SOURCES_LAYER = "sources"
 
-# Money-truth 2.3: the allocation's weight source is `ccusage`, and the only
-# place in the package that may run it is `sources/external/` (requirement 2.4).
-# `views/summary.py` is the second reader by design: the shell-out has to happen
-# once per build, before the block is assembled, and `views/state.py` only builds
-# the snapshot - it cannot know what the block needs. The allowance is that one
-# file and that one directory, so a second renderer reaching for the CLI is still
-# reported.
-EXTERNAL_READER = "views/summary.py"
-EXTERNAL_TARGET = "sources.external"
-
 # A relative import that walks above the package root cannot be resolved; it is
 # reported under this prefix instead of being silently dropped.
 ESCAPES_PACKAGE = "<escapes package: "
@@ -279,18 +269,6 @@ def _reads_sources(names: list[str]) -> bool:
     return any(target.split(".")[0] == SOURCES_LAYER for target in _edges_of(names))
 
 
-def _reads_only(names: list[str], allowed: str) -> bool:
-    """True when every intra-package target of a statement sits under ``allowed``.
-
-    The money-truth 2.3 allowance is for one directory, not for the layer: a
-    statement that reaches ``sources.external.ccusage`` is admitted, while one
-    that names ``sources.journal`` beside it is not - the second half of the
-    pair is a reader the snapshot already owns.
-    """
-    targets = _edges_of(names)
-    return all(target == allowed or target.startswith(allowed + ".") for target in targets)
-
-
 def _violation_message(
     rel: str, layer: str, names: list[str], lineno: int, shown: str
 ) -> str | None:
@@ -335,11 +313,7 @@ def _violation_message(
     # Requirement 2.7 runs before the table: `views -> sources` is in the row,
     # so the allowance is per file, and a sibling that renders gets its own
     # message instead of the generic one, naming what it should take instead.
-    # The one exception is `summary.py` reaching `sources/external/` for the
-    # `ccusage` weight (money-truth 2.3), and only that directory.
-    if (layer == "views" and rel != SOURCES_READER and _reads_sources(names)
-            and not (rel == EXTERNAL_READER
-                     and _reads_only(names, EXTERNAL_TARGET))):
+    if layer == "views" and rel != SOURCES_READER and _reads_sources(names):
         return (
             f"{rel}:{lineno}: views imports {_shortest(names)!r} outside "
             f"{SOURCES_READER} (only {SOURCES_READER} may read a source; "
@@ -528,25 +502,6 @@ class LayeringTests(unittest.TestCase):
             **{"views/state_cache.py": "from ..sources import journal\n"}
         )
         self.assert_one(found, "views/state_cache.py:1", "Snapshot")
-
-    def test_summary_may_reach_the_external_weight_source(self):
-        """Money-truth 2.3: `ccusage` is read by `summary.py` and by no other renderer."""
-        found = self.scan_files(
-            **{
-                "views/summary.py": "from harness.sources.external import ccusage\n",
-                "views/money.py": "from harness.sources.external import ccusage\n",
-            }
-        )
-        self.assert_one(found, "views/money.py:1", "Snapshot")
-
-    def test_the_external_allowance_does_not_open_the_rest_of_sources(self):
-        """2.7 still holds: a second source beside the CLI read is reported."""
-        found = self.scan_files(
-            **{"views/summary.py":
-               "from harness.sources.external import ccusage\n"
-               "from harness.sources import journal\n"}
-        )
-        self.assert_one(found, "views/summary.py:2", "Snapshot")
 
     def test_empty_package_is_clean(self):
         """W0 ships before the package fills up: an empty or missing root is silent."""

@@ -191,17 +191,20 @@ class LazyTests(unittest.TestCase):
             self.assertIn(lazy_read, full, "the spy missed %s: it proves nothing" % lazy_read)
 
     def test_the_store_is_read_once_off_the_snapshot(self):
-        """`sessions` reaches the builder under its own label, for `spendByProject`.
+        """`sessions` and `ccusage` reach the builder under their own labels.
 
-        The read moved out of `payload.py` and behind `SnapshotBuilder._read`
-        (`money-truth` item 3): a full build reads the store once, under the
-        `sessions` label, and `summary.spendByProject` takes it from the
-        snapshot rather than opening it again.
+        Both reads sit behind `SnapshotBuilder._read` (`money-truth` 2.1 and 2.3):
+        a full build reads the store and the CLI once, and
+        `summary.spendByProject` takes both answers from the snapshot rather
+        than opening them a second time.
         """
         seen = _reads_for(None)
         self.assertIn("sessions", seen, "the builder never read the store")
         self.assertEqual(seen.count("sessions"), 1,
                          "the store was read more than once: %r" % (seen,))
+        self.assertIn("ccusage", seen, "the builder never read the weight source")
+        self.assertEqual(seen.count("ccusage"), 1,
+                         "the weight source was read more than once: %r" % (seen,))
 
     def test_a_ledger_only_request_still_reads_the_store_whole_snapshot(self):
         """Item 3's store read is behind the builder, but the build is not narrowed.
