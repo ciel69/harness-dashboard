@@ -368,6 +368,73 @@ Null rules:
 * `residual.costRub: null` - `paged-out`, `provider-unavailable` or `before-provider-history`: the
   day is present, its money is unknown.
 
+### The money numbers in the payload
+
+**This section summarises; it does not define.** The normative rules (M1–M17) live in
+[`docs/money-rules.md`](docs/money-rules.md), and every sentence here is a pointer to them rather
+than a second wording of them - a rule restated in two places drifts in one of the two.
+
+`summary.money` is what the account was billed, one row per provider. `confirmedRub` sums the rows
+whose `kind` is `measured`, `estimatedRub` sums the rows whose `kind` is `estimate`, and
+`upperBoundRub` is the exact sum of `rows[].amountRub`. `summary.spendByProject` is a different
+question: it says how much of that money the OpenCode store saw through a project's sessions.
+`rows[]` splits it per project with its ruble figure, and `residual` names the part the store cannot
+see at all (`confirmedRub` minus `storeRub` in `unexplainedRub`, with the reason in `note`).
+
+#### The four sorts of a number
+
+* **`measured`** - the provider named the figure itself: a bill, a counter it published, or its own
+  per-request price. Only `measured` enters `confirmedRub` (M1, M11).
+* **`estimate`** - tokens or credits times a rate: a catalogue price, or the Kiro credit valuation.
+  It sits beside the measured money, labelled with its coverage, and **never enters a sum that is
+  `measured`** (M7, M9): `estimatedRub`, `summary.cost.totalRub` and `billTotalRub` are disjoint.
+* **`weight`** - a dimensionless quantity used to spread a bill over sessions (`ccusage.totalCost`).
+  It has no currency, never enters a sum, and lives only in the denominator of the allocation
+  formula (M8).
+* **`unknown`** - there is no data. The field is `null` plus the word «неизвестно» / *unknown*,
+  **never `0 ₽`** (M4): "not measured" and "measured as zero" are different statements.
+
+#### Providers
+
+Read from `summary.money.rows` of the dump taken **2026-11-21 22:03 UTC** (`serve.py --dump-state`,
+`generatedAt` `2026-11-21T22:03:27Z`):
+
+| Provider | Currency | How its number is obtained | Counter |
+|---|---|---|---|
+| `deepseek` | USD | the producer's own price of every request, converted at the rate of its day | none - `no-counter:deepseek` |
+| `lmstudio` | RUB | local model: a genuine `0` | none - `no-counter:lmstudio` |
+| `plusvibe` | RUB | the month's bill spread over its sessions by weight, `source: "bill"` | yes — `spendMonthRub` |
+| `routerai` | RUB | its own per-request prices, `source: "bill"`, compared month against month | yes — `/api/v1/key` `usage` |
+| `opencode` | - | old rows with no provider: no currency, no rate, no rubles | none - `kind: "unknown"` |
+
+**The owner's ruling (2026-11-21) is what the sort follows:** a number the provider itself named is
+`measured` and stays inside `confirmedRub`, and a missing counter (`no-counter`) is a warning and a
+gap to close - never a reason to move that money out of the confirmed total. `estimatedRub` therefore
+holds only what nothing measured, which today is nothing, so it is `null`.
+
+#### `upperBoundRub`
+
+`upperBoundRub` is the exact sum of `rows[].amountRub` - no row counted twice, no row dropped
+(`upperBoundRub == sum(rows[].amountRub)` is an invariant the tests pin). It exceeds `confirmedRub`
+only when an `estimate` row contributes rubles; with a `null` `estimatedRub` the two figures are
+equal.
+
+#### Live figures
+
+Taken from the dump of **2026-11-21 22:03 UTC** - a snapshot, not a contract, because the numbers
+move with every dispatch:
+
+| Field | Value |
+|---|---|
+| `summary.money.confirmedRub` | **31 555,518 ₽** |
+| `summary.money.estimatedRub` | `null` |
+| `summary.money.upperBoundRub` | **31 555,518 ₽** |
+| `summary.money.rows[]` | 5 rows: deepseek 24 563,2685 / lmstudio 0,2771 / plusvibe 2 991,9658 / routerai 4 000,0066 / opencode `null` |
+| `summary.spendByProject.residual.unexplainedRub` | **14 920,48 ₽** of a `storeRub` of 16 635,04 ₽ |
+
+The reasons for the `null` on `opencode` and for the residual are in the payload itself - the row's
+`kind`, the residual's `note` - not in this line, which is only a reading of it.
+
 ### `harness-credits-pricing.json` - the Kiro price file
 
 Owner-authored, **read-only**, optional: the server opens it with `open(..., "r")` like every other
