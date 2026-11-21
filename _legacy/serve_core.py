@@ -2863,6 +2863,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 try:
                     state = select_sections(build_state(self.paths, self.cache), sections)
                 except ValueError as exc:
+                    # The message names the word and the sections that do exist,
+                    # so a wrong `?sections=` is fixed from the answer alone.
                     self._json(400, {"error": str(exc), "kind": "sections"})
                     return
                 self._json(200, state)

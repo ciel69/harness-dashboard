@@ -11,9 +11,10 @@ Four properties, one test each, held against the committed fixture:
   and every block of `summary`, and names nothing the payload does not carry;
 * **reachability** - each registry key, asked for on its own, comes back and
   does not raise;
-* **lazy** - asking for `tasks` alone does not read the lazy sources, which is
-  proved by pointing them at a directory in place of a file: a reader that
-  touched one would raise `IsADirectoryError`;
+* **lazy** - the response, not the registry: `ledger` alone carries no
+  `summary` and no `overhead`, and each expensive block comes back when asked
+  for. A refusal names the sections that do exist, so the caller never has to
+  read the registry to find out;
 * **default unchanged** - with no selection the payload equals the golden
   byte for byte, through the parity helper rather than a second comparison.
 
@@ -130,6 +131,23 @@ class ReachabilityTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     select_sections(self.payload, bad)
 
+    def test_an_unknown_name_lists_the_sections_that_exist(self):
+        """The refusal hands over the answer: every registry key is quoted in it."""
+        with self.assertRaises(ValueError) as caught:
+            select_sections(self.payload, "tasks")
+        message = str(caught.exception)
+        self.assertIn("tasks", message, "the message names the word that was refused")
+        for key in SECTION_REGISTRY:
+            self.assertIn(key, message, "known section %s is not named" % key)
+
+    def test_tasks_is_not_a_section(self):
+        """The rows are `ledger`; `tasks` is a screen name, and selection never renames."""
+        self.assertNotIn("tasks", SECTION_REGISTRY)
+        with self.assertRaises(ValueError):
+            select_sections(self.payload, "tasks")
+        self.assertEqual(sorted(select_sections(self.payload, "ledger")),
+                         ["generatedAt", "ledger"])
+
     def test_a_lone_comma_names_nothing(self):
         """`,` is neither a selection nor a section: it is refused, not read as "all"."""
         with self.assertRaises(ValueError):
@@ -172,18 +190,44 @@ class LazyTests(unittest.TestCase):
         for lazy_read in ("journal", "overhead"):
             self.assertIn(lazy_read, full, "the spy missed %s: it proves nothing" % lazy_read)
 
-    def test_a_lazy_section_is_built_only_when_asked_for(self):
-        """`summary.activity` and `summary.specs` cost money only on request.
+    def test_a_lazy_section_is_absent_unless_asked_for(self):
+        """A narrow request does not carry the expensive blocks; asking for one does.
 
-        The registry marks them lazy, and the payload's own builder honours the
-        rule for the blocks whose input decides them (`build`, `freshness`); the
-        watch above proves the reads behind the two named ones stay where they
-        were. The assertion is on the declaration, so a section that stopped
-        being lazy would have to say so in the registry and fail here.
+        The assertion is on the **response**: `ledger` alone must not contain
+        `summary` (hence not `summary.activity`, `summary.specs` or
+        `summary.overhead`) and must not contain the top-level `overhead`, and
+        each of them asked for on its own must come back. Nothing here reads
+        `SECTION_REGISTRY`'s own `lazy` flag, so a block that silently shipped
+        with every request would fail rather than agree with itself.
         """
-        lazy = {key for key, spec in SECTION_REGISTRY.items() if spec.lazy}
-        self.assertTrue(set(LAZY) <= lazy, "named expensive sections must be lazy")
-        self.assertEqual({SECTION_REGISTRY[key].cost for key in LAZY}, {"expensive"})
+        narrow = requested("ledger")
+        self.assertEqual(sorted(narrow), ["generatedAt", "ledger"],
+                         "a narrow request carries only what it asked for")
+        self.assertNotIn("summary", narrow, "the summary never rides along with ledger")
+        self.assertNotIn("overhead", narrow, "the top-level overhead list is a section of its own")
+        for missing in ("summary.activity", "summary.specs", "summary.overhead"):
+            block = missing.split(".", 1)[1]
+            with self.subTest(block=block):
+                self.assertNotIn(block, (narrow.get("summary") or {}),
+                                 "%s came back without being asked for" % missing)
+                asked = requested(missing)
+                self.assertIn(block, asked["summary"],
+                              "%s must come back when it is asked for" % missing)
+        asked = requested("overhead")
+        self.assertIn("overhead", asked, "the top-level overhead list comes back when asked for")
+
+    def test_a_lazy_section_asked_for_alone_is_the_only_block(self):
+        """Asking for one expensive block returns that block, not the whole summary."""
+        for name in LAZY:
+            with self.subTest(section=name):
+                selected = requested(name)
+                if "." not in name:
+                    # The top-level `overhead` list is its own section.
+                    self.assertEqual(sorted(selected), ["generatedAt", "overhead"])
+                    continue
+                block = name.split(".", 1)[1]
+                self.assertEqual(sorted(selected), ["generatedAt", "summary"])
+                self.assertEqual(sorted(selected["summary"]), sorted(["generatedAt", block]))
 
 
 def parity_paths():

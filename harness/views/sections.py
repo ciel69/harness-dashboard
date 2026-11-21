@@ -22,13 +22,21 @@ no second implementation to drift. Three behaviours, and no fourth:
 * **An unknown, empty or duplicate name** -> `ValueError` naming the word, so
   the request fails loudly instead of rendering a board that quietly lost a
   panel. A duplicate would silently render one key twice, so it is refused too.
+  An unknown name also lists the sections that *are* known, so the caller reads
+  the answer instead of the registry.
+
+A section key **is a payload key**: selection returns a subset of the payload
+and never renames a key. The task rows are `ledger`; `tasks` is a screen name
+from the design document and is not a section, which is why `?sections=tasks`
+is refused rather than translated.
 
 `lazy` says "omitted unless asked for", and it is decided by cost, not by taste.
-It describes the read, not the selection: the registry is a declaration, and the
-selection is what honours it on the request it can see (`summary.build` and
-`summary.freshness` are the two blocks that are only built when their own input
-is present, so they are `lazy` for exactly the reason the payload omits them;
-`summary.specsOnDisk` is built by the one spec scan, and comes with it).
+In this wave it is a claim about the **response**, not about the read: the
+payload is still built whole, and the selection is what a narrowed request does
+not carry (`summary.build` and `summary.freshness` are the two blocks that are
+only built when their own input is present, so they are `lazy` for exactly the
+reason the payload omits them; `summary.specsOnDisk` is built by the one spec
+scan, and comes with it).
 
 The three expensive sections, and why each one is `lazy`:
 
@@ -47,13 +55,15 @@ of the state a payload was cut from, and it belongs to `StateService` in W4.
 Read-only by construction: nothing here opens a file. `full` arrives already
 built, and the selection only drops keys and copies dicts.
 
-One gap, stated plainly so nobody assumes otherwise: the payload is built by
-`build_state` for the whole request, so the selection is what a request saves
-(the bytes on the wire), not what the builder reads. `SnapshotBuilder` still
-reads every source once - the ledger's parity with `/api/state` depends on it -
-and `views/summary.py` still builds each block it always built. Narrowing the
-build itself needs the builder to take the requested keys, which is the
-`StateService` work of W4, together with `revision`.
+One gap, stated plainly so nobody assumes otherwise: the lazy sources are still
+**read**. `build_state` runs for the whole request before `select_sections` is
+called, so `--sections ledger` opens the overhead log and the spec scan exactly
+as the full build does - a directory placed where `harness-overhead.jsonl`
+belongs kills a `--sections ledger` run with `PermissionError`, not a payload
+without it. What the selection narrows is the response: the requested keys and
+nothing else go on the wire, and `harness-overhead.jsonl` is not in it. Narrowing
+the reads is the `StateService` work of W4, where they are memoised and cut to
+the requested keys, together with `revision`.
 """
 from __future__ import annotations
 
@@ -162,15 +172,28 @@ def resolve(names):
     they are trimmed here and matched exactly: a top-level key keeps its
     spelling, `summary.<block>` names a block, and a bare block name is the
     shortcut for the same block.
+
+    An unknown name is refused with the list of what does exist: the caller
+    gets the answer from the message instead of reading the registry.
     """
     name = str(names).strip()
     if not name:
-        raise ValueError("empty section name")
+        raise ValueError("empty section name (%s)" % known_sections())
     if name in SECTION_REGISTRY:
         return name
     if name in ALIASES:
         return ALIASES[name]
-    raise ValueError("unknown section: %s" % name)
+    raise ValueError("unknown section: %s (%s)" % (name, known_sections()))
+
+
+def known_sections():
+    """The names a selection may use, sorted, for an error to quote.
+
+    Built from `SECTION_REGISTRY`, so a section added to the table is named by
+    the next refusal without a second list to keep in step. Block shortcuts are
+    included because `?sections=activity` is a name that works.
+    """
+    return ", ".join(sorted(set(SECTION_REGISTRY) | set(ALIASES)))
 
 
 def split_sections(value):

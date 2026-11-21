@@ -85,7 +85,8 @@ def main(argv=None):
                         help="print the /api/state payload for DIR as one JSON object and exit")
     parser.add_argument("--sections", metavar="A,B",
                         help="with --dump-state, print only these sections of the payload "
-                             "(e.g. tasks,ledger); 'generatedAt' is always included")
+                             "(e.g. ledger,reviews; a section is a payload key, so the task "
+                             "rows are 'ledger', not 'tasks'); 'generatedAt' is always included")
     parser.add_argument("--now", metavar="ISO8601",
                         help="reference clock for --dump-state (default: the real UTC clock)")
     args = parser.parse_args(argv)
