@@ -72,6 +72,15 @@ _Tests: yes_
       "dependsOn": [
         "M4"
       ]
+    },
+    {
+      "id": "M7",
+      "tasks": [
+        "8"
+      ],
+      "dependsOn": [
+        "M4"
+      ]
     }
   ]
 }
