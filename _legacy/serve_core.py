@@ -83,8 +83,12 @@ from harness.sources.orca import repo_root
 # W3a: the reading half of `build_state` lives in `harness/views/state.py` as
 # `SnapshotBuilder`; this file only builds the container out of what it returns.
 # W4a: the snapshot now arrives through `harness/app/service.py` - the service
-# owns the memo, the mutex and the revision, and `build_state` asks it once.
+# owns the memo and the mutex, and `build_state` asks it once.
 from harness.app.container import build_service as _build_service
+# W4a fix 5: the revision describes the payload, so its hash is taken here, over
+# `volatile.normalize(payload)` - the same mask the golden comparison applies.
+from harness.app.service import revision_of as _revision_of
+from harness.views import volatile as _volatile
 from harness.views.state import Snapshot
 # W3b1: the summary is assembled by `harness/views/summary.py`, one builder
 # per block, and `build_summary` below is only the adapter onto it.
@@ -92,6 +96,11 @@ from harness.views.summary import build_summary as _summarise
 # W3b2: `?sections=` is cut by `harness/views/sections.py`, the same function the
 # CLI's `--sections` calls - the handler only hands the query value over.
 from harness.views.sections import select_sections
+
+# The mask a revision is hashed over: one definition, `views/volatile.py`, which
+# `tests/test_state_parity.py` imports for the golden comparison too.
+normalize_volatile = _volatile.normalize
+revision_of = _revision_of
 
 
 def load_orca_repos(cache, path):
@@ -2625,11 +2634,13 @@ def build_state(paths, cache=None, now=None):
 
     `harness.app.container.build_service(paths, now).snapshot()` owns every source
     read and every problem string, in the order the sources have always been read:
-    the service memoises the `Snapshot` behind a mutex and hands back the revision
-    of its content. This function only assembles the payload out of what the
-    `Snapshot` carries. The two resolved source paths (`pricing`, `account`, `db`)
-    stay here because they are what the `sources` block prints: the builder reads
-    exactly the files these strings name.
+    the service memoises the `Snapshot` behind a mutex. This function assembles
+    the payload out of what the `Snapshot` carries, and its `revision` is the
+    content hash of that payload - not of the snapshot - with the volatile paths
+    masked, so the number describes what the client is served and travels with
+    the content instead of the machine (W4a fix 5). The two resolved source paths
+    (`pricing`, `account`, `db`) stay here because they are what the `sources`
+    block prints: the builder reads exactly the files these strings name.
     """
     cache = cache or SourceCache()
     # The three optional paths are resolved here and handed to the builder: the
@@ -2642,7 +2653,7 @@ def build_state(paths, cache=None, now=None):
     service = _build_service(
         dict(paths, pricing=pricing_path, account=account_path, db=db_path),
         now=now, cache=cache)
-    snapshot, revision = service.snapshot()
+    snapshot = service.snapshot()
     ledger = snapshot.ledger
     rules = snapshot.rules
     reviews = snapshot.reviews
@@ -2695,11 +2706,16 @@ def build_state(paths, cache=None, now=None):
     # The row keeps its measured rubles; the estimate arrives as a labelled
     # sibling joined by `key`, never folded into `costRub`.
     attach_credit_estimates(rows, (summary.get("credits") or {}).get("valuation"))
-    return {
+    payload = {
+        # W4a fix 5: the content hash of **this payload**, with the volatile
+        # paths masked, filled in at the bottom once the payload is complete. It
+        # travels with the content: the checkout's root is folded out and a file
+        # mtime the golden already masks is not read by the hash. Held in a
+        # local until the dict is whole, so the key never sits in the value that
+        # is hashed - the revision is a label *about* the payload, not a field
+        # the payload's hash can see itself in.
+        "revision": 0,
         "generatedAt": summary["generatedAt"],
-        # W4a: the content hash of the `Snapshot` this payload was cut from.
-        # Additive and declared in its own golden commit; nothing else moves.
-        "revision": revision,
         # The page can offer a run button only when the server was started
         # with --allow-run; the default stays read-only.
         "allowRun": bool(getattr(DashboardHandler, "allow_run", False)),
@@ -2728,6 +2744,46 @@ def build_state(paths, cache=None, now=None):
         "summary": summary,
         "warnings": warnings,
     }
+    # The revision is taken last, over the payload as the client receives it:
+    # `normalize_volatile` masks the fields the golden masks (a request stamp, a
+    # file mtime), and `revision_of` folds the roots out of the hash - the state
+    # dir every source path sits under, and the fixtures root when that is what
+    # the state dir lives in, because a relocated copy of the fixture puts its
+    # repository beside that copy rather than in a worktree. The placeholder the
+    # payload was assembled with is dropped first, so the number is the hash of a
+    # payload that does not carry a revision at all: a `revision` is a label
+    # about the content, and a label that took part in the hash that produced it
+    # would make two equal payloads disagree. A rebuild of the same files under
+    # the same clock keeps its number; a fresh checkout of the same commit prints
+    # its number instead of its own mtimes'.
+    del payload["revision"]
+    payload["revision"] = revision_of(normalize_volatile(payload),
+                                      _revision_roots(state_dir))
+    return payload
+
+
+def _revision_roots(state_dir):
+    """The roots a revision folds out: the state dir, and the fixtures tree.
+
+    One root is enough when every path is under the state dir, which the
+    container guarantees for the files it reads. A copy of the whole fixture is
+    the case the portability test needs: its repository sits beside its state
+    dir, not under it, so without the wider root the revision of two equal
+    payloads would differ by the directory in a spec's `path` and in the
+    `spec-unreadable` line. The fixtures root is only folded when the state dir
+    genuinely lives inside a `tests/fixtures` tree - never for a user's own
+    state dir, whose sibling directories are none of the hash's business.
+
+    The list never repeats a path, and `revision_of` folds each root in every
+    spelling it can appear as, so a source that recorded the forward-slash form
+    of a directory is folded by the same rule as the native one.
+    """
+    roots = [os.path.abspath(state_dir)]
+    fixtures = os.path.abspath(os.path.join(roots[0], os.pardir, os.pardir))
+    if (os.path.basename(fixtures) == "fixtures"
+            and os.path.basename(os.path.dirname(fixtures)) == "tests"):
+        roots.append(fixtures)
+    return roots
 
 
 def _problems_about(snapshot, value):
