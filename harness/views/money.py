@@ -86,22 +86,32 @@ def _money_row(bucket):
       balance and nothing else, so its dollars are an estimate with the note
       `no-counter` (design.md's API example, requirement 5.3).
 
-    `amount` is the figure in the row's own currency and `amountRub` what it is
-    worth; a provider whose currency is unknown has neither (its estimate, if
-    any, stays in `estimateRub`). An estimate that could not be converted - no
-    `fx[]` period for its day - keeps `amount` and `amountRub: null`, never a
-    zero, and never enters `estimatedRub`.
+    `amount` is the figure in the row's own currency and `amountRub` what that
+    same figure is worth in rubles, so the ratio between them is the fx of the
+    row's day (design.md's example: `amount 324.41`, `currency "USD"`,
+    `amountRub 26675.52`). A reader comparing providers by `amount` compares
+    dollars to dollars and rubles to rubles, never one to the other. A provider
+    whose currency is unknown has neither. An estimate that could not be
+    converted - no `fx[]` period for its day - keeps `amount` and
+    `amountRub: null`, never a zero, and never enters `estimatedRub`.
     """
     currency = bucket["currency"]
     measured, estimate = bucket["measured"], bucket["estimateRub"]
     kind = bucket["kind"]
     if kind == UNKNOWN and estimate is not None:
         kind = ESTIMATE
-    amount = estimate if kind == ESTIMATE else (
-        measured if currency is not None else None)
+    if kind == ESTIMATE:
+        native = bucket["estimateNative"] if bucket["estimateNative"] is not None \
+            else (estimate if currency == "RUB" else None)
+        amount_rub = estimate
+    elif currency is not None:
+        native = bucket["native"]
+        amount_rub = bucket["nativeRub"] if bucket["nativeRub"] is not None \
+            else (native if currency == "RUB" else None)
+    else:
+        native = amount_rub = None
     row = {"provider": bucket["provider"], "currency": currency, "kind": kind,
-           "amount": round4(amount),
-           "amountRub": round4(estimate if kind == ESTIMATE else bucket["measuredRub"]),
+           "amount": round4(native), "amountRub": round4(amount_rub),
            "counter": bucket.get("counter"), "gapPct": bucket.get("gapPct"),
            "source": "bill" if bucket.get("counter") is not None else "sessions"}
     if kind == MEASURED and estimate is not None:
@@ -139,6 +149,12 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None):
     def bucket_of(provider):
         return buckets.setdefault(provider, {
             "provider": provider, "currency": currency_for_provider(provider),
+            # The provider's own figure and the rubles it is worth. They are two
+            # numbers on purpose: `amount` is in the row's currency, `amountRub`
+            # is that amount at the rate of the day, and the ratio between them
+            # is the fx a reader can check.
+            "native": None, "nativeRub": None, "nativePriced": False,
+            "estimateNative": None,
             "measured": None, "measuredRub": None, "estimateRub": None,
             "counter": None, "gapPct": None, "note": None, "kind": UNKNOWN,
             "priced": False, "warnings": []})
@@ -167,9 +183,12 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None):
         else:
             continue
         bucket["measured"] = (bucket["measured"] or 0.0) + amount
+        bucket["native"] = (bucket["native"] or 0.0) + amount
+        bucket["nativePriced"] = True
         bucket["priced"] = True
         if rubric is not None:
             bucket["measuredRub"] = (bucket["measuredRub"] or 0.0) + rubric
+            bucket["nativeRub"] = (bucket["nativeRub"] or 0.0) + rubric
 
     # The estimate side of the same period (a provider's residual sessions, or a
     # counter-less dollar provider's own figures). It is added to `estimateRub`,
@@ -180,6 +199,12 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None):
         bucket = bucket_of(provider)
         bucket["estimateRub"] = rub
         bucket["warnings"] = _merge(bucket["warnings"], currency_warnings(provider))
+
+    # A provider that publishes a bill but no session rows still has money:
+    # its bill is a row of its own, not a gap in the list.
+    if isinstance(account, dict) and isinstance(account.get(BILLED_PROVIDER), dict):
+        if as_num(account[BILLED_PROVIDER].get("spendMonthRub")) is not None:
+            bucket_of(BILLED_PROVIDER)
 
     warnings = []
     for provider in sorted(buckets):
@@ -196,6 +221,12 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None):
                     if counter else None
             bucket["measuredRub"] = counter
             bucket["measured"] = counter
+            # The bill is the provider's own number: `amount` and `amountRub`
+            # are one figure in rubles, so both are the bill and their ratio
+            # is 1 - never a null where the provider did report a figure.
+            bucket["native"] = counter
+            bucket["nativeRub"] = counter
+            bucket["nativePriced"] = True
             bucket["kind"] = MEASURED
         elif bucket["priced"] and bucket["currency"] == "RUB":
             # Provider-reported per-request prices in rubles with no counter to
@@ -212,6 +243,7 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None):
             # (requirement 5.3, design.md's API example). A dollar that could not
             # be converted keeps `amountRub: null` - never a zero.
             bucket["estimateRub"] = bucket["measuredRub"]
+            bucket["estimateNative"] = bucket["native"]
             bucket["measured"] = None
             bucket["measuredRub"] = None
             bucket["kind"] = ESTIMATE

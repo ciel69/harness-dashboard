@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 17307622921121404836,
+  "revision": 11949862897922705088,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6599,11 +6599,11 @@
       "workMinutes": 30.0
     },
     "money": {
-      "confirmedRub": null,
+      "confirmedRub": 412.6,
       "estimatedRub": 254.375,
       "rows": [
         {
-          "amount": 254.375,
+          "amount": 2.75,
           "amountRub": 254.375,
           "counter": null,
           "currency": "USD",
@@ -6612,9 +6612,19 @@
           "note": "no-counter",
           "provider": "deepseek",
           "source": "sessions"
+        },
+        {
+          "amount": 412.6,
+          "amountRub": 412.6,
+          "counter": 412.6,
+          "currency": "RUB",
+          "gapPct": null,
+          "kind": "measured",
+          "provider": "plusvibe",
+          "source": "bill"
         }
       ],
-      "upperBoundRub": 254.375,
+      "upperBoundRub": 666.975,
       "warnings": [
         "no-counter:deepseek"
       ]

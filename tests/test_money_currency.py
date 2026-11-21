@@ -219,9 +219,33 @@ class BlockTests(unittest.TestCase):
         self.assertIsNone(row["counter"])
         self.assertIn("no-counter:deepseek", block["warnings"])
         self.assertIsNone(block["confirmedRub"], "deepseek entered the confirmed total")
-        # Its own figures are still carried, converted at each day's rate.
+        # The row's own figure stays in dollars; `amountRub` is what it is worth.
+        self.assertAlmostEqual(row["amount"], 4.0, msg="amount lost its currency")
         self.assertAlmostEqual(row["amountRub"], 2 * 90.0 + 2 * 95.0)
         self.assertAlmostEqual(block["estimatedRub"], 2 * 90.0 + 2 * 95.0)
+
+    def test_amount_stays_in_the_providers_currency(self):
+        """design.md: `amount 324.41`, `currency "USD"`, `amountRub 26675.52`."""
+        rows = [session("s:1", "2026-11-10", "deepseek", 10.0)]
+        row = money_block(rows)["rows"][0]
+        self.assertEqual(row["currency"], "USD")
+        self.assertAlmostEqual(row["amount"], 10.0)
+        self.assertAlmostEqual(row["amountRub"], 10.0 * 90.0)
+        # The ratio between the two fields is the fx of the row's day.
+        self.assertAlmostEqual(row["amountRub"] / row["amount"], 90.0)
+
+    def test_a_ruble_amount_and_its_rubles_are_the_same_number(self):
+        rows = [session("s:1", "2026-11-10", "routerai", 30.0)]
+        row = money_block(rows)["rows"][0]
+        self.assertEqual(row["currency"], "RUB")
+        self.assertAlmostEqual(row["amount"], 30.0)
+        self.assertAlmostEqual(row["amountRub"], 30.0)
+
+    def test_an_unconvertible_dollar_keeps_its_amount_and_nulls_its_rubles(self):
+        rows = [session("s:1", "2026-09-01", "deepseek", 4.0)]
+        row = money_block(rows)["rows"][0]
+        self.assertAlmostEqual(row["amount"], 4.0, "the dollar figure was lost")
+        self.assertIsNone(row["amountRub"])
 
     def test_the_bill_is_the_measured_figure_and_the_counter(self):
         """A provider with a bill is measured, its counter is that bill."""

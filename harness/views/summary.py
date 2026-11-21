@@ -119,15 +119,17 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         # Requirement 3: the four sorts of number, additive beside `cost`. The
         # estimate half is the one `spend` already builds (the window's dates,
         # the blended rate), so the two blocks cannot price a session twice or
-        # name two different windows. The account is `summary.spend.provider`
-        # - the one block that reads `account.jsonl` - so the bill the money
-        # block compares against is the very bill `spend` prints.
+        # name two different windows. The account is the raw row `account.jsonl`
+        # gave the snapshot, **not** `spend.provider`: that projection drops a
+        # row that is not from today (`account_block`), so a `--now` in the past
+        # would take the bill away from a provider and change its sort. The
+        # bill the block reads must not depend on the reference clock.
         "money": money_view.build_money_block(
             snapshot, snapshot.overhead or (),
             dates=[bucket["start"] for bucket in state["days"]],
             estimator=spend_days_view.estimate_window,
             rates=spend_days_view.derive_model_rates(rows),
-            account=spend.get("provider")),
+            account=snapshot.account),
         # Requirement 4 and 5: one unit, one window. `spend` is what the
         # account paid in rubles, `activity` is what happened on the same days.
         "spend": spend,
