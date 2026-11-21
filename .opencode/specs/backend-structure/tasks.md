@@ -128,7 +128,7 @@ _Tests: yes_
     не меняется при повторном чтении.
   - _Requirements: 4.2_
 
-- [~] 4. W3: `views`
+- [x] 4. W3: `views`
   - Файлы: `harness/views/*.py`, `tests/test_sections.py`.
   - `Snapshot`, `SnapshotBuilder`, `build_summary` разбит по блокам; `SECTION_REGISTRY`
     (секция → источники → стоимость → `lazy`); `?sections=` поддержан.
