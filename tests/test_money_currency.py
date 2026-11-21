@@ -403,8 +403,24 @@ class RouteraiCounterTests(unittest.TestCase):
         self.assertEqual(row["source"], "bill")
         # 365.59 against 400.00 is the -8.6 % the rules name.
         self.assertAlmostEqual(row["gapPct"], -8.6025)
+        # The row is the money charged, in both fields: for a ruble provider
+        # `amount` and `amountRub` are one number, and the compared session sum
+        # is its own field rather than the amount.
+        self.assertAlmostEqual(row["amount"], 400.0, "amount borrowed the session sum")
         self.assertAlmostEqual(row["amountRub"], 400.0, "the counter is not the amount")
+        self.assertAlmostEqual(row["periodRub"], 365.59)
         self.assertNotIn("no-counter:routerai", block["warnings"])
+
+    def test_every_ruble_row_agrees_with_itself(self):
+        """`amount` and `amountRub` are one number for a RUB provider, always."""
+        rows = [routerai_session("s:1", "2026-11-10", 365.59),
+                session("s:2", "2026-11-10", "plusvibe", 12.5)]
+        block = money_block(rows, account=dict(self.ACCOUNT,
+                                               plusvibe={"spendMonthRub": 100.0}))
+        for row in block["rows"]:
+            if row["currency"] == "RUB":
+                self.assertAlmostEqual(row["amount"], row["amountRub"],
+                                       msg="%s: amount and amountRub disagree" % row["provider"])
 
     def test_only_the_same_month_is_compared(self):
         """The window matches the counter's: October's sessions are not in the gap."""
@@ -414,6 +430,22 @@ class RouteraiCounterTests(unittest.TestCase):
         row = block["rows"][0]
         self.assertAlmostEqual(row["gapPct"], 0.0,
                                msg="a previous month was compared with this month's counter")
+
+    def test_a_counter_settles_the_row_even_with_unpriced_sessions(self):
+        """Live RouterAI: 8 unpriced sessions must not re-open the figure.
+
+        The counter already holds every ruble the provider charged, so the
+        sessions it cannot itemise are the residual (`counter - periodRub`), not
+        a second half folded into the amount.
+        """
+        rows = [routerai_session("s:1", "2026-11-10", 300.0),
+                routerai_session("s:2", "2026-11-11", None, priced=False)]
+        block = money_block(rows, account=self.ACCOUNT)
+        row = block["rows"][0]
+        self.assertAlmostEqual(row["amount"], 400.0)
+        self.assertAlmostEqual(row["amountRub"], 400.0)
+        self.assertAlmostEqual(row["periodRub"], 300.0)
+        self.assertAlmostEqual(row["gapPct"], -25.0)
 
     def test_a_counter_without_sessions_is_a_row_of_its_own(self):
         block = money_block([], account=self.ACCOUNT)

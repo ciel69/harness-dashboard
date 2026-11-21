@@ -124,28 +124,27 @@ def _money_row(bucket):
     `amount` is the figure in the row's own currency and `amountRub` what that
     same figure is worth in rubles, so the ratio between them is the fx of the
     row's day (design.md: `amount 324.41`, `currency "USD"`, `amountRub
-    26675.52`). A provider whose currency is unknown has neither; an estimate
-    with no `fx[]` period for its day keeps its amount, nulls its rubles, and
-    never enters `estimatedRub`.
+    26675.52`). For a ruble provider the two are therefore the same number, a
+    counter included: the row is the money the provider charged, and a session
+    sum it is compared with (`gapPct`, `periodRub`) is never the amount. A
+    provider whose currency is unknown has neither; an estimate with no `fx[]`
+    period for its day keeps its amount, nulls its rubles, and never enters
+    `estimatedRub`.
     """
     currency = bucket["currency"]
     estimate = bucket["estimateRub"]
     kind = bucket["kind"] if bucket["kind"] != UNKNOWN or estimate is None \
         else ESTIMATE
     if kind == MEASURED:
-        # A counter, or the measured half with any estimate `_merge_halves`
-        # folded into it. `amount` is the provider's own figure when it has one.
-        amount_rub = bucket["measuredRub"]
+        # `counterRub` is the row's ruble figure (a counter, or the measured half)
+        # and `native` the same money in the row's currency - one number for a
+        # ruble provider. The half-measured provider holds the whole figure on
+        # the estimate side, both halves in both currencies.
+        native, amount_rub = bucket["native"], bucket["counterRub"]
         if bucket["merged"]:
-            amount_rub, native = estimate, bucket["estimateNative"]
-        else:
-            native = bucket["native"] if bucket["native"] is not None \
-                else (amount_rub if currency == "RUB" else None)
-        if amount_rub is None and bucket["nativeRub"] is not None:
-            # The counter (or the whole measured sum) lies outside the window the
-            # row's `amountRub` is read in: `amountRub` is still the money the row
-            # holds, never a null that would drop it out of the bound.
-            amount_rub = bucket["nativeRub"]
+            native, amount_rub = bucket["estimateNative"], estimate
+        if amount_rub is not None and native is None and currency == "RUB":
+            native = amount_rub
     elif kind == ESTIMATE:
         native = bucket["estimateNative"] if bucket["estimateNative"] is not None \
             else (estimate if currency == "RUB" else None)
@@ -157,8 +156,8 @@ def _money_row(bucket):
            "counter": bucket.get("counter"), "gapPct": bucket.get("gapPct"),
            "source": "bill" if bucket.get("counter") is not None else "sessions"}
     if bucket.get("periodRub") is not None:
-        # The sessions the counter is compared with: the only window `gapPct`
-        # can be read in, because the counter covers the month to date.
+        # The session sum the counter is compared with (the month to date), never
+        # the amount.
         row["periodRub"] = round4(bucket["periodRub"])
     if kind == MEASURED and bucket.get("residualRub") is not None:
         # Informational: the part of the bill its sessions do not itemise. It is
@@ -204,14 +203,13 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None, estimate_usd=
 
     def bucket_of(provider):
         return buckets.setdefault(provider, {
-            # `native` is the provider's own figure and `nativeRub` what it is
-            # worth in rubles: two numbers on purpose, so `amount` stays in the
-            # row's currency and `amountRub` is the fx of the row's day.
+            # `native` is the row's figure in its own currency and `nativeRub`
+            # what it is worth in rubles.
             "provider": provider, "currency": currency_for_provider(provider),
             "native": None, "nativeRub": None, "nativePriced": False,
             "estimateNative": None, "unpricedRows": 0, "merged": False,
             "measured": None, "measuredRub": None, "estimateRub": None,
-            "monthRub": None, "pricedTotal": None,
+            "monthRub": None, "pricedTotal": None, "counterRub": None,
             "counter": None, "gapPct": None, "note": None, "kind": UNKNOWN,
             "warnings": []})
 
@@ -253,6 +251,7 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None, estimate_usd=
         if rubric is not None:
             bucket["measuredRub"] = (bucket["measuredRub"] or 0.0) + rubric
             bucket["nativeRub"] = (bucket["nativeRub"] or 0.0) + rubric
+            bucket["counterRub"] = (bucket["counterRub"] or 0.0) + rubric
             day = _money_day(row)
             if period is not None and day and day.startswith(period):
                 bucket["monthRub"] = (bucket["monthRub"] or 0.0) + rubric
@@ -275,10 +274,12 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None, estimate_usd=
                 bucket_of(provider)
 
     # A provider that priced part of its sessions and left the rest unpriced is
-    # known only now: ONE row, as strong as its measured half (`_merge_halves`),
-    # never a measured row plus an estimated twin.
-    for bucket in buckets.values():
-        if bucket["pricedTotal"] is not None and bucket["unpricedRows"]:
+    # known only now: ONE row, as strong as its measured half (`_merge_halves`).
+    # A counter settles it already - its whole figure is the money charged, and
+    # the sessions it cannot itemise are the residual, never a second half.
+    for provider, bucket in buckets.items():
+        if bucket["pricedTotal"] is not None and bucket["unpricedRows"] \
+                and _provider_counter(account, provider)[0] is None:
             _merge_halves(bucket)
 
     warnings = []
@@ -287,20 +288,21 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None, estimate_usd=
         bucket = buckets[provider]
         counter, _source = _provider_counter(account, provider)
         bucket["counter"] = counter
-        # The counter is the provider's own accounting in rubles; the rubles of
-        # the session prices of the same period are its other reader, never an
-        # addition - one measurement, not two. `gapPct` is how far they differ.
+        # The counter is the provider's own accounting in rubles and the row's
+        # figure; the session prices of its own month are what `gapPct` compares
+        # against, kept in `measuredRub` and published as `periodRub`.
         if counter is not None:
             sessions = bucket["monthRub"] if period is not None else bucket["measuredRub"]
             if sessions is not None and counter:
                 bucket["gapPct"] = round4(100.0 * (sessions - counter) / counter)
             bucket["periodRub"] = sessions
-            # The counter is money, not a second currency: `amountRub` is it, and
-            # `amount` only when the row's currency is the counter's own (a
-            # dollar row keeps no native figure rather than borrow rubles).
+            bucket["measured"] = bucket["counterRub"] = counter
+            # `amount` is the same money in the row's currency: the counter for a
+            # ruble provider, and no native figure for a dollar one rather than
+            # borrowing rubles. `nativePriced` records that the figure is the
+            # provider's own, not a session sum.
             bucket["native"] = counter if bucket["currency"] == "RUB" else None
-            bucket["measuredRub"] = bucket["nativeRub"] = counter
-            bucket["measured"] = counter
+            bucket["nativeRub"] = counter
             bucket["nativePriced"] = True
             bucket["kind"] = MEASURED
             # The counter already holds every ruble the sessions account for, so
