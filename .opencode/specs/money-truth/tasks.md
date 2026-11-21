@@ -90,12 +90,21 @@ _Tests: yes_
 
 - [ ] 2. Карта валют и четыре сорта в API
   - Файлы: `harness/domain/currency.py` (новый), `harness/domain/money.py`,
-    `harness/views/spend.py`, `tests/test_money_currency.py`.
+    `harness/sources/journal_rows.py`, `harness/views/spend.py`, `tests/test_money_currency.py`,
+    `tests/test_money_parts.py` (новый).
   - `PROVIDER_CURRENCY`; неизвестный провайдер → `null` + `currency-unknown`; курс только из
     `fx[]` по дате строки; `summary.money` с `confirmedRub`/`estimatedRub`/`upperBoundRub`/
     `rows[]`/`warnings[]`.
+  - Части цены задачи читаются из строки `costs` (`cost_work_rub`, `cost_gate_routine_rub`,
+    `cost_gate_deep_rub`); строки `dispatches` отвечают только за то, сколько частей есть, и
+    `NULL` в их `cost_rub` — не признак неизмеренной части (M17: 92 из 92 gate и 79 из 79 work
+    хранятся пустыми). Роль без диспатчей не даёт части вовсе; роль с диспатчами и без денег в
+    `costs` даёт `unknown`, а не `0 ₽`.
   - Приёмка: одиннадцать свойств из `design.md`; паритет обновлён одним коммитом; `--selftest`
-    зелёный; `summary.cost` и `summary.overhead` по составу не изменились.
+    зелёный; `summary.cost` и `summary.overhead` по составу не изменились; `tests/test_money_parts.py`
+    доказывает три случая M17 (все диспатчи без цены + деньги гейта в `costs` → часть измерена;
+    роль без диспатчей → части нет; диспатчи есть, денег в `costs` нет → `unknown`), и падает,
+    если части снова начнут выводиться из диспатчей.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6_
 
 - [ ] 3. Траты по проекту из сессий
