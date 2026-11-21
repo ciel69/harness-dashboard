@@ -3,10 +3,9 @@
 Where the carrier had one 372-line `build_summary`, this module has the
 assembling function. `build_summary(snapshot, ...)` takes a `Snapshot` and the
 few values the caller owns and hands every block to the builder of its own
-module; `build_frame` keeps the blocks that are the payload's own frame - the
-window, `counts`, `workP90`, `fixShare`, `violations`, `weeks`, `days`,
-`tokens`, `evals`, `limits` and `warnings` - because they describe the
-presentation rather than a subject of it.
+module; `build_frame` keeps the payload's own frame - the window, `counts`,
+`workP90`, `fixShare`, `violations`, `weeks`, `days`, `tokens`, `evals`, `limits`
+and `warnings` - as they describe the presentation, not a subject.
 
 The assignment is:
 
@@ -21,12 +20,12 @@ The assignment is:
     sync        -> views/sync.build_sync_block
     build       -> views/status.build_status_block
     freshness   -> views/freshness.build_freshness_block
+    warnings    -> views/reconcile.warnings (the four codes)
 
 Nothing is renamed, reordered within a block or recomputed: the numbers are the
 carrier's, and `tests/test_state_parity.py` holds the golden byte for byte.
-`warnings` keeps `PROBLEM_ORDER`'s sequence and appends the spec-scan problems.
-Nothing here reads a source: `Snapshot` is the input, and `views/state.py` is the
-only module allowed to read one (requirement 2.7).
+`warnings` keeps `PROBLEM_ORDER`'s order, adds spec-scan problems and the codes
+of `views/reconcile.py`. Nothing here reads a source: `Snapshot` is its input.
 """
 from __future__ import annotations
 
@@ -42,8 +41,9 @@ from harness.views.activity_buckets import add_bucket_cost, add_bucket_tokens, \
     bucket_efficiency, token_block
 from harness.views import activity as activity_view, money as money_view, \
     overhead as overhead_view, projects as projects_view, specs as specs_view, \
-    project_spend as spend_project_view, spend as spend_view, \
-    spend_days as spend_days_view, status as status_view, sync as sync_view
+    project_spend as spend_project_view, reconcile as reconcile_view, \
+    spend as spend_view, spend_days as spend_days_view, status as status_view, \
+    sync as sync_view
 from harness.views.freshness import build_freshness_block
 
 # Limits are the ones the repo policy states, so the status chips and the
@@ -51,7 +51,6 @@ from harness.views.freshness import build_freshness_block
 WORK_LIMIT_MINUTES = 30.0        # "no dispatch over 30 minutes"
 FIX_SHARE_LIMIT_PCT = 10.0       # fix-round share ceiling
 FIRST_GATE_LIMIT_MINUTES = 90.0  # time box to the first gate
-
 
 def _reference(now):
     """`now` as an aware UTC datetime; the wall clock when it is None.
@@ -77,23 +76,23 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
     their claims) - the ledger when nothing passed one. `db_rows`, `cache`,
     `paths`, `source` and `build_root` are the `sync`, `freshness` and `build`
     blocks' own inputs: they describe the request, not the read. The store's
-    rows come off `snapshot.sessions`, its weights off `snapshot.ccusage`.
+    rows come off `snapshot.sessions`, weights off `snapshot.ccusage`.
     """
     rows = snapshot.ledger if rows is None else rows
     now = _reference(now)
     state = build_frame(snapshot, rows, spec_problems, now)
     session_rows = (snapshot.sessions or {}).get("rows") or []
     credits = spend_view.build_credits_block(snapshot, rows)
-    overhead_block = spend_view.priced_kiro_repo_credits(overhead, snapshot.pricing)
+    block = overhead_block = spend_view.priced_kiro_repo_credits(overhead, snapshot.pricing)
     specs, projects = projects_view.build_projects_block(
-        snapshot, overhead_block,
+        snapshot, block,
         spend_view.project_credit_index(
             spend_view.credit_rows(rows, snapshot.overhead,
                                    spend_view.credit_repo_index(rows)),
             snapshot.pricing),
         rows=rows)
     spend = spend_days_view.build_spend_block(
-        snapshot, overhead_block, [bucket["start"] for bucket in state["days"]],
+        snapshot, block, [bucket["start"] for bucket in state["days"]],
         account=account, now=now)
     money = money_view.build_money_block(
         snapshot, snapshot.overhead or (),
@@ -151,11 +150,12 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         summary["sync"] = sync_view.build_sync_block(snapshot, rows, db_rows, now)
     if build_root is not None:
         summary["build"] = status_view.build_status_block(build_root)
+    summary["warnings"] = state["warnings"] + reconcile_view.warnings(summary)
     return summary
 
 
 # --------------------------------------------------------------------------- #
-# the frame: window, counts, KPI chips, the two bucket series, tokens, evals
+# The frame: window, counts, KPI chips, both bucket series, tokens, evals
 # --------------------------------------------------------------------------- #
 
 
