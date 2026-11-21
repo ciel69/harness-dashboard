@@ -30,7 +30,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 # W1: what moved to harness/ comes back here, so every call site in this file
 # keeps working and the behaviour stays bit-identical. A moved definition below
@@ -86,6 +86,9 @@ from harness.views.state import Snapshot, SnapshotBuilder as _snapshot_builder
 # W3b1: the summary is assembled by `harness/views/summary.py`, one builder
 # per block, and `build_summary` below is only the adapter onto it.
 from harness.views.summary import build_summary as _summarise
+# W3b2: `?sections=` is cut by `harness/views/sections.py`, the same function the
+# CLI's `--sections` calls - the handler only hands the query value over.
+from harness.views.sections import select_sections
 
 
 def load_orca_repos(cache, path):
@@ -2853,7 +2856,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._json(200, {k: v for k, v in job.items() if k != "process"})
                 return
             if route == "/api/state":
-                self._json(200, build_state(self.paths, self.cache))
+                # `?sections=a,b` picks the same sections the CLI's `--sections`
+                # does; without it the payload is the whole board, untouched.
+                query = parse_qs(urlparse(self.path).query)
+                sections = (query.get("sections") or [None])[0]
+                try:
+                    state = select_sections(build_state(self.paths, self.cache), sections)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc), "kind": "sections"})
+                    return
+                self._json(200, state)
                 return
             if route == "/health":
                 ledger, problems = load_ledger(self.cache, self.paths["ledger"])
