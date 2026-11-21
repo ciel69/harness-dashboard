@@ -243,14 +243,15 @@ def parity_paths():
 def _select_from_paths(paths, sections):
     """Build the payload from `paths` directly and select `sections` from it.
 
-    The build goes through the carrier's `build_state`, which is what the handler
-    and the CLI call, so the selection is made on exactly the payload a request
-    would carry.
+    The build goes through `harness.app.payload.build_payload`, which is what the
+    handler and the CLI call (W4b), with a context that has runs closed - the CLI
+    dump's own decision, so `allowRun` is `False` by construction rather than by
+    resetting a handler attribute.
     """
-    from _legacy import serve_core
-    serve_core.DashboardHandler.allow_run = False
+    from harness.app import server, payload
+    ctx = server.context_for(paths, allow_run=False, now=parity.reference_now())
     with parity.stamped_fixture():
-        state = serve_core.build_state(dict(paths), now=parity.reference_now())
+        state = payload.build_payload(ctx)
     return select_sections(state, sections)
 
 

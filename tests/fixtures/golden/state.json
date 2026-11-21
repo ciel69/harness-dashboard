@@ -550,7 +550,7 @@
       "revert": []
     }
   ],
-  "revision": 14676034845615430894,
+  "revision": 5771999134636676497,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -7223,7 +7223,7 @@
     "sync": {
       "dispatches": 2,
       "historyFromFiles": 3,
-      "lagSeconds": 0.0,
+      "lagSeconds": "<volatile>",
       "lastEventAt": "2026-11-20T19:09:12.013252Z",
       "openTasks": 2,
       "runningDispatches": 0,

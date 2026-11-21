@@ -1,10 +1,22 @@
-"""The command line: `--dump-state`, `--sections` and the clock, then the carrier's main.
+"""The command line: the container, then the server (W4b).
 
-Until W4 the server itself is still `_legacy/serve_core.main`, so every flag it has
-today keeps its today's meaning. The only additions are `--dump-state`, which prints
-one JSON object for a state directory and exits without opening a port, `--sections`,
-which hands an `a,b` list to the same selection the handler applies to `?sections=`,
-and `--now`, the reference clock that makes that dump repeatable.
+This module is the one place a running dashboard is assembled, and the only
+place that decides what a process may do:
+
+* `--dump-state` prints one JSON object for a state directory and never binds a
+  port; `--sections` cuts that dump the same way `?sections=` cuts a response and
+  `--now` makes it repeatable;
+* every other mode builds **one** `ServerContext` (`harness/app/server.py`) out
+  of the flags and hands it to `DashboardServer`. Nothing is set on a class: the
+  handler reads its server's context, so two servers in one process never share
+  configuration, and a test can build the same container without touching a
+  module-level name;
+* `--selftest` and `--selftest-overhead` are still the carrier's, given the very
+  argv this parser already accepted (W5 moves them).
+
+`allow_run` is decided here and nowhere else: `--no-run` closes it, and a bind
+outside loopback closes it too, because the page's run button must not be
+reachable from another machine.
 """
 import argparse
 import datetime as dt
@@ -12,16 +24,30 @@ import json
 import os
 import sys
 
+from harness.app import server as web
+from harness.app.payload import build_payload
 from harness.config import DEFAULT_EVALS, DEFAULT_STATE_DIR, PRICING_FILE
-from harness.views.sections import select_sections
 from _legacy import serve_core
+
+# The bind addresses that mean "this machine only".
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+# The static table: route -> (file relative to the repository root, content type).
+# Built here, once per process, and handed to the server in its context.
+STATIC_FILES = {
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": (os.path.join("dist", "app.js"), "text/javascript; charset=utf-8"),
+    "/app.js.map": (os.path.join("dist", "app.js.map"), "application/json; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/README.md": ("README.md", "text/plain; charset=utf-8"),
+}
 
 
 def parse_now(value):
-    """`2026-11-20T12:00:00Z`, a naive ISO-8601 stamp or `None` -> aware UTC datetime.
+    """`2026-11-20T12:00:00Z`, a naive ISO stamp or `None` -> aware UTC datetime.
 
-    The carrier's builders already accept a `datetime` or a `date`; this returns an
-    aware UTC `datetime` (or `None` for "use the real clock"), so a naive input is read
+    The builders already accept a `datetime` or a `date`; this returns an aware
+    UTC `datetime` (or `None` for "use the real clock"), so a naive input is read
     as UTC rather than as local time.
     """
     if not value:
@@ -38,19 +64,18 @@ def parse_now(value):
 def dump_state(state_dir, evals, pricing, now, sections=None):
     """One JSON object for `state_dir`, on stdout, and never a port.
 
-    `sections` is the CLI's `a,b` list and goes through the same
-    `select_sections` the handler calls for `?sections=`; `None` prints the
-    whole payload, exactly as before the flag existed.
+    The context is built closed (`allow_run=False`) and with no static table: a
+    dump is data, not a server, so `allowRun` in it is false by construction -
+    not because some handler attribute was reset before the call.
     """
     paths = serve_core.resolve_paths(os.path.abspath(state_dir), os.path.abspath(evals),
                                      pricing)
-    # The CLI is not a server: `allowRun` must not come from whatever the handler
-    # global happens to hold (design.md, "Паритет").
-    serve_core.DashboardHandler.allow_run = False
-    state = select_sections(serve_core.build_state(paths, now=parse_now(now)), sections)
+    ctx = web.context_for(paths, revision_roots=serve_core._revision_roots(paths["state_dir"]),
+                          allow_run=False, now=parse_now(now))
+    state = build_payload(ctx, sections)
     payload = json.dumps(state, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
-    # UTF-8 whatever the console codepage is: the board carries `→` and Cyrillic, and
-    # the contract says UTF-8, not "whatever this terminal happens to be".
+    # UTF-8 whatever the console codepage is: the board carries `→` and Cyrillic,
+    # and the contract says UTF-8, not "whatever this terminal happens to be".
     stream = getattr(sys.stdout, "buffer", None)
     if stream is None:
         sys.stdout.write(payload)
@@ -58,6 +83,27 @@ def dump_state(state_dir, evals, pricing, now, sections=None):
         stream.write(payload.encode("utf-8"))
         stream.flush()
     return 0
+
+
+def server_context(paths, host, allow_run, now=None, evals=None):
+    """The `ServerContext` one serving process runs on.
+
+    `paths` is the resolved path map, `host` the bind address (`allow_run` was
+    already narrowed by it in `main`), `evals` the carrier's job runner. The
+    revision roots and the static table are the repository's own, computed once
+    so two requests cannot disagree about either.
+    """
+    return web.context_for(
+        paths,
+        revision_roots=serve_core._revision_roots(paths["state_dir"]),
+        allow_run=allow_run,
+        host=host,
+        static=STATIC_FILES,
+        build_root=serve_core.BASE_DIR,
+        evals=evals,
+        started_at=dt.datetime.now(dt.timezone.utc),
+        now=now,
+    )
 
 
 def main(argv=None):
@@ -99,6 +145,39 @@ def main(argv=None):
             sys.stderr.write("serve.py: %s\n" % exc)
             return 2
 
-    # Everything else - the server, --selftest, --selftest-overhead, --no-run - is the
-    # carrier's untouched main, given the very argv this parser already accepted.
-    return serve_core.main(argv)
+    if args.selftest_overhead:
+        return serve_core.selftest_overhead(os.path.abspath(args.selftest_overhead))
+
+    paths = serve_core.resolve_paths(os.path.abspath(args.state_dir),
+                                     os.path.abspath(args.evals), args.credits_pricing)
+    if args.selftest:
+        return serve_core.selftest(paths)
+
+    # The run button is offered only where it can be honoured: not with
+    # `--no-run`, and never to a caller that is not this machine.
+    allow_run = (not args.no_run) and args.host in LOOPBACK
+    ctx = server_context(paths, args.host, allow_run,
+                         evals=serve_core.EVAL_JOBS)
+    try:
+        server = web.make_server(args.host, args.port, ctx)
+    except OSError as exc:
+        print("cannot bind %s:%d - %s" % (args.host, args.port, exc), file=sys.stderr)
+        return 2
+
+    print("harness-dashboard %s  read-only" % serve_core.VERSION)
+    print("  url     http://%s:%d" % (args.host, args.port))
+    print("  ledger  %s" % paths["ledger"])
+    print("  rules   %s" % paths["rules"])
+    print("  reviews %s" % paths["reviews_dir"])
+    print("  evals   %s%s" % (paths["evals"],
+                              "" if os.path.exists(paths["evals"])
+                              else "  (missing, empty state)"))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")
+    finally:
+        # A killed dashboard must not leave an eval process tree behind.
+        serve_core.EVAL_JOBS.cancel_all()
+        server.server_close()
+    return 0
