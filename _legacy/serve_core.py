@@ -52,7 +52,7 @@ from harness.domain.violations import VIOLATION_KINDS, outcome_of, row_violation
 # `Problem` through `Problem.render()`, so every call site in this file keeps its
 # old shape and `/api/state` does not move a byte. `as_bool` and `DataError`
 # stay here because the carrier still uses both directly.
-from harness.config import (ACCOUNT_FILE, DB_FILE, LEDGER_FILE, ORCA_FILE,
+from harness.config import (ACCOUNT_FILE, LEDGER_FILE, ORCA_FILE,
                             OVERHEAD_FILE, PRICING_FILE, REVIEWS_DIR, RULES_FILE)
 from harness.sources import account as account_source, evals as evals_source, \
     journal as journal_source, ledger as ledger_source, orca as orca_source, \
@@ -239,11 +239,10 @@ CREATE TABLE IF NOT EXISTS events (
 """
 
 
-# This is the very class the sources raise: it is defined in
-# `harness/sources/cache.py` and re-exported here, so an `except DataError` in this
-# file catches what a source raises. A second, carrier-owned class would look the
-# same and catch nothing.
-from harness.sources.cache import DataError
+# `DataError` — the very class the sources raise — is imported once above from
+# `harness/sources/cache.py`, so an `except DataError` in this file catches what a
+# source raises. A second, carrier-owned class would look the same and catch
+# nothing.
 
 
 # --------------------------------------------------------------------------- #
@@ -1893,15 +1892,6 @@ def add_stale_claims(violations, rows):
     violations["total"] = total
     violations["status"] = "green" if total == 0 else "red"
     return violations
-
-
-def load_orca_task_keys(cache, path):
-    """Orca's own task keys, for telling a claimed `[~]` from an orphan (adapter).
-
-    An absent or unreadable state file gives an empty set: nothing can be proven
-    to be missing from a list that was never read.
-    """
-    return orca_source.load_orca_task_keys(cache, path).data
 
 
 SYNC_STALE_LAG_SECONDS = 120.0

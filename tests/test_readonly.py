@@ -152,9 +152,19 @@ def _connect_uri_arguments(call: ast.Call) -> list[ast.AST]:
 
 
 def _is_uri_connection(call: ast.Call) -> bool:
-    """True when ``sqlite3.connect`` was told its target is a URI (``uri=True``)."""
-    if len(call.args) > 5:
-        return True
+    """True when ``sqlite3.connect`` was told its target is a URI (``uri=True``).
+
+    The flag is decided by the argument, never by the arity of the call: a
+    ``connect`` with seven positional arguments and no ``uri=True`` opens a
+    plain path, and the old ``len(call.args) > 5`` guess would have called that a
+    URI. ``uri=True`` as a positional argument is the sixth parameter of
+    ``sqlite3.connect`` (``database, timeout, detect_types, isolation_level,
+    check_same_thread, factory, ...``): ``uri`` is the seventh, so a positional
+    ``True`` at that slot is honoured too. Anything else - an unknown value, a
+    missing flag - is not a URI connection.
+    """
+    if len(call.args) > 6:
+        return isinstance(call.args[6], ast.Constant) and call.args[6].value is True
     for keyword in call.keywords:
         if keyword.arg == "uri":
             return isinstance(keyword.value, ast.Constant) and keyword.value.value is True
@@ -167,10 +177,11 @@ def _is_readonly_uri(call: ast.Call, module_strings: dict[str, str] | None = Non
     The string may be a literal (``"file:x?mode=ro"``) or built from a template
     that contains ``mode=ro`` (``"file:%s?mode=ro" % path``, a module constant,
     ``.format(...)``, an f-string) - see ``_uri_template``. The result must also
-    be a URI connection, because ``mode=ro`` only constrains a URI. A plain path,
-    formatted or not, has no ``mode=ro`` in its template and is still reported.
+    be a URI connection (``uri=True``), because ``mode=ro`` only constrains a
+    URI. A plain path, formatted or not, has no ``mode=ro`` in its template and
+    is still reported.
     """
-    if not _is_uri_connection(call):
+    if not _connect_uri_arguments(call):
         return False
     for argument in _connect_uri_arguments(call):
         if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
@@ -178,7 +189,7 @@ def _is_readonly_uri(call: ast.Call, module_strings: dict[str, str] | None = Non
         else:
             text = _uri_template(argument, module_strings)
         if text is not None and text.startswith("file:") and "mode=ro" in text:
-            return True
+            return _is_uri_connection(call)
     return False
 
 
@@ -298,6 +309,20 @@ PLAIN_FORMATTED = (
 )
 
 
+# The arity of the call says nothing about the connection: a plain path handed
+# to a many-argument `connect` (the old `len(args) > 5` guess called that a URI)
+# is still a write connection, and a URI whose target has no `mode=ro` is still
+# reported even though `uri=True` was passed.
+ARITY_IS_NOT_A_URI = (
+    'import sqlite3\n'
+    '\n'
+    'def write(db):\n'
+    '    sqlite3.connect(db, 30.0, 0, None, False, None, False)\n'
+    '    sqlite3.connect(db, uri=True)\n'
+    '    sqlite3.connect("file:x.db?mode=rw", uri=True)\n'
+)
+
+
 class ReadOnlyTests(unittest.TestCase):
     def test_real_package_does_not_write(self):
         """Requirement 3.1: the shipped package holds no write operation."""
@@ -352,6 +377,24 @@ class ReadOnlyTests(unittest.TestCase):
                 all("sqlite3.connect without mode=ro" in item for item in found), found
             )
 
+
+    def test_arity_does_not_decide_uri_ness(self):
+        """Requirement 3.1: a plain path with many arguments is still a write.
+
+        The detector reads the arguments - `mode=ro` in the target *and*
+        `uri=True` - instead of guessing from the number of arguments, so a
+        seven-argument `connect` on a plain path, `uri=True` on a path, and a
+        `mode=rw` URI are all reported.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sources").mkdir()
+            (root / "sources" / "x.py").write_text(ARITY_IS_NOT_A_URI, encoding="utf-8")
+            found = scan(root)
+            self.assertEqual(len(found), 3, found)
+            self.assertTrue(
+                all("sqlite3.connect without mode=ro" in item for item in found), found
+            )
 
     def test_exception_list_is_closed(self):
         """Requirement 3.2: every exception carries its own reason, none is blank."""
