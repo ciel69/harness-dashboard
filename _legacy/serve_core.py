@@ -46,6 +46,52 @@ from harness.domain.money import row_is_priced, session_currency, session_parts,
 from harness.domain.rates import BLENDED_CONFIDENCE, ESTIMATE_REASON, MIN_RATE_TOKENS, \
     derive_model_rates
 from harness.domain.violations import VIOLATION_KINDS, outcome_of, row_violations
+# W2: the eight sources moved to `harness/sources/`. The loader definitions at
+# the end of this section are thin adapters: each one calls its source, unpacks
+# the `SourceResult` back into today's `(data, problems)` tuple and renders every
+# `Problem` through `Problem.render()`, so every call site in this file keeps its
+# old shape and `/api/state` does not move a byte. `as_bool` and `DataError`
+# stay here because the carrier still uses both directly.
+from harness.config import (ACCOUNT_FILE, DB_FILE, LEDGER_FILE, ORCA_FILE,
+                            OVERHEAD_FILE, PRICING_FILE, REVIEWS_DIR, RULES_FILE)
+from harness.sources import account as account_source, evals as evals_source, \
+    journal as journal_source, ledger as ledger_source, orca as orca_source, \
+    overhead as overhead_source, pricing as pricing_source, \
+    reviews as reviews_source, rules as rules_source, \
+    specs_on_disk as specs_source
+from harness.sources.cache import DataError, SourceCache
+from harness.sources.journal import (CLAIM_STALE_MINUTES, DB_FILE, DB_SCHEMA_VERSION,
+                                     DB_TIMEOUT_SEC, HISTORY_FIELDS, MONEY_FIELDS,
+                                     build_claims, build_db_rows, db_available,
+                                     load_db_state, open_db)
+from harness.sources.ledger import as_bool
+from harness.sources.specs_on_disk import (_spec_item_key, _spec_item_number,
+                                           _spec_key, _scan_spec_key, spec_stamp)
+
+# The repository roots come back as adapters too: `load_orca_repos` and
+# `load_orca_task_keys` moved to `harness/sources/orca.py`, and every call site here
+# still unpacks today's tuple (or reads the plain set of keys).
+from harness.sources import orca as orca_source
+# The vocabularies the summary blocks read:
+from harness.sources.evals import EVAL_RESULTS, EVALS_REQUIRED
+from harness.sources.ledger import LEDGER_BOOL, LEDGER_NUMERIC, LEDGER_REQUIRED, OUTCOMES
+from harness.sources.overhead import (OVERHEAD_BY_DESIGN, OVERHEAD_HOT_RUB,
+                                      OVERHEAD_KINDS, OVERHEAD_NUMERIC,
+                                      OVERHEAD_REQUIRED)
+from harness.sources.pricing import PRICING_INVALID, PRICING_REQUIRED
+from harness.sources.rules import RULES_REQUIRED, RULE_STATUSES
+from harness.sources.orca import repo_root
+
+
+def load_orca_repos(cache, path):
+    """Repository roots from `orca-orch.json`, deduplicated by repo (adapter)."""
+    result = orca_source.load_orca_repos(cache, path)
+    return result.data, [problem.render() for problem in result.problems]
+
+
+def load_orca_task_keys(cache, path):
+    """Orca's own task keys, or an empty set when there is no state (adapter)."""
+    return orca_source.load_orca_task_keys(cache, path).data
 from harness.util.numbers import as_num, percentile, round2, round4
 from harness.util.timeutil import parse_ts
 
@@ -54,23 +100,13 @@ VERSION = "1.0.0"
 DEFAULT_STATE_DIR = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state")
 DEFAULT_EVALS = r"E:\my-projects\harness-lab\evals.jsonl"
 
-LEDGER_FILE = "harness-ledger.jsonl"
-RULES_FILE = "harness-rules.jsonl"
-REVIEWS_DIR = "harness-reviews"
-OVERHEAD_FILE = "harness-overhead.jsonl"
-ORCA_FILE = "orca-orch.json"
+# The state-file names live with the sources that open them; `harness.config`
+# re-exports them for the one place that spells a path, and this file reads them
+# from there.
 # The provider's own account line - one JSON object per sync run, the newest row
 # winning. Written by the sync wrapper, read here and never called for.
-ACCOUNT_FILE = "harness-account.jsonl"
-# The orchestrator writes this SQLite journal at the moment of each event; the
-# server only ever opens it `mode=ro`. Missing is a state (the files fallback),
-# never an error - the hooks that create it land independently of this server.
-DB_FILE = "harness.db"
-DB_SCHEMA_VERSION = 1
-DB_TIMEOUT_SEC = 1.0
-# Requirement 2.3/2.5: a claim is stuck only past this many minutes of `[~]`
-# with no commit of its own. The journal being old is its own block (`sync`).
-CLAIM_STALE_MINUTES = 40.0
+# The orchestrator's journal: `DB_FILE`, `DB_SCHEMA_VERSION`, `DB_TIMEOUT_SEC` and
+# `CLAIM_STALE_MINUTES` moved to `harness/sources/journal.py`, imported above.
 EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
 ORCA_ORCH = os.path.join(os.path.expanduser("~"), ".config", "opencode", "scripts", "orca-orch.ps1")
 ORCA_STATE = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state", "orca-orch.json")
@@ -120,62 +156,21 @@ BUILD_COMMAND = "npm run build"
 BUILD_MTIME_TOLERANCE_MS = 2000.0   # file systems round mtimes; 2 s covers it
 BUILD_MISSING_BODY = "app.js is not built: run npm run build\n"
 
-LEDGER_REQUIRED = ("key", "repo", "task", "outcome", "createdAt")
-LEDGER_NUMERIC = (
-    "attempts", "continuations", "workFailed", "workWithExit", "gateRounds",
-    "fixRounds", "deepGates", "minutesToFirstGate", "minutesTotal",
-    "workMinutesSum", "workMinutesMax", "credits", "creditsWork",
-    "creditsGate", "creditCap",
-    # Rubles and tokens travel separately from Kiro credits: they are a
-    # different unit and are never added together.
-    "tokensIn", "tokensOut", "cacheRead",
-    "costRub", "costReported", "costWorkRub", "costGateRoutineRub",
-    "costGateDeepRub", "costPriced", "costUnpriced", "costForeign", "costUnfiltered",
-)
-LEDGER_BOOL = ("tzUnknown", "overCap")
-OUTCOMES = ("merged", "closed", "active", "open")
-# What a journal row borrows from its ledger row until `backfill` prices it in
-# `costs` (Requirement 3.1). Money only - the lifecycle stays the journal's.
-MONEY_FIELDS = (
-    "costRub", "costReported", "costWorkRub", "costGateRoutineRub", "costGateDeepRub",
-    "costPriced", "costUnpriced", "costForeign", "costUnfiltered",
-    "tokensIn", "tokensOut", "cacheRead", "credits", "creditsWork", "creditsGate",
-    "creditCap", "overCap",
-)
-# What a journal row borrows from its ledger row: the journal owns the
-# lifecycle, the producer owns the friction measurements. Money has its own
-# list because it is borrowed under its own condition.
-HISTORY_FIELDS = (
-    "fixRounds", "continuations", "workMinutesMax", "workMinutesSum",
-    "minutesToFirstGate", "minutesTotal", "tzUnknown",
-)
+# `LEDGER_REQUIRED`, `LEDGER_NUMERIC`, `LEDGER_BOOL` and `OUTCOMES` moved to
+# `harness/sources/ledger.py` with the reader that walks them.
+# `MONEY_FIELDS` and `HISTORY_FIELDS` moved to `harness/sources/journal.py`.
 
-RULES_REQUIRED = ("id", "status", "metric", "text")
-RULE_STATUSES = ("legacy", "proposed", "active", "reverted")
+# `RULES_REQUIRED`, `RULE_STATUSES`, `EVALS_REQUIRED` and `EVAL_RESULTS` moved to
+# `harness/sources/rules.py` and `harness/sources/evals.py`.
 
-EVALS_REQUIRED = ("run", "task", "result", "at")
-EVAL_RESULTS = ("pass", "fail")
-
-# Overhead: the money and credits the account paid outside a task worktree.
-OVERHEAD_REQUIRED = ("key", "kind", "at")
-OVERHEAD_KINDS = ("session", "residual", "kiro", "account")
-OVERHEAD_HOT_RUB = 10.0
-OVERHEAD_NUMERIC = (
-    "costRub", "tokensIn", "tokensOut", "cacheRead",
-    "providerTotalRub", "dispatchesRub", "requests",
-    "credits", "turns", "balanceRub",
-)
-# Reasons that are not defects: the money is measured in the residual bucket,
-# the unit is Kiro credits (never rubles), or the row is account metadata.
-OVERHEAD_BY_DESIGN = ("covered-by-residual", "credits-are-not-rubles", "informational")
+# `OVERHEAD_REQUIRED`, `OVERHEAD_KINDS`, `OVERHEAD_HOT_RUB`, `OVERHEAD_NUMERIC` and
+# `OVERHEAD_BY_DESIGN` moved to `harness/sources/overhead.py`.
 
 # Kiro credits never become rubles: the price file only lets the summary show
 # what those credits would cost, always as an estimate and never inside cost.
-PRICING_FILE = "harness-credits-pricing.json"
-# No `credits-pricing-missing` code: an absent file is an empty state, reported
-# only through `summary.credits.valuationStatus`. Only a broken file warns.
-PRICING_INVALID = "credits-pricing-invalid:"
-PRICING_REQUIRED = ("tiers", "fx")
+# `PRICING_FILE`, `PRICING_INVALID` and `PRICING_REQUIRED` moved to
+# `harness/sources/pricing.py`; the two literals below are this file's own
+# (`ACCOUNT_UNREADABLE` is the text a `Problem` renders).
 # What a provider bills in. The producer writes this next to the price of each
 # session row; a row without it is an older producer, and its currency is read
 # from the provider name instead (Requirement 1.9). Nothing else is assumed:
@@ -244,8 +239,11 @@ CREATE TABLE IF NOT EXISTS events (
 """
 
 
-class DataError(Exception):
-    """A source could not be parsed or violates the documented contract."""
+# This is the very class the sources raise: it is defined in
+# `harness/sources/cache.py` and re-exported here, so an `except DataError` in this
+# file catches what a source raises. A second, carrier-owned class would look the
+# same and catch nothing.
+from harness.sources.cache import DataError
 
 
 # --------------------------------------------------------------------------- #
@@ -256,14 +254,8 @@ class DataError(Exception):
 # from `harness.util`; `limit_status` from `harness.domain.limits`.
 
 
-def as_bool(value):
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in ("true", "1", "yes")
-    return None
+# `as_bool` moved to `harness/sources/ledger.py` (imported above): the ledger
+# reader and the source that owns the JSONL vocabulary both want it.
 
 
 # --------------------------------------------------------------------------- #
@@ -278,83 +270,8 @@ def as_bool(value):
 # source loading
 # --------------------------------------------------------------------------- #
 
-class SourceCache:
-    """Parsed JSON keyed by (mtime_ns, size). Re-reads only when the file moves."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._entries = {}
-
-    def _signature(self, path):
-        try:
-            stat = os.stat(path)
-        except OSError:
-            return None
-        return (stat.st_mtime_ns, stat.st_size)
-
-    def stat(self, path):
-        """(mtime_ns, size) for a source, or None when it cannot be read at all.
-
-        Freshness compares exactly what the cache keys on, so a file the cache
-        would re-read is a file whose mtime the summary quotes.
-        """
-        return self._signature(path)
-
-    def read_jsonl(self, path):
-        signature = self._signature(path)
-        if signature is None:
-            return None
-        with self._lock:
-            hit = self._entries.get(path)
-            if hit and hit[0] == signature:
-                return hit[1]
-        rows = []
-        with open(path, "r", encoding="utf-8-sig") as handle:
-            for lineno, line in enumerate(handle, 1):
-                text = line.strip()
-                if not text:
-                    continue
-                try:
-                    value = json.loads(text)
-                except json.JSONDecodeError as exc:
-                    raise DataError("%s:%d: %s" % (path, lineno, exc)) from exc
-                if not isinstance(value, dict):
-                    raise DataError("%s:%d: expected a JSON object per line" % (path, lineno))
-                rows.append(value)
-        with self._lock:
-            self._entries[path] = (signature, rows)
-        return rows
-
-    def read_json(self, path):
-        signature = self._signature(path)
-        if signature is None:
-            return None
-        with self._lock:
-            hit = self._entries.get(path)
-            if hit and hit[0] == signature:
-                return hit[1]
-        try:
-            with open(path, "r", encoding="utf-8-sig") as handle:
-                value = json.load(handle)
-        except json.JSONDecodeError as exc:
-            raise DataError("%s: %s" % (path, exc)) from exc
-        with self._lock:
-            self._entries[path] = (signature, value)
-        return value
-
-    def read_text(self, path):
-        signature = self._signature(path)
-        if signature is None:
-            return None
-        with self._lock:
-            hit = self._entries.get(("text", path))
-            if hit and hit[0] == signature:
-                return hit[1]
-        with open(path, "r", encoding="utf-8-sig") as handle:
-            value = handle.read()
-        with self._lock:
-            self._entries[("text", path)] = (signature, value)
-        return value
+# `SourceCache` moved to `harness/sources/cache.py` (imported above): it is what
+# every source reads through, and its `_signature` is `base.file_fingerprint`.
 
 
 def resolve_paths(state_dir, evals_path, pricing_path=None):
@@ -383,249 +300,58 @@ def resolve_paths(state_dir, evals_path, pricing_path=None):
 
 
 def load_ledger(cache, path, strict=False):
-    raw = cache.read_jsonl(path)
-    if raw is None:
-        if strict:
-            raise DataError("missing ledger file: %s" % path)
-        return [], ["ledger file not found: %s" % path]
-    rows, problems = [], []
-    for index, row in enumerate(raw, 1):
-        missing = [name for name in LEDGER_REQUIRED if not str(row.get(name) or "").strip()]
-        if missing:
-            problems.append("ledger row %d: missing %s" % (index, ", ".join(missing)))
-        for field in LEDGER_NUMERIC:
-            value = row.get(field)
-            if value is None or (isinstance(value, str) and not value.strip()):
-                continue
-            if isinstance(value, bool) or as_num(value) is None:
-                problems.append("ledger row %d: %s is not numeric (%r)" % (index, field, value))
-        outcome = row.get("outcome")
-        if outcome and outcome not in OUTCOMES:
-            problems.append("ledger row %d: unknown outcome %r" % (index, outcome))
-        normalized = dict(row)
-        for field in LEDGER_NUMERIC:
-            normalized[field] = as_num(row.get(field))
-        for field in LEDGER_BOOL:
-            normalized[field] = as_bool(row.get(field))
-        normalized["createdAtParsed"] = None
-        stamp = parse_ts(row.get("createdAt"))
-        if stamp is None:
-            problems.append("ledger row %d: unparsable createdAt %r" % (index, row.get("createdAt")))
-        else:
-            normalized["createdAtParsed"] = stamp.isoformat()
-        normalized["violationKinds"] = row_violations(normalized)
-        rows.append(normalized)
-    if problems and strict:
-        raise DataError("%s:\n  %s" % (path, "\n  ".join(problems[:10])))
-    return rows, problems
+    """The ledger rows, or `([], [])` when the file is absent.
+
+    The reader moved to `harness/sources/ledger.py`; this is its adapter: the
+    `SourceResult` unpacked into the tuple every call site takes, and every
+    `Problem` rendered back to the string it always printed.
+    """
+    result = ledger_source.load_ledger(cache, path, strict=strict,
+                                       violations_of=row_violations)
+    return result.data, [problem.render() for problem in result.problems]
 
 
 def load_rules(cache, path, strict=False):
-    raw = cache.read_jsonl(path)
-    if raw is None:
-        if strict:
-            raise DataError("missing rules file: %s" % path)
-        return [], ["rules file not found: %s" % path]
-    rules, problems = [], []
-    for index, row in enumerate(raw, 1):
-        missing = [name for name in RULES_REQUIRED if not str(row.get(name) or "").strip()]
-        if missing:
-            problems.append("rule %d: missing %s" % (index, ", ".join(missing)))
-        status = row.get("status")
-        if status and status not in RULE_STATUSES:
-            problems.append("rule %d: unknown status %r" % (index, status))
-        thresholds = row.get("thresholds")
-        if thresholds is not None and not isinstance(thresholds, dict):
-            problems.append("rule %d: thresholds is not an object" % index)
-        normalized = dict(row)
-        normalized["thresholds"] = thresholds if isinstance(thresholds, dict) else {}
-        normalized["costPerTaskMin"] = as_num(row.get("cost_per_task_min"))
-        normalized["kind"] = outcome_of(row.get("metric"))
-        rules.append(normalized)
-    if problems and strict:
-        raise DataError("%s:\n  %s" % (path, "\n  ".join(problems[:10])))
-    return rules, problems
+    """The rules, or `([], [])` when the file is absent (adapter)."""
+    result = rules_source.load_rules(cache, path, strict=strict, outcome_of=outcome_of)
+    return result.data, [problem.render() for problem in result.problems]
 
 
 def parse_review_md(text):
     """Pull the 'Next actions' and legacy lines out of the companion markdown."""
-    result = {"historyLine": None, "nextActions": [], "legacyNotes": [], "sections": {}}
-    if not text:
-        return None
-    section = None
-    for raw_line in text.splitlines():
-        line = raw_line.rstrip()
-        if line.startswith("History:"):
-            result["historyLine"] = line[len("History:"):].strip()
-            continue
-        if line.startswith("## "):
-            section = line[3:].strip().lower()
-            result["sections"][section] = []
-            continue
-        if section == "next actions" and line.strip():
-            item = re.sub(r"^\d+[.)]\s*", "", line.strip())
-            result["nextActions"].append(item)
-        elif section and section.startswith("legacy") and line.strip().startswith("- "):
-            result["legacyNotes"].append(line.strip()[2:])
-    return result
+    return reviews_source.parse_review_md(text)
 
 
 def load_reviews(cache, directory, strict=False):
-    if not os.path.isdir(directory):
-        # A harness that never produced a review still gets a working dashboard:
-        # the Review view explains how to generate one.
-        return [], ["reviews directory not found: %s (empty state)" % directory]
-    names = sorted(
-        name for name in os.listdir(directory)
-        if name.startswith("harness-review-") and name.endswith(".json")
-    )
-    reviews, problems = [], []
-    for name in names:
-        path = os.path.join(directory, name)
-        data = cache.read_json(path)
-        if not isinstance(data, dict):
-            problems.append("%s: expected a JSON object" % name)
-            continue
-        missing = [key for key in ("date", "history", "decide") if key not in data]
-        if missing:
-            problems.append("%s: missing %s" % (name, ", ".join(missing)))
-        review = {
-            "file": name,
-            "date": str(data.get("date") or ""),
-            "history": data.get("history") if isinstance(data.get("history"), dict) else {},
-            "propose": data.get("propose") if isinstance(data.get("propose"), list) else [],
-            "decide": data.get("decide") if isinstance(data.get("decide"), list) else [],
-            "revert": data.get("revert") if isinstance(data.get("revert"), list) else [],
-            "regressions": data.get("regressions") if isinstance(data.get("regressions"), list) else [],
-            "evals": data.get("evals") if isinstance(data.get("evals"), dict) else {},
-            "markdown": None,
-        }
-        md_path = os.path.join(directory, name[:-5] + ".md")
-        md_text = cache.read_text(md_path)
-        if md_text:
-            review["markdown"] = {"file": os.path.basename(md_path), "text": md_text}
-            review["parsed"] = parse_review_md(md_text)
-        reviews.append(review)
-    reviews.sort(key=lambda item: item["date"])
-    if problems and strict:
-        raise DataError("%s:\n  %s" % (directory, "\n  ".join(problems[:10])))
-    return reviews, problems
+    """The reviews of the directory, or `([], [])` when it is absent (adapter)."""
+    result = reviews_source.load_reviews(cache, directory, strict=strict)
+    return result.data, [problem.render() for problem in result.problems]
 
 
 def load_evals(cache, path, strict=False):
-    if not os.path.exists(path):
-        # Documented as optional: the loop starts with an empty matrix.
-        return [], []
-    raw = cache.read_jsonl(path)
-    rows, problems = [], []
-    for index, row in enumerate(raw or [], 1):
-        missing = [name for name in EVALS_REQUIRED if not str(row.get(name) or "").strip()]
-        if missing:
-            problems.append("eval row %d: missing %s" % (index, ", ".join(missing)))
-        result = row.get("result")
-        if result and result not in EVAL_RESULTS:
-            problems.append("eval row %d: unknown result %r" % (index, result))
-        normalized = dict(row)
-        normalized["minutes"] = as_num(row.get("minutes"))
-        normalized["credits"] = as_num(row.get("credits"))
-        normalized["gateRounds"] = as_num(row.get("gateRounds"))
-        stamp = parse_ts(row.get("at"))
-        normalized["atParsed"] = stamp.isoformat() if stamp else None
-        rows.append(normalized)
-    if problems and strict:
-        raise DataError("%s:\n  %s" % (path, "\n  ".join(problems[:10])))
-    return rows, problems
+    """The eval runs, or `([], [])` when the file is absent (adapter)."""
+    result = evals_source.load_evals(cache, path, strict=strict)
+    return result.data, [problem.render() for problem in result.problems]
 
 
 def load_overhead(cache, path, strict=False):
-    """The overhead source: one JSON object per line, read-only.
+    """The overhead rows, or `([], [])` when the file is absent (adapter).
 
-    A missing file is an empty state, not a problem - the producer has simply
-    not run yet. A broken line is a problem, never a crash: --selftest exits 1
-    and names the line, the running server skips the row and keeps a warning.
+    The reader moved to `harness/sources/overhead.py`: a missing file is an empty
+    state, a broken line is a problem that names it, never a crash.
     """
-    text = cache.read_text(path)
-    if text is None:
-        return [], []
-    rows, problems = [], []
-    for lineno, line in enumerate(text.splitlines(), 1):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            value = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            problems.append("overhead row %d: %s" % (lineno, exc))
-            continue
-        if not isinstance(value, dict):
-            problems.append("overhead row %d: expected a JSON object" % lineno)
-            continue
-        missing = [name for name in OVERHEAD_REQUIRED if not str(value.get(name) or "").strip()]
-        if missing:
-            problems.append("overhead row %d: missing %s" % (lineno, ", ".join(missing)))
-            continue
-        kind = value.get("kind")
-        if kind not in OVERHEAD_KINDS:
-            problems.append("overhead row %d: unknown kind %r" % (lineno, kind))
-            continue
-        row = dict(value)
-        row["key"] = str(value.get("key")).strip()
-        row["at"] = str(value.get("at")).strip()
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["at"]):
-            problems.append("overhead row %d: at is not YYYY-MM-DD (%r)" % (lineno, row["at"]))
-            continue
-        row["repo"] = str(value.get("repo") or "")
-        row["priced"] = bool(as_bool(value.get("priced")))
-        for field in OVERHEAD_NUMERIC:
-            row[field] = as_num(value.get(field))
-        reason = value.get("unpricedReason")
-        row["unpricedReason"] = str(reason).strip() if reason not in (None, "") else None
-        # A price that contradicts its own flag would turn "unknown" into a
-        # number in one direction and hide a measurement in the other.
-        if row["priced"] and row["costRub"] is None:
-            problems.append("overhead row %d: priced=true without a cost" % lineno)
-        if not row["priced"] and row["costRub"] is not None:
-            problems.append("overhead row %d: priced=false with costRub %r" % (lineno, row["costRub"]))
-        rows.append(row)
-    if problems and strict:
-        raise DataError("%s:\n  %s" % (path, "\n  ".join(problems[:10])))
-    return rows, problems
+    result = overhead_source.load_overhead(cache, path, strict=strict)
+    return result.data, [problem.render() for problem in result.problems]
 
 
 def load_dispatches(cache, path):
-    """Flatten the dispatches of orca-orch.json: what the overhead residual has
-    already attributed to tasks. Missing state is an empty list, not an error."""
-    try:
-        state = cache.read_json(path)
-    except DataError as exc:
-        return [], ["orca state unreadable: %s" % exc]
-    if not isinstance(state, dict):
-        return [], []
-    records = list((state.get("tasks") or {}).values())
-    archive = state.get("archive")
-    if isinstance(archive, list):
-        records += archive
-    dispatches = []
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        for item in record.get("dispatches") or []:
-            if not isinstance(item, dict):
-                continue
-            stamp = parse_ts(item.get("startedAt"))
-            dispatches.append({
-                "repo": record.get("repo") or "",
-                "task": record.get("task") or "",
-                "role": item.get("role") or "",
-                "status": item.get("status") or "",
-                "startedAt": item.get("startedAt"),
-                # A dispatch belongs to the UTC day it started and is never
-                # split between days: the ledger's createdAt is a task date.
-                "day": stamp.date().isoformat() if stamp else None,
-                "costRub": as_num(item.get("costRub")),
-                "costSource": str(item.get("costSource") or ""),
-            })
-    return dispatches, []
+    """The dispatches of orca-orch.json, flattened (adapter).
+
+    What the overhead residual has already attributed to tasks; missing state is
+    an empty list, not an error.
+    """
+    result = orca_source.load_dispatches(cache, path)
+    return result.data, [problem.render() for problem in result.problems]
 
 
 # --------------------------------------------------------------------------- #
@@ -638,123 +364,25 @@ def load_dispatches(cache, path):
 
 
 def _validate_pricing(raw):
-    """(pricing, problems). One broken rule invalidates the whole file: a wrong
-    rate would silently turn an estimate into a number that reads as measured."""
-    def bad(field):
-        return None, [PRICING_INVALID + field]
+    """(pricing, problems) for one parsed price file (adapter).
 
-    if not isinstance(raw, dict):
-        return bad("root")
-    for name in PRICING_REQUIRED:
-        if name not in raw:
-            return bad(name)
-    if not isinstance(raw.get("tiers"), list):
-        return bad("tiers")
-    if not isinstance(raw.get("fx"), list):
-        return bad("fx")
-
-    tiers, rate_on_day = [], {}
-    for entry in raw["tiers"]:
-        if not isinstance(entry, dict):
-            return bad("tiers")
-        # Two sources of truth for the rate would let them disagree.
-        if "usdPerCredit" in entry:
-            return bad("tiers.usdPerCredit")
-        tier_id = str(entry.get("id") or "").strip()
-        if not tier_id:
-            return bad("tiers.id")
-        credits = as_num(entry.get("credits"))
-        if credits is None or credits <= 0:
-            return bad("tiers.credits")
-        usd = as_num(entry.get("usd"))
-        if usd is None or usd <= 0:
-            return bad("tiers.usd")
-        day = pricing_day(entry.get("validFrom"))
-        if day is None:
-            return bad("tiers.validFrom")
-        rate = usd / credits
-        # Several packages may start on one day only while they cost the same
-        # (1000/$20, 2000/$40, 5000/$100 are all 0.02). Two different rates on
-        # one day would make `rateRef` - and the estimate - a lie.
-        known = rate_on_day.setdefault(day, rate)
-        if abs(known - rate) > 1e-12:
-            return bad("tiers.validFrom")
-        tiers.append({"id": tier_id, "credits": credits, "usd": usd,
-                      "validFrom": day, "usdPerCredit": rate})
-
-    fx, fx_days = [], set()
-    for entry in raw["fx"]:
-        if not isinstance(entry, dict):
-            return bad("fx")
-        day = pricing_day(entry.get("validFrom"))
-        if day is None:
-            return bad("fx.validFrom")
-        kind = as_num(entry.get("rubPerUsd"))
-        if kind is None or kind <= 0:
-            return bad("fx.rubPerUsd")
-        if day in fx_days:
-            return bad("fx.validFrom")
-        fx_days.add(day)
-        fx.append({"rubPerUsd": kind, "validFrom": day})
-
-    subscriptions = []
-    if "subscriptions" in raw:
-        if not isinstance(raw["subscriptions"], list):
-            return bad("subscriptions")
-        seen = set()
-        for entry in raw["subscriptions"]:
-            if not isinstance(entry, dict):
-                return bad("subscriptions")
-            sub_id = str(entry.get("id") or "").strip()
-            if not sub_id or sub_id in seen:
-                return bad("subscriptions.id")
-            seen.add(sub_id)
-            usd = as_num(entry.get("usd"))
-            if usd is None or usd <= 0:
-                return bad("subscriptions.usd")
-            if entry.get("period") != "month":
-                return bad("subscriptions.period")
-            start = pricing_day(entry.get("validFrom"))
-            if start is None:
-                return bad("subscriptions.validFrom")
-            until = None
-            if entry.get("activeUntil") not in (None, ""):
-                until = pricing_day(entry.get("activeUntil"))
-                if until is None:
-                    return bad("subscriptions.activeUntil")
-            name = entry.get("name")
-            subscriptions.append({"id": sub_id,
-                                  "name": str(name).strip() if name else sub_id,
-                                  "usd": usd, "period": "month",
-                                  "validFrom": start, "activeUntil": until})
-
-    return {"tiers": tiers, "fx": fx,
-            "overage": raw.get("overage"),
-            "subscriptions": subscriptions,
-            "currency": raw.get("currency")}, []
+    One broken rule invalidates the whole file: a wrong rate would silently turn
+    an estimate into a number that reads as measured.
+    """
+    pricing, problems = pricing_source._validate_pricing(raw, pricing_day)
+    return pricing, [problem.render() for problem in problems]
 
 
 def load_pricing(cache, path, strict=False):
-    """The owner-authored price file, read-only and cached by (mtime_ns, size).
+    """The owner-authored price file (adapter).
 
-    An absent file is a state, not a problem: `pricing` stays None, which the
-    summary reports as `valuationStatus = "missing"`, and nothing is added to
-    `warnings` - a warning is for a broken source, not an optional one. A file
-    that is there but doubtful is `credits-pricing-invalid:<field>`.
+    An absent file is a state, not a problem: `pricing` stays None and nothing is
+    added to `warnings`. A file that is there but doubtful renders as
+    `credits-pricing-invalid:<field>`.
     """
-    pricing, problems = None, None
-    try:
-        raw = cache.read_json(path)
-    except DataError:
-        problems = [PRICING_INVALID + "json"]
-    else:
-        if raw is None:
-            problems = []
-        else:
-            pricing, problems = _validate_pricing(raw)
-    if problems and strict:
-        raise DataError("%s: %s" % (path, ", ".join(problems)))
-    return pricing, problems
+    result = pricing_source.load_pricing(cache, path, strict=strict,
+                                         pricing_day=pricing_day)
+    return result.data, [problem.render() for problem in result.problems]
 
 
 # `rate_selection`, `rate_ref`, `rate_of` and `rate_at` moved to
@@ -1019,41 +647,17 @@ def estimated_sessions(overhead, rates, dates=None):
 
 
 def load_account(cache, path, today=None, strict=False):
-    """The provider's newest account row, or (None, [warning]).
+    """The provider's newest account row, or (None, [warning]) (adapter).
 
-    The file is a JSONL of sync runs and the newest row wins - a row written
-    yesterday is still the newest, and it is `build_spend` that refuses to call
-    it today's spend. A malformed shape is reported and yields no row: this
-    block qualifies the money, it never blocks the request.
+    A missing file renders as `account-missing`, an unreadable one as
+    `account-unreadable: <why>`; the block it feeds goes null either way and the
+    request still answers, because the money it qualifies is already on the board.
     """
-    today = today if isinstance(today, dt.date) else dt.datetime.now(dt.timezone.utc).date()
-    try:
-        rows = cache.read_jsonl(path)
-    except (OSError, UnicodeDecodeError, DataError) as exc:
-        message = ACCOUNT_UNREADABLE + "%s: %s" % (os.path.basename(path), exc)
-        if strict:
-            raise DataError(message) from exc
-        return None, [message]
-    if rows is None:
-        return None, ["account-missing"]
-    if not rows:
-        return None, [ACCOUNT_UNREADABLE + os.path.basename(path) + ": no rows"]
-
-    stamps = [(parse_ts(row.get("at")), row) for row in rows]
-    dated = [(stamp, row) for stamp, row in stamps if stamp is not None]
-    if not dated:
-        message = ACCOUNT_UNREADABLE + os.path.basename(path) + ": no row carries a readable at"
-        if strict:
-            raise DataError(message)
-        return None, [message]
-    stamp, row = max(dated, key=lambda item: (item[0], str(item[1].get("at"))))
-    problem = _account_row_problem(row)
-    if problem:
-        message = ACCOUNT_UNREADABLE + problem
-        if strict:
-            raise DataError(message)
-        return None, [message]
-    return _account_row(row), []
+    result = account_source.load_account(cache, path, today=today, strict=strict,
+                                         plusvibe_of=_account_plusvibe,
+                                         deepseek_of=_account_deepseek,
+                                         currency_of=_account_currency)
+    return result.data, [problem.render() for problem in result.problems]
 
 
 # `_account_plusvibe` and `_account_deepseek` moved to `harness.domain.account`;
@@ -1912,32 +1516,8 @@ def spec_name(spec):
     return name.lower(), name
 
 
-def spec_join_name(spec):
-    """The spec's identity for joining a path against a bare name.
-
-    `spec_items.spec` is the spec *name* (`v3-strip-render-perf`), while
-    `tasks.spec` is a *path* (`.kiro/specs/v3-strip-render-perf/tasks.md` for
-    cinderhold, an absolute `E:\\...\\live-sync\\tasks.md` for this repo), so a
-    direct comparison misses and the claim marker comes back null. A value shaped
-    like `.../<name>/tasks.md` yields `<name>` - its parent directory - and a
-    value that is already a name is returned as is, only trimmed: the marker row
-    and the task path must normalise to the same string on both sides. Case is
-    kept, because the two sides differ in case (`E:\\...`) and the join is on
-    the name, not on the drive letter.
-    """
-    if spec is None:
-        return ""
-    text = str(spec).strip().rstrip("/\\")
-    if not text:
-        return ""
-    if not re.search(r"[\\/]", text):
-        return text
-    parts = [part for part in re.split(r"[\\/]+", text) if part and part != "."]
-    if not parts:
-        return ""
-    if parts[-1].endswith(".md") and len(parts) > 1:
-        return parts[-2]
-    return parts[-1]
+# `spec_join_name` moved to `harness/sources/specs_on_disk.py` (imported above):
+# the ledger join and the journal join must normalise a spec name identically.
 
 
 def build_specs(rows, credits=None, pricing=None):
@@ -2155,262 +1735,48 @@ def build_projects(rows, specs, overhead=None, credits=None):
 # spec directories on disk
 # --------------------------------------------------------------------------- #
 
-SPEC_TASK_LINE = re.compile(r"^- \[([ x~*])\]")
-SPEC_DIRS = (".kiro/specs", ".opencode/specs")
-SPEC_MODE_LINES = 40
-SPEC_STALE_DAYS = 30
+# The four spec-scan constants below are read by `build_specs_on_disk` and by the
+# selftest that pins the counters; the scan itself is `sources/specs_on_disk.py`.
+SPEC_TASK_LINE = specs_source.SPEC_TASK_LINE
+SPEC_DIRS = specs_source.SPEC_DIRS
+SPEC_MODE_LINES = specs_source.SPEC_MODE_LINES
+SPEC_STALE_DAYS = specs_source.SPEC_STALE_DAYS
 SPEC_FIXTURES = os.path.join(BASE_DIR, "tests", "fixtures", "specs")
 
 
 def _git_root(path):
     """Repository root of a checkout or a worktree, without running git.
 
-    A worktree carries `.git` as a file pointing at `<repo>/.git/worktrees/<name>`,
-    so the real root is read from that pointer; a plain checkout owns a `.git`
-    directory and is the root itself.
+    Kept as the one-line delegation the spec scan uses: `repo_root` moved to
+    `harness/sources/orca.py`, and the scan reads a root through the same
+    definition instead of a second copy of it.
     """
-    if not path:
-        return None
-    root = os.path.normpath(path)
-    if not os.path.isdir(root):
-        return None
-    git = os.path.join(root, ".git")
-    if os.path.isdir(git):
-        return root
-    if not os.path.isfile(git):
-        return None
-    try:
-        with open(git, "r", encoding="utf-8-sig") as handle:
-            line = handle.readline().strip()
-    except OSError:
-        return None
-    if not line.lower().startswith("gitdir:"):
-        return None
-    target = os.path.normpath(line.split(":", 1)[1].strip().replace("/", os.sep))
-    parts = target.split(os.sep)
-    lowered = [part.lower() for part in parts]
-    if ".git" not in lowered:
-        return None
-    base = os.sep.join(parts[:lowered.index(".git")])
-    return base if base and os.path.isdir(base) else None
+    return orca_source._git_root(path)
 
 
-def repo_root(path, repo):
-    """Repository root of an Orca task path.
-
-    The recorded worktree may already be gone: its parent is then the container
-    of this repo's worktrees, and any surviving sibling still points at the root
-    where the specs live.
-    """
-    root = _git_root(path)
-    if root:
-        return root
-    normalised = os.path.normpath(path) if path else ""
-    container = os.path.dirname(normalised)
-    if not container or os.path.basename(container).lower() != repo.lower():
-        return None
-    if not os.path.isdir(container):
-        return None
-    try:
-        names = sorted(os.listdir(container))
-    except OSError:
-        return None
-    for name in names:
-        root = _git_root(os.path.join(container, name))
-        if root:
-            return root
-    return None
-
-
-def load_orca_repos(cache, path):
-    """Repository roots from `orca-orch.json`: `tasks[].path` → the repo it belongs to.
-
-    Ten worktrees of one project are one repository, so the roots are deduplicated
-    by repo name; a repo whose directory is gone is a warning, never a failure.
-    """
-    try:
-        state = cache.read_json(path)
-    except DataError as exc:
-        return [], ["orca state unreadable: %s" % exc]
-    if not isinstance(state, dict):
-        return [], []
-    paths = {}
-    for record in (state.get("tasks") or {}).values():
-        if not isinstance(record, dict):
-            continue
-        repo = str(record.get("repo") or "").strip()
-        if not repo:
-            continue
-        paths.setdefault(repo, []).append(str(record.get("path") or "").strip())
-    repos, problems = [], []
-    unresolved = []
-    for repo in sorted(paths, key=str.lower):
-        found = None
-        for item in paths[repo]:
-            found = repo_root(item, repo)
-            if found:
-                break
-        if found is None:
-            unresolved.append(repo)
-            continue
-        repos.append((repo, found))
-    # A project whose worktrees are all gone cannot point at its own root, but Orca
-    # keeps repositories side by side. A sibling of a root we did resolve is the
-    # second chance; it still has to be a git repository to count.
-    for repo in unresolved:
-        found = None
-        for _, known in repos:
-            candidate = os.path.join(os.path.dirname(known), repo)
-            if os.path.isdir(candidate) and _git_root(candidate):
-                found = candidate
-                break
-        if found is None:
-            problems.append("repo-missing:%s" % repo)
-            continue
-        repos.append((repo, found))
-    repos.sort(key=lambda item: item[0].lower())
-    return repos, problems
-
-
-def spec_stamp(moment):
-    """UTC datetime -> the ISO shape the rest of the payload uses."""
-    return moment.isoformat().replace("+00:00", "Z")
-
+# `repo_root` and `load_orca_repos` moved to `harness/sources/orca.py` (imported
+# above): the repository roots belong to the Orca state source.
 
 def scan_spec_dir(cache, repo, root, name):
-    """One entry for `<root>/<name>/tasks.md`, plus the warnings it produced.
-
-    The file is read as text and never executed: only lines that start with a
-    checkbox are counted. A file that cannot be decoded still gets an entry with
-    zeros and a `spec-unreadable` warning instead of an exception, so one broken
-    plan never hides the rest of the board.
-    """
-    path = os.path.join(root, name, "tasks.md")
-    if not os.path.isfile(path):
-        return None, []
-    try:
-        mtime = spec_stamp(dt.datetime.fromtimestamp(os.stat(path).st_mtime, dt.timezone.utc))
-    except OSError:
-        mtime = None
-    problems = []
-    try:
-        text = cache.read_text(path)
-    except (OSError, UnicodeDecodeError):
-        text = None
-    if text is None:
-        problems.append("spec-unreadable:%s" % path)
-        text = ""
-    total = open_tasks = in_progress = done = optional = 0
-    mode = None
-    mode_seen = False
-    for index, line in enumerate(text.splitlines()):
-        if not mode_seen and index < SPEC_MODE_LINES and line.startswith("Mode:"):
-            mode_seen = True
-            mode = line[len("Mode:"):].strip() or None
-        match = SPEC_TASK_LINE.match(line)
-        if not match:
-            continue
-        mark = match.group(1)
-        total += 1
-        if mark == "x":
-            done += 1
-        elif mark == "~":
-            in_progress += 1
-        else:
-            # ` ` is open; `*` is the same state with the optional flag on it.
-            open_tasks += 1
-        rest = line[match.end():]
-        if mark == "*" or rest.lstrip().startswith("*") or "(optional)" in rest.lower():
-            optional += 1
-    entry = {
-        "repo": repo,
-        "spec": name,
-        "path": path,
-        "mtime": mtime,
-        "mode": mode,
-        "total": total,
-        "open": open_tasks,
-        "inProgress": in_progress,
-        "done": done,
-        "optional": optional,
-    }
-    return entry, problems
+    """One entry for `<root>/<name>/tasks.md`, plus the warnings it produced (adapter)."""
+    entry, result = specs_source.scan_spec_dir(cache, repo, root, name)
+    return entry, [problem.render() for problem in result.problems]
 
 
-def scan_specs(repos, spec_dirs=SPEC_DIRS, cache=None):
-    """Every `<repo>/<spec dir>/*/tasks.md` as (items, warnings).
-
-    A spec is a directory that holds `tasks.md`; a directory without the file is
-    not on the board yet. Items are sorted by repo and name so the payload and
-    the UI stay stable between requests.
-    """
-    cache = cache or SourceCache()
-    items, warnings = [], []
-    for repo, root in repos:
-        for relative in spec_dirs:
-            base = os.path.join(root, *relative.split("/"))
-            if not os.path.isdir(base):
-                continue
-            try:
-                names = sorted(os.listdir(base))
-            except OSError:
-                warnings.append("spec-unreadable:%s" % base)
-                continue
-            for name in names:
-                if not os.path.isdir(os.path.join(base, name)):
-                    continue
-                entry, problems = scan_spec_dir(cache, repo, base, name)
-                if entry is None:
-                    continue
-                items.append(entry)
-                warnings.extend(problems)
-    items.sort(key=lambda item: (item["repo"].lower(), item["spec"].lower()))
-    # No `spec-name-collision` warning: a shared name is not a defect. Two
-    # repositories are allowed to name their specs alike, and every join into
-    # this list is repo-scoped (`(repo, name)`), so the repeat costs nothing.
-    return items, warnings
+def scan_specs(repos, spec_dirs=specs_source.SPEC_DIRS, cache=None):
+    """Every `<repo>/<spec dir>/*/tasks.md` as (items, warnings) (adapter)."""
+    result = specs_source.scan_specs(repos, spec_dirs=spec_dirs, cache=cache)
+    return result.data, [problem.render() for problem in result.problems]
 
 
 def apply_journal_markers(items, spec_rows):
-    """Disk-scanned spec items with the journal's markers folded in.
+    """Disk-scanned spec items with the journal's markers folded in (adapter).
 
-    `spec_items` holds `repo, spec, num, marker` - one row per task - while the
-    scan holds one entry per spec. Each journal row is counted into its owner
-    spec (`repo` + `spec_name`), and the scan's `inProgress`/`done` are raised to
-    at least that count: the marker is a floor, never a replacement, because the
-    file may hold completed items the journal has simply not been told about.
-    An item no journal row can be joined to is returned untouched.
-
-    Only top-level rows are folded in: the scan counts top-level checkboxes, so
-    a sub-item row (a `num` with a dot, `1.1`, `2.3`) is a different unit and
-    would push `done` past `total`. Sub-items stay in `spec_items`, where they
-    feed the per-item claim, and never move `total`/`done`/`inProgress`.
+    The floor rule moved to `harness/sources/specs_on_disk.py`; a marker row is
+    counted into its owner spec and the scan's counters are raised to it, never
+    replaced by it.
     """
-    if not spec_rows:
-        return items
-    counts = {}
-    for row in spec_rows:
-        num = _spec_item_number(row.get("num"))
-        if num is None or "." in num:
-            continue
-        key = _spec_key(row.get("repo"), row.get("spec"))
-        bucket = counts.setdefault(key, {"inProgress": 0, "done": 0})
-        marker = row.get("marker")
-        if marker == "~":
-            bucket["inProgress"] += 1
-        elif marker == "x":
-            bucket["done"] += 1
-    out = []
-    for item in items:
-        merged = dict(item)
-        bucket = counts.get(_scan_spec_key(item.get("repo"), item.get("spec")))
-        if bucket:
-            merged["inProgress"] = max(int(item.get("inProgress") or 0),
-                                       bucket["inProgress"])
-            merged["done"] = max(int(item.get("done") or 0), bucket["done"])
-        out.append(merged)
-    return out
-
+    return specs_source.apply_journal_markers(items, spec_rows)
 
 def build_specs_on_disk(items, rows, warnings=None, now=None):
     """`summary.specsOnDisk`: the disk scan joined with the ledger by repository.
@@ -2466,289 +1832,28 @@ def build_specs_on_disk(items, rows, warnings=None, now=None):
 # the orchestrator's journal (SQLite, read-only)
 # --------------------------------------------------------------------------- #
 
-def db_uri(path):
-    """`file:` URI for SQLite. `mode=ro` is the whole read-only contract.
-
-    Every path part is percent-encoded, because a `?` or `#` in a folder name
-    would otherwise become a query string and open the wrong file.
-    """
-    full = os.path.abspath(path).replace(os.sep, "/")
-    if re.match(r"^[A-Za-z]:/", full):
-        full = "/" + full
-    return "file:%s?mode=ro" % quote(full, safe="/:")
+# `db_uri` and `open_db` moved to `harness/sources/journal.py` (imported
+# above): `sqlite3` appears only there, and only with `mode=ro`.
 
 
-def open_db(path):
-    """Read-only connection to the journal, or None when there is nothing to read.
-
-    A missing file is a state (`source = "files"`), a locked or half-written
-    one is a warning: neither may ever raise into a request. `mode=ro` also
-    keeps the open from creating the file or a `-wal`/`-shm` pair next to it.
-    """
-    if not path or not os.path.isfile(path):
-        return None
-    try:
-        conn = sqlite3.connect(db_uri(path), uri=True, timeout=DB_TIMEOUT_SEC)
-        conn.row_factory = sqlite3.Row
-        return conn
-    except (sqlite3.Error, OSError):
-        return None
+# `db_rows`, `db_outcome`, `_minutes_between` and `build_claims` moved to
+# `harness/sources/journal_rows.py` (re-exported by `sources/journal.py`).
 
 
-def db_rows(conn, sql, params=()):
-    """One SELECT as dicts; an exception is the caller's to turn into a warning."""
-    return [dict(row) for row in conn.execute(sql, params).fetchall()]
+# `_minutes_between` moved to `harness/sources/journal_rows.py` with the two
+# readers that measure distance between two journal stamps.
 
 
-def db_available(path):
-    """`{path, present, schemaVersion, tasks, dispatches}` - is there a journal to read?
-
-    `tasks`/`dispatches` are row counts, so a fresh schema with nothing in it
-    reads as "present but empty" and the server keeps the files path.
-    """
-    info = {"path": path, "present": False, "schemaVersion": None,
-            "tasks": 0, "dispatches": 0, "error": None}
-    conn = open_db(path)
-    if conn is None:
-        return info
-    info["present"] = True
-    try:
-        row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
-        info["schemaVersion"] = int(row[0]) if row is not None else None
-        info["tasks"] = int(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
-        info["dispatches"] = int(
-            conn.execute("SELECT COUNT(*) FROM dispatches").fetchone()[0])
-    except sqlite3.Error as exc:
-        info["present"] = False
-        info["error"] = str(exc)
-    finally:
-        conn.close()
-    return info
+# `_spec_key`, `_scan_spec_key`, `_spec_item_number` and `_spec_item_key` moved
+# to `harness/sources/specs_on_disk.py` (imported above): both the disk scan and
+# the journal join on them, so they live with the scan.
 
 
-def db_outcome(task):
-    """The ledger vocabulary for one `tasks` row.
-
-    The hooks write the lifecycle into `status` (`merged`, `closed`, `active`),
-    so that column is the primary source - a `merged` row with an empty
-    `merged_at` is still merged, which is exactly how the hooks leave it.
-    Timestamps are only the fallback for a row whose `status` is empty: there,
-    `merged_at` wins over `closed_at`, because a folded branch is still a merge
-    even though closing also stamped the close column.
-    """
-    status = str(task.get("status") or "").strip().lower()
-    if status == "merged":
-        return "merged"
-    if status == "closed":
-        return "closed"
-    if status in ("active", "running"):
-        return "active"
-    if status:
-        return "open"
-    if task.get("merged_at"):
-        return "merged"
-    if task.get("closed_at"):
-        return "closed"
-    return "open"
+# `build_claims` moved to `harness/sources/journal_rows.py`.
 
 
-def _minutes_between(start, end):
-    """Whole minutes from `start` to `end`, or None when either is unknown."""
-    if start is None or end is None:
-        return None
-    return round2((end - start).total_seconds() / 60.0)
-
-
-def _spec_key(repo, spec):
-    """Join key for `spec_items`: repository plus the spec's name.
-
-    Both sides may hold a path (`...\\specs\\<name>\\tasks.md`) or a bare name,
-    so the value goes through `spec_join_name`: a path yields its parent
-    directory, a name stays as is. Keying on a path against a name (or on the
-    last segment alone, which is `tasks.md` for every spec) misses everywhere.
-    """
-    return ((repo or "").strip().lower(), spec_join_name(spec).lower())
-
-
-def _scan_spec_key(repo, spec):
-    """Join key of a scan entry, whose `spec` is already a directory name.
-
-    A disk entry carries the name in `spec`, so the very same normalisation as
-    `_spec_key` applies and both sides meet on `(repo, name)`.
-    """
-    return _spec_key(repo, spec)
-
-
-def _spec_item_number(value):
-    """A task number in the one shape `spec_items.num` uses: trimmed text."""
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
-
-
-def _spec_item_key(repo, spec, num):
-    """Primary key of `spec_items`: `(repo, spec, num)`, never a spec alone.
-
-    One spec holds many items, so keying by `(repo, spec)` made every task of a
-    spec read the last marker written for that spec. The number is the task's
-    own `task_num`; a row without one has no join target.
-    """
-    number = _spec_item_number(num)
-    if number is None:
-        return None
-    return ((repo or "").strip().lower(), spec_join_name(spec).lower(), number)
-
-
-def build_claims(tasks, spec_map, starts=None, now=None):
-    """`key -> claim` for every task row, from the journal's columns only.
-
-    No git call: `last_commit_at` is written by the hook that takes or closes a
-    task (Requirement 1.1), so a page request never shells out. `stale` needs
-    all three conditions - `[~]`, more than 40 minutes since the dispatch
-    started, and no commit after it (an unknown commit is "no commit").
-    `starts` is the latest dispatch start per task; a task without a dispatch
-    has no started_at, so its minutes are `null` rather than 0. The marker is
-    the task's own `spec_items` row, looked up by `(repo, spec, task_num)`; a
-    task without a number or without a row has no marker at all.
-    """
-    starts = starts or {}
-    now = now or dt.datetime.now(dt.timezone.utc)
-    claims = {}
-    for task in tasks:
-        key = task.get("key")
-        started = parse_ts(starts.get(key))
-        last_commit = parse_ts(task.get("last_commit_at"))
-        minutes = _minutes_between(started, now)
-        if started is None or last_commit is None:
-            has_commit = None
-        else:
-            has_commit = last_commit > started
-        item_key = _spec_item_key(task.get("repo"), task.get("spec"),
-                                  task.get("task_num"))
-        marker = spec_map.get(item_key) if item_key else None
-        stale = bool(marker == "~" and minutes is not None
-                     and minutes > CLAIM_STALE_MINUTES and has_commit is not True)
-        claims[key] = {
-            "specMarker": marker,
-            "startedAt": starts.get(key),
-            "minutesSinceStart": minutes,
-            "hasCommit": has_commit,
-            "stale": stale,
-            "orphan": False,
-        }
-    return claims
-
-
-def build_db_rows(tasks, dispatches, gates, costs, spec_map):
-    """Ledger-shaped rows from the journal (Requirement 2.1).
-
-    The field names are the ledger's, because the client and every summary
-    function below read them: `key`, `repo`, `task`, `spec`, `taskNum`,
-    `outcome`, `costRub`, `credits`, `attempts`, `minutesTotal`, `createdAt`,
-    `finalVerdict`. Fields the journal does not hold stay `None`/empty rather
-    than a plausible zero - the UI already prints a missing value as missing.
-    """
-    dispatches_of, gates_of = {}, {}
-    for row in dispatches:
-        dispatches_of.setdefault(row.get("task_key"), []).append(row)
-    for row in gates:
-        gates_of.setdefault(row.get("task_key"), []).append(row)
-    costs_of = {}
-    for row in costs:
-        # The journal may keep a cost row per repo or per task; both are keyed
-        # by the task key, and the last row wins as everywhere else.
-        costs_of[row.get("key")] = row
-
-    rows = []
-    for task in tasks:
-        key = task.get("key")
-        outcome = db_outcome(task)
-        mine = dispatches_of.get(key, [])
-        my_gates = gates_of.get(key, [])
-        cost = costs_of.get(key) or {}
-
-        created = parse_ts(task.get("created_at"))
-        finished = parse_ts(task.get("closed_at")) or parse_ts(task.get("merged_at"))
-        work_minutes = [m for m in (
-            _minutes_between(parse_ts(item.get("started_at")),
-                             parse_ts(item.get("finished_at")))
-            for item in mine) if m is not None]
-        first_gate = [_minutes_between(created, parse_ts(item.get("started_at")))
-                      for item in my_gates]
-        first_gate = [value for value in first_gate if value is not None]
-        verdicts = [str(item.get("verdict") or "").strip()
-                    for item in my_gates if str(item.get("verdict") or "").strip()]
-
-        row = {
-            "key": key,
-            "repo": task.get("repo") or "",
-            "task": task.get("task") or "",
-            "taskNum": str(task.get("task_num") or ""),
-            "spec": task.get("spec") or "",
-            "base": task.get("base") or "",
-            "baseCommit": task.get("base_commit") or "",
-            "mergeHead": task.get("merge_head") or "",
-            "parent": task.get("parent") or "",
-            # The journal's own "produced something" stamp, read by the stall
-            # rule in `summary.sync`. Missing means no commit was ever taken.
-            "lastCommitAt": task.get("last_commit_at"),
-            "outcome": outcome,
-            "attempts": len(mine) or None,
-            "continuations": None,
-            "workFailed": sum(1 for item in mine
-                              if as_num(item.get("exit_code")) not in (None, 0)) or None,
-            "workWithExit": sum(1 for item in mine
-                                if as_num(item.get("exit_code")) is not None) or None,
-            "gateRounds": len(my_gates) or None,
-            "fixRounds": None,
-            "deepGates": sum(1 for item in my_gates
-                             if str(item.get("kind") or "").lower() == "deep") or None,
-            "finalVerdict": verdicts[-1] if verdicts else None,
-            "minutesToFirstGate": round2(min(first_gate)) if first_gate else None,
-            "minutesTotal": _minutes_between(created, finished),
-            "workMinutesSum": round2(sum(work_minutes)) if work_minutes else None,
-            "workMinutesMax": round2(max(work_minutes)) if work_minutes else None,
-            "tzUnknown": None,
-            # Money and credits come from `costs` only. A task without that row
-            # has no price - `null`, never a made-up zero.
-            "costRub": as_num(cost.get("cost_rub")),
-            "costReported": (1 if cost.get("cost_rub") is not None else None),
-            "costWorkRub": as_num(cost.get("cost_work_rub")),
-            "costGateRoutineRub": as_num(cost.get("cost_gate_routine_rub")),
-            "costGateDeepRub": as_num(cost.get("cost_gate_deep_rub")),
-            "costPriced": (1 if cost.get("cost_rub") is not None else None),
-            "costUnpriced": None,
-            "costForeign": None,
-            "costUnfiltered": None,
-            "tokensIn": as_num(cost.get("tokens_in")),
-            "tokensOut": as_num(cost.get("tokens_out")),
-            "cacheRead": as_num(cost.get("cache_read")),
-            "credits": as_num(cost.get("credits")),
-            # Who worked and on what: the journal's `costs` table holds both for
-            # every priced row, and the money path resolves the work currency
-            # from `model` by role (`currency_for_work`). A row with no `costs`
-            # entry keeps `None`, which stays unpriced - never a guessed unit.
-            "model": cost.get("model"),
-            "runtime": cost.get("runtime"),
-            "creditsWork": None,
-            "creditsGate": None,
-            "creditCap": None,
-            "overCap": None,
-            "createdAt": task.get("created_at") or "",
-            "source": "db",
-        }
-        # The raw ledger-only extras the client can render are absent here: the
-        # journal has no run id or effort per task. A copy that carried them
-        # would be a lie about where the number came from. `model` and `runtime`
-        # are not such an extra: the journal itself has no model, but its
-        # `costs` table does, and the money path needs it to resolve the work
-        # currency by role instead of counting the whole cost as unexplained.
-        normalized = dict(row)
-        normalized["createdAtParsed"] = created.isoformat() if created else None
-        normalized["violationKinds"] = row_violations(normalized)
-        rows.append(normalized)
-    return rows
+# `build_db_rows` moved to `harness/sources/journal_rows.py` - the split the W2
+# table allows when one module would pass the 400-line budget.
 
 
 def empty_claim():
@@ -2791,22 +1896,12 @@ def add_stale_claims(violations, rows):
 
 
 def load_orca_task_keys(cache, path):
-    """Orca's own task keys, for telling a claimed `[~]` from an orphan.
+    """Orca's own task keys, for telling a claimed `[~]` from an orphan (adapter).
 
-    An absent or unreadable state file gives an empty set: nothing can be
-    proven to be missing from a list that was never read.
+    An absent or unreadable state file gives an empty set: nothing can be proven
+    to be missing from a list that was never read.
     """
-    try:
-        state = cache.read_json(path)
-    except DataError:
-        return set()
-    if not isinstance(state, dict):
-        return set()
-    keys = set((state.get("tasks") or {}).keys())
-    archive = state.get("archive")
-    if isinstance(archive, list):
-        keys |= {item.get("key") for item in archive if isinstance(item, dict)}
-    return {key for key in keys if key}
+    return orca_source.load_orca_task_keys(cache, path).data
 
 
 SYNC_STALE_LAG_SECONDS = 120.0
@@ -3037,122 +2132,16 @@ def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
 
 
 def load_db_state(path, orca_keys=None, file_rows=None, now=None):
-    """Everything `/api/state` needs from the journal, or None when unavailable.
+    """Everything `/api/state` needs from the journal (adapter).
 
-    One call, one connection, one consistent read. `info` always comes back so
-    the freshness of the source can be reported even when reading a table
-    failed: the rows then fall back to the snapshot instead of disappearing.
-
-    `file_rows` is the ledger snapshot, keyed by `key`. The journal owns the
-    lifecycle; the ledger still owns the history and the money, so a task the
-    journal does not know yet is added from the file, and a journal row with no
-    `costs` entry borrows the file's money fields until `backfill` prices it.
+    The reader moved to `harness/sources/journal.py`: one call, one connection,
+    one consistent read, `mode=ro`. The payload below is the same dict of the same
+    keys; `info` always comes back so the freshness of the source is reportable
+    even when a table could not be read.
     """
-    info = db_available(path)
-    if not info.get("present") or not info.get("tasks"):
-        return {"info": info, "tasks": [], "rows": [], "dispatches": [],
-                "gates": [], "specItems": [], "events": [], "claims": {},
-                "warning": None, "historyFromFiles": 0}
-    conn = open_db(path)
-    if conn is None:  # raced with the writer removing the file
-        info["present"] = False
-        return {"info": info, "tasks": [], "rows": [], "dispatches": [],
-                "gates": [], "specItems": [], "events": [], "claims": {},
-                "warning": None, "historyFromFiles": 0}
-    try:
-        tasks = db_rows(conn, "SELECT * FROM tasks ORDER BY key")
-        dispatches = db_rows(
-            conn, "SELECT * FROM dispatches ORDER BY COALESCE(started_at, '')")
-        gates = db_rows(conn, "SELECT * FROM gates ORDER BY COALESCE(started_at, '')")
-        costs = db_rows(conn, "SELECT * FROM costs")
-        spec_items = db_rows(conn, "SELECT repo, spec, num, marker, updated_at FROM spec_items")
-        stamp = conn.execute(
-            "SELECT MAX(at) FROM events").fetchone()
-        last_event = stamp[0] if stamp is not None else None
-        updated = conn.execute("SELECT MAX(updated_at) FROM tasks").fetchone()
-        last_task = updated[0] if updated is not None else None
-        events = db_rows(conn, "SELECT id, at, kind, task_key, payload FROM events "
-                               "ORDER BY id")
-    except sqlite3.Error as exc:
-        return {"info": info, "tasks": [], "rows": [], "dispatches": [],
-                "gates": [], "specItems": [], "events": [], "claims": {},
-                "warning": "db-unreadable: %s" % exc, "historyFromFiles": 0}
-    finally:
-        conn.close()
-
-    newest = max([stamp for stamp in (parse_ts(last_event), parse_ts(last_task))
-                  if stamp is not None], default=None)
-    info["lastEventAt"] = spec_stamp(newest) if newest else None
-    # One row per task item, so the map is keyed by all three columns of the
-    # `spec_items` primary key; a spec alone would hand every task of that spec
-    # the last marker written for it.
-    spec_map = {}
-    for row in spec_items:
-        item_key = _spec_item_key(row.get("repo"), row.get("spec"), row.get("num"))
-        if item_key is not None:
-            spec_map[item_key] = row.get("marker")
-    # `claim.startedAt` is the task's latest dispatch (Requirement 2.2): a task
-    # without one has no start at all, and its minutes stay null - never 0.
-    latest = {}
-    for item in dispatches:
-        started = parse_ts(item.get("started_at"))
-        if started is None:
-            continue
-        key = item.get("task_key")
-        if key not in latest or started > latest[key]:
-            latest[key] = started
-    starts = {key: spec_stamp(moment) for key, moment in latest.items()}
-    claims = build_claims(tasks, spec_map, starts, now=now)
-    rows = build_db_rows(tasks, dispatches, gates, costs, spec_map)
-    # `orphan` (Requirement 2.2): a task claimed in `spec_items` that Orca does
-    # not know at all. `orca_keys` is `orca-orch.json`'s own key set; with no
-    # state file every row would look orphaned, so an empty set claims nothing.
-    for key, claim in claims.items():
-        claim["orphan"] = bool(orca_keys) and claim["specMarker"] == "~" \
-            and key not in orca_keys
-    if file_rows:
-        # One task is one row: journal keys win, the rest of the history is
-        # appended from the snapshot with the empty claim (the journal never
-        # dispatched them, so there is nothing true to say about them).
-        borrowed = 0
-        known = {row.get("key") for row in rows}
-        journal_by_key = {row.get("key"): row for row in rows}
-        for key, file_row in file_rows.items():
-            if key not in known:
-                carried = dict(file_row)
-                carried["source"] = "files"
-                carried["claim"] = empty_claim()
-                rows.append(carried)
-                continue
-            row = journal_by_key[key]
-            if row.get("costReported") is None:
-                for field in MONEY_FIELDS:
-                    if row.get(field) is None and file_row.get(field) is not None:
-                        row[field] = file_row.get(field)
-            # Friction is borrowed under its own condition, outside the money
-            # `continue`: a row whose cost the journal already knows still has
-            # no rework, continuation or gate latency of its own. A value that
-            # is not None wins, and `0` is a value - a measured zero is never
-            # replaced by a remembered two.
-            took = False
-            for field in HISTORY_FIELDS:
-                if row.get(field) is None and file_row.get(field) is not None:
-                    row[field] = file_row.get(field)
-                    took = True
-            # One row counts once, however many fields it borrowed: the number
-            # is "how many rows came from the snapshot", not a value count.
-            if took:
-                borrowed += 1
-            # `violationKinds` is derived from the row, so it is only true after
-            # the borrow: recompute it once the friction fields are in place.
-            row["violationKinds"] = row_violations(row)
-    else:
-        borrowed = 0
-    info["historyFromFiles"] = borrowed
-    return {"info": info, "tasks": tasks, "rows": rows, "dispatches": dispatches,
-            "gates": gates, "costs": costs, "specItems": spec_items,
-            "events": events, "claims": claims, "warning": None,
-            "historyFromFiles": borrowed}
+    result = journal_source.load_db_state(path, orca_keys, file_rows=file_rows,
+                                         now=now, violations_of=row_violations)
+    return result.data
 
 
 def iso_week_start(moment):
