@@ -207,22 +207,43 @@ class BlockTests(unittest.TestCase):
         self.assertIsNone(block["confirmedRub"])
         self.assertIn("fx-missing:2026-09-01", block["warnings"])
 
-    def test_measured_dollars_are_converted_at_their_own_day(self):
+    def test_a_provider_with_a_balance_and_no_counter_is_an_estimate(self):
+        """Requirement 5.3: no counter, no confirmation - whatever the dollars say."""
         rows = [session("s:1", "2026-11-10", "deepseek", 2.0),
                 session("s:2", "2026-11-20", "deepseek", 2.0)]
         block = money_block(rows)
-        self.assertEqual(block["rows"][0]["kind"], "measured")
-        self.assertEqual(block["rows"][0]["currency"], "USD")
-        self.assertAlmostEqual(block["confirmedRub"], 2 * 90.0 + 2 * 95.0)
+        row = block["rows"][0]
+        self.assertEqual(row["kind"], "estimate", "a counter-less provider confirmed itself")
+        self.assertEqual(row["currency"], "USD")
+        self.assertEqual(row["note"], "no-counter")
+        self.assertIsNone(row["counter"])
         self.assertIn("no-counter:deepseek", block["warnings"])
+        self.assertIsNone(block["confirmedRub"], "deepseek entered the confirmed total")
+        # Its own figures are still carried, converted at each day's rate.
+        self.assertAlmostEqual(row["amountRub"], 2 * 90.0 + 2 * 95.0)
+        self.assertAlmostEqual(block["estimatedRub"], 2 * 90.0 + 2 * 95.0)
 
     def test_the_bill_is_the_measured_figure_and_the_counter(self):
+        """A provider with a bill is measured, its counter is that bill."""
         rows = [session("s:1", "2026-11-10", "plusvibe", 12.5)]
         block = money_block(rows, account={"plusvibe": {"spendMonthRub": 400.0}})
         row = block["rows"][0]
+        self.assertEqual(row["kind"], "measured")
         self.assertEqual(row["source"], "bill")
         self.assertEqual(row["counter"], 400.0)
+        # The row sum is 12.5 against a bill of 400: -96.875 %.
+        self.assertAlmostEqual(row["gapPct"], -96.875)
         self.assertAlmostEqual(block["confirmedRub"], 400.0)
+        self.assertNotIn("no-counter:plusvibe", block["warnings"])
+
+    def test_a_counter_less_provider_keeps_its_own_prices_measured(self):
+        """RouterAI's numbers are its own per-request prices; the gap is named."""
+        rows = [session("s:1", "2026-11-10", "routerai", 30.0)]
+        block = money_block(rows)
+        row = block["rows"][0]
+        self.assertEqual(row["kind"], "measured")
+        self.assertIn("no-counter:routerai", block["warnings"])
+        self.assertAlmostEqual(block["confirmedRub"], 30.0)
 
     def test_estimate_never_enters_confirmed_and_the_bound_is_the_sum(self):
         rows = [session("s:1", "2026-11-10", "plusvibe", 12.5)]
@@ -234,6 +255,20 @@ class BlockTests(unittest.TestCase):
         self.assertAlmostEqual(block["confirmedRub"], 400.0)
         self.assertAlmostEqual(block["estimatedRub"], 61.5)
         self.assertAlmostEqual(block["upperBoundRub"], 461.5)
+        self.assertAlmostEqual(block["upperBoundRub"],
+                               block["confirmedRub"] + block["estimatedRub"])
+
+    def test_confirmed_is_the_bill_plus_the_counter_less_rubles(self):
+        """The shape the design's example asks for, on one small fixture."""
+        rows = [session("s:1", "2026-11-10", "routerai", 30.0),
+                session("s:2", "2026-11-10", "plusvibe", 12.5),
+                session("s:3", "2026-11-10", "deepseek", 2.0)]
+        block = money_block(rows, account={"plusvibe": {"spendMonthRub": 400.0}})
+        kinds = {row["provider"]: row["kind"] for row in block["rows"]}
+        self.assertEqual(kinds, {"routerai": "measured", "plusvibe": "measured",
+                                 "deepseek": "estimate"})
+        self.assertAlmostEqual(block["confirmedRub"], 400.0 + 30.0)
+        self.assertAlmostEqual(block["estimatedRub"], 2 * 90.0)
         self.assertAlmostEqual(block["upperBoundRub"],
                                block["confirmedRub"] + block["estimatedRub"])
 
@@ -252,8 +287,10 @@ class BlockTests(unittest.TestCase):
             estimator=lambda rows, rates, dates: (
                 {"rub": 61.5}, [], {}))
         self.assertIsNone(block["confirmedRub"])
-        self.assertIsNone(block["upperBoundRub"], "a bound over nothing")
         self.assertAlmostEqual(block["estimatedRub"], 61.5)
+        # The bound is confirmed + estimate, so with no confirmed side it is
+        # exactly the estimate - never a number larger than what is known.
+        self.assertAlmostEqual(block["upperBoundRub"], 61.5)
 
     def test_nothing_at_all_is_null_and_an_empty_warning_list(self):
         block = money_block([])

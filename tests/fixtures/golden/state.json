@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 17011915383121666888,
+  "revision": 17307622921121404836,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6599,16 +6599,17 @@
       "workMinutes": 30.0
     },
     "money": {
-      "confirmedRub": 254.375,
-      "estimatedRub": null,
+      "confirmedRub": null,
+      "estimatedRub": 254.375,
       "rows": [
         {
-          "amount": 2.75,
+          "amount": 254.375,
           "amountRub": 254.375,
           "counter": null,
           "currency": "USD",
           "gapPct": null,
-          "kind": "measured",
+          "kind": "estimate",
+          "note": "no-counter",
           "provider": "deepseek",
           "source": "sessions"
         }

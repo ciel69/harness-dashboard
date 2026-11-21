@@ -35,6 +35,10 @@ from harness.util.numbers import as_num, round4
 # instead of summing them.
 BILLED_PROVIDER = "plusvibe"
 
+# The note a row carries when its provider publishes no counter of its own
+# (requirement 5.3, design.md's API example).
+NO_COUNTER = "no-counter"
+
 
 def _money_day(row):
     """The UTC day of a session row: its `at`, else the day of its `startedAt`."""
@@ -51,12 +55,16 @@ def _merge(first, second):
 
 
 def _provider_counter(account, provider):
-    """The counter a provider publishes for itself, or None when it has none.
+    """`(counter, source)` a provider publishes for itself, or `(None, None)`.
 
     PlusVibe is the only provider the account line carries a bill for
-    (`spendMonthRub`); a new provider adds its own branch here together with its
-    currency (M6). DeepSeek publishes a balance and no monthly counter, so it
-    answers None and is named `no-counter` (requirement 5.3).
+    (`spendMonthRub` in every row of `harness-account.jsonl`), so the bill is its
+    counter and its `gapPct` is the difference between the bill and the sum of
+    its session prices. DeepSeek publishes a balance and no monthly counter, and
+    RouterAI has no counter source at all in `harness-account.jsonl`, so both
+    answer `(None, None)` and are named `no-counter` (requirement 5.3, 5.1 -
+    collecting `/api/v1/key.usage` is not wired yet, see `docs/money-rules.md`
+    section 2: the counter exists at the provider, we simply do not read it).
     """
     if not isinstance(account, dict) or provider != BILLED_PROVIDER:
         return None, None
@@ -68,27 +76,40 @@ def _provider_counter(account, provider):
 def _money_row(bucket):
     """One `rows[]` entry: its currency, its sort, its amount in that currency.
 
-    `kind` is decided by what measured it, never by what was converted: a
-    DeepSeek row is `measured` dollars (the producer priced each session) and
-    `amountRub` carries what those dollars became at the day's rate. A row with
-    no currency at all has no amount either - its money is unknown, and the
-    estimate beside it stays in `estimateRub` rather than pretending to be the
-    row's own figure.
+    The sort is what the number is, not what priced it:
+
+    * `measured` for a provider whose figure is a bill or a provider-reported
+      per-request price **and a counter that can confirm it** - PlusVibe's bill
+      and RouterAI's own session prices (requirement 5.1 keeps its numbers even
+      though its counter is not collected yet);
+    * `estimate` for a provider with no counter at all - DeepSeek reports a
+      balance and nothing else, so its dollars are an estimate with the note
+      `no-counter` (design.md's API example, requirement 5.3).
+
+    `amount` is the figure in the row's own currency and `amountRub` what it is
+    worth; a provider whose currency is unknown has neither (its estimate, if
+    any, stays in `estimateRub`). An estimate that could not be converted - no
+    `fx[]` period for its day - keeps `amount` and `amountRub: null`, never a
+    zero, and never enters `estimatedRub`.
     """
     currency = bucket["currency"]
     measured, estimate = bucket["measured"], bucket["estimateRub"]
-    amount = measured if measured is not None else (
-        estimate if currency is not None else None)
-    row = {"provider": bucket["provider"], "currency": currency,
-           "kind": MEASURED if measured is not None else (
-               ESTIMATE if estimate is not None else UNKNOWN),
+    kind = bucket["kind"]
+    if kind == UNKNOWN and estimate is not None:
+        kind = ESTIMATE
+    amount = estimate if kind == ESTIMATE else (
+        measured if currency is not None else None)
+    row = {"provider": bucket["provider"], "currency": currency, "kind": kind,
            "amount": round4(amount),
-           "amountRub": round4(bucket["measuredRub"] if measured is not None
-                               else estimate),
-           "counter": bucket.get("counter"), "gapPct": None,
+           "amountRub": round4(estimate if kind == ESTIMATE else bucket["measuredRub"]),
+           "counter": bucket.get("counter"), "gapPct": bucket.get("gapPct"),
            "source": "bill" if bucket.get("counter") is not None else "sessions"}
-    if measured is not None and estimate is not None:
+    if kind == MEASURED and estimate is not None:
+        # The row reports its bill; the sessions the same bill covers only in
+        # bulk are a second number, and they stay out of `confirmedRub`.
         row["estimateRub"] = round4(estimate)
+    if bucket.get("note"):
+        row["note"] = bucket["note"]
     return row
 
 
@@ -119,7 +140,8 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None):
         return buckets.setdefault(provider, {
             "provider": provider, "currency": currency_for_provider(provider),
             "measured": None, "measuredRub": None, "estimateRub": None,
-            "warnings": []})
+            "counter": None, "gapPct": None, "note": None, "kind": UNKNOWN,
+            "priced": False, "warnings": []})
 
     for row in overhead or ():
         if row.get("kind") != "session":
@@ -145,9 +167,13 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None):
         else:
             continue
         bucket["measured"] = (bucket["measured"] or 0.0) + amount
+        bucket["priced"] = True
         if rubric is not None:
             bucket["measuredRub"] = (bucket["measuredRub"] or 0.0) + rubric
 
+    # The estimate side of the same period (a provider's residual sessions, or a
+    # counter-less dollar provider's own figures). It is added to `estimateRub`,
+    # never to `measured`.
     for provider, rub in sorted((estimate_rub or {}).items()):
         if rub is None:
             continue
@@ -160,18 +186,41 @@ def money_rows(overhead, pricing, account=None, estimate_rub=None):
         bucket = buckets[provider]
         counter, _source = _provider_counter(account, provider)
         bucket["counter"] = counter
-        # The bill measures the provider's own money in rubles; the rubles of
+        # The bill is the provider's own measurement in rubles; the rubles of
         # the session prices of the same period are its other reader, never an
-        # addition - one bill, not two.
+        # addition - one bill, not two. `gapPct` is how far the two differ.
         if counter is not None:
+            sessions = bucket["measuredRub"]
+            if sessions is not None:
+                bucket["gapPct"] = round4(100.0 * (sessions - counter) / counter) \
+                    if counter else None
             bucket["measuredRub"] = counter
-        if counter is None and provider != "opencode" \
-                and (bucket["measured"] is not None or bucket["estimateRub"] is not None):
-            # A provider we have money for, with no counter of its own: named,
-            # not silenced (requirement 5.3).
+            bucket["measured"] = counter
+            bucket["kind"] = MEASURED
+        elif bucket["priced"] and bucket["currency"] == "RUB":
+            # Provider-reported per-request prices in rubles with no counter to
+            # confirm them: measured, and named `no-counter` (RouterAI today -
+            # its `/api/v1/key.usage` is not collected yet, so 5.1 cannot run).
+            bucket["kind"] = MEASURED
+        elif bucket["estimateRub"] is not None:
+            # An estimate with no counter of its own: `estimate`, noted.
+            bucket["kind"] = ESTIMATE
+            bucket["note"] = NO_COUNTER
+        elif bucket["priced"]:
+            # Dollars and no counter: what the producer recorded is all there is,
+            # and a dollar figure only a balance backs is an estimate
+            # (requirement 5.3, design.md's API example). A dollar that could not
+            # be converted keeps `amountRub: null` - never a zero.
+            bucket["estimateRub"] = bucket["measuredRub"]
+            bucket["measured"] = None
+            bucket["measuredRub"] = None
+            bucket["kind"] = ESTIMATE
+            bucket["note"] = NO_COUNTER
+        if counter is None and provider != "opencode" and bucket["kind"] != UNKNOWN:
             bucket["warnings"] = _merge(bucket["warnings"], ["no-counter:%s" % provider])
         warnings = _merge(warnings, bucket["warnings"])
-    return [_money_row(buckets[provider]) for provider in sorted(buckets)], warnings
+    rows = [_money_row(buckets[provider]) for provider in sorted(buckets)]
+    return rows, buckets, warnings
 
 
 def build_money_block(snapshot, overhead, dates=None, estimator=None, rates=None,
@@ -182,20 +231,25 @@ def build_money_block(snapshot, overhead, dates=None, estimator=None, rates=None
     `summary.spend`, and neither is rebuilt - the block is added beside them and
     their keys and nesting stay exactly as they were.
 
-        confirmedRub  the provider bill, plus the measured session prices
-        estimatedRub  the estimates, in rubles, never inside `confirmedRub`
+        confirmedRub  the rows a counter confirms: a provider bill, or its own
+                      session prices while its counter is not collected yet
+        estimatedRub  every `estimate` row, in rubles, never inside `confirmedRub`
         upperBoundRub confirmedRub + estimatedRub
-        rows[]        one per provider, each carrying its `kind`
+        rows[]        one per provider, each carrying its `kind` and its `note`
         warnings[]    `currency-unknown:<p>`, `fx-missing:<day>`, `no-counter:<p>`
 
-    `confirmedRub` is null - not zero - when nothing was measured, and
-    `upperBoundRub` is null with it: a bound over an unknown is still unknown,
-    while a measured bill with an empty estimate side is a bound of its own
+    A provider with no counter cannot confirm anything, so its dollars are an
+    estimate and stay out of `confirmedRub` (requirement 5.3) - the confirmed
+    total is the money a counter or a provider's own price actually reports.
+
+    `confirmedRub` is null - not zero - when nothing was confirmed, and
+    `upperBoundRub` is the sum of the two sides: null only when both are null
     (requirement 6.2/6.3 read these two; the hero row itself is task 6).
 
     The reconciliation codes of task 5 (`counter-gap`, `bill-mismatch`,
     `book-over-bill`, `store-divergence`) are deliberately absent: this task
-    emits only the three codes it owns.
+    emits only the three codes it owns. `gapPct` per row is the counter gap as a
+    number, which is the input those codes will read.
     """
     pricing = getattr(snapshot, "pricing", None)
     rows = getattr(snapshot, "overhead", None) or overhead or ()
@@ -213,19 +267,19 @@ def build_money_block(snapshot, overhead, dates=None, estimator=None, rates=None
                     fx_warnings = _merge(fx_warnings, missing)
                     continue
                 estimate_rub[provider] = (estimate_rub.get(provider) or 0.0) + rub
-    provider_rows, warnings = money_rows(
+    provider_rows, buckets, warnings = money_rows(
         rows, pricing, account=account,
         estimate_rub={provider: round4(rub) for provider, rub in estimate_rub.items()})
-    confirmed_parts = [row["amountRub"] for row in provider_rows
-                       if row["kind"] == MEASURED and row.get("amountRub") is not None]
+    confirmed_parts = [bucket["measuredRub"] for bucket in buckets.values()
+                       if bucket["kind"] == MEASURED and bucket["measuredRub"] is not None]
     confirmed = sum(confirmed_parts) if confirmed_parts else None
-    estimated_parts = []
-    for row in provider_rows:
-        amount = row.get("amountRub") if row["kind"] == ESTIMATE else row.get("estimateRub")
-        if amount is not None:
-            estimated_parts.append(amount)
+    estimated_parts = [row["estimateRub"] for row in provider_rows
+                       if row["kind"] == MEASURED and row.get("estimateRub") is not None]
+    estimated_parts += [row["amountRub"] for row in provider_rows
+                        if row["kind"] == ESTIMATE and row.get("amountRub") is not None]
     estimated = sum(estimated_parts) if estimated_parts else None
-    upper = round4(confirmed + (estimated or 0.0)) if confirmed is not None else None
+    upper = round4((confirmed or 0.0) + (estimated or 0.0)) \
+        if (confirmed is not None or estimated is not None) else None
     warnings = _merge(warnings, fx_warnings)
     return {"confirmedRub": round4(confirmed), "estimatedRub": round4(estimated),
             "upperBoundRub": upper, "rows": provider_rows, "warnings": warnings}
