@@ -38,10 +38,13 @@ PACKAGE = ROOT / "harness"
 PACKAGE_NAME = PACKAGE.name
 
 # Requirement 2.1 - the allowed intra-package edges.
+# `domain.currency` joins `domain.models` for a source that reads a provider's
+# currency off a store it just read (`sources/sessions.py`): the map has one home
+# and a source does not get a copy of it.
 ALLOWED_EDGES: dict[str, frozenset[str]] = {
     "util": frozenset({"util"}),
     "domain": frozenset({"util", "domain"}),
-    "sources": frozenset({"util", "domain.models", "sources"}),
+    "sources": frozenset({"util", "domain.models", "domain.currency", "sources"}),
     "views": frozenset({"util", "domain", "sources", "views"}),
     "telemetry": frozenset({"util", "domain", "sources.base", "telemetry"}),
     "app": frozenset({"util", "domain", "sources", "views", "telemetry", "app"}),

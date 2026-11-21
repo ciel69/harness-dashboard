@@ -132,6 +132,9 @@ _SUMMARY = (
     SectionSpec("specsOnDisk", ("repos", "specs", "journal"), "cheap", False),
     SectionSpec("spend", ("ledger", "journal", "overhead", "pricing", "account"),
                 "cheap", False),
+    # The OpenCode store's own money per project, beside `money` (money-truth 2.1):
+    # a second reader of the same spend, never a substitute for the bill.
+    SectionSpec("spendByProject", ("sessions", "pricing", "ledger"), "cheap", False),
     SectionSpec("sync", ("journal", "dispatches"), "cheap", False),
     SectionSpec("tokens", ("ledger", "journal"), "cheap", False),
     SectionSpec("violations", ("ledger", "journal", "rules"), "cheap", False),
