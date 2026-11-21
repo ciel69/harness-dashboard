@@ -257,7 +257,7 @@ _Tests: yes_
     источников не импортирует, обход и его тесты удалены. Побочно исчез запуск процесса на
     каждой сборке ответа.
 
-- [ ] 5. Сверки и коды нарушений
+- [~] 5. Сверки и коды нарушений
   - _Type: backend_
   - Файлы: `harness/views/summary.py`, `harness-rules.jsonl`-совместимые коды.
   - `counter-gap`, `bill-mismatch`, `no-counter`, `book-over-bill`, `store-divergence`,
@@ -267,7 +267,7 @@ _Tests: yes_
     (1 008,86 против 5 878,09); DeepSeek помечен `no-counter`.
   - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.6_
 
-- [ ] 6. UI: строка сверки и таблица проектов
+- [~] 6. UI: строка сверки и таблица проектов
   - _Type: ui_
   - Файлы: `src/main.js`, `src/i18n.js`, `styles.css`.
   - Под героем: «подтверждено счётчиками X ₽ · оценка Y ₽ · нет счётчика: DeepSeek». На Money —
@@ -283,7 +283,7 @@ _Tests: yes_
     значения; обе локали целы.
   - _Requirements: 6.1, 6.2, 6.3, 6.4_
 
-- [ ] 7. README: раздел про деньги
+- [x] 7. README: раздел про деньги
   - _Type: docs_
   - Файлы: `README.md`.
   - Ссылка на `docs/money-rules.md`, таблица провайдеров, четыре сорта, описание `summary.money`.
