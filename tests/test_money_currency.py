@@ -72,6 +72,11 @@ def money_block(rows, account=None, dates=None):
                                         account=account)
 
 
+def row_sum(block):
+    """The sum of `rows[].amountRub` - what `upperBoundRub` must equal."""
+    return sum(r["amountRub"] for r in block["rows"] if r.get("amountRub") is not None)
+
+
 class MapInOnePlaceTests(unittest.TestCase):
     """Requirement 1.1: `PROVIDER_CURRENCY` has one definition, not four."""
 
@@ -276,11 +281,45 @@ class BlockTests(unittest.TestCase):
             estimator=lambda rows, rates, dates: (
                 {"rub": 61.5}, [], {}),
             account={"plusvibe": {"spendMonthRub": 400.0}})
+        # The residual (61.5) is the part of the bill its sessions do not itemise:
+        # it is INSIDE the 400 bill, so it is shown on the row and in no total.
         self.assertAlmostEqual(block["confirmedRub"], 400.0)
-        self.assertAlmostEqual(block["estimatedRub"], 61.5)
-        self.assertAlmostEqual(block["upperBoundRub"], 461.5)
-        self.assertAlmostEqual(block["upperBoundRub"],
-                               block["confirmedRub"] + block["estimatedRub"])
+        self.assertIsNone(block["estimatedRub"])
+        self.assertAlmostEqual(block["upperBoundRub"], 400.0)
+        self.assertAlmostEqual(block["rows"][0]["residualRub"], 61.5)
+        self.assertAlmostEqual(block["upperBoundRub"], row_sum(block))
+
+    def test_a_residual_never_inflates_the_bound(self):
+        """Live data: bound 30264.679 vs rows 29994.45 - the residual counted twice."""
+        rows = [session("s:1", "2026-11-10", "plusvibe", 12.5),
+                session("s:2", "2026-11-10", "routerai", 30.0),
+                session("s:3", "2026-11-10", "deepseek", 2.0)]
+        block = money_view.build_money_block(
+            Snapshot(rows), rows,
+            estimator=lambda rows, rates, dates: ({"rub": 270.2281}, [], {}),
+            account={"plusvibe": {"spendMonthRub": 400.0}})
+        self.assertAlmostEqual(block["upperBoundRub"], row_sum(block))
+        self.assertAlmostEqual(block["upperBoundRub"], 400.0 + 30.0 + 180.0)
+        self.assertAlmostEqual(block["confirmedRub"] + block["estimatedRub"],
+                               block["upperBoundRub"])
+
+    def test_counter_less_usd_provider_with_priced_and_unpriced_sessions(self):
+        """Gate blocker: the priced part used to vanish from both totals."""
+        rows = [session("s:1", "2026-11-10", "deepseek", 2.0),
+                session("s:2", "2026-11-10", "deepseek", None, priced=False)]
+        block = money_view.build_money_block(
+            Snapshot(rows), rows,
+            estimator=lambda rows, rates, dates: (
+                {"rub": None}, [], {"deepseek": {"2026-11-10": 3.0}}))
+        deepseek = [r for r in block["rows"] if r["provider"] == "deepseek"]
+        self.assertEqual(len(deepseek), 1)
+        self.assertEqual(deepseek[0]["kind"], "estimate")
+        self.assertAlmostEqual(deepseek[0]["amount"], 5.0)
+        self.assertAlmostEqual(deepseek[0]["amountRub"], 5.0 * 90.0)
+        self.assertIsNone(block["confirmedRub"])
+        self.assertAlmostEqual(block["estimatedRub"], 450.0)
+        self.assertAlmostEqual(block["upperBoundRub"], 450.0)
+        self.assertAlmostEqual(block["upperBoundRub"], row_sum(block))
 
     def test_confirmed_is_the_bill_plus_the_counter_less_rubles(self):
         """The shape the design's example asks for, on one small fixture."""
