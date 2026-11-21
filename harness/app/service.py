@@ -16,9 +16,11 @@ Three properties, and they are the whole class:
   **one** build; the second waits and reads the memoised result.
 * **revision** - a stable non-negative integer that changes exactly when the
   snapshot's content changes: the snapshot is canonicalised (sets sorted at
-  every depth), `json.dumps` of it with `sort_keys=True, default=str`, then a
+  every depth), every path under the state directory is folded to a fixed
+  placeholder, `json.dumps` of it with `sort_keys=True, default=str`, then a
   hash truncated to an int. Two snapshots with identical content carry the same
-  revision; any changed value moves it.
+  revision; any changed value moves it, and moving the checkout does not - a
+  revision names content, never the directory the content happens to sit in.
 
 The service owns the memo, not the builder: `builder` is a `SnapshotBuilder`
 the container has already bound to a clock, and the service calls `build` on it
@@ -41,6 +43,34 @@ import time
 # The revision hash is 64 bits of a SHA-256 digest: plenty to make a collision an
 # accident nobody hits, and small enough to spell as a plain integer on a wire.
 _REVISION_BITS = 64
+
+# What every occurrence of the state-dir root becomes before the hash: one fixed
+# string, so a revision names content instead of the directory it was read from.
+_STATE_PLACEHOLDER = "<STATE>"
+
+
+def _root_forms(root):
+    """The ways one directory root is spelled inside the payload, longest first.
+
+    Three spellings, because the hash input is a JSON document and each is a
+    different byte sequence in it: the native form (`\\` on Windows), the
+    forward-slash form the sources record when they normalise a POSIX path, and
+    the JSON-escaped form (`C:\\\\Users\\\\...`) an embedded string carries inside
+    the serialized document. `abspath` and `os.path.normcase` are deliberately
+    not used: `normcase` lower-cases on Windows and would fold a path that
+    differs in case into the same revision, and `abspath` would resolve a
+    relative root the payload never contains.
+    """
+    root = str(root or "")
+    if not root:
+        return ()
+    forms = {
+        root,
+        root.replace("\\", "/"),
+        json.dumps(root)[1:-1],           # the form a JSON string carries
+    }
+    return tuple(sorted(forms, key=len, reverse=True))
+
 
 
 def _canonical(value):
@@ -70,7 +100,7 @@ def _canonical(value):
     return value
 
 
-def revision_of(snapshot):
+def revision_of(snapshot, root=None):
     """The content hash of a `Snapshot`, as a non-negative int.
 
     The dataclass is serialized with `sort_keys=True` so two snapshots whose
@@ -87,8 +117,22 @@ def revision_of(snapshot):
     - which is the honest answer, because the content did change. A rebuild of
     the same files under the same frozen clock is identical content and keeps its
     revision.
+
+    `root` is the state directory the snapshot was read from. A snapshot carries
+    absolute paths - the repo roots resolved from `orca-orch.json`, the source
+    paths, the journal's own `info.path` - and hashing them as they are would
+    make the revision a property of the checkout rather than of the content: the
+    same files in `E:\\my-projects\\...` and in `C:\\Users\\...\\...` would print
+    two numbers, and a fresh clone would disagree with its golden. Every
+    occurrence of the root, in each of the spellings `_root_forms` lists, is
+    folded to `<STATE>` before the digest, so the revision travels with the
+    content. A `root` of `None` (or an empty string) folds nothing and hashes the
+    snapshot exactly as the paths stand, which is what a caller hashing a value
+    with no directory of its own wants.
     """
     payload = json.dumps(_canonical(snapshot), sort_keys=True, default=str)
+    for form in _root_forms(root):
+        payload = payload.replace(form, _STATE_PLACEHOLDER)
     digest = hashlib.sha256(payload.encode("utf-8")).digest()
     return int.from_bytes(digest[: _REVISION_BITS // 8], "big")
 
@@ -105,15 +149,27 @@ class StateService:
     `clock` is the TTL's clock (the monotonic one by default). It is separate
     from the snapshot's `now` on purpose: freshness is a duration, and a wall
     clock that jumps backwards must not keep a stale memo alive.
+
+    `root` is the directory the revision folds out of its snapshot. It defaults
+    to `paths["state_dir"]`, which is the root the snapshot's absolute paths sit
+    under, and a caller only passes it to hash against a different directory.
     """
 
-    def __init__(self, builder, paths, cache=None, ttl_sec=2.0, now=None, clock=None):
+    def __init__(self, builder, paths, cache=None, ttl_sec=2.0, now=None, clock=None,
+                 root=None):
         self.builder = builder
         self.paths = paths
         self.cache = cache
         self.ttl_sec = ttl_sec
         self.now = now
         self._clock = clock or time.monotonic
+        # The directory the revision folds out of the snapshot: the state dir by
+        # default, and never a second knob a caller has to remember - the path
+        # map already names it, so a service built over a fixture copy folds the
+        # copy's own root and nothing else. `None` here is "not given", never "fold
+        # nothing": a service always knows which directory it read, so the
+        # placeholder is what every service revision is built on.
+        self._root = root if root is not None else (paths or {}).get("state_dir") or ""
         self._lock = threading.Lock()
         self._built_at = None      # the clock reading of the memoised build
         self._snapshot = None
@@ -134,7 +190,7 @@ class StateService:
                 return self._snapshot, self._revision
             built = self.builder.build(self.paths, self.cache)
             self._snapshot = built
-            self._revision = revision_of(built)
+            self._revision = revision_of(built, self._root)
             self._built_at = self._clock()
             return self._snapshot, self._revision
 
