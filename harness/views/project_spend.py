@@ -268,6 +268,7 @@ def _project_row(project, rows, pricing, fx_rate):
     return {
         "project": project,
         "sessions": len(sessions),
+        "tokens": int(sum(row.get("tokens") or 0 for row in rows)),
         "unpricedSessions": len(unpriced),
         "parts": {currency: round4(parts[currency]) for currency in CURRENCIES
                   if parts.get(currency)},

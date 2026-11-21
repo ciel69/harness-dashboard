@@ -271,6 +271,7 @@ a { color: var(--blue); }
 .kpi-lines li { overflow-wrap: anywhere; }
 .kpi-lines .is-estimate { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line-2); }
 .kpi-lines .is-missing, .kpi-lines .is-problem { color: var(--yellow); }
+.kpi-recon { margin: 8px 0 0; padding-top: 8px; border-top: 1px dashed var(--line-2); color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .kpi-detail { margin-top: 10px; color: var(--muted); font-size: 12px; }
 .kpi-detail summary { cursor: pointer; width: fit-content; }
 .kpi-detail summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 3px; }

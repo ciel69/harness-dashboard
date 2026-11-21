@@ -814,6 +814,35 @@ function valuationView(credits, warnings, pricingPath) {
   return view;
 }
 
+/* Provider ids from `no-counter:<id>` warnings are named by providerName() below. */
+/* A finite number or null: absence must never read as zero, so every money
+   figure of the hero passes through here before it is printed. */
+export function finiteRub(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/* The one line under the hero: what the providers' counters confirm, what is only
+   an estimate, and who publishes no counter. A payload with no `confirmedRub` prints
+   dashes, never numbers - absence must not read as zero. */
+export function reconciliationLine(block) {
+  if (!block || finiteRub(block.confirmedRub) === null) {
+    return t('money.reconConfirmed', { value: DASH });
+  }
+  const estimate = finiteRub(block.estimatedRub) !== null
+    ? `\u2248 ${money(block.estimatedRub)}`
+    : t('money.reconNoData');
+  const names = (block.warnings || [])
+    .filter((code) => typeof code === 'string' && code.startsWith('no-counter:'))
+    .map((code) => code.slice('no-counter:'.length))
+    .map((id) => providerName(id));
+  const parts = [
+    t('money.reconConfirmed', { value: money(block.confirmedRub) }),
+    t('money.reconEstimate', { value: estimate }),
+  ];
+  if (names.length) parts.push(t('money.reconNoCounter', { providers: names.join(', ') }));
+  return parts.join(' \u00b7 ');
+}
+
 let heroDetailsOpen = false;
 document.addEventListener('toggle', (event) => {
   const node = event.target;
@@ -822,7 +851,7 @@ document.addEventListener('toggle', (event) => {
 
 /* One block for "how much was spent": the measured total (task bill plus spend
    no task record owns), its two parts and, apart and marked, the Kiro estimate.
-   When an estimate exists, it is added to the hero value with ≈. */
+   The big number is the confirmed part; the upper bound is a separate line. */
 function totalSpentCard(summary, warnings) {
   const cost = summaryCost(summary);
   const overhead = summary.overhead || {};
@@ -840,14 +869,11 @@ function totalSpentCard(summary, warnings) {
   const pricingPath = (state.data && state.data.sources && state.data.sources.pricing) || PRICING_FILE_HINT;
   const view = valuationView(summary.credits, warnings, pricingPath);
   
-  // Add Kiro estimate to hero value when it exists
-  const valuation = summary.credits && summary.credits.valuation;
-  const estimatedRub = (valuation && Number.isFinite(valuation.estimatedRub)) ? valuation.estimatedRub : null;
-  const hasEstimate = estimatedRub !== null;
-  const total = hasEstimate && measuredTotal !== null
-    ? measuredTotal + estimatedRub
-    : measuredTotal;
-  const showApprox = hasEstimate;
+  // The hero is the confirmed part only (requirement 6.3): an estimate never
+  // enters a sum with a measured figure, and the upper bound is its own line.
+  const moneyBlock = summary.money || {};
+  const confirmedRub = finiteRub(moneyBlock.confirmedRub);
+  const upperBoundRub = finiteRub(moneyBlock.upperBoundRub);
   
   // The share is computed from the two numbers printed beside it, so the line
   // cannot contradict the hero it sits in.
@@ -870,25 +896,22 @@ function totalSpentCard(summary, warnings) {
     })],
   ];
   if (missing.length) lines.push(['is-missing', t('money.heroMissing', { parts: missing.join(', ') })]);
+  if (upperBoundRub !== null) lines.push(['is-estimate', t('money.heroUpper', { value: money(upperBoundRub) })]);
   if (view.line) lines.push([view.kind === 'problem' ? 'is-problem' : 'is-estimate', view.line, view.title || null]);
 
   const details = (unlinkedRub === null ? [] : [t('money.overheadTitle')]).concat(view.details);
-  
-  let heroTitle = t('money.heroTitle');
-  if (hasEstimate && measuredTotal !== null) {
-    heroTitle = t('money.heroTitleBoth', {
-      measured: money(measuredTotal), estimated: money(estimatedRub),
-    });
-  }
+
+  const heroTitle = t('money.heroTitle');
 
   return `<div class="kpi kpi-hero" data-status="neutral">
     <div class="kpi-head">
       <span class="kpi-label" title="${esc(heroTitle)}">${esc(t('money.heroLabel'))}</span>
     </div>
     <div class="kpi-hero-body">
-      <div class="kpi-value">${total === null ? DASH : `${showApprox ? '≈ ' : ''}${moneyCell(total)}<small>${esc(t('unit.rub'))}</small>`}</div>
+      <div class="kpi-value">${confirmedRub === null ? DASH : `${moneyCell(confirmedRub)}<small>${esc(t('unit.rub'))}</small>`}</div>
       <ul class="kpi-lines">${lines.map(([cls, text, tip]) => `<li${cls ? ` class="${cls}"` : ''}${tip ? ` title="${esc(tip)}"` : ''}>${esc(text)}</li>`).join('')}</ul>
     </div>
+    <p class="kpi-recon" id="money-recon">${esc(reconciliationLine(summary.money))}</p>
     ${details.length ? `<details class="kpi-detail"${heroDetailsOpen ? ' open' : ''}>
       <summary>${esc(t('money.detailSummary'))}</summary>
       ${details.map((text) => `<p>${esc(text)}</p>`).join('')}
@@ -1048,7 +1071,7 @@ const USD_SYMBOL = '$';
 /* Provider ids are display names, not translated: they are the vocabulary the
    invoice and the ledger use, and a name that followed the language switch
    would stop matching them. An id the map does not know prints as it came. */
-const PROVIDER_NAMES = { plusvibe: 'PlusVibe', deepseek: 'DeepSeek' };
+const PROVIDER_NAMES = { plusvibe: 'PlusVibe', deepseek: 'DeepSeek', lmstudio: 'LM Studio' };
 
 function utcDayKey(now) {
   if (now instanceof Date) return now.toISOString().slice(0, PROVIDER_DAY_KEYS);
@@ -2396,6 +2419,7 @@ function renderMoney() {
     $('money-top-table').innerHTML = `<p class="empty-cell">${esc(t('money.empty'))}</p>`;
     note.textContent = '';
     renderOverhead();
+    renderProjectSpend();
     return;
   }
 
@@ -2496,7 +2520,82 @@ function renderMoney() {
     : t('money.foreignNone'))}`;
 
   renderOverhead();
+  renderProjectSpend();
   renderSpecs();
+}
+
+/* Spend per project: the store's own prices, the PlusVibe bill's share and the part
+   of the confirmed total the store cannot see. Rows keep the payload's order. A
+   currency or amount that is absent prints a dash, never 0. */
+function renderProjectSpend() {
+  const host = $('money-projects');
+  if (!host) return;
+  const block = (state.data.summary || {}).spendByProject || {};
+  const rows = block.rows || [];
+  const count = $('money-projects-count');
+  const alloc = $('money-projects-alloc');
+  const residual = $('money-projects-residual');
+  const unknown = $('money-projects-unknown');
+  const part = (value, symbol) => (Number.isFinite(value) ? `${moneyCell(value)} ${symbol}` : DASH);
+
+  if (!rows.length) {
+    host.innerHTML = `<p class="empty-cell">${esc(t('money.projEmpty'))}</p>`;
+    [count, alloc, residual, unknown].forEach((node) => { if (node) node.textContent = ''; });
+    return;
+  }
+
+  if (count) count.textContent = t('money.projCount', { n: rows.length });
+  host.innerHTML = `<table><thead><tr>
+      <th>${esc(t('money.projColProject'))}</th>
+      <th class="num">${esc(t('money.projColSessions'))}</th>
+      <th class="num">${esc(t('money.colTokensShort'))}</th>
+      <th class="num">${esc(t('unit.rub'))}</th>
+      <th class="num">$</th>
+      <th class="num">${esc(t('money.projColRub'))}</th>
+      <th class="num">${esc(t('money.projColShare'))}</th>
+      <th>${esc(t('money.projColSort'))}</th>
+    </tr></thead><tbody>
+    ${rows.map((row) => {
+    const parts = row.parts || {};
+    const rubText = Number.isFinite(row.rub) ? moneyCell(row.rub) : DASH;
+    const shareText = Number.isFinite(row.allocatedRub) ? moneyCell(row.allocatedRub) : DASH;
+    const unpriced = row.unpricedSessions > 0
+      ? ` title="${esc(t('money.projUnpriced', { n: row.unpricedSessions }))}"` : '';
+    return `<tr>
+        <td class="strong">${esc(row.project)}</td>
+        <td class="num"${unpriced}>${int(row.sessions)}</td>
+        <td class="num${row.tokens > 0 ? '' : ' dim'}"${row.tokens > 0 ? ` title="${esc(exactNum(row.tokens))}"` : ''}>${row.tokens > 0 ? compactNum(row.tokens) : DASH}</td>
+        <td class="num">${part(parts.RUB, t('unit.rub'))}</td>
+        <td class="num">${part(parts.USD, '$')}</td>
+        <td class="num${rubText === DASH ? ' dim' : ''}" title="${esc(Number.isFinite(row.rub) ? moneyExact(row.rub) : t('value.notPriced'))}">${rubText}</td>
+        <td class="num${shareText === DASH ? ' dim' : ''}">${shareText}</td>
+        <td class="dim">${esc(t(`money.projKind.${row.kind}`) === `money.projKind.${row.kind}` ? (row.kind || DASH) : t(`money.projKind.${row.kind}`))}</td>
+      </tr>`;
+  }).join('')}
+    </tbody></table>`;
+
+  const a = block.allocation;
+  if (alloc) {
+    alloc.textContent = a && Number.isFinite(a.billRub)
+      ? t('money.projAlloc', {
+        bill: money(a.billRub), window: a.window || DASH, source: a.weightSource || DASH,
+      })
+      : '';
+  }
+  const r = block.residual;
+  if (residual) {
+    residual.textContent = r && Number.isFinite(r.unexplainedRub) && Number.isFinite(r.confirmedRub)
+      ? t('money.projResidual', {
+        value: money(r.unexplainedRub), total: money(r.confirmedRub), note: r.note || DASH,
+      })
+      : '';
+  }
+  const cu = block.currencyUnknown;
+  if (unknown) {
+    unknown.textContent = cu && cu.amount > 0
+      ? t('money.projUnknown', { amount: moneyCell(cu.amount), n: int(cu.sessions) })
+      : '';
+  }
 }
 
 /* Overhead: top sessions, gaps table. Shows empty state when no overhead data. */
