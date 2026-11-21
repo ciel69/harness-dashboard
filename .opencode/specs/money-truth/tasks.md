@@ -96,7 +96,7 @@ _Tests: yes_
     `rows[]`/`warnings[]`.
   - Приёмка: одиннадцать свойств из `design.md`; паритет обновлён одним коммитом; `--selftest`
     зелёный; `summary.cost` и `summary.overhead` по составу не изменились.
-  - _Requirements: 1.1, 1.2, 1.3, 1.4, 3.1, 3.2, 3.3, 3.4_
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6_
 
 - [ ] 3. Траты по проекту из сессий
   - Файлы: `harness/views/projects.py`, `tests/test_spend_project.py`.
