@@ -50,7 +50,10 @@ class AccountSourceTests(unittest.TestCase):
         self.assertEqual(result.data["plusvibe"]["spendTodayRub"], 18.4)
         self.assertEqual(result.data["plusvibe"]["spendMonthRub"], 412.6)
         self.assertEqual(result.data["balanceRub"], 1560.0)
-        self.assertIsNone(result.data["deepseek"])
+        self.assertEqual(result.data["deepseek"]["balanceUsd"], 17.62)
+        # The host snapshot's `/api/v1/key` counter for the key's current month.
+        self.assertEqual(result.data["routerai"]["usageMonthly"], 195.5)
+        self.assertEqual(result.data["routerai"]["name"], "Pet Projects")
 
     def test_missing_file_is_an_empty_state(self):
         """Absent is `present=False` with no row, and one named `account-missing`."""

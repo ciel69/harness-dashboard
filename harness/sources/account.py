@@ -26,6 +26,12 @@ ACCOUNT_FILE = "harness-account.jsonl"
 ACCOUNT_UNREADABLE = "account-unreadable: "
 
 
+def _routerai_row(row):
+    """The RouterAI part of an account line, or None when the host did not collect it."""
+    part = row.get("routerai")
+    return part if isinstance(part, dict) else None
+
+
 def account_problem(code, detail="", source=""):
     """One problem of the account source: a branch code, and the sentence it prints."""
     return Problem(code=code, source=source, detail=detail)
@@ -50,13 +56,15 @@ def _account_row_problem(row, plusvibe_of):
     return None
 
 
-def _account_row(row, plusvibe_of, deepseek_of, currency_of):
+def _account_row(row, plusvibe_of, deepseek_of, currency_of, routerai_of=None):
     """One normalized account line: every provider that carries data.
 
     `plusvibe` is always present (the line is rejected without it); `deepseek`
     is present only when the producer wrote a `deepseek` block, and a block
     without `available` or a balance is still an entry - its figures are just
-    null, never invented.
+    null, never invented. `routerai` is present only when the host snapshot
+    collected `/api/v1/key`; its `usageMonthly` is the provider's own counter for
+    the key's current month (M3), so absent is "no counter yet", never zero.
     """
     plusvibe = plusvibe_of(row) or {}
     deepseek = deepseek_of(row)
@@ -71,6 +79,7 @@ def _account_row(row, plusvibe_of, deepseek_of, currency_of):
             "currency": currency,
         },
         "deepseek": None,
+        "routerai": None,
         # The legacy flattening, kept because callers and the selftest pin the
         # old keys: `spendTodayRub` here is always the PlusVibe figure.
         "spendTodayRub": as_num(plusvibe.get("spendTodayRub")),
@@ -86,11 +95,19 @@ def _account_row(row, plusvibe_of, deepseek_of, currency_of):
             "available": deepseek.get("available"),
             "currency": deepseek.get("currency") or "USD",
         }
+    routerai = routerai_of(row) if routerai_of is not None else None
+    if routerai is not None:
+        entry["routerai"] = {
+            "usage": as_num(routerai.get("usage")),
+            "usageMonthly": as_num(routerai.get("usageMonthly")),
+            "limitRemaining": as_num(routerai.get("limitRemaining")),
+            "name": routerai.get("name"),
+        }
     return entry
 
 
 def load_account(cache, path, today=None, strict=False, plusvibe_of=None,
-                 deepseek_of=None, currency_of=None):
+                 deepseek_of=None, currency_of=None, routerai_of=None):
     """The provider's newest account row, or (None, [warning]).
 
     The file is a JSONL of sync runs and the newest row wins - a row written
@@ -102,9 +119,12 @@ def load_account(cache, path, today=None, strict=False, plusvibe_of=None,
     `_account_currency`) are handed in, because they live in
     `harness.domain.account` and a source may not import that module
     (requirement 2.1). The carrier passes its own imported copies, so the line
-    is normalized by exactly the functions it always was.
+    is normalized by exactly the functions it always was. `routerai_of` is this
+    module's own reader and defaults to it: the `routerai` block is a plain
+    pass-through, not a rule of `domain`.
     """
     today = today if isinstance(today, dt.date) else dt.datetime.now(dt.timezone.utc).date()
+    routerai_of = routerai_of or _routerai_row
     try:
         rows = cache.read_jsonl(path)
     except (OSError, UnicodeDecodeError, DataError) as exc:
@@ -137,5 +157,6 @@ def load_account(cache, path, today=None, strict=False, plusvibe_of=None,
             raise DataError(message)
         return SourceResult(data=None, present=True,
                             problems=[account_problem("account-unreadable", message, path)])
-    return SourceResult(data=_account_row(row, plusvibe_of, deepseek_of, currency_of),
+    return SourceResult(data=_account_row(row, plusvibe_of, deepseek_of, currency_of,
+                                          routerai_of),
                         present=True)
