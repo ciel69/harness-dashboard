@@ -36,9 +36,30 @@ from harness.sources import account as account_source, evals as evals_source, \
     pricing as pricing_source, reviews as reviews_source, rules as rules_source, \
     specs_on_disk as specs_source
 from harness.sources.account import ACCOUNT_FILE
-from harness.sources.cache import SourceCache
+from harness.sources.cache import DataError, SourceCache
 from harness.sources.journal import DB_FILE, load_db_state
 from harness.sources.pricing import PRICING_FILE
+from harness.sources.specs_on_disk import spec_stamp
+
+# The vocabularies and shapes the block modules of `views/` read. Requirement
+# 2.7 keeps `harness.sources` out of every file here but this one, so a constant a
+# block genuinely needs - an outcome name, a schema version, the stamp shape, the
+# join key of a spec - is re-exported here by name rather than imported there.
+from harness.sources.journal import DB_SCHEMA_VERSION
+from harness.sources.ledger import OUTCOMES
+from harness.sources.overhead import OVERHEAD_BY_DESIGN, OVERHEAD_HOT_RUB
+from harness.sources.pricing import PRICING_INVALID
+from harness.sources.specs_on_disk import SPEC_STALE_DAYS, _spec_key
+
+
+def stamp_text(moment):
+    """UTC datetime -> the ISO stamp shape the payload carries.
+
+    Re-exported for the block that prints a source mtime (`freshness`): its
+    module may not import `harness.sources` (requirement 2.7), and the stamp
+    shape is a payload detail that already lives behind this module.
+    """
+    return spec_stamp(moment)
 
 
 # The one `warnings` order `/api/state` has always printed. The carrier built
@@ -91,6 +112,10 @@ class Snapshot:
     spec_items: list[dict]
     problems: list[str]
     problem_lists: list[dict]
+    # The price file's own problem strings, whichever way it failed: the
+    # flattened `problems` keeps `credits-pricing-invalid` only when the
+    # block that prints it runs - this is the read that produced the file.
+    pricing_problems: list[str] = ()
 
 
 class SnapshotBuilder:
@@ -162,7 +187,15 @@ class SnapshotBuilder:
             spec_items=spec_items,
             problems=list(self.problems),
             problem_lists=list(self.problem_lists),
+            pricing_problems=list(self._pricing_problems()),
         )
+
+    def _pricing_problems(self):
+        """The strings the `pricing` read rendered, in that read's order."""
+        for entry in self.problem_lists:
+            if entry["name"] == "pricing":
+                return entry["problems"]
+        return []
 
     # -- the clock ---------------------------------------------------------- #
 
