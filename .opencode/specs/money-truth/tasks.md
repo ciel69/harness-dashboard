@@ -160,7 +160,7 @@ _Tests: yes_
     курсу дня. Деньги не теряются молча (`fx-missing:<дата>` в `warnings`), но контракт
     «amount × курс = amountRub» в этом случае нарушен. Чинить в задаче 5, где живут сверки.
 
-- [~] 3. Траты по проекту из сессий
+- [x] 3. Траты по проекту из сессий
   - _Type: backend_
   - Файлы: `harness/views/projects.py`, `tests/test_spend_project.py`,
     `harness/sources/sessions.py` (новый).
