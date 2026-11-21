@@ -181,7 +181,7 @@ _Tests: yes_
     зелёный; `test_module_budget` зелёный, `ALLOWED` пуст.
   - _Requirements: 4.5, 4.6, 5.4_
 
-- [~] 7. W8: писатель журнала в пакет
+- [x] 7. W8: писатель журнала в пакет
   - Файлы: `harness/journal_writer.py`, `scripts/harness-db.py` (шим), `tests/test_harness_db.py`.
   - Код переезжает, скрипт остаётся точкой входа на старом пути.
   - Приёмка: `orca-orch.ps1` не меняется; `tests/test_harness_db.py` зелёный без правок;
