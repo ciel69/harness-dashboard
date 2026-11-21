@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 12387404193245714471,
+  "revision": 6916457822077338282,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -7305,6 +7305,7 @@
           "project": "harness-dashboard",
           "rub": 161.88,
           "sessions": 1,
+          "tokens": 102,
           "unpricedSessions": 0
         },
         {
@@ -7317,6 +7318,7 @@
           "project": "kanji-flow",
           "rub": 76.58,
           "sessions": 2,
+          "tokens": 168,
           "unpricedSessions": 0
         },
         {
@@ -7328,6 +7330,7 @@
           "project": "cinderhold",
           "rub": 51.38,
           "sessions": 1,
+          "tokens": 1143,
           "unpricedSessions": 0
         },
         {
@@ -7339,6 +7342,7 @@
           "project": "(unattributed)",
           "rub": 185.0,
           "sessions": 2,
+          "tokens": 112,
           "unpricedSessions": 0
         }
       ],
