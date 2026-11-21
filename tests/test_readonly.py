@@ -12,9 +12,10 @@ may write. The scanner reads every ``harness/**/*.py`` with ``ast`` and reports
 * ``os.remove``, ``os.unlink``, ``os.rename``, ``os.replace``, ``shutil.rmtree``;
 * ``sqlite3.connect(...)`` without ``file:...?mode=ro`` in a URI connection string.
 
-``EXCEPTIONS`` is a closed path -> reason map. It is empty on purpose: every
-future entry has to carry its own one-line reason in the same dict, so adding
-one shows up in the acceptance diff (requirement 3.2).
+``EXCEPTIONS`` is a closed path -> reason map. It starts empty and grows only
+with an entry that carries its own one-line reason in the same dict, so adding
+one shows up in the acceptance diff (requirement 3.2). W8 added the two files of
+`harness/journal_writer/` that hold the write connection and the outbox.
 
 The self-test below plants a writing ``domain/x.py`` in a temporary package and
 proves the scanner catches it - and that ``mode=ro`` stays quiet.
@@ -33,7 +34,13 @@ ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "harness"
 
 # Closed list: package-relative path -> one line on why the write is required.
-EXCEPTIONS: dict[str, str] = {}
+# W8: the journal writer (moved out of `scripts/harness-db.py`) is the one writer
+# of `state/harness.db`; the dashboard only ever reads it, so these are the only
+# modules of the package that may open a connection for writing.
+EXCEPTIONS: dict[str, str] = {
+    "journal_writer/schema.py": "W8: the writer's one write connection to harness.db",
+    "journal_writer/outbox.py": "W8: the writer queues a lost write in the outbox",
+}
 
 WRITE_MODES = ("w", "a", "x", "+")
 
