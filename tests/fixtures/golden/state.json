@@ -7223,7 +7223,7 @@
     "sync": {
       "dispatches": 2,
       "historyFromFiles": 3,
-      "lagSeconds": "<volatile>",
+      "lagSeconds": 0.0,
       "lastEventAt": "2026-11-20T19:09:12.013252Z",
       "openTasks": 2,
       "runningDispatches": 0,

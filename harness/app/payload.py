@@ -170,6 +170,10 @@ def _hashed(payload):
     * `summary.generatedAt` - the request's own clock on the summary's dict. The
       golden pins it (it is set from `--now`); the top-level twin is masked by
       the shared list already.
+    * `summary.sync.lagSeconds` - "now minus the journal's last write". The golden
+      holds it (`--now` is frozen, so the dump reproduces `0.0`), but over HTTP
+      the clock is real and the same fixture disagrees with itself a tenth of a
+      second later, so the hash - not the parity gate - is where it goes.
     * `ledger[].claim.minutesSinceStart` - "now minus the dispatch start", so two
       requests a breath apart disagree on it for every running task of the
       journal. A revision that carried it could never be compared again.
@@ -181,6 +185,10 @@ def _hashed(payload):
     summary = masked.get("summary")
     if isinstance(summary, dict) and "generatedAt" in summary:
         summary["generatedAt"] = volatile.PLACEHOLDER
+    if isinstance(summary, dict):
+        sync = summary.get("sync")
+        if isinstance(sync, dict) and "lagSeconds" in sync:
+            sync["lagSeconds"] = volatile.PLACEHOLDER
     for row in masked.get("ledger") or ():
         claim = row.get("claim") if isinstance(row, dict) else None
         if isinstance(claim, dict) and "minutesSinceStart" in claim:

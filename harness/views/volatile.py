@@ -36,13 +36,6 @@ VOLATILE = {
     "summary.specsOnDisk.items[].mtime": "file mtime in this checkout",
     "summary.specsOnDisk.items[].stale": "that mtime against 'today'",
     "summary.specsOnDisk.stale": "count of the same",
-    # W4b: the journal's own lag against the wall clock, to the tenth of a
-    # second. It is the same moving value as `generatedAt` - two requests a
-    # fiftieth of a second apart disagree on it - and left unmasked it made the
-    # `revision` - and with it the `ETag` - flap on every request, so no client
-    # could ever be told "you already have this". W3b caught the golden flap
-    # here first; the revision reads the same mask.
-    "summary.sync.lagSeconds": "now minus the journal's last write, to 0.1 s",
     "orcaSpaces": "reads the machine's orca-orch.json, not a file of the fixture",
     "evalTasks": "reads the harness-lab tasks.json, not a file of the fixture",
 }
