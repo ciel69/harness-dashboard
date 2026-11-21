@@ -5133,5 +5133,6 @@ def selftest_overhead(path):
 # `ServerContext` and hands it to `harness/app/server.DashboardServer`. The
 # selftests above stay here until W5 moves them.
 
-if __name__ == "__main__":
-    sys.exit(main())
+# No `__main__` block here: this module is a library now. The entry point is
+# `serve.py`, which calls `harness.app.cli.main`; `main` moved there with W4b,
+# so running this file directly would only fail.
