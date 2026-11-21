@@ -144,7 +144,7 @@ _Tests: yes_
     то, что в узком ответе дорогих блоков нет — проверкой самого ответа, а не полей реестра.
   - _Requirements: 4.3_
 
-- [~] 5. W4: `app`
+- [x] 5. W4: `app`
   - Файлы: `harness/app/*.py`, `harness/app/handlers/*.py`, `tests/test_http.py`.
   - `StateService` с мемо и мьютексом; `ETag`/`If-None-Match`; глобальные атрибуты обработчика
     исчезают; `EvalJobs` переезжает в `app/jobs.py` без изменения поведения.
