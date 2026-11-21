@@ -29,7 +29,9 @@ import tempfile
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+# W4b: `http.server` is no longer imported here - the transport lives in
+# `harness/app/server.py` and `harness/app/handlers/*`; `DashboardHandler` and
+# `DashboardServer` used to be defined in this file.
 from urllib.parse import parse_qs, quote, urlparse
 
 # W1: what moved to harness/ comes back here, so every call site in this file
@@ -81,12 +83,13 @@ from harness.sources.pricing import PRICING_INVALID, PRICING_REQUIRED
 from harness.sources.rules import RULES_REQUIRED, RULE_STATUSES
 from harness.sources.orca import repo_root
 # W3a: the reading half of `build_state` lives in `harness/views/state.py` as
-# `SnapshotBuilder`; this file only builds the container out of what it returns.
-# W4a: the snapshot now arrives through `harness/app/service.py` - the service
-# owns the memo and the mutex, and `build_state` asks it once.
-from harness.app.container import build_service as _build_service
-# W4a fix 5: the revision describes the payload, so its hash is taken here, over
+# `SnapshotBuilder`; the container built from what it returns lives in
+# `harness/app/payload.py` since W4b.
+# W4a: the snapshot arrives through `harness/app/service.py` - the service
+# owns the memo and the mutex.
+# W4a fix 5: the revision describes the payload, so its hash is taken over
 # `volatile.normalize(payload)` - the same mask the golden comparison applies.
+# `revision_of` is re-exported here for the selftests that still read it.
 from harness.app.service import revision_of as _revision_of
 from harness.views import volatile as _volatile
 from harness.views.state import Snapshot
@@ -2629,140 +2632,26 @@ def build_freshness(cache, paths, source="files"):
     }
 
 
-def build_state(paths, cache=None, now=None):
-    """`/api/state`: the reading half from a `Snapshot`, the container built here.
+def _built_payload(paths, cache=None, now=None):
+    """`/api/state` for the carrier's own selftest (W4b adapter).
 
-    `harness.app.container.build_service(paths, now).snapshot()` owns every source
-    read and every problem string, in the order the sources have always been read:
-    the service memoises the `Snapshot` behind a mutex. This function assembles
-    the payload out of what the `Snapshot` carries, and its `revision` is the
-    content hash of that payload - not of the snapshot - with the volatile paths
-    masked, so the number describes what the client is served and travels with
-    the content instead of the machine (W4a fix 5). The two resolved source paths
-    (`pricing`, `account`, `db`) stay here because they are what the `sources`
-    block prints: the builder reads exactly the files these strings name.
+    The payload is assembled by `harness/app/payload.py` - the very function the
+    server and `--dump-state` call - so a selftest property is checked on the
+    document a client receives rather than on a second copy of the assembly.
+    The context is closed (`allow_run=False`): a selftest is not a server.
     """
-    cache = cache or SourceCache()
-    # The three optional paths are resolved here and handed to the builder: the
-    # `sources` block prints exactly the files the snapshot was read from, so the
-    # two can never name different files.
-    state_dir = paths["state_dir"]
-    pricing_path = paths.get("pricing") or os.path.join(state_dir, PRICING_FILE)
-    account_path = paths.get("account") or os.path.join(state_dir, ACCOUNT_FILE)
-    db_path = paths.get("db") or os.path.join(state_dir, DB_FILE)
-    service = _build_service(
-        dict(paths, pricing=pricing_path, account=account_path, db=db_path),
-        now=now, cache=cache)
-    snapshot = service.snapshot()
-    ledger = snapshot.ledger
-    rules = snapshot.rules
-    reviews = snapshot.reviews
-    evals = snapshot.evals
-    overhead_rows = snapshot.overhead
-    dispatches = snapshot.dispatches
-    spec_items = snapshot.spec_items
-    pricing = snapshot.pricing
-    account = snapshot.account
-    journal = snapshot.journal
-    warnings = snapshot.problems
-    ledger_problems = _problems_about(snapshot, ledger)
-    pricing_problems = _problems_about(snapshot, pricing)
-
-    db_rows_by_key = journal["rows"]
-    # Every row carries a claim: the journal's for a task it knows, the empty
-    # one otherwise. `source` says where the lifecycle came from, so the page
-    # can never present a snapshot row as a live one by accident.
-    rows = journal["rows"] if db_rows_by_key else [dict(row) for row in ledger]
-    for row in rows:
-        row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
-        row.setdefault("source", "db" if db_rows_by_key else "files")
-    sync = build_sync(journal["info"], db_rows_by_key, rows,
-                      now=now,
-                      history_from_files=journal.get("historyFromFiles"),
-                      dispatches=journal.get("dispatches"))
-    # The disk scan stays the source of `specsOnDisk` (it carries `path`,
-    # `mtime` and the checkbox totals the journal does not have). Those same
-    # scanned items are re-marked from `spec_items` when the journal knows the
-    # task: a marker written at `start` beats a file mtime that the owner's
-    # editor has not touched yet. An item the journal never saw keeps the file.
-    summary_spec_items = apply_journal_markers(spec_items, journal["specItems"])
-
-    overhead = build_overhead(overhead_rows, ledger, dispatches, pricing)
-    # The summary is one call into `views/summary.py`: the snapshot is the read,
-    # and the five values below are what this request owns rather than the read -
-    # the lifecycle rows with their claims, the built overhead block, the scanned
-    # specs, the spec-scan problems, the clock and the account line.
-    summary = _summarise(
-        snapshot, overhead, summary_spec_items,
-        spec_problems=_problems_about(snapshot, _read_data(snapshot, "repos"))
-        + _problems_about(snapshot, _read_data(snapshot, "specs")),
-        now=now, account=account, rows=rows,
-        db_rows=db_rows_by_key, cache=cache, paths=paths,
-        source="db" if db_rows_by_key else "files", build_root=BASE_DIR)
-    # Sits next to the numbers it qualifies: every figure below was computed from
-    # the snapshot, and the block says whether that snapshot is still current -
-    # and, on the db path, that it is no longer what the lifecycle runs on.
-    summary["violations"] = add_stale_claims(summary["violations"], rows)
-    # The row keeps its measured rubles; the estimate arrives as a labelled
-    # sibling joined by `key`, never folded into `costRub`.
-    attach_credit_estimates(rows, (summary.get("credits") or {}).get("valuation"))
-    payload = {
-        # W4a fix 5: the content hash of **this payload**, with the volatile
-        # paths masked, filled in at the bottom once the payload is complete. It
-        # travels with the content: the checkout's root is folded out and a file
-        # mtime the golden already masks is not read by the hash. Held in a
-        # local until the dict is whole, so the key never sits in the value that
-        # is hashed - the revision is a label *about* the payload, not a field
-        # the payload's hash can see itself in.
-        "revision": 0,
-        "generatedAt": summary["generatedAt"],
-        # The page can offer a run button only when the server was started
-        # with --allow-run; the default stays read-only.
-        "allowRun": bool(getattr(DashboardHandler, "allow_run", False)),
-        "evalTasks": load_eval_tasks(os.path.dirname(EVAL_SCRIPT)),
-        "orcaSpaces": load_orca_spaces(),
-        "sources": {
-            "ledger": paths["ledger"],
-            "rules": paths["rules"],
-            "reviews": paths["reviews_dir"],
-            "evals": paths["evals"],
-            "evalsPresent": os.path.exists(paths["evals"]),
-            "overhead": paths["overhead"],
-            "overheadPresent": os.path.exists(paths["overhead"]),
-            "pricing": pricing_path,
-            "pricingPresent": os.path.exists(pricing_path),
-            "db": db_path,
-            "dbPresent": bool(journal["info"].get("present")),
-            "account": account_path,
-            "accountPresent": account is not None,
-        },
-        "ledger": rows,
-        "rules": rules,
-        "reviews": reviews,
-        "evals": evals,
-        "overhead": overhead_rows,
-        "summary": summary,
-        "warnings": warnings,
-    }
-    # The revision is taken last, over the payload as the client receives it:
-    # `normalize_volatile` masks the fields the golden masks (a request stamp, a
-    # file mtime), and `revision_of` folds the roots out of the hash - the state
-    # dir every source path sits under, and the fixtures root when that is what
-    # the state dir lives in, because a relocated copy of the fixture puts its
-    # repository beside that copy rather than in a worktree. The placeholder the
-    # payload was assembled with is dropped first, so the number is the hash of a
-    # payload that does not carry a revision at all: a `revision` is a label
-    # about the content, and a label that took part in the hash that produced it
-    # would make two equal payloads disagree. A rebuild of the same files under
-    # the same clock keeps its number; a fresh checkout of the same commit prints
-    # its number instead of its own mtimes'.
-    del payload["revision"]
-    payload["revision"] = revision_of(normalize_volatile(payload),
-                                      _revision_roots(state_dir))
-    return payload
+    from harness.app import payload as _payload
+    from harness.app import server as _server
+    ctx = _server.context_for(dict(paths), allow_run=False, now=now,
+                              revision_roots=_revision_roots(paths["state_dir"]),
+                              cache=cache)
+    return _payload.build_payload(ctx)
 
 
 def _revision_roots(state_dir):
+    # W4b: the payload moved to `harness/app/payload.py`; this stays here because
+    # the CLI and the payload builder both call it and the carrier's selftest
+    # reads it with the rest of the module.
     """The roots a revision folds out: the state dir, and the fixtures tree.
 
     One root is enough when every path is under the state dir, which the
@@ -2817,171 +2706,14 @@ def _read_data(snapshot, name):
     return None
 
 
-# --------------------------------------------------------------------------- #
-# HTTP
-# --------------------------------------------------------------------------- #
-
-class DashboardHandler(BaseHTTPRequestHandler):
-    server_version = "HarnessDashboard/" + VERSION
-    cache = SourceCache()
-    paths = {}
-    started_at = None
-
-    def log_message(self, fmt, *args):  # keep the console readable
-        sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
-
-    def _send(self, status, body, content_type):
-        if isinstance(body, str):
-            body = body.encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        try:
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-            # The browser closed the tab, navigated, or a long run outlived the
-            # request. That is a normal disconnect, not a server fault.
-            self.close_connection = True
-
-    def _json(self, status, payload):
-        self._send(status, json.dumps(payload, ensure_ascii=False, default=str),
-                   "application/json; charset=utf-8")
-
-    def _read_static(self, name, root=None):
-        path = os.path.join(root or BASE_DIR, name)
-        if not os.path.isfile(path):
-            return None
-        with open(path, "rb") as handle:
-            return handle.read()
-
-    allow_run = False
-
-    def do_POST(self):
-        """Run one eval from the page. The owner asked for this: the dashboard is
-        the entry point for the harness, not a display case. Everything that can
-        become argv is whitelisted - a mode, a validated task id, a boolean - so a
-        request can never smuggle command text."""
-        route = urlparse(self.path).path
-        if route.startswith("/api/eval-job/") and route.endswith("/cancel"):
-            job_id = route.split("/")[3]
-            job = EVAL_JOBS.cancel(job_id)
-            if job is None:
-                self._json(404, {"error": "no such job"})
-            else:
-                self._json(202, {"jobId": job_id, "cancelling": True})
-            return
-        if route not in ("/api/eval-run", "/api/eval-control"):
-            self._json(404, {"error": "not found: %s" % route})
-            return
-        if not self.allow_run:
-            self._json(403, {"error": "runs are disabled; start serve.py without --no-run"})
-            return
-        if not os.path.isfile(EVAL_SCRIPT):
-            self._json(500, {"error": "eval script not found: %s" % EVAL_SCRIPT})
-            return
-
-        payload = {}
-        length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            try:
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
-                self._json(400, {"error": "body is not JSON"})
-                return
-        mode = payload.get("mode") or ("control" if route == "/api/eval-control" else "")
-        task = str(payload.get("task") or "")
-        record = payload.get("record") is True
-
-        try:
-            argv, timeout, writes = eval_argv(mode, task, record)
-        except ValueError as exc:
-            self._json(400, {"error": str(exc)})
-            return
-
-        record = EVAL_JOBS.start(argv, timeout, {"mode": mode, "task": task, "writes": writes})
-        self._json(202, {
-            "jobId": record["id"],
-            "argv": record["argv"],
-            "mode": mode,
-            "task": task or None,
-            "writes": writes,
-        })
-
-    def do_GET(self):
-        route = urlparse(self.path).path
-        try:
-            if route.startswith("/api/eval-job/"):
-                job = EVAL_JOBS.get(route.rsplit("/", 1)[-1])
-                if job is None:
-                    self._json(404, {"error": "no such job"})
-                else:
-                    self._json(200, {k: v for k, v in job.items() if k != "process"})
-                return
-            if route == "/api/state":
-                # `?sections=a,b` picks the same sections the CLI's `--sections`
-                # does; without it the payload is the whole board, untouched.
-                query = parse_qs(urlparse(self.path).query)
-                sections = (query.get("sections") or [None])[0]
-                try:
-                    state = select_sections(build_state(self.paths, self.cache), sections)
-                except ValueError as exc:
-                    # The message names the word and the sections that do exist,
-                    # so a wrong `?sections=` is fixed from the answer alone.
-                    self._json(400, {"error": str(exc), "kind": "sections"})
-                    return
-                self._json(200, state)
-                return
-            if route == "/health":
-                ledger, problems = load_ledger(self.cache, self.paths["ledger"])
-                self._json(200, {
-                    "ok": True,
-                    "rows": len(ledger),
-                    "warnings": len(problems),
-                    "uptimeSec": round(
-                        (dt.datetime.now(dt.timezone.utc) - self.started_at).total_seconds(), 1),
-                })
-                return
-            if route in ("/", "/index.html"):
-                body = self._read_static("index.html")
-                if body is None:
-                    self._json(500, {"error": "index.html is missing next to serve.py"})
-                    return
-                self._send(200, body, "text/html; charset=utf-8")
-                return
-            if route in STATIC_FILES:
-                name, content_type = STATIC_FILES[route]
-                if route == "/app.js" and build_status(BASE_DIR)["status"] == "missing":
-                    # The page told the owner to run the build; the bundle
-                    # itself answers with the same command instead of a 404.
-                    self._send(503, BUILD_MISSING_BODY, "text/plain; charset=utf-8")
-                    return
-                body = self._read_static(name)
-                if body is None:
-                    self._json(404, {"error": "not found: %s" % route})
-                    return
-                self._send(200, body, content_type)
-                return
-            self._json(404, {"error": "not found: %s" % route,
-                             "routes": ["/", "/api/state", "/health", "/styles.css", "/app.js",
-                                        "/app.js.map", "/README.md"]})
-        except DataError as exc:
-            self._json(500, {"error": str(exc), "kind": "data"})
-        except Exception as exc:  # noqa: BLE001 - never kill the server on one request
-            self._json(500, {"error": "%s: %s" % (type(exc).__name__, exc)})
-
-
-class DashboardServer(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
+# W4b: the HTTP transport moved to `harness/app/server.py` and
+# `harness/app/handlers/*`; `DashboardHandler` and `DashboardServer` lived
+# here. Nothing in the carrier routes a request any more.
 
 
 # --------------------------------------------------------------------------- #
 # selftest / cli
 # --------------------------------------------------------------------------- #
-
 def selftest_pricing(paths):
     """Fixture checks for the credit valuation, one line per property.
 
@@ -4306,7 +4038,7 @@ def selftest(paths):
             # Property 2 of design.md, on the live payload: what the project
             # pages show adds up to the account-level session sum, to a kopeck.
             # The residual has no repository dimension and is outside both sides.
-            built = build_state(paths, cache)
+            built = _built_payload(paths, cache)
             projects = built["summary"]["projects"]
             summed = _sum_known([item.get("overheadRub") for item in projects])
             session_rub = built["summary"]["overhead"]["sessionRub"]
@@ -4348,7 +4080,7 @@ def selftest(paths):
                                else None)
 
     try:
-        state = build_state(paths, cache)
+        state = _built_payload(paths, cache)
         summary = state["summary"]
         work = summary["workP90"]
         fix = summary["fixShare"]
@@ -4375,7 +4107,7 @@ def selftest(paths):
         report(False, "summary", str(exc), sys.stderr)
 
     try:
-        summary = build_state(paths, cache)["summary"]
+        summary = _built_payload(paths, cache)["summary"]
         cost = summary["cost"]
         tokens = summary["tokens"]
 
@@ -5397,63 +5129,10 @@ def selftest_overhead(path):
     return 0
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Read-only dashboard for the harness feedback loop (stdlib only).")
-    parser.add_argument("--port", type=int, default=8787, help="port (default 8787)")
-    parser.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
-    parser.add_argument("--state-dir", default=DEFAULT_STATE_DIR,
-                        help="directory holding harness-ledger.jsonl, harness-rules.jsonl "
-                             "and harness-reviews/ (default %s)" % DEFAULT_STATE_DIR)
-    parser.add_argument("--evals", default=DEFAULT_EVALS,
-                        help="eval runs JSONL (default %s)" % DEFAULT_EVALS)
-    parser.add_argument("--credits-pricing", metavar="PATH",
-                        help="Kiro price file to value credits with "
-                             "(default <state-dir>/%s)" % PRICING_FILE)
-    parser.add_argument("--no-run", action="store_true",
-                        help="disable eval runs from the page (POST /api/eval-run)")
-    parser.add_argument("--selftest", action="store_true",
-                        help="parse every source, print counts, exit non-zero on a problem")
-    parser.add_argument("--selftest-overhead", metavar="FIXTURE",
-                        help="check the overhead contract against a JSONL fixture "
-                             "(one line per property, exit non-zero on a failure)")
-    args = parser.parse_args(argv)
+# W4b: `main` moved to `harness/app/cli.py`, which builds the one
+# `ServerContext` and hands it to `harness/app/server.DashboardServer`. The
+# selftests above stay here until W5 moves them.
 
-    if args.selftest_overhead:
-        return selftest_overhead(os.path.abspath(args.selftest_overhead))
-
-    paths = resolve_paths(os.path.abspath(args.state_dir), os.path.abspath(args.evals),
-                          args.credits_pricing)
-
-    if args.selftest:
-        return selftest(paths)
-
-    DashboardHandler.paths = paths
-    loopback = args.host in ("127.0.0.1", "localhost", "::1")
-    DashboardHandler.allow_run = (not args.no_run) and loopback
-    DashboardHandler.started_at = dt.datetime.now(dt.timezone.utc)
-    try:
-        server = DashboardServer((args.host, args.port), DashboardHandler)
-    except OSError as exc:
-        print("cannot bind %s:%d - %s" % (args.host, args.port, exc), file=sys.stderr)
-        return 2
-
-    print("harness-dashboard %s  read-only" % VERSION)
-    print("  url     http://%s:%d" % (args.host, args.port))
-    print("  ledger  %s" % paths["ledger"])
-    print("  rules   %s" % paths["rules"])
-    print("  reviews %s" % paths["reviews_dir"])
-    print("  evals   %s%s" % (paths["evals"], "" if os.path.exists(paths["evals"]) else "  (missing, empty state)"))
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nstopped")
-    finally:
-        # A killed dashboard must not leave an eval process tree behind.
-        EVAL_JOBS.cancel_all()
-        server.server_close()
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+# No `__main__` block here: this module is a library now. The entry point is
+# `serve.py`, which calls `harness.app.cli.main`; `main` moved there with W4b,
+# so running this file directly would only fail.

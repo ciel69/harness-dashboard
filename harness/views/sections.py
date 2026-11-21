@@ -8,7 +8,7 @@ registry that has drifted, and `tests/test_sections.py` holds the two lists
 equal against the committed golden.
 
 `select_sections(full, requested)` is the whole selection, and it is the only
-one: the carrier's `DashboardHandler` passes `?sections=` from the URL into it,
+one: `harness/app/handlers/state.py` passes `?sections=` from the URL into it,
 and `harness/app/cli.py` passes `--sections a,b` into the same call, so there is
 no second implementation to drift. Three behaviours, and no fourth:
 
@@ -49,10 +49,11 @@ The three expensive sections, and why each one is `lazy`:
 * `specs` - the spec table is cut per spec over every task row and joins the
   per-repo credit index; the Review and Rules panels render without it.
 
-`revision` is the identity of the state a payload was cut from: `StateService`
-(W4a) derives it from the `Snapshot`, and the registry names it here as a
-top-level section so the completeness test sees the two lists equal. Narrowing
-the reads is still W4b's work; this wave only declares the key.
+`revision` is the identity of the state a payload was cut from: `build_payload`
+(`harness/app/payload.py`, W4b) takes it as a content hash over the payload it
+serves and the registry names it here as a top-level section so the completeness
+test sees the two lists equal. Narrowing the reads is still W4b's work; this
+wave only declares the key.
 
 Read-only by construction: nothing here opens a file. `full` arrives already
 built, and the selection only drops keys and copies dicts.
@@ -91,7 +92,7 @@ class SectionSpec:
 # `SnapshotBuilder` (`views/state.py`) rather than a file, so the registry and
 # the builder cannot disagree about what a read is called.
 _TOP_LEVEL = (
-    SectionSpec("allowRun", ("DashboardHandler.allow_run",), "cheap", False),
+    SectionSpec("allowRun", ("server-context",), "cheap", False),
     SectionSpec("evalTasks", ("eval-tasks",), "cheap", False),
     SectionSpec("evals", ("evals",), "cheap", False),
     SectionSpec(ALWAYS, ("clock",), "cheap", False),

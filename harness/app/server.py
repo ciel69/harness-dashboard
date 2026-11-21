@@ -1,0 +1,276 @@
+"""`app/server.py` - the transport: what a running process is serving (W4b).
+
+Two things live here, and both are built by `app/cli.py` rather than set on a
+class:
+
+* `ServerContext` - the one container object a request needs. It carries the
+  resolved `paths` map, the `SourceCache`, the revision roots `/api/state`
+  hashes against, the `allow_run` decision, the static-file table and the
+  carrier's `EvalJobs`. Today those were `DashboardHandler.paths`, `.cache`,
+  `.allow_run` and `.started_at` - four globals by another name. A request now
+  reads one object the process constructed, and a second server in the same
+  process never shares it.
+* `DashboardServer` - the `ThreadingHTTPServer` that answers from that context,
+  and `DEFAULT_CONTEXT`, the empty container a bare instantiation falls back to.
+
+`DashboardHandler` only routes: `/api/eval-job*` and `/api/eval-run` to
+`handlers/eval_runs.py`, `/api/state` to `handlers/state.py`, `/health` to
+`handlers/health.py`, everything else to `handlers/static.py` or a 404. The
+response helpers and the exception boundary live here so every route answers in
+one shape.
+
+Read-only by construction: this module opens no file and writes nothing.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sys
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+from harness.app.handlers import eval_runs as eval_runs_handler
+from harness.app.handlers import health as health_handler
+from harness.app.handlers import static as static_handler
+from harness.app.handlers import state as state_handler
+from harness.sources.cache import DataError, SourceCache
+
+# The name the server reports in its `Server:` header. The version travels with
+# the context instead of being concatenated onto the class: a class attribute
+# that a process changes is a global again.
+SERVER_NAME = "HarnessDashboard"
+
+# The routes a 404 lists: the ones this server has always answered.
+ROUTES = ["/", "/api/state", "/health", "/styles.css", "/app.js", "/app.js.map",
+          "/README.md"]
+
+
+@dataclass
+class ServerContext:
+    """Everything one running server knows; nothing a class remembers.
+
+    `paths` is the resolved path map `resolve_paths` produces. `revision_roots`
+    are the directories `/api/state` folds out of its revision - the state dir
+    and, when the state dir lives inside one, the fixtures root, exactly as the
+    carrier's `_revision_roots` computes them. `allow_run` is the decision the
+    CLI already made: `--no-run`, a non-loopback bind, or a test asking for the
+    route to be closed.
+
+    `evals` is the carrier's `EvalJobs`, handed over by the CLI. It starts
+    `None` so a context built without it can never start a process even when
+    `allow_run` is true: `POST /api/eval-run` answers 403 when runs are closed
+    and 503 when nothing could run them.
+
+    `now` is a clock seam for a test that wants an exact uptime; `None` means
+    the wall clock.
+    """
+
+    paths: dict = field(default_factory=dict)
+    cache: SourceCache = field(default_factory=SourceCache)
+    revision_roots: tuple = ()
+    allow_run: bool = False
+    host: str = "127.0.0.1"
+    started_at: dt.datetime | None = None
+    static: dict = field(default_factory=dict)
+    build_root: str = ""
+    evals: object = None
+    now: object = None
+
+    def started(self):
+        """The moment the process started, or now when nobody recorded one."""
+        return self.started_at or self.clock()
+
+    def clock(self):
+        """The current instant: the injected clock when one was given."""
+        if callable(self.now):
+            return self.now()
+        if isinstance(self.now, dt.datetime):
+            return self.now
+        return dt.datetime.now(dt.timezone.utc)
+
+
+# The container a directly instantiated server starts from. It carries no data:
+# `paths` is empty and runs are closed, so nothing can be served from it that
+# the process did not explicitly build.
+DEFAULT_CONTEXT = ServerContext()
+
+
+class DashboardServer(ThreadingHTTPServer):
+    """The one HTTP server: a context in, requests answered from it."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address, handler_class=None, context=None):
+        super().__init__(address, handler_class or DashboardHandler)
+        self.context = context or ServerContext()
+
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    """Route one request to the module that owns it; answer in the one shape."""
+
+    server_version = SERVER_NAME
+    # The fallback for a handler instantiated outside a `DashboardServer`. It
+    # carries no data; a bound handler always reads its server's context.
+    context: ServerContext = DEFAULT_CONTEXT
+
+    # -- the context -------------------------------------------------------- #
+
+    def server_context(self):
+        """This request's `ServerContext`: the server's, never the class's.
+
+        `self.server` is the instance this handler was created for, so a second
+        server in the same process answers from its own context. The class
+        attribute is only reached by a handler that has no server at all.
+        """
+        server = getattr(self, "server", None)
+        return getattr(server, "context", None) or self.context
+
+    # -- logging ------------------------------------------------------------ #
+
+    def log_message(self, fmt, *args):  # keep the console readable
+        sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
+
+    # -- responses ---------------------------------------------------------- #
+
+    def send_body(self, status, body, content_type, headers=None):
+        """Send `body` with the board's headers, swallowing a disconnect.
+
+        A browser that closed the tab or navigated away is a normal disconnect,
+        not a server fault: the connection is closed and the next request is
+        unaffected. A HEAD request builds the same response and drops only the
+        bytes, so its headers are the GET's headers to the letter.
+        """
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        if getattr(self, "_head_only", False):
+            return
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            self.close_connection = True
+
+    def send_json(self, status, payload, headers=None):
+        """`payload` as UTF-8 JSON: the shape every API route answers in."""
+        self.send_body(status, json.dumps(payload, ensure_ascii=False, default=str),
+                       "application/json; charset=utf-8", headers)
+
+    def send_not_modified(self, etag):
+        """304: the client's copy is current, so no body goes on the wire.
+
+        A 304 may not carry a body, so only the headers describing the
+        representation go out - the same `ETag` the client sent back, which is
+        what makes the next request skip the comparison again.
+        """
+        self.send_response(304)
+        self.send_header("ETag", etag)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def read_body(self):
+        """(body text, error): no body is an empty string, not an error."""
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return "", None
+        raw = self.rfile.read(length)
+        try:
+            return raw.decode("utf-8"), None
+        except UnicodeDecodeError:
+            return None, "body is not UTF-8"
+
+    # -- routing ------------------------------------------------------------ #
+
+    def do_GET(self):
+        self._dispatch(self.server_context(), urlparse(self.path).path)
+
+    def do_HEAD(self):
+        """A HEAD is a GET whose body is dropped: the one difference is the body.
+
+        Without this, `curl -I` and every cache probe got a 501 from
+        `BaseHTTPRequestHandler`, which made the `ETag` of `/api/state`
+        unreadable without downloading 2 MB. The route decides, the response is
+        built exactly as for a GET, and only `send_body` is told not to write.
+        """
+        self._head_only = True
+        try:
+            self._dispatch(self.server_context(), urlparse(self.path).path)
+        finally:
+            self._head_only = False
+
+    def do_POST(self):
+        self._dispatch(self.server_context(), urlparse(self.path).path, method="POST")
+
+    def _dispatch(self, ctx, route, method="GET"):
+        """Answer `route`, inside the one exception boundary.
+
+        A `DataError` is the sources' own refusal and is tagged `kind: "data"`;
+        anything else names its type. Neither reaches the server loop, so one
+        broken request never takes the next one down with it.
+        """
+        try:
+            self._route(ctx, route, method)
+        except DataError as exc:
+            self.send_json(500, {"error": str(exc), "kind": "data"})
+        except Exception as exc:  # noqa: BLE001 - never kill the server on one request
+            self.send_json(500, {"error": "%s: %s" % (type(exc).__name__, exc)})
+
+    def _route(self, ctx, route, method):
+        """Hand the route to its module, or answer 404 here.
+
+        A HEAD is routed exactly as a GET - the route decides, the response is
+        the GET's, and only the body is dropped - so a HEAD never takes a
+        different path through this table than the request it mirrors.
+        """
+        if method == "POST":
+            eval_runs_handler.handle_post(self, ctx, route)
+        elif eval_runs_handler.handles(route):
+            eval_runs_handler.handle_get(self, ctx, route)
+        elif route == "/api/state":
+            state_handler.handle(self, ctx, self.path)
+        elif route == "/health":
+            health_handler.handle(self, ctx)
+        elif not static_handler.handle(self, ctx, route):
+            self.send_json(404, {"error": "not found: %s" % route, "routes": ROUTES})
+
+
+def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
+                static=None, build_root="", evals=None, started_at=None, now=None,
+                cache=None):
+    """The `ServerContext` for one process, out of what the CLI decided.
+
+    `static` defaults to an empty table, so a caller that only exercises the API
+    answers 404 on `/` instead of reading a file it never named; a serving
+    process passes the table `app/cli.py` builds.
+    """
+    return ServerContext(
+        paths=dict(paths or {}),
+        cache=cache or SourceCache(),
+        revision_roots=tuple(revision_roots or ()),
+        allow_run=bool(allow_run),
+        host=host,
+        started_at=started_at or dt.datetime.now(dt.timezone.utc),
+        static=dict(static or {}),
+        build_root=build_root,
+        evals=evals,
+        now=now,
+    )
+
+
+def make_server(host, port, context=None, handler_class=None):
+    """A bound `DashboardServer` over `context`, ready to be threaded.
+
+    Binding `("127.0.0.1", 0)` lets the OS pick the port, which is what a test
+    needs: `server.server_address[1]` is the port it actually got.
+    """
+    return DashboardServer((host, port), handler_class or DashboardHandler,
+                           context or ServerContext())
