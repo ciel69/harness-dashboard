@@ -40,6 +40,20 @@ def load(path):
                         deepseek_of=_account_deepseek, currency_of=_account_currency)
 
 
+OLD = ('{"at": "2026-11-20T10:00:00Z", "currency": "RUB",'
+       ' "plusvibe": {"spendTodayRub": 18.4, "spendMonthRub": 412.6}%s}\n')
+NEW = ('{"at": "2026-11-20T11:59:00Z", "currency": "RUB",'
+       ' "plusvibe": {"spendTodayRub": 21.7, "spendMonthRub": 416.1}}\n')
+
+
+def load_lines(*lines):
+    """`load` over a throwaway account file holding exactly *lines*."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "harness-account.jsonl"
+        path.write_text("".join(lines), encoding="utf-8")
+        return load(path)
+
+
 class AccountSourceTests(unittest.TestCase):
     def test_fixture_yields_today_shape(self):
         """The fixture's one row keeps its spend, balance and legacy flat keys."""
@@ -54,6 +68,34 @@ class AccountSourceTests(unittest.TestCase):
         # The host snapshot's `/api/v1/key` counter for the key's current month.
         self.assertEqual(result.data["routerai"]["usageMonthly"], 195.5)
         self.assertEqual(result.data["routerai"]["name"], "Pet Projects")
+
+    def test_missing_routerai_block_is_carried_from_an_older_row(self):
+        """A failed RouterAI snapshot keeps the last counter it published."""
+        result = load_lines(OLD % ', "routerai": {"usageMonthly": 195.5}', NEW)
+        self.assertEqual(result.problems, [])
+        # The counter survives; the day figures are the newest row's own.
+        self.assertEqual(result.data["routerai"]["usageMonthly"], 195.5)
+        self.assertEqual(result.data["spendTodayRub"], 21.7)
+
+    def test_missing_deepseek_block_is_carried_from_an_older_row(self):
+        """A failed DeepSeek snapshot keeps the last balance it published."""
+        result = load_lines(OLD % ', "deepseek": {"balanceUsd": 17.62}', NEW)
+        self.assertEqual(result.data["deepseek"]["balanceUsd"], 17.62)
+        self.assertEqual(result.data["spendTodayRub"], 21.7)
+
+    def test_no_row_carrying_routerai_stays_absent(self):
+        """No row ever carried the block: no block, behaviour unchanged."""
+        result = load_lines(OLD % "", NEW)
+        self.assertEqual(result.problems, [])
+        self.assertIsNone(result.data["routerai"])
+        self.assertEqual(result.data["spendTodayRub"], 21.7)
+
+    def test_single_row_is_unchanged(self):
+        """One row carries everything; the carry has nothing older to reach for."""
+        result = load(ACCOUNT)
+        self.assertEqual(result.data["routerai"]["usageMonthly"], 195.5)
+        self.assertEqual(result.data["deepseek"]["balanceUsd"], 17.62)
+        self.assertEqual(result.data["spendTodayRub"], 18.4)
 
     def test_missing_file_is_an_empty_state(self):
         """Absent is `present=False` with no row, and one named `account-missing`."""
