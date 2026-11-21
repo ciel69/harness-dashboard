@@ -70,7 +70,7 @@ _Tests: yes_
         "7"
       ],
       "dependsOn": [
-        "M5"
+        "M4"
       ]
     }
   ]
@@ -80,8 +80,10 @@ _Tests: yes_
 ## Tasks
 
 - [ ] 1. Кредиты Kiro: финальное значение вместо суммы
-  - Файлы: `C:\Users\alex4\.config\opencode\scripts\harness-ledger.ps1` (вне git; снимок
-    фрагмента в `.opencode/specs/money-truth/ledger-credits-snippet.ps1`).
+  - _Type: backend_
+  - Файлы: `C:\Users\alex4\.config\opencode\scripts\harness-ledger.ps1` (вне git — правку
+    делает conductor, ворктри её не видит) и **выход этой задачи** — снимок фрагмента
+    `.opencode/specs/money-truth/ledger-credits-snippet.ps1` (сегодня отсутствует).
   - `Get-KiroCredits`: максимальное накопленное значение по событиям `usage_summary` одной
     сессии; незавершённая сессия помечается неполной.
   - Приёмка: на сессии `954fa0ef…/sess_aea4b834…` результат 109,4, не 261,7; по 419 сессиям —
@@ -89,17 +91,28 @@ _Tests: yes_
   - _Requirements: 4.1, 4.2, 4.3_
 
 - [ ] 2. Карта валют и четыре сорта в API
+  - _Type: backend_
   - Файлы: `harness/domain/currency.py` (новый), `harness/domain/money.py`,
+    `harness/domain/rates.py`, `harness/views/spend_days.py`, `harness/selftest/fixtures.py`,
     `harness/sources/journal_rows.py`, `harness/views/spend.py`, `tests/test_money_currency.py`,
     `tests/test_money_parts.py` (новый).
+  - **`PROVIDER_CURRENCY` сегодня продублирована в четырёх местах** (`domain/money.py:33`,
+    `domain/rates.py:31`, `views/spend_days.py:28`, `selftest/fixtures.py:32`); критерий 1.1
+    «в одном месте» недостижим правкой только `money.py`. Три копии сворачиваются в
+    `domain/currency.py`, фикстура selftest начинает читать карту оттуда же.
+  - Курс уже реализован: `rub_from_usd`, `rate_at` и `pricing_day` живут в
+    `harness/domain/credits.py`, а не в `money.py`, как пишет дизайн. Критерий 1.4 сначала
+    проверяется на существующем коде: переписывать его без доказанной ошибки нельзя.
   - `PROVIDER_CURRENCY`; неизвестный провайдер → `null` + `currency-unknown`; курс только из
     `fx[]` по дате строки; `summary.money` с `confirmedRub`/`estimatedRub`/`upperBoundRub`/
     `rows[]`/`warnings[]`.
   - Части цены задачи читаются из строки `costs` (`cost_work_rub`, `cost_gate_routine_rub`,
     `cost_gate_deep_rub`); строки `dispatches` отвечают только за то, сколько частей есть, и
-    `NULL` в их `cost_rub` — не признак неизмеренной части (M17: 92 из 92 gate и 79 из 79 work
-    хранятся пустыми). Роль без диспатчей не даёт части вовсе; роль с диспатчами и без денег в
-    `costs` даёт `unknown`, а не `0 ₽`.
+    `NULL` в их `cost_rub` — не признак неизмеренной части: у **всех** строк `dispatches` с
+    ролью `work`, `gate:routine` и `gate:deep` поле `cost_rub` пустое (свойство; замер
+    21.11.2026 — 84, 62 и 36 строк соответственно, число растёт с каждой волной, свойство —
+    нет). Роль без диспатчей не даёт части вовсе; роль с диспатчами и без денег в `costs`
+    даёт `unknown`, а не `0 ₽`.
   - Приёмка: одиннадцать свойств из `design.md`; паритет обновлён одним коммитом; `--selftest`
     зелёный; `summary.cost` и `summary.overhead` по составу не изменились; `tests/test_money_parts.py`
     доказывает три случая M17 (все диспатчи без цены + деньги гейта в `costs` → часть измерена;
@@ -108,7 +121,12 @@ _Tests: yes_
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6_
 
 - [ ] 3. Траты по проекту из сессий
-  - Файлы: `harness/views/projects.py`, `tests/test_spend_project.py`.
+  - _Type: backend_
+  - Файлы: `harness/views/projects.py`, `tests/test_spend_project.py`,
+    `harness/sources/sessions.py` (новый).
+  - Зависит от задачи **2**, не от 1. Замер 21.11.2026: `session_v2`, `workspacePaths` и
+    `session_meta` в `harness/**` не встречаются ни разу — сессии сегодня никто не читает,
+    поэтому задача невыполнима правкой одного `views/projects.py`.
   - Проект из каталога сессии; `(unattributed)` не теряется; раздельные суммы по валютам плюс
     итог в рублях.
   - Приёмка: на живых данных `cinderhold` 21 155 ₽ (при верхней границе), `language-service`
@@ -117,6 +135,7 @@ _Tests: yes_
   - _Requirements: 2.1, 2.2, 2.5_
 
 - [ ] 4. Раздача счёта PlusVibe по весам
+  - _Type: backend_
   - Файлы: `harness/domain/money.py`, `harness/sources/external/ccusage.py`,
     `tests/test_money_alloc.py`.
   - `bill × weight / Σ weight`; вес из `ccusage`, при его отсутствии — токены с
@@ -126,6 +145,7 @@ _Tests: yes_
   - _Requirements: 2.3, 2.4_
 
 - [ ] 5. Сверки и коды нарушений
+  - _Type: backend_
   - Файлы: `harness/views/summary.py`, `harness-rules.jsonl`-совместимые коды.
   - `counter-gap`, `bill-mismatch`, `no-counter`, `book-over-bill`, `store-divergence`,
   `fx-missing`.
@@ -135,6 +155,7 @@ _Tests: yes_
   - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.6_
 
 - [ ] 6. UI: строка сверки и таблица проектов
+  - _Type: ui_
   - Файлы: `src/main.js`, `src/i18n.js`, `styles.css`.
   - Под героем: «подтверждено счётчиками X ₽ · оценка Y ₽ · нет счётчика: DeepSeek». На Money —
     таблица проектов с валютами и сортом.
@@ -143,6 +164,7 @@ _Tests: yes_
   - _Requirements: 6.1, 6.2, 6.3, 6.4_
 
 - [ ] 7. README: раздел про деньги
+  - _Type: docs_
   - Файлы: `README.md`.
   - Ссылка на `docs/money-rules.md`, таблица провайдеров, четыре сорта, описание `summary.money`.
   - Приёмка: числа в README совпадают с тем, что отдаёт API.
