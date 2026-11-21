@@ -79,7 +79,7 @@ class SnapshotBuilderTests(unittest.TestCase):
         self.assertEqual([entry["name"] for entry in snapshot.problem_lists],
                          ["ledger", "rules", "reviews", "evals", "overhead",
                           "dispatches", "repos", "specs", "pricing", "account",
-                          "orcaKeys", "journal"])
+                          "orcaKeys", "journal", "sessions"])
         self.assertIsInstance(snapshot.journal, dict)
         self.assertTrue(snapshot.journal["info"]["present"], "the fixture ships a journal")
         self.assertTrue(snapshot.journal["rows"], "the journal knows the fixture tasks")

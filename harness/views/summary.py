@@ -10,6 +10,7 @@ presentation rather than a subject of it.
 
 The assignment is:
 
+    spendByProject -> views/project_spend.build_block
     spend       -> views/spend.build_spend_block
     credits     -> views/spend.build_credits_block
     cost        -> views/spend.build_cost_block
@@ -41,12 +42,12 @@ from harness.views.activity_buckets import add_bucket_cost, add_bucket_tokens, \
     bucket_efficiency, token_block
 from harness.views import activity as activity_view, money as money_view, \
     overhead as overhead_view, projects as projects_view, specs as specs_view, \
-    spend as spend_view, spend_days as spend_days_view, status as status_view, \
-    sync as sync_view
+    project_spend as spend_project_view, spend as spend_view, \
+    spend_days as spend_days_view, status as status_view, sync as sync_view
 from harness.views.freshness import build_freshness_block
 
-# Limits are the ones the repo policy states. They live here so the status chips
-# and the violation counts cannot drift apart from the numbers the UI prints.
+# Limits are the ones the repo policy states, so the status chips and the
+# violation counts cannot drift apart from the numbers the UI prints.
 WORK_LIMIT_MINUTES = 30.0        # "no dispatch over 30 minutes"
 FIX_SHARE_LIMIT_PCT = 10.0       # fix-round share ceiling
 FIRST_GATE_LIMIT_MINUTES = 90.0  # time box to the first gate
@@ -75,17 +76,13 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
     `rows` the lifecycle rows `build_state` assembled (the journal's, carrying
     their claims) - the ledger when nothing passed one. `db_rows`, `cache`,
     `paths`, `source` and `build_root` are the `sync`, `freshness` and `build`
-    blocks' own inputs: they describe the request, not the read.
+    blocks' own inputs: they describe the request, not the read. The store's
+    rows come off `snapshot.sessions`.
     """
-    if rows is None:
-        rows = snapshot.ledger
+    rows = snapshot.ledger if rows is None else rows
     now = _reference(now)
     state = build_frame(snapshot, rows, spec_problems, now)
-
-    # Every money and spec block is cut from the lifecycle `rows` the carrier
-    # always handed `build_summary` - on the db path the journal's rows, with
-    # their claims and their outcomes - never from the ledger file. The frame and
-    # the activity above read the same list, so the whole payload agrees.
+    # Every money block is cut from the journal's rows, never the ledger file.
     credits = spend_view.build_credits_block(snapshot, rows)
     overhead_block = spend_view.priced_kiro_repo_credits(overhead, snapshot.pricing)
     specs, projects = projects_view.build_projects_block(
@@ -98,14 +95,19 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
     spend = spend_days_view.build_spend_block(
         snapshot, overhead_block, [bucket["start"] for bucket in state["days"]],
         account=account, now=now)
-
+    money = money_view.build_money_block(
+        snapshot, snapshot.overhead or (),
+        dates=[bucket["start"] for bucket in state["days"]],
+        estimator=spend_days_view.estimate_window,
+        rates=spend_days_view.derive_model_rates(rows),
+        account=snapshot.account)
     summary = {
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "window": state["window"],
         "specs": specs,
         "projects": projects,
-        "specsOnDisk": specs_view.build_specs_on_disk_block(
-            snapshot, spec_items, spec_problems, now),
+        "specsOnDisk": specs_view.build_specs_on_disk_block(snapshot, spec_items,
+                                                           spec_problems, now),
         "counts": state["counts"],
         "workP90": state["workP90"],
         "fixShare": state["fixShare"],
@@ -124,12 +126,7 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         # row that is not from today (`account_block`), so a `--now` in the past
         # would take the bill away from a provider and change its sort. The
         # bill the block reads must not depend on the reference clock.
-        "money": money_view.build_money_block(
-            snapshot, snapshot.overhead or (),
-            dates=[bucket["start"] for bucket in state["days"]],
-            estimator=spend_days_view.estimate_window,
-            rates=spend_days_view.derive_model_rates(rows),
-            account=snapshot.account),
+        "money": money,
         # Requirement 4 and 5: one unit, one window. `spend` is what the
         # account paid in rubles, `activity` is what happened on the same days.
         "spend": spend,
@@ -137,6 +134,12 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
             snapshot, spend, [bucket["start"] for bucket in state["days"]], now,
             rows=rows),
         "tokens": state["tokens"],
+        # The store's money per project, from the rows the builder read into
+        # the snapshot; a view never reads the store itself.
+        "spendByProject": spend_project_view.build_block(
+            (snapshot.sessions or {}).get("rows") or [], money.get("confirmedRub"),
+            day=now.date().isoformat(), pricing=snapshot.pricing,
+            warnings=(snapshot.sessions or {}).get("warnings") or []),
         "evals": state["evals"],
         "limits": state["limits"],
         "warnings": state["warnings"],

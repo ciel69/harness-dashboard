@@ -34,7 +34,7 @@ from harness.domain.violations import outcome_of, row_violations
 from harness.sources import account as account_source, evals as evals_source, \
     ledger as ledger_source, orca as orca_source, overhead as overhead_source, \
     pricing as pricing_source, reviews as reviews_source, rules as rules_source, \
-    specs_on_disk as specs_source
+    sessions as sessions_source, specs_on_disk as specs_source
 from harness.sources.account import ACCOUNT_FILE
 from harness.sources.cache import DataError, SourceCache
 from harness.sources.journal import DB_FILE, load_db_state
@@ -116,6 +116,10 @@ class Snapshot:
     # flattened `problems` keeps `credits-pricing-invalid` only when the
     # block that prints it runs - this is the read that produced the file.
     pricing_problems: list[str] = ()
+    # The OpenCode store's `{"rows", "warnings"}`, read once under the `sessions`
+    # label: `summary.spendByProject` consumes it off the snapshot instead of a
+    # caller opening the store beside the read (money-truth 2.1).
+    sessions: dict | None = None
 
 
 class SnapshotBuilder:
@@ -170,6 +174,17 @@ class SnapshotBuilder:
             deepseek_of=_account_deepseek,
             currency_of=_account_currency))
         journal = self._read_journal(cache, paths, ledger)
+        # The OpenCode store is read once, here, under the `sessions` label:
+        # `summary.spendByProject` consumes it off the snapshot instead of a
+        # caller opening the store beside the read (money-truth 2.1). The
+        # request path builds the whole snapshot before `select_sections` cuts
+        # the response, so this read is not skipped for a narrow request; see
+        # `.orca/QUESTIONS.md` #6 for the `StateService` work that would.
+        # The source answers a plain dict rather than a `SourceResult`: a store
+        # that is missing or unreadable is `([], ["sessions-unavailable"])`,
+        # which is a state of its own, and the block names that warning.
+        sessions = self._read("sessions", sessions_source.read_sessions(
+            state_dir=paths.get("state_dir")))
         # Flattened once, at the end, in `PROBLEM_ORDER`: the read order decides
         # when a string is rendered, never where it lands in `warnings`.
         self.problems = _flatten(self.problem_lists)
@@ -188,6 +203,7 @@ class SnapshotBuilder:
             problems=list(self.problems),
             problem_lists=list(self.problem_lists),
             pricing_problems=list(self._pricing_problems()),
+            sessions=sessions,
         )
 
     def _pricing_problems(self):
@@ -269,9 +285,12 @@ class SnapshotBuilder:
         this module's own label for the read and never a board field; `data` is
         kept beside its problems so a consumer can find one read's strings by the
         value it returned. `problems` is only flattened by `_flatten`, in
-        `PROBLEM_ORDER`, so this list is not itself the board's order.
+        `PROBLEM_ORDER`, so this list is not itself the board's order. A source
+        that hands back no `SourceResult` - the OpenCode store answers a plain
+        `{"rows", "warnings"}` dict - is kept and returned as it is.
         """
+        data = getattr(result, "data", result)
         rendered = [problem.render() for problem in getattr(result, "problems", None) or ()]
-        self.problem_lists.append({"name": name, "data": result.data,
+        self.problem_lists.append({"name": name, "data": data,
                                    "problems": rendered})
-        return result.data
+        return data

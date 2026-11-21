@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 13596070390495367829,
+  "revision": 8465325684961472489,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -7271,6 +7271,67 @@
         "sessions": 0,
         "units": 0.0
       },
+      "warnings": []
+    },
+    "spendByProject": {
+      "currencyUnknown": {
+        "amount": 3.5,
+        "sessions": 1
+      },
+      "parts": {
+        "RUB": 58.5848,
+        "USD": 4.5
+      },
+      "residual": {
+        "confirmedRub": 862.475,
+        "note": "kiro-credits-and-bills",
+        "storeRub": 474.84,
+        "unexplainedRub": 387.64
+      },
+      "rows": [
+        {
+          "kind": "measured",
+          "parts": {
+            "USD": 1.75
+          },
+          "project": "harness-dashboard",
+          "rub": 161.88,
+          "sessions": 1,
+          "unpricedSessions": 0
+        },
+        {
+          "kind": "measured",
+          "parts": {
+            "RUB": 7.2022,
+            "USD": 0.75
+          },
+          "project": "kanji-flow",
+          "rub": 76.58,
+          "sessions": 2,
+          "unpricedSessions": 0
+        },
+        {
+          "kind": "measured",
+          "parts": {
+            "RUB": 51.3826
+          },
+          "project": "cinderhold",
+          "rub": 51.38,
+          "sessions": 1,
+          "unpricedSessions": 0
+        },
+        {
+          "kind": "unknown",
+          "parts": {
+            "USD": 2.0
+          },
+          "project": "(unattributed)",
+          "rub": 185.0,
+          "sessions": 2,
+          "unpricedSessions": 0
+        }
+      ],
+      "rub": 474.84,
       "warnings": []
     },
     "sync": {
