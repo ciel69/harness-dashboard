@@ -128,12 +128,92 @@ class SnapshotBuilderTests(unittest.TestCase):
             self.assertEqual(getattr(early, field.name), getattr(late, field.name),
                              "%s must not read the clock" % field.name)
         # The journal is the same read of the same file; only its elapsed
-        # minutes (measured from `now`) are allowed to move.
-        self.assertEqual(set(early.journal) - {"claims"},
-                         set(late.journal) - {"claims"})
+        # minutes (measured from `now`) are allowed to move. Every block but
+        # `claims` is compared whole, and inside a claim only the one field the
+        # clock writes is skipped - a new clock-dependent field shows up here as
+        # a difference instead of hiding inside an excluded block.
+        self.assertEqual(set(early.journal), set(late.journal))
+        for block in early.journal:
+            if block == "claims":
+                continue
+            self.assertEqual(early.journal[block], late.journal[block],
+                             "journal[%r] must not read the clock" % block)
+        self.assertEqual(set(early.journal["claims"]), set(late.journal["claims"]))
         for key in early.journal["claims"]:
-            self.assertEqual(early.journal["claims"][key].keys(),
-                             late.journal["claims"][key].keys())
+            early_claim = early.journal["claims"][key]
+            late_claim = late.journal["claims"][key]
+            self.assertEqual(set(early_claim), set(late_claim), key)
+            for field in early_claim:
+                if field == "minutesSinceStart":
+                    continue
+                self.assertEqual(early_claim[field], late_claim[field],
+                                 "claim %r field %r must not read the clock"
+                                 % (key, field))
+            # The elapsed minutes are the difference between the two clocks.
+            if early_claim["minutesSinceStart"] is not None:
+                self.assertEqual(late_claim["minutesSinceStart"]
+                                 - early_claim["minutesSinceStart"], 24 * 60, key)
+            else:
+                self.assertIsNone(late_claim["minutesSinceStart"], key)
+
+    def test_warnings_are_unique_and_in_the_carrier_order(self):
+        """Broken sources: one string each, pricing before repos, journal last.
+
+        The fixture's own state is clean enough that the parity gate never sees a
+        journal warning or a multi-source ordering, so this builds the problems
+        on purpose: an unreadable `harness.db`, a broken `harness-rules` row and
+        a broken price file. The carrier rendered the journal's warning once and
+        flattened the reads as `... + pricing + repos + specs + account + journal`
+        - the read order would put `pricing` (read after `repos`) and the journal
+        in the wrong places, and the journal's own `problems` would double its warning.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            for name in os.listdir(STATE_DIR):
+                if name.endswith((".db-wal", ".db-shm")):
+                    continue
+                source = STATE_DIR / name
+                if source.is_file():
+                    (state_dir / name).write_bytes(source.read_bytes())
+            # Not a SQLite file at all: `db_available` reports an error, which is
+            # the `db-unreadable` problem and the same text in `journal["warning"]`.
+            (state_dir / "harness.db").write_text("not a database\n", encoding="utf-8")
+            rules = state_dir / "harness-rules.jsonl"
+            broken = rules.read_text(encoding="utf-8").splitlines()
+            broken[0] = '{"id": "", "status": "active", "metric": "m", "text": "t"}'
+            rules.write_text("\n".join(broken) + "\n", encoding="utf-8")
+            # Present but broken, not absent: an absent price file is a state and
+            # adds no string, and the point here is a `pricing` string that the
+            # read order (repos at 110, pricing at 119) would put after `repos`
+            # while the carrier put it before.
+            (state_dir / "harness-credits-pricing.json").write_text(
+                "{not json\n", encoding="utf-8")
+            problems = SnapshotBuilder(NOW).build(paths_for(state_dir)).problems
+
+        self.assertEqual(len(problems), len(set(problems)),
+                         "no string may appear twice: %r" % (problems,))
+        self.assertEqual(problems[:3], ["rule 1: missing id",
+                                        "credits-pricing-invalid:json",
+                                        "repo-missing:demo-showcase"],
+                         "the carrier's sequence, one source at a time: %r" % (problems,))
+        journal_warnings = [text for text in problems
+                            if text.startswith(("db-unreadable", "journal-absent"))]
+        self.assertEqual(len(journal_warnings), 1,
+                         "the journal warning is doubled: %r" % (problems,))
+        self.assertEqual(problems[-1], journal_warnings[0], "the journal warning is last")
+
+    def test_a_date_clock_is_that_day_midnight_utc(self):
+        """`now` as a `date` is that day's midnight UTC, never the real wall clock."""
+        day = dt.date(2026, 11, 20)
+        midnight = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)
+        self.assertEqual(SnapshotBuilder(day)._moment(), midnight)
+        self.assertEqual(SnapshotBuilder(day)._generated_at(), "2026-11-20T00:00:00Z")
+        self.assertEqual(SnapshotBuilder(day)._today(), day)
+        # The stamp `build` hands back is the one `_generated_at` writes: `build`
+        # reads `self._moment()` first, so a `date` cannot reach the wall clock
+        # there even though the journal read cannot take a bare `date` today.
+        self.assertEqual(SnapshotBuilder(day)._generated_at(), "2026-11-20T00:00:00Z")
+        self.assertEqual(SnapshotBuilder(NOW)._generated_at(), "2026-11-20T12:00:00Z")
 
 
 if __name__ == "__main__":

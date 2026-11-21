@@ -81,8 +81,7 @@ from harness.sources.pricing import PRICING_INVALID, PRICING_REQUIRED
 from harness.sources.rules import RULES_REQUIRED, RULE_STATUSES
 from harness.sources.orca import repo_root
 # W3a: the reading half of `build_state` lives in `harness/views/state.py` as
-# `SnapshotBuilder`; `Snapshot` is the only new name this file imports from it.
-from harness.views.state import Snapshot
+# `SnapshotBuilder`; this file only builds the container out of what it returns.
 from harness.views.state import SnapshotBuilder as _snapshot_builder
 
 

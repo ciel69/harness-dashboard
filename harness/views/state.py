@@ -2,9 +2,10 @@
 
 The reading half of the carrier's `build_state`, moved as is: the builder calls
 the `sources/*` functions in the order the carrier always called them, renders
-every `Problem` through `Problem.render()` the moment it is collected (so the
-`warnings` list is the exact string list `/api/state` has always printed, in the
-same order), and returns the whole read as one frozen `Snapshot`.
+every `Problem` through `Problem.render()` the moment it is collected, and
+flattens the reads in the carrier's own `warnings` order (`PROBLEM_ORDER`), so
+the `warnings` list is the exact string list `/api/state` has always printed,
+one string per finding, and returns the whole read as one frozen `Snapshot`.
 
 The writing half - the final dict with `allowRun`, `evalTasks`, `orcaSpaces`,
 `sources` and `summary` - stays in the carrier for this dispatch (W3b re-points
@@ -40,9 +41,24 @@ from harness.sources.journal import DB_FILE, load_db_state
 from harness.sources.pricing import PRICING_FILE
 
 
+# The one `warnings` order `/api/state` has always printed. The carrier built
+# the list by hand - `ledger + rules + reviews + evals + overhead + dispatches +
+# pricing + repos + specs + account + journal["warning"]` - and that order is a
+# contract, not a by-product of the read order: the journal is read last, but its
+# own strings sort before `pricing`, `repos` and `specs`. One pass over this
+# sequence flattens the collected lists, so a read added elsewhere cannot move a
+# string `/api/state` already carried.
+PROBLEM_ORDER = ("ledger", "rules", "reviews", "evals", "overhead", "dispatches",
+                 "pricing", "repos", "specs", "account", "journal")
+
+
 def _flatten(problem_lists):
-    """The one `warnings` order: each read's strings, in the order it was read."""
-    return [text for entry in problem_lists for text in entry["problems"]]
+    """The carrier's `warnings` order: `PROBLEM_ORDER`, one read at a time."""
+    problems = []
+    by_label = {entry["name"]: entry for entry in problem_lists}
+    for label in PROBLEM_ORDER:
+        problems.extend(by_label.get(label, {}).get("problems") or ())
+    return problems
 
 
 @dataclass(frozen=True)
@@ -53,8 +69,9 @@ class Snapshot:
     `{"name", "data", "problems"}` entry per read, in the order the reads
     happened (a scan may feed a later read, and the journal renders its own
     list), with the strings that read contributed and the value it returned.
-    `problems` is those lists flattened - exactly the `warnings` list
-    `/api/state` carries today, in the same order.
+    `problems` is those lists flattened in `PROBLEM_ORDER` - exactly the
+    `warnings` list `/api/state` carries today, each string once, in the
+    carrier's order rather than the read order.
 
     `journal` is `load_db_state`'s dict verbatim: `info`, `tasks`, `rows`,
     `claims`, `specItems` and the rest, so nothing has to reach through a second
@@ -91,10 +108,9 @@ class SnapshotBuilder:
         self.problem_lists = []
 
     def build(self, paths, cache=None):
-        """Read every source in the carrier's order, problems and all."""
+        """Read every source once and flatten the problems in `PROBLEM_ORDER`."""
         cache = cache or SourceCache()
         self.generated_at = self._generated_at()
-        self.problems = []
         self.problem_lists = []
         ledger = self._read("ledger", ledger_source.load_ledger(
             cache, paths["ledger"], violations_of=row_violations))
@@ -129,8 +145,9 @@ class SnapshotBuilder:
             deepseek_of=_account_deepseek,
             currency_of=_account_currency))
         journal = self._read_journal(cache, paths, ledger)
-        if self.problems != _flatten(self.problem_lists):
-            raise AssertionError("problems out of order: %r" % (self.problems,))
+        # Flattened once, at the end, in `PROBLEM_ORDER`: the read order decides
+        # when a string is rendered, never where it lands in `warnings`.
+        self.problems = _flatten(self.problem_lists)
         return Snapshot(
             generated_at=self.generated_at,
             ledger=ledger,
@@ -161,7 +178,9 @@ class SnapshotBuilder:
     def _moment(self):
         """`now` as an aware UTC datetime; the wall clock when it is None.
 
-        A naive datetime is read as UTC - the board has no local clock in it.
+        A naive datetime is read as UTC - the board has no local clock in it. A
+        plain `date` is that day's midnight UTC, exactly as the carrier's
+        `build_summary` read it; it is never promoted to the real wall clock.
         """
         if self.now is None:
             return dt.datetime.now(dt.timezone.utc)
@@ -170,7 +189,8 @@ class SnapshotBuilder:
             text = moment[:-1] + "+00:00" if moment.endswith("Z") else moment
             moment = dt.datetime.fromisoformat(text)
         if not isinstance(moment, dt.datetime):
-            return dt.datetime.now(dt.timezone.utc)
+            return dt.datetime(moment.year, moment.month, moment.day,
+                               tzinfo=dt.timezone.utc)
         if moment.tzinfo is None:
             return moment.replace(tzinfo=dt.timezone.utc)
         return moment.astimezone(dt.timezone.utc)
@@ -190,9 +210,9 @@ class SnapshotBuilder:
         """
         state_dir = paths.get("state_dir") or ""
         db_path = paths.get("db") or os.path.join(state_dir, DB_FILE)
-        # `load_orca_task_keys` is a source too, and its problems join the same
-        # list the carrier built: it is read after the account, so the strings
-        # keep the order `/api/state` has always carried.
+        # `load_orca_task_keys` is a source too; its read is kept in its own
+        # `orcaKeys` list and contributes nothing to `warnings`, exactly as the
+        # carrier's adapter did (it returned the key set, never its problems).
         orca_keys = self._read("orcaKeys",
                                orca_source.load_orca_task_keys(cache, paths["orca"]))
         result = load_db_state(db_path, orca_keys,
@@ -200,23 +220,25 @@ class SnapshotBuilder:
                                now=self.now,
                                violations_of=row_violations)
         journal = self._read("journal", result)
-        if journal.get("warning"):
-            self.problems.append(journal["warning"])
+        # The carrier appended `journal["warning"]` here and dropped the read's
+        # own problems, which carry the same text: on an unreadable journal the
+        # payload must name it once, not twice. The journal's strings are kept,
+        # so its one rendered problem is the one entry `PROBLEM_ORDER` flattens.
         return journal
 
     # -- problems ----------------------------------------------------------- #
 
     def _read(self, name, result):
-        """Collect a source's problems now and return its data (the carrier's order).
+        """Render and keep one source's problems; return its data, the carrier's way.
 
-        The render happens at collection time, not at the end: a read made later
-        must not be able to reorder an earlier read's strings. `name` is this
-        module's own label for the read and never a board field; `data` is kept
-        beside its problems so a consumer can find one read's strings by the
-        value it returned.
+        The render happens at collection time, not at the end, so the pairing of
+        a string with the read that produced it cannot be undone later. `name` is
+        this module's own label for the read and never a board field; `data` is
+        kept beside its problems so a consumer can find one read's strings by the
+        value it returned. `problems` is only flattened by `_flatten`, in
+        `PROBLEM_ORDER`, so this list is not itself the board's order.
         """
         rendered = [problem.render() for problem in getattr(result, "problems", None) or ()]
         self.problem_lists.append({"name": name, "data": result.data,
                                    "problems": rendered})
-        self.problems.extend(rendered)
         return result.data
