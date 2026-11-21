@@ -148,6 +148,12 @@ _Tests: yes_
   - Файлы: `harness/app/*.py`, `harness/app/handlers/*.py`, `tests/test_http.py`.
   - `StateService` с мемо и мьютексом; `ETag`/`If-None-Match`; глобальные атрибуты обработчика
     исчезают; `EvalJobs` переезжает в `app/jobs.py` без изменения поведения.
+  - `revision` описывает **отдаваемый payload**, а не сырой снимок: он считается по
+    нормализованному ответу через общий список волатильных путей
+    (`harness/views/volatile.py`), который использует и паритет-тест. Иначе в хеш попадают
+    метки времени (`ledgerAt`, `orcaAt`, `specsOnDisk.items[].mtime`) и `revision` меняется
+    при каждом checkout. Отклонение от `design.md` (`snapshot() -> (Snapshot, revision)`):
+    снимок остаётся снимком, `revision` считает сборка payload. Зафиксировано здесь.
   - Приёмка: паритет; `test_http` проверяет `/`, `/api/state`, `/health`, 304 на совпадающий
     `ETag`, отказ `POST /api/eval-run` при `--no-run`, отсутствие записи на диск.
   - Отклонение (W4a): плотность тестов волны 587 строк на ~280 строк продакшна — выше
