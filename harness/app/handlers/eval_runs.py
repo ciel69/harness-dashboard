@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import os
 
-from _legacy import serve_core
+from harness.app import jobs as eval_jobs
 
 # The routes this module owns.
 RUN_ROUTE = "/api/eval-run"
@@ -74,7 +74,7 @@ def handle_post(request, ctx, route):
         return
     if not _script_present():
         request.send_json(500, {"error": "eval script not found: %s"
-                                % serve_core.EVAL_SCRIPT})
+                                % eval_jobs.EVAL_SCRIPT})
         return
 
     payload, problem = _payload(request)
@@ -84,8 +84,8 @@ def handle_post(request, ctx, route):
     mode = payload.get("mode") or ("control" if route == CONTROL_ROUTE else "")
     task = str(payload.get("task") or "")
     try:
-        argv, timeout, writes = serve_core.eval_argv(mode, task,
-                                                     payload.get("record") is True)
+        argv, timeout, writes = eval_jobs.eval_argv(mode, task,
+                                                    payload.get("record") is True)
     except ValueError as exc:
         request.send_json(400, {"error": str(exc)})
         return
@@ -114,7 +114,7 @@ def _script_present():
     """True when the eval script the runner would spawn exists on disk."""
     import os
 
-    return os.path.isfile(serve_core.EVAL_SCRIPT)
+    return os.path.isfile(eval_jobs.EVAL_SCRIPT)
 
 
 def _payload(request):
