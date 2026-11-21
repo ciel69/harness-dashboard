@@ -53,15 +53,12 @@ ALLOWED_EDGES: dict[str, frozenset[str]] = {
     # through `app/payload.py`, reads a source through its adapter and renders the
     # blocks the page renders - so the layer reaches everything it tests. It is
     # not `app`: nothing in the package may import it, and it may not import
-    # `http.server`, so a check can never serve a request.
-    "selftest": frozenset({"util", "domain", "sources", "views", "app", "selftest"}),
+    # `http.server`, so a check can never serve a request. It reads
+    # `harness/config.py` too, which is the name table a check needs to find a
+    # fixture and build a throwaway state dir; no other row admits it.
+    "selftest": frozenset({"util", "domain", "sources", "views", "app", "config",
+                           "selftest"}),
 }
-# A module directly under harness/ is app-level. `harness/config.py` is the one
-# exception the table needs: it is not a layer but the name table every reader
-# starts from - `sources/` and `app/` both read it - so a layer that reads a
-# source may resolve a path with it too. It is listed here rather than added to
-# every row, so the rows keep saying what a layer may *do*.
-SHARED_MODULES = frozenset({"config"})
 # A module directly under harness/ is app-level.
 DOUBLED_LAYER = "app"
 
@@ -223,17 +220,13 @@ def _is_allowed(source_layer: str, targets: list[str]) -> bool:
     ``from harness.domain import models`` offers ``domain`` and ``domain.models``
     and the second one is in the row. An empty target (the bare package root)
     is not allowed by default - it is admitted only when it is genuinely one of
-    the candidates and the row names the root, which no row does. A shared module
-    (``harness/config.py``) is admitted by every layer that has any row at all:
-    it is the name table the sources and the app both read, not a layer.
+    the candidates and the row names the root, which no row does.
     """
     entries = ALLOWED_EDGES.get(source_layer)
     if not entries:
         return False  # an unknown layer has no edges at all
     if source_layer == DOUBLED_LAYER:
         return True  # app imports everything
-    if any(target.split(".")[0] in SHARED_MODULES for target in targets):
-        return True  # config.py: read by sources and app alike
     return any(_layer_entry_allows(entries, target) for target in targets)
 
 
