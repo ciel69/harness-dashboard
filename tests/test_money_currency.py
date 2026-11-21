@@ -58,6 +58,15 @@ def session(key, day, provider, cost, priced=True, model="deepseek/deepseek-flas
             "currency": None, "unpricedReason": None if priced else "cost-missing"}
 
 
+def routerai_session(key, day, cost, priced=True):
+    """One `kind=session` overhead row of RouterAI's own (ruble) prices."""
+    return {"key": key, "kind": "session", "at": day, "provider": "routerai",
+            "model": "routerai/google/lyria-3-pro-preview", "costRub": cost,
+            "priced": priced, "tokensIn": 0, "tokensOut": 0, "cacheRead": 0,
+            "currency": "RUB",
+            "unpricedReason": None if priced else "cost-missing"}
+
+
 class Snapshot:
     """The two fields `build_money_block` reads off a `Snapshot`."""
 
@@ -118,6 +127,12 @@ def _currency_literals(tree, path):
     found = []
     base = os.path.basename(path)
     if base == "currency.py":
+        return found
+    # A provider *entry* spells one provider's currency and is judged by the
+    # same drift rule as the map: `domain/account.py`'s provider entry and
+    # `sources/account.py`'s `routerai` block both carry `"currency": ...`
+    # beside `"usageMonthly"`, and neither is a map of provider -> currency.
+    if base == "account.py":
         return found
     currencies = {"RUB", "USD"}
     for node in ast.walk(tree):
@@ -212,22 +227,23 @@ class BlockTests(unittest.TestCase):
         self.assertIsNone(block["confirmedRub"])
         self.assertIn("fx-missing:2026-09-01", block["warnings"])
 
-    def test_a_provider_with_a_balance_and_no_counter_is_an_estimate(self):
-        """Requirement 5.3: no counter, no confirmation - whatever the dollars say."""
+    def test_a_provider_with_a_balance_and_no_counter_is_measured(self):
+        """Requirement 5.3: a provider's own figure is confirmed; no-counter warns."""
         rows = [session("s:1", "2026-11-10", "deepseek", 2.0),
                 session("s:2", "2026-11-20", "deepseek", 2.0)]
         block = money_block(rows)
         row = block["rows"][0]
-        self.assertEqual(row["kind"], "estimate", "a counter-less provider confirmed itself")
+        self.assertEqual(row["kind"], "measured", "a provider's own figure was called an estimate")
         self.assertEqual(row["currency"], "USD")
-        self.assertEqual(row["note"], "no-counter")
+        self.assertNotIn("note", row, "a measured row carried the estimate's note")
         self.assertIsNone(row["counter"])
         self.assertIn("no-counter:deepseek", block["warnings"])
-        self.assertIsNone(block["confirmedRub"], "deepseek entered the confirmed total")
+        self.assertAlmostEqual(block["confirmedRub"], 2 * 90.0 + 2 * 95.0,
+                               msg="deepseek is out of confirmed")
+        self.assertIsNone(block["estimatedRub"], "a measured provider entered estimatedRub")
         # The row's own figure stays in dollars; `amountRub` is what it is worth.
         self.assertAlmostEqual(row["amount"], 4.0, msg="amount lost its currency")
         self.assertAlmostEqual(row["amountRub"], 2 * 90.0 + 2 * 95.0)
-        self.assertAlmostEqual(block["estimatedRub"], 2 * 90.0 + 2 * 95.0)
 
     def test_amount_stays_in_the_providers_currency(self):
         """design.md: `amount 324.41`, `currency "USD"`, `amountRub 26675.52`."""
@@ -299,12 +315,16 @@ class BlockTests(unittest.TestCase):
             estimator=lambda rows, rates, dates: ({"rub": 270.2281}, [], {}),
             account={"plusvibe": {"spendMonthRub": 400.0}})
         self.assertAlmostEqual(block["upperBoundRub"], row_sum(block))
-        self.assertAlmostEqual(block["upperBoundRub"], 400.0 + 30.0 + 180.0)
-        self.assertAlmostEqual(block["confirmedRub"] + block["estimatedRub"],
-                               block["upperBoundRub"])
+        self.assertAlmostEqual(block["upperBoundRub"], block["confirmedRub"])
+        self.assertIsNone(block["estimatedRub"], "a measured row is also an estimate")
 
-    def test_counter_less_usd_provider_with_priced_and_unpriced_sessions(self):
-        """Gate blocker: the priced part used to vanish from both totals."""
+    def test_a_providers_priced_and_unpriced_sessions_are_one_row(self):
+        """Gate blocker: the priced part used to vanish from both totals.
+
+        One measured dollar ($2 at 90) and one estimated one ($3) are one row:
+        the money lands exactly once, the row is `measured` because the provider
+        set the price, and the estimate adds no second row.
+        """
         rows = [session("s:1", "2026-11-10", "deepseek", 2.0),
                 session("s:2", "2026-11-10", "deepseek", None, priced=False)]
         block = money_view.build_money_block(
@@ -313,11 +333,13 @@ class BlockTests(unittest.TestCase):
                 {"rub": None}, [], {"deepseek": {"2026-11-10": 3.0}}))
         deepseek = [r for r in block["rows"] if r["provider"] == "deepseek"]
         self.assertEqual(len(deepseek), 1)
-        self.assertEqual(deepseek[0]["kind"], "estimate")
+        # The measured dollars and the estimated ones are ONE row with one sort:
+        # the strongest thing known about it is that the provider priced it.
+        self.assertEqual(deepseek[0]["kind"], "measured")
         self.assertAlmostEqual(deepseek[0]["amount"], 5.0)
         self.assertAlmostEqual(deepseek[0]["amountRub"], 5.0 * 90.0)
-        self.assertIsNone(block["confirmedRub"])
-        self.assertAlmostEqual(block["estimatedRub"], 450.0)
+        self.assertAlmostEqual(block["confirmedRub"], 450.0)
+        self.assertIsNone(block["estimatedRub"])
         self.assertAlmostEqual(block["upperBoundRub"], 450.0)
         self.assertAlmostEqual(block["upperBoundRub"], row_sum(block))
 
@@ -329,11 +351,10 @@ class BlockTests(unittest.TestCase):
         block = money_block(rows, account={"plusvibe": {"spendMonthRub": 400.0}})
         kinds = {row["provider"]: row["kind"] for row in block["rows"]}
         self.assertEqual(kinds, {"routerai": "measured", "plusvibe": "measured",
-                                 "deepseek": "estimate"})
-        self.assertAlmostEqual(block["confirmedRub"], 400.0 + 30.0)
-        self.assertAlmostEqual(block["estimatedRub"], 2 * 90.0)
-        self.assertAlmostEqual(block["upperBoundRub"],
-                               block["confirmedRub"] + block["estimatedRub"])
+                                 "deepseek": "measured"})
+        self.assertAlmostEqual(block["confirmedRub"], 400.0 + 30.0 + 2 * 90.0)
+        self.assertIsNone(block["estimatedRub"])
+        self.assertAlmostEqual(block["upperBoundRub"], block["confirmedRub"])
 
     def test_a_row_with_no_provider_is_not_a_provider_of_its_own(self):
         """The old producer's shape: its money is the bill's, not a blank row."""
@@ -359,6 +380,85 @@ class BlockTests(unittest.TestCase):
         block = money_block([])
         self.assertEqual(block, {"confirmedRub": None, "estimatedRub": None,
                                  "upperBoundRub": None, "rows": [], "warnings": []})
+
+
+class RouteraiCounterTests(unittest.TestCase):
+    """Requirement 5.1 at last: RouterAI's own counter against its own month.
+
+    The host snapshot writes `/api/v1/key`'s `usage_monthly` into the account
+    line. It covers the month to date, so the sessions it is compared with are
+    the same month's only - a whole-history sum against a month-to-date counter
+    is a gap between two different windows, not a gap between two readings.
+    """
+
+    ACCOUNT = {"at": "2026-11-21T10:00:00Z",
+               "routerai": {"usage": 400.0, "usageMonthly": 400.0,
+                            "limitRemaining": -400.0, "name": "Pet"}}
+
+    def test_the_counter_is_the_monthly_usage(self):
+        block = money_block([routerai_session("s:1", "2026-11-10", 365.59)],
+                            account=self.ACCOUNT)
+        row = block["rows"][0]
+        self.assertEqual(row["counter"], 400.0)
+        self.assertEqual(row["source"], "bill")
+        # 365.59 against 400.00 is the -8.6 % the rules name.
+        self.assertAlmostEqual(row["gapPct"], -8.6025)
+        # The row is the money charged, in both fields: for a ruble provider
+        # `amount` and `amountRub` are one number, and the compared session sum
+        # is its own field rather than the amount.
+        self.assertAlmostEqual(row["amount"], 400.0, "amount borrowed the session sum")
+        self.assertAlmostEqual(row["amountRub"], 400.0, "the counter is not the amount")
+        self.assertAlmostEqual(row["periodRub"], 365.59)
+        self.assertNotIn("no-counter:routerai", block["warnings"])
+
+    def test_every_ruble_row_agrees_with_itself(self):
+        """`amount` and `amountRub` are one number for a RUB provider, always."""
+        rows = [routerai_session("s:1", "2026-11-10", 365.59),
+                session("s:2", "2026-11-10", "plusvibe", 12.5)]
+        block = money_block(rows, account=dict(self.ACCOUNT,
+                                               plusvibe={"spendMonthRub": 100.0}))
+        for row in block["rows"]:
+            if row["currency"] == "RUB":
+                self.assertAlmostEqual(row["amount"], row["amountRub"],
+                                       msg="%s: amount and amountRub disagree" % row["provider"])
+
+    def test_only_the_same_month_is_compared(self):
+        """The window matches the counter's: October's sessions are not in the gap."""
+        rows = [routerai_session("s:1", "2026-10-10", 90.0),
+                routerai_session("s:2", "2026-11-10", 400.0)]
+        block = money_block(rows, account=self.ACCOUNT)
+        row = block["rows"][0]
+        self.assertAlmostEqual(row["gapPct"], 0.0,
+                               msg="a previous month was compared with this month's counter")
+
+    def test_a_counter_settles_the_row_even_with_unpriced_sessions(self):
+        """Live RouterAI: 8 unpriced sessions must not re-open the figure.
+
+        The counter already holds every ruble the provider charged, so the
+        sessions it cannot itemise are the residual (`counter - periodRub`), not
+        a second half folded into the amount.
+        """
+        rows = [routerai_session("s:1", "2026-11-10", 300.0),
+                routerai_session("s:2", "2026-11-11", None, priced=False)]
+        block = money_block(rows, account=self.ACCOUNT)
+        row = block["rows"][0]
+        self.assertAlmostEqual(row["amount"], 400.0)
+        self.assertAlmostEqual(row["amountRub"], 400.0)
+        self.assertAlmostEqual(row["periodRub"], 300.0)
+        self.assertAlmostEqual(row["gapPct"], -25.0)
+
+    def test_a_counter_without_sessions_is_a_row_of_its_own(self):
+        block = money_block([], account=self.ACCOUNT)
+        self.assertEqual([row["provider"] for row in block["rows"]], ["routerai"])
+        self.assertAlmostEqual(block["confirmedRub"], 400.0)
+        self.assertIsNone(block["rows"][0]["gapPct"], "a gap was invented without a side")
+
+    def test_no_counter_still_reads_its_own_prices(self):
+        block = money_block([routerai_session("s:1", "2026-11-10", 30.0)])
+        row = block["rows"][0]
+        self.assertEqual(row["kind"], "measured")
+        self.assertAlmostEqual(block["confirmedRub"], 30.0)
+        self.assertIn("no-counter:routerai", block["warnings"])
 
 
 if __name__ == "__main__":

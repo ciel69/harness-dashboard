@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 11949862897922705088,
+  "revision": 13596070390495367829,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6599,8 +6599,8 @@
       "workMinutes": 30.0
     },
     "money": {
-      "confirmedRub": 412.6,
-      "estimatedRub": 254.375,
+      "confirmedRub": 862.475,
+      "estimatedRub": null,
       "rows": [
         {
           "amount": 2.75,
@@ -6608,8 +6608,7 @@
           "counter": null,
           "currency": "USD",
           "gapPct": null,
-          "kind": "estimate",
-          "note": "no-counter",
+          "kind": "measured",
           "provider": "deepseek",
           "source": "sessions"
         },
@@ -6622,9 +6621,19 @@
           "kind": "measured",
           "provider": "plusvibe",
           "source": "bill"
+        },
+        {
+          "amount": 195.5,
+          "amountRub": 195.5,
+          "counter": 195.5,
+          "currency": "RUB",
+          "gapPct": null,
+          "kind": "measured",
+          "provider": "routerai",
+          "source": "bill"
         }
       ],
-      "upperBoundRub": 666.975,
+      "upperBoundRub": 862.475,
       "warnings": [
         "no-counter:deepseek"
       ]
@@ -7209,7 +7218,7 @@
         "at": "2026-11-20T11:59:00Z",
         "balanceRub": 1560.0,
         "balanceUsd": null,
-        "currency": null,
+        "currency": "RUB",
         "gapRub": 18.4,
         "measuredTodayRub": 0.0,
         "providerTodayRub": 18.4,
@@ -7227,6 +7236,16 @@
           "id": "plusvibe",
           "measuredTodayRub": 0.0,
           "providerTodayRub": 18.4,
+          "requestsToday": null
+        },
+        {
+          "balanceRub": null,
+          "balanceUsd": 17.62,
+          "currency": "USD",
+          "gapRub": null,
+          "id": "deepseek",
+          "measuredTodayRub": 0.0,
+          "providerTodayRub": null,
           "requestsToday": null
         }
       ],
