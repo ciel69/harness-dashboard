@@ -266,7 +266,7 @@ _Tests: yes_
     источников не импортирует, обход и его тесты удалены. Побочно исчез запуск процесса на
     каждой сборке ответа.
 
-- [~] 5. Сверки и коды нарушений
+- [x] 5. Сверки и коды нарушений
   - _Type: backend_
   - Файлы: `harness/views/summary.py`, `harness-rules.jsonl`-совместимые коды.
   - `counter-gap`, `bill-mismatch`, `no-counter`, `book-over-bill`, `store-divergence`,
