@@ -125,6 +125,7 @@ _SUMMARY = (
     SectionSpec("freshness", ("ledger", "orca"), "cheap", True),
     SectionSpec(ALWAYS, ("clock",), "cheap", False),
     SectionSpec("limits", ("policy",), "cheap", False),
+    SectionSpec("money", ("ledger", "overhead", "pricing", "account"), "cheap", False),
     SectionSpec("overhead", ("overhead",), "expensive", True),
     SectionSpec("projects", ("ledger", "journal", "overhead", "pricing"), "cheap", False),
     SectionSpec("specs", ("ledger", "journal", "pricing"), "expensive", True),

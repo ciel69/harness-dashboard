@@ -33,6 +33,7 @@
       "costForeign": null,
       "costGateDeepRub": 0.0,
       "costGateRoutineRub": 0.5,
+      "costParts": [],
       "costPriced": 2.0,
       "costReported": null,
       "costRub": null,
@@ -96,6 +97,7 @@
       "costForeign": null,
       "costGateDeepRub": 0.9,
       "costGateRoutineRub": 0.4,
+      "costParts": [],
       "costPriced": 3.0,
       "costReported": null,
       "costRub": null,
@@ -159,6 +161,7 @@
       "costForeign": null,
       "costGateDeepRub": null,
       "costGateRoutineRub": null,
+      "costParts": [],
       "costPriced": null,
       "costReported": null,
       "costRub": null,
@@ -550,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 5771999134636676497,
+  "revision": 11949862897922705088,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6594,6 +6597,37 @@
       "firstGateMinutes": 90.0,
       "fixSharePct": 10.0,
       "workMinutes": 30.0
+    },
+    "money": {
+      "confirmedRub": 412.6,
+      "estimatedRub": 254.375,
+      "rows": [
+        {
+          "amount": 2.75,
+          "amountRub": 254.375,
+          "counter": null,
+          "currency": "USD",
+          "gapPct": null,
+          "kind": "estimate",
+          "note": "no-counter",
+          "provider": "deepseek",
+          "source": "sessions"
+        },
+        {
+          "amount": 412.6,
+          "amountRub": 412.6,
+          "counter": 412.6,
+          "currency": "RUB",
+          "gapPct": null,
+          "kind": "measured",
+          "provider": "plusvibe",
+          "source": "bill"
+        }
+      ],
+      "upperBoundRub": 666.975,
+      "warnings": [
+        "no-counter:deepseek"
+      ]
     },
     "overhead": {
       "account": null,

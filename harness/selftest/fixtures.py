@@ -12,6 +12,7 @@ what they produce.
 import os
 
 from harness.config import BASE_DIR
+from harness.domain.currency import PROVIDER_CURRENCY  # noqa: F401  (re-exported)
 
 # The two commands a block prints: the freshness producer's, and the client's
 # build step.
@@ -28,13 +29,9 @@ CREDIT_COST_FIELDS = ("creditsRub", "creditsTasksRub", "creditsOverheadRub",
                       "totalWithCreditsRub", "perMergedWithCreditsRub")
 
 # What a provider bills in: the table `estimate_session_rub` compares a session
-# row against before it prices it. `harness.domain.money` reads the same map.
-PROVIDER_CURRENCY = {
-    "plusvibe": "RUB",
-    "routerai": "RUB",
-    "lmstudio": "RUB",
-    "deepseek": "USD",
-}
+# row against before it prices it. The map itself is `domain.currency`'s and is
+# imported at the top of this module (requirement 1.1, one place); `support.py`
+# reads it back from here, so a check and the block it checks read one object.
 
 # The price fixtures the valuation group reads: the sample file, the broken one,
 # and the single field the broken file breaks.

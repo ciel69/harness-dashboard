@@ -24,6 +24,50 @@ from harness.util.timeutil import parse_ts
 # with no commit of its own. The journal being old is its own block (`sync`).
 CLAIM_STALE_MINUTES = 40.0
 
+# M17: the three price parts of a task, and the `costs` column each one lives in.
+# The order is the one `summary.cost` prints them in.
+PRICE_PARTS = (
+    ("work", "cost_work_rub"),
+    ("gate:routine", "cost_gate_routine_rub"),
+    ("gate:deep", "cost_gate_deep_rub"),
+)
+MONEY_KIND_MEASURED = "measured"
+MONEY_KIND_UNKNOWN = "unknown"
+
+
+def cost_parts(costs_row, dispatches):
+    """`[{role, kind, rub}]` for the price parts of one task (M17, requirement 3.5).
+
+    Two sources, two questions. A `dispatches` row of a role answers **how many
+    parts exist**: a role with no dispatch at all gives no part, not a zero. The
+    money answers whether that part is measured, and it lives in the `costs`
+    row (`cost_work_rub`, `cost_gate_routine_rub`, `cost_gate_deep_rub`).
+    `cost_rub` on a dispatch is **not** evidence: measured 21.11.2026, every
+    `work`, `gate:routine` and `gate:deep` dispatch row carries `NULL` there,
+    and reading it as "unpriced" marked every task unmeasured (M17). A role with
+    dispatches and no money in `costs` is `unknown` with `rub: null` - never
+    `0 RUB`. The `ledger` role is skipped: it is the backfill's copy of the same
+    cost row, not a part of the bill.
+    """
+    counts = {}
+    for item in dispatches or ():
+        role = str(item.get("role") or "").strip()
+        if role:
+            counts[role] = counts.get(role, 0) + 1
+    row = costs_row if isinstance(costs_row, dict) else {}
+    parts = []
+    for role, field in PRICE_PARTS:
+        count = counts.get(role) or 0
+        if not count:
+            continue
+        amount = as_num(row.get(field))
+        parts.append({"role": role, "dispatches": count,
+                      "kind": MONEY_KIND_MEASURED if amount is not None
+                      else MONEY_KIND_UNKNOWN,
+                      "rub": amount})
+    return parts
+
+
 
 def db_outcome(task):
     """The ledger vocabulary for one `tasks` row.
@@ -106,6 +150,11 @@ def build_db_rows(tasks, dispatches, gates, costs, spec_map, violations_of=None)
     `outcome`, `costRub`, `credits`, `attempts`, `minutesTotal`, `createdAt`,
     `finalVerdict`. Fields the journal does not hold stay `None`/empty rather
     than a plausible zero - the UI already prints a missing value as missing.
+
+    `costParts` is the additive per-part answer of M17 (`cost_parts`): one entry
+    per role that has a dispatch, `measured` when the `costs` row carries the
+    money and `unknown` when it does not. It never changes `costRub` or the
+    three part fields above, and its measured parts sum to the same `costRub`.
     """
     dispatches_of, gates_of = {}, {}
     for row in dispatches:
@@ -175,6 +224,10 @@ def build_db_rows(tasks, dispatches, gates, costs, spec_map, violations_of=None)
             "costWorkRub": as_num(cost.get("cost_work_rub")),
             "costGateRoutineRub": as_num(cost.get("cost_gate_routine_rub")),
             "costGateDeepRub": as_num(cost.get("cost_gate_deep_rub")),
+            # M17: how many parts exist is the dispatches' answer, whether one is
+            # measured is the `costs` row's. A `NULL` dispatch price is schema
+            # normal and says nothing (see `cost_parts`).
+            "costParts": cost_parts(cost, mine),
             "costPriced": (1 if cost.get("cost_rub") is not None else None),
             "costUnpriced": None,
             "costForeign": None,

@@ -39,9 +39,10 @@ from harness.util.numbers import percentile, round2, round4
 # the helpers the activity side already owns; nothing is copied a second time.
 from harness.views.activity_buckets import add_bucket_cost, add_bucket_tokens, \
     bucket_efficiency, token_block
-from harness.views import activity as activity_view, overhead as overhead_view, \
-    projects as projects_view, specs as specs_view, spend as spend_view, \
-    spend_days as spend_days_view, status as status_view, sync as sync_view
+from harness.views import activity as activity_view, money as money_view, \
+    overhead as overhead_view, projects as projects_view, specs as specs_view, \
+    spend as spend_view, spend_days as spend_days_view, status as status_view, \
+    sync as sync_view
 from harness.views.freshness import build_freshness_block
 
 # Limits are the ones the repo policy states. They live here so the status chips
@@ -115,6 +116,20 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         "cost": projects_view.build_cost_block(snapshot, overhead_block,
                                                rows=rows),
         "overhead": overhead_block,
+        # Requirement 3: the four sorts of number, additive beside `cost`. The
+        # estimate half is the one `spend` already builds (the window's dates,
+        # the blended rate), so the two blocks cannot price a session twice or
+        # name two different windows. The account is the raw row `account.jsonl`
+        # gave the snapshot, **not** `spend.provider`: that projection drops a
+        # row that is not from today (`account_block`), so a `--now` in the past
+        # would take the bill away from a provider and change its sort. The
+        # bill the block reads must not depend on the reference clock.
+        "money": money_view.build_money_block(
+            snapshot, snapshot.overhead or (),
+            dates=[bucket["start"] for bucket in state["days"]],
+            estimator=spend_days_view.estimate_window,
+            rates=spend_days_view.derive_model_rates(rows),
+            account=snapshot.account),
         # Requirement 4 and 5: one unit, one window. `spend` is what the
         # account paid in rubles, `activity` is what happened on the same days.
         "spend": spend,

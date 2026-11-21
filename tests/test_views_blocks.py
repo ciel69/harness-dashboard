@@ -35,12 +35,15 @@ if str(HERE) not in sys.path:
 
 import test_state_parity as parity  # noqa: E402  (the golden reader and the clock)
 from harness.sources.cache import SourceCache  # noqa: E402
-from harness.views import activity as activity_view, overhead as overhead_view, \
-    projects as projects_view, specs as specs_view, spend as spend_view, \
-    spend_days as spend_days_view, status as status_view, sync as sync_view  # noqa: E402
+from harness.views import activity as activity_view, money as money_view, \
+    overhead as overhead_view, projects as projects_view, specs as specs_view, \
+    spend as spend_view, spend_days as spend_days_view, status as status_view, \
+    sync as sync_view  # noqa: E402
 from harness.views.summary import build_summary  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.timezone.utc)
+# A clock before the fixture's account row: the bill must survive it.
+EARLIER = dt.datetime(2026, 11, 18, 12, 0, tzinfo=dt.timezone.utc)
 
 
 def paths_for(state_dir):
@@ -97,6 +100,22 @@ class BlockTests(unittest.TestCase):
         self.assertEqual(block["range"]["days"], 14)
         self.assertEqual([day["date"] for day in block["days"]], self.dates)
         self.assertEqual(block["estimatedRub"], self.golden["spend"]["estimatedRub"])
+
+    def test_money_block(self):
+        """`money` keeps the four sorts apart and adds itself beside `cost`."""
+        block = money_view.build_money_block(
+            self.snapshot, self.snapshot.overhead,
+            dates=self.dates, account=self.snapshot.account)
+        self.assertEqual(block, self.golden["money"])
+        self.assertAlmostEqual(block["upperBoundRub"],
+                               (block["confirmedRub"] or 0.0)
+                               + (block["estimatedRub"] or 0.0))
+        self.assertEqual([row["provider"] for row in block["rows"]],
+                         [row["provider"] for row in self.golden["money"]["rows"]])
+        # The bill the fixture's account row carries is confirmed money.
+        bill = [row for row in block["rows"] if row["provider"] == "plusvibe"]
+        self.assertTrue(bill, "the fixture's bill is missing from the block")
+        self.assertEqual(bill[0]["kind"], "measured")
 
     def test_activity_block(self):
         """`activity` is the same window, and `year` counts a calendar inside it."""
@@ -176,6 +195,100 @@ class BlockTests(unittest.TestCase):
                                 db_rows=self.rows, cache=SourceCache(),
                                 paths=self.paths, source="db", build_root=str(ROOT))
         self.assertEqual(set(summary), set(self.golden))
+
+    def test_a_providers_kind_does_not_depend_on_the_clock(self):
+        """The bill survives a clock in the past; only the window may move.
+
+        `summary.spend.provider` drops an account row that is not from *today*
+        (`account_block`), so reading the bill off it made a provider's sort
+        follow `--now`: with a past clock PlusVibe lost its bill, became an
+        `estimate` and fell out of `confirmedRub`. The money block reads the
+        snapshot's own account row, whose row this fixture does not date (the
+        account line carries no `at` at all), so the bill is the same under both
+        clocks. The assertion is on the **bill**, which is what the clock used
+        to take away; the fixture's own account row carries no `spendMonthRub`,
+        so the `deepseek` row stands in for "a provider whose sort must not
+        move" and a synthetic bill is added for the clock half.
+        """
+        summary_now = build_summary(self.snapshot, self.overhead,
+                                    self.snapshot.spec_items, spec_problems=[],
+                                    rows=self.rows, now=NOW, db_rows=self.rows,
+                                    cache=SourceCache(), paths=self.paths,
+                                    source="db", build_root=str(ROOT))
+        summary_past = build_summary(self.snapshot, self.overhead,
+                                     self.snapshot.spec_items, spec_problems=[],
+                                     rows=self.rows, now=EARLIER, db_rows=self.rows,
+                                     cache=SourceCache(), paths=self.paths,
+                                     source="db", build_root=str(ROOT))
+        pairs = lambda money: [(row["provider"], row["kind"], row["counter"])
+                               for row in money["rows"]]
+        self.assertEqual(pairs(summary_past["money"]), pairs(summary_now["money"]),
+                         "a provider's kind or counter moved with the reference clock")
+        self.assertEqual(summary_past["money"]["confirmedRub"],
+                         summary_now["money"]["confirmedRub"],
+                         "the confirmed total moved with the reference clock")
+
+    def test_the_money_block_reads_the_account_row_itself(self):
+        """A bill is read from the account row, not from `spend.provider`.
+
+        `account_block` answers "is this row *today's* spend" and returns None
+        for anything else, so the money block may not read it: a `--now` in the
+        past would take the bill away from PlusVibe and flip its sort. Here a
+        PlusVibe session gives the provider a bucket, and the bill must appear
+        on it with the same kind, counter and amount.
+        """
+        bill_row = {"at": "2026-11-20T11:59:00Z",
+                    "plusvibe": {"spendMonthRub": 2380.88, "spendTodayRub": 1.0},
+                    "source": "provider"}
+        rows = list(self.snapshot.overhead or ()) + [
+            {"key": "session:scratch", "kind": "session", "at": "2026-11-19",
+             "provider": "plusvibe", "model": "plusvibe/x", "costRub": 100.0,
+             "priced": True, "currency": "RUB", "repo": "demo"}]
+        money_bill = money_view.build_money_block(
+            self.snapshot, rows, dates=self.dates, account=bill_row)
+        money_none = money_view.build_money_block(
+            self.snapshot, rows, dates=self.dates, account=None)
+        plusvibe = [row for row in money_bill["rows"]
+                    if row["provider"] == "plusvibe"]
+        self.assertTrue(plusvibe, "the bill produced no row at all")
+        bill = plusvibe[0]
+        self.assertEqual(bill["kind"], "measured")
+        self.assertAlmostEqual(bill["counter"], 2380.88)
+        self.assertAlmostEqual(bill["amount"], 2380.88, msg="a bill lost its own figure")
+        self.assertAlmostEqual(bill["amountRub"], 2380.88)
+        self.assertNotIn("no-counter:plusvibe", money_bill["warnings"])
+        # Without the row there is no bill - which is exactly the answer a past
+        # clock must never produce.
+        self.assertNotIn("plusvibe",
+                         [row["provider"] for row in money_none["rows"]],
+                         "a bill appeared without an account row")
+
+    def test_the_assembly_passes_the_account_row_not_its_today_projection(self):
+        """`build_summary` hands the money block `snapshot.account`.
+
+        The fixture's account row is dated 20.11 and the window ends on the
+        clock's day, so under `EARLIER` the row is not "today's spend":
+        `account_block` returns None there, which is what used to take the bill
+        away. The bill must survive that.
+        """
+        from dataclasses import replace
+        bill_row = {"at": "2026-11-20T11:59:00Z",
+                    "plusvibe": {"spendTodayRub": 18.4, "spendMonthRub": 412.6},
+                    "source": "provider"}
+        snapshot = replace(self.snapshot, account=bill_row)
+        summary = build_summary(snapshot, self.overhead, snapshot.spec_items,
+                                spec_problems=[], rows=self.rows, now=EARLIER,
+                                db_rows=self.rows, cache=SourceCache(),
+                                paths=self.paths, source="db", build_root=str(ROOT))
+        self.assertIsNone(summary["spend"]["provider"],
+                          "the fixture's account is not 'today' for this clock")
+        plusvibe = [row for row in summary["money"]["rows"]
+                    if row["provider"] == "plusvibe"]
+        self.assertTrue(plusvibe, "the bill vanished with the reference clock")
+        self.assertEqual(plusvibe[0]["kind"], "measured",
+                         "the bill became an estimate with the reference clock")
+        self.assertAlmostEqual(plusvibe[0]["counter"], 412.6)
+        self.assertNotIn("no-counter:plusvibe", summary["money"]["warnings"])
 
     def test_a_block_built_twice_is_equal(self):
         """A block is a pure function of the `Snapshot`: two calls, one result."""

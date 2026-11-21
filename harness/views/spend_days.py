@@ -15,24 +15,21 @@ from __future__ import annotations
 
 from harness.domain.account import account_block, provider_entries, _today_day
 from harness.domain.credits import pricing_day
+from harness.domain.currency import PROVIDER_CURRENCY
 from harness.domain.money import session_currency, spend_components
 from harness.domain.rates import BLENDED_CONFIDENCE, ESTIMATE_REASON, \
     derive_model_rates
 from harness.util.numbers import as_num, round4
 from harness.views.spend import _sum_known
 
-# What a provider bills in. The producer writes this next to the price of each
-# session row; a row without it is an older producer, and its currency is read
-# from the provider name instead (Requirement 1.9). Nothing else is assumed:
-# an unknown provider is unpriced, never a ruble.
-PROVIDER_CURRENCY = {
-    "plusvibe": "RUB",
-    "routerai": "RUB",
-    "lmstudio": "RUB",
-    "deepseek": "USD",
-}
+# What a provider bills in. The map lives in `domain.currency` (requirement
+# 1.1) and is imported here, never re-spelled: this module used to carry a
+# fourth copy without `opencode`, so a row of the old producer was unpriced.
+# Nothing else is assumed: a provider the map does not know is unpriced, never
+# a ruble.
 # The price file may record a monthly subscription the LLM bill never shows.
 SUBSCRIPTIONS_NOT_DECLARED = "subscriptions-not-declared"
+
 
 
 def session_total_tokens(row):
@@ -101,8 +98,25 @@ def estimated_sessions(overhead, rates, dates=None):
     estimated instead of it silently vanishing. Money is rounded with `round4`,
     the same step the measured fields use.
     """
+    block, by_day, _unpriced = estimate_window(overhead, rates, dates)
+    return block, by_day
+
+
+def estimate_window(overhead, rates, dates=None):
+    """`(block, byDay, unpricedUSD)` - the estimate with its dollar side counted.
+
+    `block` and `byDay` are exactly `estimated_sessions`' answers (that function
+    is this one, minus its third element). `unpricedUSD` is
+    `{provider: {day: usd}}` of the **dollar** sessions whose per-session price
+    the producer did not record: their measured figure is missing, so what the
+    `summary.money` block can offer is an estimate of the same money, labelled
+    as one (requirement 3.2: an estimate never occupies a measured slot). The
+    day is kept because the rate is the one of the day the session ran. A
+    session that carries `costRub` is priced and is not counted here - it is
+    already in the measured sums.
+    """
     window = None if dates is None else set(dates)
-    models, per_day = {}, {}
+    models, per_day, unpriced = {}, {}, {}
     total_rub, sessions = 0.0, 0
     for row in overhead or ():
         day = pricing_day(row.get("at"))
@@ -111,6 +125,13 @@ def estimated_sessions(overhead, rates, dates=None):
         model = str(row.get("model") or "").strip()
         if not model:
             continue
+        if row.get("kind") == "session" and not row.get("priced"):
+            currency = session_currency(row)
+            amount = as_num(row.get("costRub"))
+            if currency == "USD" and amount is not None and day:
+                provider = str(row.get("provider") or "").strip().lower()
+                days = unpriced.setdefault(provider, {})
+                days[day] = (days.get(day) or 0.0) + amount
         estimate = estimate_session_rub(row, rates)
         if estimate is None:
             # A model with no derivable rate is named, never dropped: it enters
@@ -162,7 +183,7 @@ def estimated_sessions(overhead, rates, dates=None):
         "reason": ESTIMATE_REASON,
         "estimateConfidence": BLENDED_CONFIDENCE,
     }
-    return block, by_day
+    return block, by_day, unpriced
 
 
 def build_spend_block(snapshot, overhead, dates, account=None, now=None):

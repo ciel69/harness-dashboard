@@ -20,6 +20,7 @@ lines each; the tests pin the numbers both copies produce.
 """
 import statistics
 
+from harness.domain.currency import PROVIDER_CURRENCY
 from harness.util.numbers import as_num
 
 # A session row's implied price is checked against its `(provider, model)` pair.
@@ -27,14 +28,9 @@ MIN_CHECKED_SESSION_ROWS = 5
 INCONSISTENT_HIGH = 5.0
 INCONSISTENT_LOW = 0.2
 
-# The copy `currency_for_work` reads, identical to `domain.money.PROVIDER_CURRENCY`.
-PROVIDER_CURRENCY = {
-    "plusvibe": "RUB",
-    "routerai": "RUB",
-    "deepseek": "USD",
-    "lmstudio": "RUB",
-    "opencode": None,
-}
+# `PROVIDER_CURRENCY` comes from `domain.currency`, which is the one place the
+# map lives (requirement 1.1). This module imports it and keeps no copy: the
+# same object `domain.money` re-exports, so the two cannot drift.
 
 # A model's rate is derived from a priced dispatch only once **at least one** of
 # its rows carries this many tokens: a single 100 000+ token dispatch is real
