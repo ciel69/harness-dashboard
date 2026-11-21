@@ -82,7 +82,10 @@ from harness.sources.rules import RULES_REQUIRED, RULE_STATUSES
 from harness.sources.orca import repo_root
 # W3a: the reading half of `build_state` lives in `harness/views/state.py` as
 # `SnapshotBuilder`; this file only builds the container out of what it returns.
-from harness.views.state import Snapshot, SnapshotBuilder as _snapshot_builder
+# W4a: the snapshot now arrives through `harness/app/service.py` - the service
+# owns the memo, the mutex and the revision, and `build_state` asks it once.
+from harness.app.container import build_service as _build_service
+from harness.views.state import Snapshot
 # W3b1: the summary is assembled by `harness/views/summary.py`, one builder
 # per block, and `build_summary` below is only the adapter onto it.
 from harness.views.summary import build_summary as _summarise
@@ -2620,12 +2623,13 @@ def build_freshness(cache, paths, source="files"):
 def build_state(paths, cache=None, now=None):
     """`/api/state`: the reading half from a `Snapshot`, the container built here.
 
-    `SnapshotBuilder(now).build(paths, cache)` owns every source read and every
-    problem string, in the order the sources have always been read; this function
-    only assembles the payload out of what the `Snapshot` carries. The two
-    resolved source paths (`pricing`, `account`, `db`) stay here because they are
-    what the `sources` block prints: the builder reads exactly the files these
-    strings name.
+    `harness.app.container.build_service(paths, now).snapshot()` owns every source
+    read and every problem string, in the order the sources have always been read:
+    the service memoises the `Snapshot` behind a mutex and hands back the revision
+    of its content. This function only assembles the payload out of what the
+    `Snapshot` carries. The two resolved source paths (`pricing`, `account`, `db`)
+    stay here because they are what the `sources` block prints: the builder reads
+    exactly the files these strings name.
     """
     cache = cache or SourceCache()
     # The three optional paths are resolved here and handed to the builder: the
@@ -2635,8 +2639,10 @@ def build_state(paths, cache=None, now=None):
     pricing_path = paths.get("pricing") or os.path.join(state_dir, PRICING_FILE)
     account_path = paths.get("account") or os.path.join(state_dir, ACCOUNT_FILE)
     db_path = paths.get("db") or os.path.join(state_dir, DB_FILE)
-    snapshot = _snapshot_builder(now).build(
-        dict(paths, pricing=pricing_path, account=account_path, db=db_path), cache)
+    service = _build_service(
+        dict(paths, pricing=pricing_path, account=account_path, db=db_path),
+        now=now, cache=cache)
+    snapshot, revision = service.snapshot()
     ledger = snapshot.ledger
     rules = snapshot.rules
     reviews = snapshot.reviews
@@ -2691,6 +2697,9 @@ def build_state(paths, cache=None, now=None):
     attach_credit_estimates(rows, (summary.get("credits") or {}).get("valuation"))
     return {
         "generatedAt": summary["generatedAt"],
+        # W4a: the content hash of the `Snapshot` this payload was cut from.
+        # Additive and declared in its own golden commit; nothing else moves.
+        "revision": revision,
         # The page can offer a run button only when the server was started
         # with --allow-run; the default stays read-only.
         "allowRun": bool(getattr(DashboardHandler, "allow_run", False)),

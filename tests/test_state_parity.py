@@ -1,19 +1,5 @@
-"""Parity gate for the dashboard payload (W0b).
+"""Parity gate for the dashboard payload (W0b): `--dump-state` against its golden."""
 
-`--dump-state` is the whole contract of the board in one JSON object, so the
-test compares that object against a golden copy of itself, captured from the
-fixture in `tests/fixtures/state-dir` with a frozen clock
-(`--now 2026-11-20T12:00:00Z`). Anything that drifts - a renamed key, a
-reordered list, a rounded number - fails here instead of on the page.
-
-Every field that cannot be frozen is listed in `VOLATILE` with the reason it
-moves: the request clock, the mtime-derived blocks, the two blocks that read
-this machine instead of the fixture, and the blocks that carry this checkout's
-absolute paths (folded to `<FIXTURE>` before the comparison). `normalize`
-replaces exactly those with `<volatile>`, so a listed path that replaces
-*nothing* is a failure too - a stale entry would quietly mute the field it
-names.
-"""
 import contextlib
 import copy
 import datetime as dt
@@ -59,23 +45,16 @@ VOLATILE = {
     "orcaSpaces": "reads the machine's orca-orch.json, not a file of the fixture",
     "evalTasks": "reads the harness-lab tasks.json, not a file of the fixture",
 }
-
-# `--selftest` prints the same moving values as prose, so they are folded out
-# of its text too - the JSON paths above cannot reach a plain string line.
+# `--selftest` prints the same moving values as prose, so they are folded out of
+# its text too - the JSON paths above cannot reach a plain string line.
 VOLATILE_TEXT = [
-    # `freshness ledger <stamp> / orca <stamp>` - both state-file mtimes
     (r"^(?P<lead>\s*\[ok\]\s+freshness ledger ).*$", r"\g<lead><volatile>"),
-    # a spec's own mtime in the counters line
     (r"mtime \d{4}-\d{2}-\d{2}T[\d:.]+Z", "mtime <volatile>"),
 ]
 
 
 def parse_path(spec):
-    """`summary.specsOnDisk.items[].mtime` -> ['summary', 'specsOnDisk', ...].
-
-    `items[].mtime` is `items` -> element -> `mtime`: the element step comes
-    after the key it iterates, never before.
-    """
+    """`a.b[].c` -> key a, key b, element, key c: the element follows its key."""
     steps = []
     for part in spec.split("."):
         elements = part.count("[]")
@@ -137,12 +116,10 @@ def replaced_counts(state):
 
 
 def folded(text):
-    """Every absolute path in `text` -> `<FIXTURE>`, in JSON escaping too.
+    """Every absolute path in `text` -> `<FIXTURE>`, JSON escaping included.
 
-    Folded per line: the pattern runs to the end of a line and has no newline
-    in its character class, so substituting over a whole document would
-    collapse it into one line. Two passes: the first turns a JSON-escaped path
-    into plain separators, the second reaches what the first left behind.
+    Per line, twice: the pattern runs to end of line, so a whole document would
+    collapse into one line.
     """
     lines = text.split("\n")
     for _ in range(2):
@@ -152,23 +129,13 @@ def folded(text):
 def fold_text(text):
     """`folded` plus the two moving values `--selftest` prints as prose.
 
-    The carrier writes its own line endings, so they are normalised here: a
-    golden that depended on the platform's would not be a golden.
+    Line endings are normalised first: a golden that depended on the platform's
+    would not be a golden.
     """
     text = folded(text.replace("\r\n", "\n").replace("\r", "\n"))
     for pattern, replacement in VOLATILE_TEXT:
         text = re.sub(pattern, replacement, text, flags=re.MULTILINE)
     return text
-
-def selftest_text(text):
-    """The output normalised to `\\n`, the way the golden is read.
-
-    `fold_text` already unifies the carrier's line endings; this is the second
-    half of the same guarantee on the other side of the comparison, so neither
-    a CRLF nor an LF checkout can decide the result.
-    """
-    return fold_text(text.replace("\r\n", "\n").replace("\r", "\n"))
-
 
 def reference_now():
     """The frozen reference clock (`NOW`) as the carrier's `now` argument."""
@@ -180,11 +147,8 @@ def reference_now():
 def unstamped_fixture():
     """The fixture with `<FIXTURE>/repos/demo-showcase` on disk, put back after.
 
-    The exact bytes read before the run are written back on the way out, so a
-    run leaves the tree as it found it: unstamped when it started unstamped,
-    and still stamped when the caller had stamped it by hand. Restoring a
-    re-serialization instead would end every run with a modified tracked file,
-    and a later `git add -A` would commit this checkout's absolute path.
+    The exact bytes read are written back, so a run leaves the tree as it found
+    it: re-serializing would end every run with a modified tracked file.
     """
     with open(ORCA_STATE, "rb") as handle:
         original = handle.read()
@@ -200,18 +164,9 @@ def unstamped_fixture():
 def stamped_fixture():
     """The fixture with a real repository path on disk, put back afterwards.
 
-    `load_orca_repos` resolves a repository only from an existing absolute
-    path, and a committed fixture may not carry one, so `orca-orch.json` is
-    stamped for the duration of the run - the CLI reads it twice, so patching
-    a single read is not enough - and put back on the way out, even when the
-    run raises.
-
-    The restore writes back the exact bytes read before stamping, not a
-    re-serialization: `stamp` round-trips the JSON through `json.dump`, which
-    changes line endings and spacing, and this fixture is a tracked file -
-    every run would leave a modification behind, and a later `git add -A`
-    would commit this checkout's absolute path. A run therefore ends with the
-    tree exactly as it started, stamped by hand or not.
+    `load_orca_repos` resolves a repository only from an existing absolute path
+    and a committed fixture may not carry one, so the file is stamped for the
+    run and the exact bytes read are restored, even when it raises.
     """
     stamp_fixture.ensure_git()
     with open(ORCA_STATE, "rb") as handle:
@@ -227,8 +182,8 @@ def stamped_fixture():
 def dump_state():
     """The `--dump-state` payload with this checkout's paths folded.
 
-    Folded on the serialized text and only then parsed: the fold has to see
-    the JSON escaping of every path, which the in-memory form does not carry.
+    Folded on the serialized text and only then parsed: the in-memory form does
+    not carry the JSON escaping the fold has to see.
     """
     with stamped_fixture():
         out, code = run_serve("--dump-state", STATE_DIR, "--evals", EVALS,
@@ -246,14 +201,22 @@ def run_serve(*args):
     return done.stdout.decode("utf-8"), done.returncode
 
 
+def dumped_revision():
+    """The `revision` field of one fresh `--dump-state` subprocess."""
+    with stamped_fixture():
+        out, code = run_serve("--dump-state", STATE_DIR, "--evals", EVALS,
+                              "--now", NOW)
+    if code != 0:
+        raise AssertionError("--dump-state exited %d: %s" % (code, out[-400:]))
+    return json.loads(folded(out.strip()))["revision"]
+
+
 def selftest_run():
     """(`--selftest` output with the fixture path folded, exit code).
 
-    Run against the fixture exactly as committed: `orca-orch.json` carries
+    Run against the fixture as committed: `orca-orch.json` carries
     `<FIXTURE>/repos/demo-showcase`, which resolves nowhere, so the carrier
-    reports `repo-missing:demo-showcase` and the spec scan finds nothing. That
-    is the state the golden records - a stamped run would bake this machine's
-    directory listing into a file meant for every checkout.
+    reports `repo-missing:demo-showcase`. That is the state the golden records.
     """
     with unstamped_fixture():
         out, code = run_serve("--state-dir", STATE_DIR, "--evals", EVALS,
@@ -267,13 +230,11 @@ def read_golden_state():
 
 
 def read_golden_selftest():
-    """The reference text with universal newlines.
+    """The reference text read with universal newlines.
 
-    Read through `io.open(..., newline=None)`, so a checkout that rewrote the
-    golden to CRLF (`core.autocrlf=true`) and one that kept it LF both arrive
-    as `\\n`. The bytes on disk stay the contract; only the comparison is
-    line-ending blind, because the diff it would otherwise report is 113 lines
-    of `\\r` and nothing else.
+    Read with `newline=None`, so a CRLF checkout and an LF one both arrive as
+    `\\n`: the bytes on disk stay the contract, only the comparison is
+    line-ending blind.
     """
     with io.open(GOLDEN_SELFTEST, "r", encoding="utf-8", newline=None) as handle:
         return handle.read()
@@ -293,6 +254,14 @@ class StateParityTest(unittest.TestCase):
     def test_two_dumps_are_json_identical(self):
         self.assertEqual(normalize(dump_state()), normalize(dump_state()))
 
+    def test_revision_is_equal_across_two_processes(self):
+        """The revision is a property of the content, not of the process that hashed it."""
+        first = dumped_revision()
+        second = dumped_revision()
+        self.assertEqual(first, second, "two processes printed two revisions")
+        self.assertEqual(first, self.golden["revision"],
+                         "a separate process disagreed with the golden's revision")
+
     def test_every_volatile_entry_replaces_something(self):
         empty = [spec for spec, count in replaced_counts(self.state).items() if not count]
         self.assertEqual(empty, [], "volatile paths replaced nothing: %s" % empty)
@@ -300,7 +269,7 @@ class StateParityTest(unittest.TestCase):
     def test_selftest_matches_golden(self):
         text, code = selftest_run()
         expected = read_golden_selftest()
-        self.assertEqual(selftest_text(text).strip(), expected.split("# exit:")[0].strip())
+        self.assertEqual(fold_text(text).strip(), expected.split("# exit:")[0].strip())
         self.assertEqual("# exit: %d" % code, expected.rstrip().splitlines()[-1])
         self.assertEqual(code, 0)
 
