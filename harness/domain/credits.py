@@ -16,6 +16,10 @@ different periods - they are one function here.
 and `domain` has no I/O. The helpers left behind in the carrier
 (`credit_rows`, `credit_split`, `project_credit_index`, `credit_repo_index`)
 read the same rate functions through the carrier's copy of the import.
+
+W5a added `attach_credit_estimates`: the join of `build_valuation`'s
+`rowEstimates` onto the ledger rows by `key`. It is the reader of the
+valuation this module produces, and it reads no file either.
 """
 import calendar
 import datetime as dt
@@ -262,3 +266,26 @@ def build_valuation(rows, pricing):
         "periodEnd": max(days) if days else None,
         "warnings": warnings,
     }
+
+
+def attach_credit_estimates(ledger, valuation):
+    """Join `valuation.rowEstimates` onto the raw ledger rows by `key`.
+
+    The estimate never becomes part of `costRub`: the row keeps its measured
+    rubles and gains a labelled block beside them. Without a valuation (missing
+    or invalid price file) a row still says why it has no ruble figure, so the
+    field is never absent on a row that carries credits.
+    """
+    estimates = {}
+    for entry in (valuation or {}).get("rowEstimates") or ():
+        estimates[entry["key"]] = {"rub": entry["rub"], "rateRef": entry["rateRef"],
+                                   "estimateConfidence": entry["estimateConfidence"],
+                                   "reason": entry["reason"]}
+    for row in ledger:
+        estimate = estimates.get(str(row.get("key") or ""))
+        if estimate is None:
+            estimate = {"rub": None, "rateRef": None, "estimateConfidence": "estimate",
+                        "reason": "no-credits" if not (as_num(row.get("credits")) or 0)
+                        else "no-pricing-period"}
+        row["creditsEstimate"] = dict(estimate)
+    return ledger

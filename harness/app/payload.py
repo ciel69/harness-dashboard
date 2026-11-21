@@ -27,6 +27,13 @@ legal `ETag`.
 
 Read-only by construction: every value comes from the `Snapshot` or from a path
 that was already resolved; nothing here opens a file.
+
+W5a closed the last of the carrier's reach into this block: the summary, the
+overhead, the journal markers, the eval picker, the Orca spaces, the stale
+claims, the credit estimates and the base directory all come from `harness/`
+now, and `_revision_roots` moved in from the carrier. The two readers the
+summary's `spec_problems` needs (`_problems_about`, `_read_data`) are this
+module's own - they read the `Snapshot` and nothing else.
 """
 from __future__ import annotations
 
@@ -34,16 +41,18 @@ import os
 
 from harness.app.container import build_service
 from harness.app.service import revision_of
-from harness.config import ACCOUNT_FILE, PRICING_FILE
+from harness.config import ACCOUNT_FILE, BASE_DIR, EVAL_SCRIPT, PRICING_FILE
+from harness.domain.credits import attach_credit_estimates
+from harness.domain.violations import add_stale_claims
+from harness.sources.evals import load_eval_tasks
 from harness.sources.journal import DB_FILE
+from harness.sources.journal_rows import empty_claim
+from harness.sources.orca import load_orca_spaces
+from harness.sources.specs_on_disk import apply_journal_markers
 from harness.views import volatile
+from harness.views.overhead import build_overhead
 from harness.views.sections import select_sections
-
-# The two blocks that are not a source read - the eval picker's task list (a
-# file in the lab directory) and the Orca spaces (the orchestrator's state) -
-# still live in the carrier, and so does the summary assembly this module calls.
-# They are imported under one name so this module never re-implements one.
-from _legacy import serve_core
+from harness.views.summary import build_summary
 
 
 def build_payload(ctx, sections=None):
@@ -77,7 +86,7 @@ def rows_of(snapshot):
     db_rows = journal["rows"]
     rows = db_rows if db_rows else [dict(row) for row in snapshot.ledger]
     for row in rows:
-        row["claim"] = journal["claims"].get(row.get("key")) or serve_core.empty_claim()
+        row["claim"] = journal["claims"].get(row.get("key")) or empty_claim()
         row.setdefault("source", "db" if db_rows else "files")
     return rows
 
@@ -89,12 +98,27 @@ def _problems_about(snapshot, value):
     handed to the summary, so the strings it appends are the very ones the
     summary has always appended.
     """
-    return serve_core._problems_about(snapshot, value)
+    for entry in snapshot.problem_lists:
+        if entry["data"] is value:
+            return entry["problems"]
+    return []
 
 
 def _read_data(snapshot, name):
-    """The value the read the builder labelled `name` returned."""
-    return serve_core._read_data(snapshot, name)
+    """The value the read the builder labelled `name` returned.
+
+    The builder's own labels (`ledger`, `repos`, `specs`, `journal`, ...) are
+    module-private bookkeeping, so a caller must not depend on them - this is the
+    one place a label is read, and it is here only because the spec scan's data
+    is not a `Snapshot` field of its own: `snapshot.spec_items` holds exactly the
+    value of the `specs` read.
+    """
+    if name == "specs":
+        return snapshot.spec_items
+    for entry in snapshot.problem_lists:
+        if entry["name"] == name:
+            return entry["data"]
+    return None
 
 
 def assemble(snapshot, paths, ctx, state_dir):
@@ -104,22 +128,21 @@ def assemble(snapshot, paths, ctx, state_dir):
     rows = rows_of(snapshot)
     db_rows = journal["rows"]
 
-    summary = serve_core._summarise(
-        snapshot, serve_core.build_overhead(snapshot.overhead, snapshot.ledger,
-                                           snapshot.dispatches, snapshot.pricing),
-        serve_core.apply_journal_markers(snapshot.spec_items, journal["specItems"]),
+    summary = build_summary(
+        snapshot, build_overhead(snapshot.overhead, snapshot.ledger,
+                                 snapshot.dispatches, snapshot.pricing),
+        apply_journal_markers(snapshot.spec_items, journal["specItems"]),
         spec_problems=_problems_about(snapshot, _read_data(snapshot, "repos"))
         + _problems_about(snapshot, _read_data(snapshot, "specs")),
         now=ctx.now, account=account, rows=rows, db_rows=db_rows,
         cache=ctx.cache, paths=paths,
-        source="db" if db_rows else "files", build_root=serve_core.BASE_DIR)
+        source="db" if db_rows else "files", build_root=BASE_DIR)
     # Sits next to the numbers it qualifies: every figure above was computed
     # from the snapshot, and this block says whether it is still current.
-    summary["violations"] = serve_core.add_stale_claims(summary["violations"], rows)
+    summary["violations"] = add_stale_claims(summary["violations"], rows)
     # The row keeps its measured rubles; the estimate arrives as a labelled
     # sibling joined by `key`, never folded into `costRub`.
-    serve_core.attach_credit_estimates(
-        rows, (summary.get("credits") or {}).get("valuation"))
+    attach_credit_estimates(rows, (summary.get("credits") or {}).get("valuation"))
 
     payload = {
         # The placeholder `revision` is dropped and recomputed at the bottom, so
@@ -129,8 +152,8 @@ def assemble(snapshot, paths, ctx, state_dir):
         # The page offers a run button only when the process was started with
         # runs enabled; the default stays read-only.
         "allowRun": bool(ctx.allow_run),
-        "evalTasks": serve_core.load_eval_tasks(os.path.dirname(serve_core.EVAL_SCRIPT)),
-        "orcaSpaces": serve_core.load_orca_spaces(),
+        "evalTasks": load_eval_tasks(os.path.dirname(EVAL_SCRIPT)),
+        "orcaSpaces": load_orca_spaces(),
         "sources": {
             "ledger": paths["ledger"],
             "rules": paths["rules"],
@@ -194,3 +217,27 @@ def _hashed(payload):
         if isinstance(claim, dict) and "minutesSinceStart" in claim:
             claim["minutesSinceStart"] = volatile.PLACEHOLDER
     return masked
+
+
+def _revision_roots(state_dir):
+    """The roots a revision folds out: the state dir, and the fixtures tree.
+
+    One root is enough when every path is under the state dir, which the
+    container guarantees for the files it reads. A copy of the whole fixture is
+    the case the portability test needs: its repository sits beside its state
+    dir, not under it, so without the wider root the revision of two equal
+    payloads would differ by the directory in a spec's `path` and in the
+    `spec-unreadable` line. The fixtures root is only folded when the state dir
+    genuinely lives inside a `tests/fixtures` tree - never for a user's own
+    state dir, whose sibling directories are none of the hash's business.
+
+    The list never repeats a path, and `revision_of` folds each root in every
+    spelling it can appear as, so a source that recorded the forward-slash form
+    of a directory is folded by the same rule as the native one.
+    """
+    roots = [os.path.abspath(state_dir)]
+    fixtures = os.path.abspath(os.path.join(roots[0], os.pardir, os.pardir))
+    if (os.path.basename(fixtures) == "fixtures"
+            and os.path.basename(os.path.dirname(fixtures)) == "tests"):
+        roots.append(fixtures)
+    return roots

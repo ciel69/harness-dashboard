@@ -4,8 +4,17 @@ Moved verbatim from `_legacy/serve_core.py` (W2) except for the return type
 (`SourceResult`) and the problems (`Problem`). The file is documented as
 optional: a missing one is `present=False`, an empty list and no problem - the
 loop starts with an empty matrix, and `summary` renders that as such.
+
+W5a also moved the eval picker's task list here: `load_eval_tasks` reads the
+lab's `tasks.json`, which is the same fixture the runs come from, and the CLI
+reads it without touching the carrier. The task-id pattern it validates with
+belongs to the runner, but `sources` may not import `app` (requirement 2.1), so
+the pattern is spelled here: `harness/app/jobs.py` validates with this one, and
+`tests/test_sources_evals.py` pins the two against each other.
 """
+import json
 import os
+import re
 
 from harness.sources.base import Problem, SourceResult, file_fingerprint
 from harness.sources.cache import DataError
@@ -14,6 +23,8 @@ from harness.util.timeutil import parse_ts
 
 EVALS_REQUIRED = ("run", "task", "result", "at")
 EVAL_RESULTS = ("pass", "fail")
+# What the runner accepts as a task id: the one pattern `app/jobs.py` matches.
+TASK_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
 def eval_problem(index, detail, path=""):
@@ -51,3 +62,25 @@ def load_evals(cache, path, strict=False):
     if problems and strict:
         raise DataError("%s:\n  %s" % (path, "\n  ".join(p.render() for p in problems[:10])))
     return SourceResult(data=rows, problems=problems, present=True)
+
+
+def load_eval_tasks(lab_dir):
+    """Task ids the runner knows, for the picker. Missing file is not an error."""
+    path = os.path.join(lab_dir, "tasks.json")
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return []
+    tasks = data.get("tasks") if isinstance(data, dict) else data
+    if not isinstance(tasks, list):
+        return []
+    out = []
+    for item in tasks:
+        if isinstance(item, dict):
+            task_id = item.get("id") or item.get("task") or item.get("name")
+        else:
+            task_id = item
+        if isinstance(task_id, str) and TASK_ID.match(task_id):
+            out.append(task_id)
+    return sorted(set(out))

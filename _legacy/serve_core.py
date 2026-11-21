@@ -1,11 +1,21 @@
 #!/usr/bin/env python3
 """
-Harness dashboard - a read-only local server over the harness feedback loop data.
+Harness dashboard - the carrier's remaining code: the selftests and their one
+payload adapter.
 
 Python 3 standard library only. Nothing in this file writes to a data source:
 every source is opened read-only, parsed, and cached by file mtime.
 
-Endpoints
+W5a stopped `harness/` reaching into this module: the payload builder, the CLI
+and every handler read `harness/` directly now, and the duplicate bodies that
+used to shadow a `harness/` definition are gone. What is left is the ten
+`selftest_*` functions, `_built_payload` (the one adapter they share), and the
+helpers they call. W5b moves the selftests into `harness/selftest/` and deletes
+this file.
+
+Endpoints live in `harness/app/server.py` and `harness/app/handlers/*`; the
+list below is kept because it is the contract those routes answer:
+
     GET /                 index.html
     GET /styles.css       stylesheet
     GET /app.js           client
@@ -16,26 +26,18 @@ Endpoints
 
 from __future__ import annotations
 
-import argparse
-import calendar
 import datetime as dt
 import json
 import os
-import re
 import sqlite3
 import sys
 import tempfile
 import time
-# W4c: `subprocess`, `threading` and `uuid` left with the runner - they are
-# `harness/app/jobs.py`'s now, which is where `subprocess` is allowed.
-# W4b: `http.server` is no longer imported here - the transport lives in
-# `harness/app/server.py` and `harness/app/handlers/*`; `DashboardHandler` and
-# `DashboardServer` used to be defined in this file.
-from urllib.parse import parse_qs, quote, urlparse
 
 # W1: what moved to harness/ comes back here, so every call site in this file
-# keeps working and the behaviour stays bit-identical. A moved definition below
-# is an import, not a copy - the two cannot drift apart.
+# keeps working. A moved definition is an import, not a copy - the two cannot
+# drift apart. W5a pruned the list to what the selftests and their adapters
+# still read; the payload, the CLI and the handlers import `harness/` directly.
 from harness.domain.account import _account_currency, _account_deepseek, _account_plusvibe, \
     _today_day, account_block, provider_entries
 from harness.domain.credits import build_valuation, pricing_day, rate_at, rate_of, \
@@ -47,12 +49,9 @@ from harness.domain.money import row_is_priced, session_currency, session_parts,
 from harness.domain.rates import BLENDED_CONFIDENCE, ESTIMATE_REASON, MIN_RATE_TOKENS, \
     derive_model_rates
 from harness.domain.violations import VIOLATION_KINDS, outcome_of, row_violations
-# W2: the eight sources moved to `harness/sources/`. The loader definitions at
-# the end of this section are thin adapters: each one calls its source, unpacks
-# the `SourceResult` back into today's `(data, problems)` tuple and renders every
-# `Problem` through `Problem.render()`, so every call site in this file keeps its
-# old shape and `/api/state` does not move a byte. `as_bool` and `DataError`
-# stay here because the carrier still uses both directly.
+# W2: the eight sources moved to `harness/sources/`. The adapters the selftests
+# call are defined below; `as_bool` and `DataError` are imported from the
+# sources because the selftests assert on both.
 from harness.config import (ACCOUNT_FILE, LEDGER_FILE, ORCA_FILE,
                             OVERHEAD_FILE, PRICING_FILE, REVIEWS_DIR, RULES_FILE)
 from harness.sources import account as account_source, evals as evals_source, \
@@ -67,12 +66,6 @@ from harness.sources.journal import (CLAIM_STALE_MINUTES, DB_FILE, DB_SCHEMA_VER
 from harness.sources.ledger import as_bool
 from harness.sources.specs_on_disk import (_spec_item_key, _spec_item_number,
                                            _spec_key, _scan_spec_key, spec_stamp)
-
-# The repository roots come back as adapters too: `load_orca_repos` and
-# `load_orca_task_keys` moved to `harness/sources/orca.py`, and every call site here
-# still unpacks today's tuple (or reads the plain set of keys).
-from harness.sources import orca as orca_source
-# The vocabularies the summary blocks read:
 from harness.sources.evals import EVAL_RESULTS, EVALS_REQUIRED
 from harness.sources.ledger import LEDGER_BOOL, LEDGER_NUMERIC, LEDGER_REQUIRED, OUTCOMES
 from harness.sources.overhead import (OVERHEAD_BY_DESIGN, OVERHEAD_HOT_RUB,
@@ -81,146 +74,231 @@ from harness.sources.overhead import (OVERHEAD_BY_DESIGN, OVERHEAD_HOT_RUB,
 from harness.sources.pricing import PRICING_INVALID, PRICING_REQUIRED
 from harness.sources.rules import RULES_REQUIRED, RULE_STATUSES
 from harness.sources.orca import repo_root
-# W3a: the reading half of `build_state` lives in `harness/views/state.py` as
-# `SnapshotBuilder`; the container built from what it returns lives in
-# `harness/app/payload.py` since W4b.
-# W4a: the snapshot arrives through `harness/app/service.py` - the service
-# owns the memo and the mutex.
-# W4a fix 5: the revision describes the payload, so its hash is taken over
-# `volatile.normalize(payload)` - the same mask the golden comparison applies.
-# `revision_of` is re-exported here for the selftests that still read it.
-from harness.app.service import revision_of as _revision_of
-from harness.views import volatile as _volatile
-from harness.views.state import Snapshot
-# W3b1: the summary is assembled by `harness/views/summary.py`, one builder
-# per block, and `build_summary` below is only the adapter onto it.
-from harness.views.summary import build_summary as _summarise
-# W3b2: `?sections=` is cut by `harness/views/sections.py`, the same function the
-# CLI's `--sections` calls - the handler only hands the query value over.
-from harness.views.sections import select_sections
-
-# The mask a revision is hashed over: one definition, `views/volatile.py`, which
-# `tests/test_state_parity.py` imports for the golden comparison too.
-normalize_volatile = _volatile.normalize
-revision_of = _revision_of
-
-
-def load_orca_repos(cache, path):
-    """Repository roots from `orca-orch.json`, deduplicated by repo (adapter)."""
-    result = orca_source.load_orca_repos(cache, path)
-    return result.data, [problem.render() for problem in result.problems]
-
-
-def load_orca_task_keys(cache, path):
-    """Orca's own task keys, or an empty set when there is no state (adapter)."""
-    return orca_source.load_orca_task_keys(cache, path).data
 from harness.util.numbers import as_num, percentile, round2, round4
 from harness.util.timeutil import parse_ts
+# W3a/W3b1: the snapshot type and the summary assembly live in `harness/views/`;
+# `build_summary` below is only the carrier's adapter onto them.
+from harness.views.state import Snapshot
+from harness.views.summary import build_summary as _summarise
+# W5a: the helpers that moved out of this file come back here as the definition
+# itself - `harness/` owns them now, and the kept selftests read them through
+# this import.
+from harness.app import payload as payload_module
+from harness.config import BASE_DIR, DEFAULT_EVALS, DEFAULT_STATE_DIR, EVAL_SCRIPT, \
+    resolve_paths
+from harness.domain.credits import attach_credit_estimates
+from harness.domain.violations import add_stale_claims
+from harness.sources.evals import load_eval_tasks
+from harness.sources.journal_rows import empty_claim
+from harness.sources.orca import load_orca_spaces
+from harness.sources.specs_on_disk import apply_journal_markers
+from harness.util.timeutil import iso_week_start
+from harness.views.activity import build_activity, build_activity_year
+from harness.views.freshness import build_freshness
+from harness.views.overhead import build_overhead
+from harness.views.projects import OVERHEAD_PROJECT_FIELDS, build_projects
+from harness.views.specs import build_specs_on_disk
+from harness.views.spend_days import build_spend
+from harness.views.status import build_status, source_stamp
+from harness.views.sync import build_sync
 
-VERSION = "1.0.0"
 
-DEFAULT_STATE_DIR = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state")
-DEFAULT_EVALS = r"E:\my-projects\harness-lab\evals.jsonl"
+# `DataError` — the very class the sources raise — is imported once above from
+# `harness/sources/cache.py`, so an `except DataError` in this file catches what a
+# source raises. A second, carrier-owned class would look the same and catch
+# nothing.
 
-# The state-file names live with the sources that open them; `harness.config`
-# re-exports them for the one place that spells a path, and this file reads them
-# from there.
-# The provider's own account line - one JSON object per sync run, the newest row
-# winning. Written by the sync wrapper, read here and never called for.
-# The orchestrator's journal: `DB_FILE`, `DB_SCHEMA_VERSION`, `DB_TIMEOUT_SEC` and
-# `CLAIM_STALE_MINUTES` moved to `harness/sources/journal.py`, imported above.
-EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
-ORCA_ORCH = os.path.join(os.path.expanduser("~"), ".config", "opencode", "scripts", "orca-orch.ps1")
-ORCA_STATE = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state", "orca-orch.json")
-# The producer of the ledger snapshot. `%USERPROFILE%` stays literal on purpose:
-# the string is copied by the owner into a shell, not resolved by the server.
+# `parse_ts`, `as_num`, `round2`, `round4`, `percentile`, `as_bool`,
+# `iso_week_start` and `limit_status` are imported from `harness/` above: the
+# parsing section that used to hold them went with W1.
+
+
+# --------------------------------------------------------------------------- #
+# the adapters and tables the selftests still read
+# --------------------------------------------------------------------------- #
+# W5a deleted every definition that duplicated a `harness/` one, and the payload
+# reads `harness/` directly now. What is left here is what the ten `--selftest`
+# groups call, whose output `golden/selftest.txt` pins byte for byte: the thin
+# adapters onto the sources, the carrier's `build_summary` call shape, the credit
+# and estimate tables, and the numbers they compare against. Their bodies are the
+# original ones, verbatim; W5b moves the groups and deletes these with their last
+# reader.
+
+
+# The two commands a block prints: the freshness producer's, and the client's
+# build step.
 FRESHNESS_COMMAND = (
     "powershell -NoProfile -ExecutionPolicy Bypass -File "
     "%USERPROFILE%\\.config\\opencode\\scripts\\harness-ledger.ps1"
 )
-FIXTURE_REPO = "harness-lab-fixture"
-EVAL_TIMEOUT_SEC = 600
-
-
-# Limits are the ones the repo policy states. They live here so the status chips
-# and the violation counts cannot drift apart from the numbers the UI prints.
-WORK_LIMIT_MINUTES = 30.0        # "no dispatch over 30 minutes"
-FIX_SHARE_LIMIT_PCT = 10.0       # fix-round share ceiling
-FIRST_GATE_LIMIT_MINUTES = 90.0  # time box to the first gate
-MIN_SAMPLE = 5                   # below this a percentage is not trustworthy
-# Requirement 10.5: a `(provider, model)` pair is checked once it has this many
-# usable rows in the window, and a row more than 5x - or less than 1/5 - off the
-# pair's median implied price is flagged `costInconsistent`.
-# The three constants moved to `harness.domain.rates` with `price_flag`; this
-# file reads them from there (see the import block).
-
-# Kept identical to the absolute file path for the relocation into `_legacy/`: as a
-# relative path, `abspath` reintroduces the interpreter's current directory, so it is
-# still exactly what `dirname(abspath(__file__))` returned in the old `serve.py`.
-# Running from another directory therefore behaves as it always did (static files and
-# fixtures not found), and the removal of `_legacy/` in W5 will not shift a single one.
-BASE_DIR = os.path.dirname(os.path.abspath(os.path.dirname(__file__)))
-
-STATIC_FILES = {
-    "/index.html": ("index.html", "text/html; charset=utf-8"),
-    "/app.js": (os.path.join("dist", "app.js"), "text/javascript; charset=utf-8"),
-    "/app.js.map": (os.path.join("dist", "app.js.map"), "application/json; charset=utf-8"),
-    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
-    "/README.md": ("README.md", "text/plain; charset=utf-8"),
-}
-
-# The client is a bundle now, so the page has to say when it is absent or older
-# than its sources. `dist/` is generated and never committed.
-BUILD_DIR = os.path.join(BASE_DIR, "dist")
-BUILD_MANIFEST = "build.json"
-BUILD_BUNDLE = "app.js"
 BUILD_COMMAND = "npm run build"
-BUILD_MTIME_TOLERANCE_MS = 2000.0   # file systems round mtimes; 2 s covers it
-BUILD_MISSING_BODY = "app.js is not built: run npm run build\n"
 
-# `LEDGER_REQUIRED`, `LEDGER_NUMERIC`, `LEDGER_BOOL` and `OUTCOMES` moved to
-# `harness/sources/ledger.py` with the reader that walks them.
-# `MONEY_FIELDS` and `HISTORY_FIELDS` moved to `harness/sources/journal.py`.
 
-# `RULES_REQUIRED`, `RULE_STATUSES`, `EVALS_REQUIRED` and `EVAL_RESULTS` moved to
-# `harness/sources/rules.py` and `harness/sources/evals.py`.
+def build_summary(rows, rules, reviews, evals, overhead, warnings,
+                  pricing=None, pricing_problems=None, overhead_rows=None,
+                  spec_items=None, spec_problems=None, now=None, account=None):
+    """`summary` of `/api/state`: a thin adapter onto `views/summary.py`.
 
-# `OVERHEAD_REQUIRED`, `OVERHEAD_KINDS`, `OVERHEAD_HOT_RUB`, `OVERHEAD_NUMERIC` and
-# `OVERHEAD_BY_DESIGN` moved to `harness/sources/overhead.py`.
+    W3b1 moved the 372-line body out of this file and split it by block: the
+    assembling function, `harness.views.summary.build_summary`, takes a
+    `Snapshot` and calls one builder per block. This function keeps the
+    signature every call site in this file (and the selftests) has always used,
+    builds the `Snapshot` those arguments describe and returns what the
+    assembly produced. It computes nothing itself.
 
-# Kiro credits never become rubles: the price file only lets the summary show
-# what those credits would cost, always as an estimate and never inside cost.
-# `PRICING_FILE`, `PRICING_INVALID` and `PRICING_REQUIRED` moved to
-# `harness/sources/pricing.py`; the two literals below are this file's own
-# (`ACCOUNT_UNREADABLE` is the text a `Problem` renders).
-# What a provider bills in. The producer writes this next to the price of each
-# session row; a row without it is an older producer, and its currency is read
-# from the provider name instead (Requirement 1.9). Nothing else is assumed:
-# an unknown provider is unpriced, never a ruble.
+    The arguments that are not a source - the lifecycle `rows`, the parsed
+    `rules`/`reviews`/`evals`, the already-built `overhead` block, the spec-scan
+    problems and the reference clock - travel unchanged; `warnings` is the list
+    the carrier appended `spec_problems` to (the ledger's own problem strings).
+    `pricing` may arrive as a parsed price file (the selftests hand one in) or
+    as a path, in which case it is read here through the same source the
+    builder reads.
+    """
+    pricing_data = pricing
+    if isinstance(pricing, str):
+        pricing_data = load_pricing(SourceCache(), pricing)[0]
+    snapshot = Snapshot(
+        generated_at=now.isoformat().replace("+00:00", "Z")
+        if isinstance(now, dt.datetime) else "",
+        ledger=list(rows or []),
+        rules=list(rules or []),
+        reviews=list(reviews or []),
+        evals=list(evals or []),
+        overhead=list(overhead_rows or ()),
+        dispatches=[],
+        journal=None,
+        pricing=pricing_data,
+        account=account,
+        spec_items=list(spec_items or []),
+        problems=list(warnings or []),
+        problem_lists=[],
+        pricing_problems=list(pricing_problems or []),
+    )
+    overhead_block = overhead if isinstance(overhead, dict) \
+        else build_overhead([], [], [])
+    return _summarise(snapshot, overhead_block, spec_items,
+                      spec_problems=spec_problems, now=now, account=account,
+                      rows=list(rows or []))
+
+
+# --------------------------------------------------------------------------- #
+# the numbers the selftests compare against
+# --------------------------------------------------------------------------- #
+# The two commands a block prints: the freshness producer's, and the client's
+# build step.
+FRESHNESS_COMMAND = (
+    "powershell -NoProfile -ExecutionPolicy Bypass -File "
+    "%USERPROFILE%\\.config\\opencode\\scripts\\harness-ledger.ps1"
+)
+BUILD_COMMAND = "npm run build"
+
+# `summary.cost` fields the credit valuation adds (Requirements 9.3 and 9.8):
+# `totalRub` and `perMergedRub` must keep their measured values exactly. They stay
+# out of that comparison and are covered by their own property instead.
+CREDIT_COST_FIELDS = ("creditsRub", "creditsTasksRub", "creditsOverheadRub",
+                      "totalWithCreditsRub", "perMergedWithCreditsRub")
+
+# What a provider bills in: the table `estimate_session_rub` compares a session
+# row against before it prices it. `harness.domain.money` reads the same map.
 PROVIDER_CURRENCY = {
     "plusvibe": "RUB",
     "routerai": "RUB",
     "lmstudio": "RUB",
     "deepseek": "USD",
 }
-# The one provider the account invoice (`kind=residual`) speaks for.
-RESIDUAL_PROVIDER = "plusvibe"
-# The price file may record a monthly subscription the LLM bill never shows.
-SUBSCRIPTIONS_NOT_DECLARED = "subscriptions-not-declared"
-# The provider account line could not be read. The block it feeds goes null and
-# the request still answers: the money it qualifies is already on the board.
-ACCOUNT_UNREADABLE = "account-unreadable: "
-# `summary.cost` fields the credit valuation adds (Requirements 9.3 and 9.8):
-# `totalRub` and `perMergedRub` must keep their measured values exactly. They stay
-# out of that comparison and are covered by their own property instead.
-CREDIT_COST_FIELDS = ("creditsRub", "creditsTasksRub", "creditsOverheadRub",
-                      "totalWithCreditsRub", "perMergedWithCreditsRub")
-# The field the invalid fixture breaks; the selftest expects exactly this one.
+
+# The price fixtures the valuation group reads: the sample file, the broken one,
+# and the single field the broken file breaks.
 PRICING_INVALID_FIELD = "fx.validFrom"
 PRICING_FIXTURES = os.path.join(BASE_DIR, "tests", "fixtures", "credits")
 PRICING_SAMPLE = "credits.pricing.sample.json"
 PRICING_BROKEN = "credits.pricing.invalid.json"
 
+# The spec fixtures the disk-scan group reads: three directories that hold a
+# `tasks.md` (one clean, one with tasks, one that cannot be decoded) plus an
+# empty one that must not be counted.
+SPEC_FIXTURES = os.path.join(BASE_DIR, "tests", "fixtures", "specs")
+
+
+# --------------------------------------------------------------------------- #
+# the adapters and tables the selftests still read
+# --------------------------------------------------------------------------- #
+# W5a deleted every definition that duplicated a `harness/` one, and the payload
+# reads `harness/` directly now. What is left here is what the ten `--selftest`
+# groups call, whose output `golden/selftest.txt` pins byte for byte: the thin
+# adapters onto the sources, the carrier's `build_summary` call shape, and the
+# credit and estimate tables. Their bodies are the original ones, verbatim; W5b
+# moves the groups and deletes these with their last reader.
+
+
+def build_summary(rows, rules, reviews, evals, overhead, warnings,
+                  pricing=None, pricing_problems=None, overhead_rows=None,
+                  spec_items=None, spec_problems=None, now=None, account=None):
+    """`summary` of `/api/state`: a thin adapter onto `views/summary.py`.
+
+    W3b1 moved the 372-line body out of this file and split it by block: the
+    assembling function, `harness.views.summary.build_summary`, takes a
+    `Snapshot` and calls one builder per block. This function keeps the
+    signature every call site in this file (and the selftests) has always used,
+    builds the `Snapshot` those arguments describe and returns what the
+    assembly produced. It computes nothing itself.
+
+    The arguments that are not a source - the lifecycle `rows`, the parsed
+    `rules`/`reviews`/`evals`, the already-built `overhead` block, the spec-scan
+    problems and the reference clock - travel unchanged; `warnings` is the list
+    the carrier appended `spec_problems` to (the ledger's own problem strings).
+    `pricing` may arrive as a parsed price file (the selftests hand one in) or
+    as a path, in which case it is read here through the same source the
+    builder reads.
+    """
+    pricing_data = pricing
+    if isinstance(pricing, str):
+        pricing_data = load_pricing(SourceCache(), pricing)[0]
+    snapshot = Snapshot(
+        generated_at=now.isoformat().replace("+00:00", "Z")
+        if isinstance(now, dt.datetime) else "",
+        ledger=list(rows or []),
+        rules=list(rules or []),
+        reviews=list(reviews or []),
+        evals=list(evals or []),
+        overhead=list(overhead_rows or ()),
+        dispatches=[],
+        journal=None,
+        pricing=pricing_data,
+        account=account,
+        spec_items=list(spec_items or []),
+        problems=list(warnings or []),
+        problem_lists=[],
+        pricing_problems=list(pricing_problems or []),
+    )
+    overhead_block = overhead if isinstance(overhead, dict) \
+        else build_overhead([], [], [])
+    return _summarise(snapshot, overhead_block, spec_items,
+                      spec_problems=spec_problems, now=now, account=account,
+                      rows=list(rows or []))
+
+# `rub_per_usd`, `rub_from_usd` and `subscriptions_for_day` moved to
+# `harness.domain.credits`; imported above so this file has one copy only.
+
+# `session_currency`, `work_breakdown`, `session_parts`, `implied_price`,
+# `median_price_index` and `price_flag` moved to `harness.domain.rates`.
+
+# `MIN_RATE_TOKENS`, `BLENDED_CONFIDENCE` and `ESTIMATE_REASON` moved to
+# `harness.domain.rates` with `derive_model_rates`; imported above.
+
+
+# W4c: the runner, `kill_tree` and `eval_argv` moved to `harness/app/jobs.py`,
+# where `subprocess` is allowed. `harness/app/cli.py` builds the runner a
+# serving process uses; nothing in this file starts a job any more, so W5a
+# dropped the module-level `EvalJobs` instance that used to live here.
+
+
+# --------------------------------------------------------------------------- #
+# the orchestrator's journal (SQLite, read-only)
+# --------------------------------------------------------------------------- #
+
+# `db_uri` and `open_db` moved to `harness/sources/journal.py` (imported
+# above): `sqlite3` appears only there, and only with `mode=ro`.
 
 # The journal's DDL, mirrored from `scripts/harness-db.py` (schema_version 1).
 # The server never creates a table: this string is used by `--selftest` to build
@@ -260,154 +338,20 @@ CREATE TABLE IF NOT EXISTS events (
 );
 """
 
-
-# `DataError` — the very class the sources raise — is imported once above from
-# `harness/sources/cache.py`, so an `except DataError` in this file catches what a
-# source raises. A second, carrier-owned class would look the same and catch
-# nothing.
+# `db_rows`, `db_outcome`, `_minutes_between` and `build_claims` moved to
+# `harness/sources/journal_rows.py` (re-exported by `sources/journal.py`).
 
 
 # --------------------------------------------------------------------------- #
-# parsing helpers
+# the credit tables the selftests still read
 # --------------------------------------------------------------------------- #
+# W5a deleted the credit tables nothing in `harness/` called. Three of them are
+# still read by the `--selftest` groups, whose output `golden/selftest.txt` pins
+# byte for byte, so their bodies stay verbatim: `credit_rows` (the fixture the
+# row estimates are computed from), `session_total_tokens` and
+# `estimate_session_rub` with `estimated_sessions` (the `spend.estimated` block
+# the spend group measures). W5b moves those groups and deletes these with them.
 
-# `parse_ts`, `as_num`, `round2`, `round4` and `percentile` are imported above
-# from `harness.util`; `limit_status` from `harness.domain.limits`.
-
-
-# `as_bool` moved to `harness/sources/ledger.py` (imported above): the ledger
-# reader and the source that owns the JSONL vocabulary both want it.
-
-
-# --------------------------------------------------------------------------- #
-# violations
-# --------------------------------------------------------------------------- #
-
-# `VIOLATION_KINDS`, `row_violations` and `outcome_of` moved to
-# `harness.domain.violations`; the registry's thresholds moved with them.
-
-
-# --------------------------------------------------------------------------- #
-# source loading
-# --------------------------------------------------------------------------- #
-
-# `SourceCache` moved to `harness/sources/cache.py` (imported above): it is what
-# every source reads through, and its `_signature` is `base.file_fingerprint`.
-
-
-def resolve_paths(state_dir, evals_path, pricing_path=None):
-    return {
-        "state_dir": state_dir,
-        "ledger": os.path.join(state_dir, LEDGER_FILE),
-        "rules": os.path.join(state_dir, RULES_FILE),
-        "reviews_dir": os.path.join(state_dir, REVIEWS_DIR),
-        "evals": evals_path,
-        # Overhead sits next to the ledger: the producer writes both in one run,
-        # and the dispatches it already subtracted come from the same state dir.
-        "overhead": os.path.join(state_dir, OVERHEAD_FILE),
-        "orca": os.path.join(state_dir, ORCA_FILE),
-        # The provider's own account line, rewritten every 15 minutes by the
-        # sync wrapper. Read-only and optional: `summary.spend.provider` is null
-        # until it exists, and nothing else in the board changes.
-        "account": os.path.join(state_dir, ACCOUNT_FILE),
-        # The price file is owner-authored and optional: without it the summary
-        # says "missing" and prints no ruble estimate at all.
-        "pricing": os.path.abspath(pricing_path) if pricing_path
-        else os.path.join(state_dir, PRICING_FILE),
-        # The orchestrator's journal. Read-only and optional: without it every
-        # task row comes from the ledger snapshot, exactly as before.
-        "db": os.path.join(state_dir, DB_FILE),
-    }
-
-
-def load_ledger(cache, path, strict=False):
-    """The ledger rows, or `([], [])` when the file is absent.
-
-    The reader moved to `harness/sources/ledger.py`; this is its adapter: the
-    `SourceResult` unpacked into the tuple every call site takes, and every
-    `Problem` rendered back to the string it always printed.
-    """
-    result = ledger_source.load_ledger(cache, path, strict=strict,
-                                       violations_of=row_violations)
-    return result.data, [problem.render() for problem in result.problems]
-
-
-def load_rules(cache, path, strict=False):
-    """The rules, or `([], [])` when the file is absent (adapter)."""
-    result = rules_source.load_rules(cache, path, strict=strict, outcome_of=outcome_of)
-    return result.data, [problem.render() for problem in result.problems]
-
-
-def parse_review_md(text):
-    """Pull the 'Next actions' and legacy lines out of the companion markdown."""
-    return reviews_source.parse_review_md(text)
-
-
-def load_reviews(cache, directory, strict=False):
-    """The reviews of the directory, or `([], [])` when it is absent (adapter)."""
-    result = reviews_source.load_reviews(cache, directory, strict=strict)
-    return result.data, [problem.render() for problem in result.problems]
-
-
-def load_evals(cache, path, strict=False):
-    """The eval runs, or `([], [])` when the file is absent (adapter)."""
-    result = evals_source.load_evals(cache, path, strict=strict)
-    return result.data, [problem.render() for problem in result.problems]
-
-
-def load_overhead(cache, path, strict=False):
-    """The overhead rows, or `([], [])` when the file is absent (adapter).
-
-    The reader moved to `harness/sources/overhead.py`: a missing file is an empty
-    state, a broken line is a problem that names it, never a crash.
-    """
-    result = overhead_source.load_overhead(cache, path, strict=strict)
-    return result.data, [problem.render() for problem in result.problems]
-
-
-def load_dispatches(cache, path):
-    """The dispatches of orca-orch.json, flattened (adapter).
-
-    What the overhead residual has already attributed to tasks; missing state is
-    an empty list, not an error.
-    """
-    result = orca_source.load_dispatches(cache, path)
-    return result.data, [problem.render() for problem in result.problems]
-
-
-# --------------------------------------------------------------------------- #
-# Kiro credit valuation
-# --------------------------------------------------------------------------- #
-
-# `pricing_day` and the rate helpers below are imported from
-# `harness.domain.credits`; `_validate_pricing` and `load_pricing` stay here
-# because they read a file.
-
-
-def _validate_pricing(raw):
-    """(pricing, problems) for one parsed price file (adapter).
-
-    One broken rule invalidates the whole file: a wrong rate would silently turn
-    an estimate into a number that reads as measured.
-    """
-    pricing, problems = pricing_source._validate_pricing(raw, pricing_day)
-    return pricing, [problem.render() for problem in problems]
-
-
-def load_pricing(cache, path, strict=False):
-    """The owner-authored price file (adapter).
-
-    An absent file is a state, not a problem: `pricing` stays None and nothing is
-    added to `warnings`. A file that is there but doubtful renders as
-    `credits-pricing-invalid:<field>`.
-    """
-    result = pricing_source.load_pricing(cache, path, strict=strict,
-                                         pricing_day=pricing_day)
-    return result.data, [problem.render() for problem in result.problems]
-
-
-# `rate_selection`, `rate_ref`, `rate_of` and `rate_at` moved to
-# `harness.domain.credits`; imported above.
 
 def credit_rows(ledger, overhead_rows, repo_of=None):
     """The rows the estimate covers: ledger `credits` and overhead `kind=kiro`.
@@ -446,93 +390,6 @@ def credit_rows(ledger, overhead_rows, repo_of=None):
     return rows
 
 
-def credit_repo_index(ledger):
-    """`key -> repo` for the credit rows, last row winning as everywhere else.
-
-    A ledger row can arrive with `repo` cleared (the summary copies rows), so the
-    credits are joined to their repository by `key` instead of reading the field.
-    """
-    index = {}
-    for row in ledger:
-        index[str(row.get("key") or "")] = row.get("repo") or ""
-    return index
-
-
-
-def credit_split(rows, pricing):
-    """(creditRub, ledgerRub, overheadRub) priced with `rate_at` on each row's date.
-
-    This is the cut behind Requirement 9 and the one place that decides what a
-    project's, a spec's and the account's credit part are worth:
-
-    * `creditRub` - the project's tasks **plus** its overhead `kind=kiro` rows;
-    * `ledgerRub` - its tasks only, which is what `summary.specs[]` carries;
-    * `overheadRub` - its overhead rows only.
-
-    A line of the split is `None` when the pricing has no period covering it, so
-    the returned triple is `(None, None, None)` when nothing could be priced.
-    Crediting a row is decided by `build_valuation` with the same `rate_at`: a row
-    with no date, no credits or no period contributes nothing here either.
-    """
-    ledger_rub = overhead_rub = 0.0
-    priced_ledger = priced_overhead = False
-    for row in rows:
-        credits = row.get("credits") or 0.0
-        day = row_credit_day(row)
-        if not credits or not day:
-            continue
-        rate, _ = rate_at(pricing, day)
-        if rate is None:
-            continue
-        # `credit_rows` marks its overview rows `ledger: False`, and an overhead
-        # row is recognisable by its `kind` as well: `build_specs` hands raw
-        # ledger rows here, which carry `task`/`spec` or a bare `createdAt`.
-        if row.get("ledger") is False or row.get("kind") == "kiro":
-            priced_overhead = True
-            overhead_rub += credits * rate
-        else:
-            priced_ledger = True
-            ledger_rub += credits * rate
-    total = (ledger_rub + overhead_rub) if (priced_ledger or priced_overhead) else None
-    return (total, ledger_rub if priced_ledger else None,
-            overhead_rub if priced_overhead else None)
-
-
-def project_credit_index(rows, pricing):
-    """`repo -> {creditsRub, creditsRubTasks, creditsRubOverhead}` for every repo.
-
-    Requirement 9.1: a project's `creditsRub` is its tasks plus its overhead
-    credits; 9.2 gives a spec only the task half, so both halves are returned.
-    A repo missing from the index has no credit line at all, which is not zero.
-    """
-    grouped = {}
-    for row in rows:
-        grouped.setdefault(row.get("repo") or "", []).append(row)
-    index = {}
-    for repo, chunk in grouped.items():
-        total, ledger_part, overhead_part = credit_split(chunk, pricing)
-        index[repo] = {"creditsRub": total, "creditsRubTasks": ledger_part,
-                       "creditsRubOverhead": overhead_part}
-    return index
-
-
-# `row_estimates` and `build_valuation` moved to `harness.domain.credits`.
-
-# --------------------------------------------------------------------------- #
-# spend: one unit on screen, and only what can be proven
-# --------------------------------------------------------------------------- #
-
-# `currency_for_provider`, `is_kiro_model` and `currency_for_work` moved to
-# `harness.domain.money`.
-
-# `rub_per_usd`, `rub_from_usd` and `subscriptions_for_day` moved to
-# `harness.domain.credits`; imported above so this file has one copy only.
-
-# `session_currency`, `work_breakdown`, `session_parts`, `implied_price`,
-# `median_price_index` and `price_flag` moved to `harness.domain.rates`.
-
-# `MIN_RATE_TOKENS`, `BLENDED_CONFIDENCE` and `ESTIMATE_REASON` moved to
-# `harness.domain.rates` with `derive_model_rates`; imported above.
 
 
 def session_total_tokens(row):
@@ -545,7 +402,6 @@ def session_total_tokens(row):
     if all(part is None for part in parts):
         return None
     return sum(part for part in parts if part)
-
 
 
 def estimate_session_rub(row, rates):
@@ -667,6 +523,91 @@ def estimated_sessions(overhead, rates, dates=None):
 
 
 
+
+# `_sum_known` stayed in the carrier after W1 because `build_overhead` read it
+# inside its own body; W5a moved that body into `views/overhead.py`, so the
+# helper went with it and the selftests still read it here.
+def _sum_known(values):
+    """Sum of the measured values, None when nothing was measured. A missing
+    number is never coerced to zero: zero is a measurement of its own."""
+    known = [value for value in values if value is not None]
+    return sum(known) if known else None
+
+
+# --------------------------------------------------------------------------- #
+# the source adapters the selftests still read
+# --------------------------------------------------------------------------- #
+
+# W5a deleted the adapters the payload used, because the payload reads the
+# sources directly now. The selftests were written against the old `(data,
+# problems)` shape and their output is pinned by `golden/selftest.txt`, so the
+# shape comes back here: one `SourceResult` unpacked, every `Problem` rendered
+# back to the exact sentence it always printed. These are the only adapters
+# left, and W5b retires them with the selftests.
+
+
+def load_ledger(cache, path, strict=False):
+    """The ledger rows, or `([], [])` when the file is absent.
+
+    The reader moved to `harness/sources/ledger.py`; this is its adapter: the
+    `SourceResult` unpacked into the tuple every call site takes, and every
+    `Problem` rendered back to the string it always printed.
+    """
+    result = ledger_source.load_ledger(cache, path, strict=strict,
+                                       violations_of=row_violations)
+    return result.data, [problem.render() for problem in result.problems]
+
+
+def load_rules(cache, path, strict=False):
+    """The rules, or `([], [])` when the file is absent (adapter)."""
+    result = rules_source.load_rules(cache, path, strict=strict, outcome_of=outcome_of)
+    return result.data, [problem.render() for problem in result.problems]
+
+
+def load_reviews(cache, directory, strict=False):
+    """The reviews of the directory, or `([], [])` when it is absent (adapter)."""
+    result = reviews_source.load_reviews(cache, directory, strict=strict)
+    return result.data, [problem.render() for problem in result.problems]
+
+
+def load_evals(cache, path, strict=False):
+    """The eval runs, or `([], [])` when the file is absent (adapter)."""
+    result = evals_source.load_evals(cache, path, strict=strict)
+    return result.data, [problem.render() for problem in result.problems]
+
+
+def load_overhead(cache, path, strict=False):
+    """The overhead rows, or `([], [])` when the file is absent (adapter).
+
+    The reader moved to `harness/sources/overhead.py`: a missing file is an empty
+    state, a broken line is a problem that names it, never a crash.
+    """
+    result = overhead_source.load_overhead(cache, path, strict=strict)
+    return result.data, [problem.render() for problem in result.problems]
+
+
+def _validate_pricing(raw):
+    """(pricing, problems) for one parsed price file (adapter).
+
+    One broken rule invalidates the whole file: a wrong rate would silently turn
+    an estimate into a number that reads as measured.
+    """
+    pricing, problems = pricing_source._validate_pricing(raw, pricing_day)
+    return pricing, [problem.render() for problem in problems]
+
+
+def load_pricing(cache, path, strict=False):
+    """The owner-authored price file (adapter).
+
+    An absent file is a state, not a problem: `pricing` stays None and nothing is
+    added to `warnings`. A file that is there but doubtful renders as
+    `credits-pricing-invalid:<field>`.
+    """
+    result = pricing_source.load_pricing(cache, path, strict=strict,
+                                         pricing_day=pricing_day)
+    return result.data, [problem.render() for problem in result.problems]
+
+
 def load_account(cache, path, today=None, strict=False):
     """The provider's newest account row, or (None, [warning]) (adapter).
 
@@ -679,1215 +620,6 @@ def load_account(cache, path, today=None, strict=False):
                                          deepseek_of=_account_deepseek,
                                          currency_of=_account_currency)
     return result.data, [problem.render() for problem in result.problems]
-
-
-# `_account_plusvibe` and `_account_deepseek` moved to `harness.domain.account`;
-# `_account_currency` below is imported from there.
-
-def _account_row_problem(row):
-    """Why a line cannot be read, or None. A legacy line must still be whole."""
-    plusvibe = _account_plusvibe(row)
-    if plusvibe is None:
-        return "row %s has neither a plusvibe block nor the flat form" % row.get("at")
-    for name in ("spendTodayRub", "spendMonthRub"):
-        if name not in plusvibe:
-            return "row %s is missing %s" % (row.get("at"), name)
-    if as_num(plusvibe.get("spendTodayRub")) is None \
-            or as_num(plusvibe.get("spendMonthRub")) is None:
-        return "row %s has a non-numeric spend" % row.get("at")
-    return None
-
-
-
-def _account_row(row):
-    """One normalized account line: every provider that carries data.
-
-    `plusvibe` is always present (the line is rejected without it); `deepseek`
-    is present only when the producer wrote a `deepseek` block, and a block
-    without `available` or a balance is still an entry - its figures are just
-    null, never invented.
-    """
-    plusvibe = _account_plusvibe(row) or {}
-    deepseek = _account_deepseek(row)
-    currency = _account_currency(row, plusvibe)
-    entry = {
-        "at": row.get("at"),
-        "plusvibe": {
-            "spendTodayRub": as_num(plusvibe.get("spendTodayRub")),
-            "spendMonthRub": as_num(plusvibe.get("spendMonthRub")),
-            "requestsToday": plusvibe.get("requestsToday"),
-            "balanceRub": as_num(plusvibe.get("balanceRub")),
-            "currency": currency,
-        },
-        "deepseek": None,
-        # The legacy flattening, kept because callers and the selftest pin the
-        # old keys: `spendTodayRub` here is always the PlusVibe figure.
-        "spendTodayRub": as_num(plusvibe.get("spendTodayRub")),
-        "spendMonthRub": as_num(plusvibe.get("spendMonthRub")),
-        "requestsToday": plusvibe.get("requestsToday"),
-        "balanceRub": as_num(plusvibe.get("balanceRub")),
-        "currency": currency,
-        "source": "provider",
-    }
-    if deepseek is not None:
-        entry["deepseek"] = {
-            "balanceUsd": as_num(deepseek.get("balanceUsd")),
-            "available": deepseek.get("available"),
-            "currency": deepseek.get("currency") or "USD",
-        }
-    return entry
-
-
-
-def provider_totals(entries, days, now=None):
-    """(totalProviderTodayRub, totalMeasuredTodayRub, totalGapRub).
-
-    `totalMeasuredTodayRub` is the day's `totalRub` minus its subscription
-    part: money measured from work and providers, not the flat charge. A day
-    without a subscription part is simply `totalRub` - only a present part is
-    subtracted, and an absent one is no charge, not a zero to guess at. The gap
-    total adds only the measured portions of providers that publish a figure,
-    so it is `plusvibe.gapRub` while PlusVibe is the only one reporting - a
-    null is left out of a sum, never treated as a number.
-    """
-    known = _sum_known([entry["providerTodayRub"] for entry in entries])
-    total_provider = round4(known) if known is not None else None
-
-    day = _today_day(days, now)
-    total_measured = None
-    if day is not None:
-        total = day.get("totalRub")
-        if total is not None:
-            # `None` is "this day declares no subscription", not a missing
-            # number: only a present part is subtracted.
-            subs = day.get("subscriptionsRub")
-            total_measured = round4(total - subs) if subs is not None else round4(total)
-
-    gaps = _sum_known([entry["gapRub"] for entry in entries
-                       if entry["providerTodayRub"] is not None])
-    total_gap = round4(gaps) if gaps is not None else None
-    return total_provider, total_measured, total_gap
-
-
-
-def build_spend(rows, overhead, pricing, valuation_ok, dates, account=None, now=None):
-    """`summary.spend`: the daily row and the account total, in rubles.
-
-    `dates` is the window `summary.days` is built from - the same list, so the
-    two day series cannot drift apart and a second window never appears.
-
-    A day is `measured` when a ruble, dollar or credit part is known; a
-    subscription alone is background spend, not a measurement of work. Anything
-    whose currency could not be proven is kept out of the sums and counted in
-    `unpricedCurrency` instead, with a warning that names it.
-
-    `account` is the provider's newest account row (see `load_account`) and
-    `now` the clock `today` is read from; together they add the three keys that
-    say how much of the provider's own bill the board could not attribute. They
-    never change `days[]`: the measured day totals stay exactly as they were.
-
-    `estimatedRub`, `estimatedByModel` and `estimatedDays` are the one block that
-    prices the PlusVibe sessions the invoice only covers in bulk. The rate is
-    blended from the priced dispatches (`derive_model_rates`) and the estimate is
-    built by `estimated_sessions`, which is limited to the same `dates` window as
-    the day series - so `estimatedRub == sum(estimatedDays[].rub) ==
-    sum(estimatedByModel[].rub)`. Neither reads nor writes a measured field.
-    """
-    by_day, meta = spend_components(rows, overhead, pricing, valuation_ok, dates)
-
-    # The PlusVibe sessions the invoice covers only in bulk: the provider sells
-    # them inside the residual and publishes no per-model price, so their rubles
-    # are derived from the priced dispatches. This block is additive and never
-    # reaches a measured field - `days[].totalRub`, `days[].measured`, `totalRub`
-    # and every provider/gap figure below are computed from the measured parts
-    # alone, exactly as they were before this block existed.
-    rates = derive_model_rates(rows)
-    estimate_block, estimated_by_day = estimated_sessions(overhead, rates, dates)
-
-    days, warnings = [], []
-    totals = {"measured": 0, "estimated": 0, "unpriced": 0}
-    known_total = None
-    for day in dates:
-        entry = by_day.get(day) or {"rub": None, "usdRub": None, "creditsRub": None,
-                                    "subscriptionsRub": None, "unverified": None,
-                                    "basis": "rows",
-                                    "unpricedRows": 0,
-                                    "parts": {"rub": None, "usd": None, "credits": None,
-                                              "subscriptions": []}}
-        parts = [entry["rub"], entry["usdRub"], entry["creditsRub"],
-                 entry["subscriptionsRub"]]
-        total = _sum_known(parts)
-        measured = any(entry[name] is not None
-                       for name in ("rub", "usdRub", "creditsRub"))
-        estimated = any(entry[name] is not None
-                        for name in ("usdRub", "creditsRub", "subscriptionsRub"))
-        day_entry = {"date": day, "rub": entry["rub"], "usdRub": entry["usdRub"],
-                     "creditsRub": entry["creditsRub"],
-                     "subscriptionsRub": entry["subscriptionsRub"],
-                     "totalRub": round4(total), "measured": measured,
-                     "estimated": estimated, "basis": entry["basis"],
-                     "unverified": entry.get("unverified"),
-                     "unpricedRows": entry["unpricedRows"], "parts": entry["parts"]}
-        days.append(day_entry)
-        if total is not None:
-            known_total = (known_total or 0.0) + total
-        totals["measured"] += 1 if measured else 0
-        totals["estimated"] += 1 if estimated else 0
-        totals["unpriced"] += 1 if entry["unpricedRows"] else 0
-
-    if pricing is None or not pricing.get("subscriptions"):
-        warnings.append(SUBSCRIPTIONS_NOT_DECLARED)
-    if meta["gateDefaulted"]:
-        warnings.append("gate-currency-defaulted:%d" % meta["gateDefaulted"])
-    if meta["rows"]:
-        warnings.append("currency-unknown:%d rows" % meta["rows"])
-    # Requirement 10.4: what the split could not attribute is not money. It is
-    # counted apart, with a warning that names how many sessions carry it.
-    unverified = meta.get("unverified") or {"units": 0.0, "sessions": 0}
-    if unverified["sessions"]:
-        warnings.append("mixed-unreconciled:%d" % unverified["sessions"])
-    if meta.get("thinPairs"):
-        warnings.append("median-thin:%d" % meta["thinPairs"])
-
-    # The provider's own bill next to the board's own: three keys, all null when
-    # the account line is missing, unreadable or not from today. `measured` is
-    # the rubric of the day that is *today*, never the last day of the window -
-    # the two are the same only when the window ends today.
-    provider, measured_today, unattributed = account_block(account, days, now)
-
-    # The same numbers, one line per provider: the conductor's own DeepSeek
-    # session is real money the PlusVibe bill can never include, so the board
-    # has to say it apart from the provider that does publish a daily figure.
-    providers = provider_entries(account, days, now)
-    total_provider, total_measured, total_gap = provider_totals(providers, days, now)
-
-    return {
-        "days": days,
-        # `estimatedDays` and `estimatedDayCount` are the same number, kept under
-        # both names for compatibility: `src/charts/spend.js` reads
-        # `range.estimatedDays` for the caption and the "estimate" mark, and
-        # `estimatedDayCount` is the unambiguous name. They must stay equal -
-        # property-10.14 asserts the key set so a rename cannot pass silently.
-        # This is a count of days, not the top-level `estimatedDays` list, which
-        # is a different object (one entry per estimated day) and keeps its name.
-        "range": {"from": days[0]["date"] if days else None,
-                  "to": days[-1]["date"] if days else None,
-                  "days": len(days),
-                  "measuredDays": totals["measured"],
-                  "estimatedDays": totals["estimated"],
-                  "estimatedDayCount": totals["estimated"],
-                  "unpricedDays": totals["unpriced"]},
-        "totalRub": round4(known_total),
-        "estimated": bool(totals["estimated"]),
-        # The estimated half of the PlusVibe bill, kept apart from every measured
-        # number above: `rub` is a labelled approximation, and `estimatedDays`
-        # gives the same figure per day so the page can print "approximately".
-        "estimatedRub": estimate_block["rub"],
-        "estimatedSessions": estimate_block["sessions"],
-        "estimatedByModel": estimate_block["byModel"],
-        "estimatedReason": estimate_block["reason"],
-        "estimatedConfidence": estimate_block["estimateConfidence"],
-        "estimatedDays": estimated_by_day,
-        # Requirement 10.4: `units` is a unit-less remainder, not money, and it
-        # is deliberately outside `totalRub`.
-        "unverified": {"units": round4(unverified["units"]),
-                       "sessions": unverified["sessions"]},
-        # The field exists so the UI never tries to price it: a sum we could
-        # know would already be in rubles.
-        "unpricedCurrency": {"rows": meta["rows"], "rubIfKnown": None},
-        "provider": provider,
-        "measuredTodayRub": measured_today,
-        "unattributedTodayRub": unattributed,
-        "providers": providers,
-        "totalProviderTodayRub": total_provider,
-        "totalMeasuredTodayRub": total_measured,
-        "totalGapRub": total_gap,
-        "warnings": warnings,
-    }
-
-
-def build_activity(rows, overhead, spend, dates):
-    """`summary.activity`: what happened on each day of the same window.
-
-    Counters are read off the actual rows - no extrapolation - and a day
-    without sessions reports `requests: null`, because the absence of a session
-    is not a measurement of zero requests. `spendRub` is copied from the spend
-    day and only when that day is `measured`.
-    """
-    spend_day = {entry["date"]: entry for entry in spend.get("days") or []}
-
-    dispatches, sessions, credits = {}, {}, {}
-    for row in rows:
-        day = row_credit_day(row)
-        if not day:
-            continue
-        bucket = dispatches.setdefault(day, {"dispatches": 0, "merged": 0, "gates": 0,
-                                             "fixRounds": 0, "repos": {}})
-        bucket["dispatches"] += 1
-        if row.get("outcome") == "merged":
-            bucket["merged"] += 1
-        bucket["gates"] += int(row.get("gateRounds") or 0) + int(row.get("deepGates") or 0)
-        bucket["fixRounds"] += int(row.get("fixRounds") or 0)
-        repo = row.get("repo")
-        if repo:
-            bucket["repos"][repo] = bucket["repos"].get(repo, 0) + 1
-        if row.get("credits") is not None:
-            credits[day] = credits.get(day, 0.0) + row["credits"]
-
-    for row in overhead or ():
-        day = pricing_day(row.get("at"))
-        if not day:
-            continue
-        if row.get("kind") == "session":
-            bucket = sessions.setdefault(day, {"sessions": 0, "requests": 0,
-                                               "repos": {}})
-            bucket["sessions"] += 1
-            bucket["requests"] += int(row.get("requests") or 0)
-            repo = row.get("repo")
-            if repo:
-                bucket["repos"][repo] = bucket["repos"].get(repo, 0) + 1
-        elif row.get("kind") == "kiro" and row.get("credits"):
-            credits[day] = credits.get(day, 0.0) + row["credits"]
-
-    days, max_actions, max_spend = [], 0, None
-    for day in dates:
-        counts = dispatches.get(day) or {"dispatches": 0, "merged": 0, "gates": 0,
-                                         "fixRounds": 0, "repos": {}}
-        session = sessions.get(day)
-        repos = dict(counts["repos"])
-        if session:
-            for repo, count in session["repos"].items():
-                repos[repo] = repos.get(repo, 0) + count
-        top = [repo for repo, _count in sorted(repos.items(), key=lambda item: (-item[1],
-                                                                               item[0]))[:3]]
-        spend_entry = spend_day.get(day) or {}
-        spend_rub = spend_entry.get("totalRub") if spend_entry.get("measured") else None
-        actions = counts["dispatches"] + (session["sessions"] if session else 0) + counts["merged"]
-        max_actions = max(max_actions, actions)
-        if spend_rub is not None:
-            max_spend = spend_rub if max_spend is None else max(max_spend, spend_rub)
-        days.append({
-            "date": day,
-            "dispatches": counts["dispatches"],
-            "merged": counts["merged"],
-            "sessions": session["sessions"] if session else 0,
-            "requests": session["requests"] if session else None,
-            "gates": counts["gates"],
-            "fixRounds": counts["fixRounds"],
-            "credits": round4(credits[day]) if day in credits else None,
-            "spendRub": spend_rub,
-            "topRepos": top,
-        })
-
-    return {"days": days,
-            "range": {"from": days[0]["date"] if days else None,
-                      "to": days[-1]["date"] if days else None,
-                      "days": len(days), "maxActions": max_actions,
-                      "maxSpendRub": round4(max_spend)}}
-
-
-YEAR_CELLS = 371  # 53 weeks of 7 days: a year counted as whole calendar weeks
-
-
-def year_window(today, last_row_day=None):
-    """(from, to) of the activity year: whole weeks, ending no earlier than today.
-
-    `to` is today (UTC) or the last row's day when that is newer, so a log the
-    clock has run past is never cut short. `from` is the Monday of the week that
-    contains `to - 364 days`; since 364 is a whole number of weeks, that Monday
-    is also 364 days before the Sunday of `to`'s week, and the two ends always
-    span exactly 53 weeks - asserted here instead of padding the tail.
-    """
-    end = today if isinstance(today, dt.date) else dt.date.fromisoformat(str(today))
-    if last_row_day:
-        row_day = (last_row_day if isinstance(last_row_day, dt.date)
-                   else dt.date.fromisoformat(str(last_row_day)))
-        end = max(end, row_day)
-    start = end - dt.timedelta(days=364)
-    start -= dt.timedelta(days=start.weekday())
-    last = end + dt.timedelta(days=6 - end.weekday())
-    span = last.toordinal() - start.toordinal() + 1
-    assert span == YEAR_CELLS, "activity year must be %d days, got %d" % (YEAR_CELLS, span)
-    return start.isoformat(), end.isoformat()
-
-
-def build_activity_year(rows, overhead, pricing, valuation_ok, today, last_row_day=None):
-    """`summary.activity.year`: every day of the year, not only the window's 14.
-
-    Counters come from the same rows `build_activity` reads and money from the
-    one `build_spend` call, run over the year's own date list. `build_spend` is a
-    pure function of rows and date, so a day's rubles do not depend on the window
-    it was computed in: the year and the fortnight agree to the kopeck on the days
-    they share. A date with no rows is present with zero actions and no money.
-    """
-    start, end = year_window(today, last_row_day)
-    first = dt.date.fromisoformat(start)
-    # 364 is 52 whole weeks, so `from` is the Monday of `to`'s week minus 52 weeks
-    # and the Sunday of `to`'s week is exactly `from + 370`: 371 dates, no padding.
-    dates = [(first + dt.timedelta(days=offset)).isoformat() for offset in range(YEAR_CELLS)]
-    assert len(dates) == YEAR_CELLS and dates[0] == start
-
-    spend = build_spend(rows, overhead, pricing, valuation_ok, dates)
-    money = {entry["date"]: entry for entry in spend["days"]}
-
-    dispatches, sessions, credits = {}, {}, {}
-    for row in rows or ():
-        day = row_credit_day(row)
-        if not day:
-            continue
-        bucket = dispatches.setdefault(day, {"dispatches": 0, "merged": 0, "gates": 0,
-                                             "fixRounds": 0, "repos": {}})
-        bucket["dispatches"] += 1
-        if row.get("outcome") == "merged":
-            bucket["merged"] += 1
-        bucket["gates"] += int(row.get("gateRounds") or 0) + int(row.get("deepGates") or 0)
-        bucket["fixRounds"] += int(row.get("fixRounds") or 0)
-        repo = row.get("repo")
-        if repo:
-            bucket["repos"][repo] = bucket["repos"].get(repo, 0) + 1
-        if row.get("credits") is not None:
-            credits[day] = credits.get(day, 0.0) + row["credits"]
-
-    for row in overhead or ():
-        day = pricing_day(row.get("at"))
-        if not day:
-            continue
-        if row.get("kind") == "session":
-            bucket = sessions.setdefault(day, {"sessions": 0, "requests": 0, "repos": {}})
-            bucket["sessions"] += 1
-            bucket["requests"] += int(row.get("requests") or 0)
-            repo = row.get("repo")
-            if repo:
-                bucket["repos"][repo] = bucket["repos"].get(repo, 0) + 1
-        elif row.get("kind") == "kiro" and row.get("credits"):
-            credits[day] = credits.get(day, 0.0) + row["credits"]
-
-    days, active_days, total_actions, max_actions, max_spend = [], 0, 0, 0, None
-    for day in dates:
-        counts = dispatches.get(day) or {"dispatches": 0, "merged": 0, "gates": 0,
-                                         "fixRounds": 0, "repos": {}}
-        session = sessions.get(day)
-        repos = dict(counts["repos"])
-        if session:
-            for repo, count in session["repos"].items():
-                repos[repo] = repos.get(repo, 0) + count
-        top = [repo for repo, _count in sorted(repos.items(), key=lambda item: (-item[1],
-                                                                               item[0]))[:3]]
-        entry = money.get(day) or {}
-        spend_rub = entry.get("totalRub") if entry.get("measured") else None
-        actions = counts["dispatches"] + (session["sessions"] if session else 0) + counts["merged"]
-        active_days += 1 if actions > 0 else 0
-        total_actions += actions
-        max_actions = max(max_actions, actions)
-        if spend_rub is not None:
-            max_spend = spend_rub if max_spend is None else max(max_spend, spend_rub)
-        days.append({
-            "date": day,
-            "actions": actions,
-            "dispatches": counts["dispatches"],
-            "merged": counts["merged"],
-            "sessions": session["sessions"] if session else 0,
-            "requests": session["requests"] if session else None,
-            "gates": counts["gates"],
-            "fixRounds": counts["fixRounds"],
-            "credits": round4(credits[day]) if day in credits else None,
-            "spendRub": spend_rub,
-            "measured": bool(entry.get("measured")),
-            "topRepos": top,
-        })
-
-    return {"from": start, "to": end, "days": days,
-            "activeDays": active_days, "totalActions": total_actions,
-            "maxActions": max_actions, "maxSpendRub": round4(max_spend)}
-
-
-# --------------------------------------------------------------------------- #
-# summary
-# --------------------------------------------------------------------------- #
-
-def attach_credit_estimates(ledger, valuation):
-    """Join `valuation.rowEstimates` onto the raw ledger rows by `key`.
-
-    The estimate never becomes part of `costRub`: the row keeps its measured
-    rubles and gains a labelled block beside them. Without a valuation (missing
-    or invalid price file) a row still says why it has no ruble figure, so the
-    field is never absent on a row that carries credits.
-    """
-    estimates = {}
-    for entry in (valuation or {}).get("rowEstimates") or ():
-        estimates[entry["key"]] = {"rub": entry["rub"], "rateRef": entry["rateRef"],
-                                   "estimateConfidence": entry["estimateConfidence"],
-                                   "reason": entry["reason"]}
-    for row in ledger:
-        estimate = estimates.get(str(row.get("key") or ""))
-        if estimate is None:
-            estimate = {"rub": None, "rateRef": None, "estimateConfidence": "estimate",
-                        "reason": "no-credits" if not (as_num(row.get("credits")) or 0)
-                        else "no-pricing-period"}
-        row["creditsEstimate"] = dict(estimate)
-    return ledger
-
-
-def add_bucket_tokens(bucket, row):
-    """Tokens are recorded independently of the price; a stored zero in input or
-    output is the producer's 'not collected' and must not count as a measurement."""
-    tokens_in = row.get("tokensIn")
-    tokens_out = row.get("tokensOut")
-    cache = row.get("cacheRead")
-    if tokens_in is None and tokens_out is None and cache is None:
-        return
-    if not (tokens_in or 0) and not (tokens_out or 0):
-        return
-    bucket["tokens"] += (tokens_in or 0) + (tokens_out or 0) + (cache or 0)
-    if row.get("outcome") == "merged":
-        bucket["tokensMerged"] += 1
-
-
-MIN_WORK_SAMPLE = 5
-
-# How much each friction weighs. Rework leads because one rework costs a whole
-# extra dispatch; time is the hours the task ate; the rest are per-row frictions.
-EFF_WEIGHTS = {
-    "rework": 0.40,
-    "time": 0.25,
-    "cont": 0.15,
-    "viol": 0.10,
-    "gate": 0.10,
-}
-
-
-def bucket_efficiency(bucket):
-    """Harness efficiency for one bucket, 0..100, over five frictions.
-
-    Each friction is a measured value divided by the level at which the bucket
-    scores zero on it, clamped to 1, then combined with EFF_WEIGHTS:
-
-        rework        share of rows that needed rework     / 50%   (x0.40)
-        time          mean work minutes per task           / 60 min (x0.25)
-        continuations share of rows continued after a gate / 50%   (x0.15)
-        violations    share of rows that broke a rule      / 50%   (x0.10)
-        gate latency  share of rows waiting > 90 min       / 50%   (x0.10)
-
-    Money and tokens stay out: their coverage is partial, so including them
-    would move the score for a reason that has nothing to do with the harness.
-    A bucket without a given measurement skips that friction, the weights are
-    renormalised over what is left, and the factor list says what counted.
-    """
-    ratios = {}
-
-    if bucket["total"]:
-        ratios["rework"] = ((bucket["fix"] / bucket["total"]) / 0.5, bucket["fix"] / bucket["total"])
-    # Work minutes need a sample: a day with two measured rows out of thirty is
-    # not a measurement of how long that day took.
-    if bucket["workCount"] >= MIN_WORK_SAMPLE:
-        mean_minutes = bucket["workSum"] / bucket["workCount"]
-        ratios["time"] = (mean_minutes / 60.0, mean_minutes)
-    if bucket["total"]:
-        ratios["cont"] = ((bucket["contTasks"] / bucket["total"]) / 0.5, bucket["contTasks"] / bucket["total"])
-        ratios["viol"] = ((bucket["violationRows"] / bucket["total"]) / 0.5, bucket["violationRows"] / bucket["total"])
-        ratios["gate"] = ((bucket["slowGate"] / bucket["total"]) / 0.5, bucket["slowGate"] / bucket["total"])
-
-    if not ratios:
-        return None, {}
-
-    weight = sum(EFF_WEIGHTS[key] for key in ratios)
-    penalty = sum(min(1.0, raw_penalty) * EFF_WEIGHTS[key]
-                  for key, (raw_penalty, _value) in ratios.items()) / weight
-    score = round(100.0 * (1.0 - penalty), 1)
-
-    factors = {}
-    for key, (raw_penalty, value) in ratios.items():
-        factors[key] = {
-            "penalty": round(min(1.0, raw_penalty), 3),
-            "raw": round(value, 3),
-            "weight": EFF_WEIGHTS[key],
-        }
-    return score, factors
-
-
-# W4c: the runner, `kill_tree` and `eval_argv` moved to `harness/app/jobs.py`,
-# where `subprocess` is allowed. They come back here as imports so every call
-# site in this file and the selftests in the carrier keep working unchanged.
-from harness.app.jobs import EvalJobs, eval_argv, kill_tree  # noqa: E402
-from harness.app import jobs as eval_jobs  # noqa: E402
-
-EVAL_JOBS = EvalJobs()
-
-
-def load_eval_tasks(lab_dir):
-    """Task ids the runner knows, for the picker. Missing file is not an error."""
-    path = os.path.join(lab_dir, "tasks.json")
-    try:
-        with open(path, "r", encoding="utf-8-sig") as handle:
-            data = json.load(handle)
-    except (OSError, json.JSONDecodeError):
-        return []
-    tasks = data.get("tasks") if isinstance(data, dict) else data
-    if not isinstance(tasks, list):
-        return []
-    out = []
-    for item in tasks:
-        if isinstance(item, dict):
-            task_id = item.get("id") or item.get("task") or item.get("name")
-        else:
-            task_id = item
-        if isinstance(task_id, str) and eval_jobs.TASK_ID.match(task_id):
-            out.append(task_id)
-    return sorted(set(out))
-
-
-def load_orca_spaces():
-    """Orca tasks of the fixture repo: what a -Live run leaves behind."""
-    try:
-        with open(ORCA_STATE, "r", encoding="utf-8-sig") as handle:
-            state = json.load(handle)
-    except (OSError, json.JSONDecodeError):
-        return []
-    tasks = state.get("tasks") or {}
-    spaces = []
-    for key, task in tasks.items():
-        if not isinstance(task, dict):
-            continue
-        if (task.get("repo") or "") != FIXTURE_REPO:
-            continue
-        path = task.get("path") or ""
-        spaces.append({
-            "key": key,
-            "task": task.get("task") or "",
-            "status": task.get("status") or "",
-            "branch": task.get("branch") or "",
-            "path": path,
-            "exists": bool(path) and os.path.isdir(path),
-            "merged": bool(task.get("merged")),
-        })
-    spaces.sort(key=lambda item: (item["status"] == "closed", item["key"]))
-    return spaces
-
-
-def spec_name(spec):
-    """Turn a spec path into a stable, readable name.
-
-    The ledger stores the same spec as `E:\\...\\specs\\v3-room-pressure\\tasks.md`,
-    `e:/.../v3-room-pressure/tasks.md` and `.kiro/specs/v3-room-pressure/tasks.md`,
-    so grouping must ignore separators, case and the file name.
-    """
-    if not spec:
-        return "", ""
-    parts = [part for part in re.split(r"[\\/]+", str(spec).strip()) if part and part != "."]
-    if not parts:
-        return "", ""
-    if "." in parts[-1]:
-        parts = parts[:-1]
-    if not parts:
-        return "", ""
-    name = parts[-1]
-    return name.lower(), name
-
-
-# `spec_join_name` moved to `harness/sources/specs_on_disk.py` (imported above):
-# the ledger join and the journal join must normalise a spec name identically.
-
-
-def build_specs(rows, credits=None, pricing=None):
-    """Per-spec totals. Rubles and tokens follow the same rules as everywhere:
-    only priced rows carry a price, and coverage is reported next to the sum.
-
-    `pricing` is the loaded price file: a spec takes the **task** half of the
-    credits of its own rows, priced row by row with `rate_at`, so it never picks
-    up overhead that no task of it paid for. `credits` is the per-repo credit
-    index from `project_credit_index`, whose task half is the same number cut by
-    repository - the owner test compares the two. Without a price file both stay
-    `null` and `totalRub` falls back to the measured `costRub` alone.
-    """
-    rows = list(rows)
-    credits = credits or {}
-    groups = {}
-    # A spec prices its own `credits` rows, not the repo's total: the per-repo
-    # index is for projects, its task half would still mix two specs of one repo.
-    per_spec = {}
-    for row in rows:
-        key, name = spec_name(row.get("spec"))
-        bucket_key = f"{row.get('repo') or ''}/{key}"
-        per_spec.setdefault(bucket_key, []).append(row)
-        bucket = groups.get(bucket_key)
-        if bucket is None:
-            bucket = {
-                "key": bucket_key,
-                "name": name,
-                "repo": row.get("repo") or "",
-                "tasks": 0,
-                "merged": 0,
-                "priced": 0,
-                "unpriced": 0,
-                "pricedMerged": 0,
-                "costRub": 0.0,
-                "workRub": 0.0,
-                "gateRub": 0.0,
-                "tokens": 0,
-                "tasksWithTokens": 0,
-            }
-            groups[bucket_key] = bucket
-        bucket["tasks"] += 1
-        if row.get("outcome") == "merged":
-            bucket["merged"] += 1
-        if row_is_priced(row):
-            bucket["priced"] += 1
-            bucket["costRub"] += row.get("costRub") or 0.0
-            bucket["workRub"] += row.get("costWorkRub") or 0.0
-            bucket["gateRub"] += (row.get("costGateRoutineRub") or 0.0) + (row.get("costGateDeepRub") or 0.0)
-            if row.get("outcome") == "merged":
-                bucket["pricedMerged"] += 1
-        elif row.get("costReported") is not None:
-            bucket["unpriced"] += 1
-        if (row.get("tokensIn") or 0) or (row.get("tokensOut") or 0):
-            bucket["tokens"] += (row.get("tokensIn") or 0) + (row.get("tokensOut") or 0) + (row.get("cacheRead") or 0)
-            bucket["tasksWithTokens"] += 1
-
-    specs = []
-    for bucket in groups.values():
-        bucket["costRub"] = round4(bucket["costRub"]) if bucket["priced"] else None
-        bucket["workRub"] = round4(bucket["workRub"]) if bucket["priced"] else None
-        bucket["gateRub"] = round4(bucket["gateRub"]) if bucket["priced"] else None
-        bucket["tokens"] = bucket["tokens"] if bucket["tasksWithTokens"] else None
-        task_credits = credit_split(per_spec[bucket["key"]], pricing)[1]
-        bucket["creditsRub"] = round4(task_credits) if task_credits is not None else None
-        bucket["totalRub"] = _total_rub(bucket["costRub"], bucket["creditsRub"])
-        # `pricedMerged` keeps its own inputs: a spec with credits but no priced
-        # task still has no rubles per merge, exactly as before.
-        bucket["perMergedRub"] = (
-            round4(bucket["totalRub"] / bucket["pricedMerged"])
-            if bucket["totalRub"] is not None and bucket["pricedMerged"] else None)
-        specs.append(bucket)
-
-    specs.sort(key=lambda item: (-(item["costRub"] or 0), -item["tasks"]))
-    return specs
-
-
-OVERHEAD_PROJECT_FIELDS = (
-    ("overheadRub", "costRub"),
-    ("overheadCredits", "credits"),
-    ("overheadSessions", "sessions"),
-    ("overheadPricedSessions", "pricedSessions"),
-)
-
-
-def overhead_by_repo(overhead):
-    """`summary.overhead.perRepo` indexed by repository name.
-
-    The residual is account-level: it carries no repository and stays out of
-    this lookup. A repo missing from the index has no overhead rows at all,
-    which is not the same as zero, so callers get `None` and never 0.
-    """
-    per_repo = (overhead or {}).get("perRepo") or []
-    return {item.get("repo"): item for item in per_repo if isinstance(item, dict)}
-
-
-def build_projects(rows, specs, overhead=None, credits=None):
-    """Per-repo totals plus the specs that make them up. Same rules as the spec
-    table: rubles only from priced rows, coverage next to the sum.
-
-    `overhead` is read for its `perRepo` block only: a project gains the cost
-    of the sessions outside its tasks as four separate `overhead*` fields,
-    while `costRub`, `tasks`, `merged`, `priced`, `specs` and `tokens` keep the
-    values the task bill gives them.
-
-    `credits` is the per-repo credit index (`project_credit_index`). A project
-    gains `creditsRub` - its tasks **plus** its overhead `kind=kiro` rows, priced
-    row by row - and `totalRub = costRub + overheadRub + creditsRub` over the
-    parts that are known. `perMergedRub` is then recomputed from that total and
-    stays approximate, as Requirement 9.8 spells out.
-
-    A repo shows up here when it has a ledger row or an overhead session: a
-    project page that hides its sessions outside tasks is exactly the blind spot
-    this block exists to close. Such a repo has no task row, so `tasks`,
-    `merged`, `priced`, `specs` and `tokens` stay 0 and `costRub` stays null,
-    and property 2 closes over the live payload.
-    """
-    credits = credits or {}
-    projects = {}
-    for row in rows:
-        repo = row.get("repo") or ""
-        bucket = projects.get(repo)
-        if bucket is None:
-            bucket = {
-                "repo": repo,
-                "tasks": 0,
-                "merged": 0,
-                "priced": 0,
-                "unpriced": 0,
-                "pricedMerged": 0,
-                "costRub": 0.0,
-                "workRub": 0.0,
-                "gateRub": 0.0,
-                "tokens": 0,
-                "tasksWithTokens": 0,
-                "specs": 0,
-            }
-            projects[repo] = bucket
-        bucket["tasks"] += 1
-        if row.get("outcome") == "merged":
-            bucket["merged"] += 1
-        if row_is_priced(row):
-            bucket["priced"] += 1
-            bucket["costRub"] += row.get("costRub") or 0.0
-            bucket["workRub"] += row.get("costWorkRub") or 0.0
-            bucket["gateRub"] += (row.get("costGateRoutineRub") or 0.0) + (row.get("costGateDeepRub") or 0.0)
-            if row.get("outcome") == "merged":
-                bucket["pricedMerged"] += 1
-        elif row.get("costReported") is not None:
-            bucket["unpriced"] += 1
-        if (row.get("tokensIn") or 0) or (row.get("tokensOut") or 0):
-            bucket["tokens"] += (row.get("tokensIn") or 0) + (row.get("tokensOut") or 0) + (row.get("cacheRead") or 0)
-            bucket["tasksWithTokens"] += 1
-
-    by_repo = {}
-    for spec in specs:
-        by_repo.setdefault(spec["repo"], []).append(spec)
-        projects[spec["repo"]]["specs"] = projects[spec["repo"]].get("specs", 0)
-
-    repo_overhead = overhead_by_repo(overhead)
-    for name in repo_overhead:
-        if name in projects:
-            continue
-        projects[name] = {
-            "repo": name,
-            "tasks": 0,
-            "merged": 0,
-            "priced": 0,
-            "unpriced": 0,
-            "pricedMerged": 0,
-            "costRub": 0.0,
-            "workRub": 0.0,
-            "gateRub": 0.0,
-            "tokens": 0,
-            "tasksWithTokens": 0,
-            "specs": 0,
-        }
-
-    out = []
-    for repo, bucket in projects.items():
-        bucket["specs"] = len(by_repo.get(repo, []))
-        bucket["costRub"] = round4(bucket["costRub"]) if bucket["priced"] else None
-        bucket["workRub"] = round4(bucket["workRub"]) if bucket["priced"] else None
-        bucket["gateRub"] = round4(bucket["gateRub"]) if bucket["priced"] else None
-        bucket["tokens"] = bucket["tokens"] if bucket["tasksWithTokens"] else None
-        entry = repo_overhead.get(repo) or {}
-        for field, source in OVERHEAD_PROJECT_FIELDS:
-            bucket[field] = entry.get(source)
-        # Both halves come from the same index, so a project's credit part is
-        # exactly its tasks plus its overhead: no row is priced twice or lost.
-        credit = credits.get(repo) or {}
-        task_credits = credit.get("creditsRubTasks")
-        overhead_credits = credit.get("creditsRubOverhead")
-        # Neither half priced -> no credit line at all, never a fake zero.
-        bucket["creditsRub"] = round4(credit.get("creditsRub")) \
-            if credit.get("creditsRub") is not None else None
-        bucket["totalRub"] = _total_rub(bucket["costRub"], bucket["overheadRub"],
-                                        bucket["creditsRub"])
-        # Requirement 9.8: the same approximate level, now over the full total.
-        # Without a priced merged task there is no denominator, as before.
-        bucket["perMergedRub"] = (
-            round4(bucket["totalRub"] / bucket["pricedMerged"])
-            if bucket["totalRub"] is not None and bucket["pricedMerged"] else None)
-        bucket["creditParts"] = {
-            "tasks": round4(task_credits) if task_credits is not None else None,
-            "overhead": round4(overhead_credits) if overhead_credits is not None else None}
-        bucket["specList"] = by_repo.get(repo, [])
-        out.append(bucket)
-
-    out.sort(key=lambda item: (-(item["costRub"] or 0), -item["tasks"]))
-    return out
-
-
-# --------------------------------------------------------------------------- #
-# spec directories on disk
-# --------------------------------------------------------------------------- #
-
-# The four spec-scan constants below are read by `build_specs_on_disk` and by the
-# selftest that pins the counters; the scan itself is `sources/specs_on_disk.py`.
-SPEC_TASK_LINE = specs_source.SPEC_TASK_LINE
-SPEC_DIRS = specs_source.SPEC_DIRS
-SPEC_MODE_LINES = specs_source.SPEC_MODE_LINES
-SPEC_STALE_DAYS = specs_source.SPEC_STALE_DAYS
-SPEC_FIXTURES = os.path.join(BASE_DIR, "tests", "fixtures", "specs")
-
-
-def _git_root(path):
-    """Repository root of a checkout or a worktree, without running git.
-
-    Kept as the one-line delegation the spec scan uses: `repo_root` moved to
-    `harness/sources/orca.py`, and the scan reads a root through the same
-    definition instead of a second copy of it.
-    """
-    return orca_source._git_root(path)
-
-
-# `repo_root` and `load_orca_repos` moved to `harness/sources/orca.py` (imported
-# above): the repository roots belong to the Orca state source.
-
-def scan_spec_dir(cache, repo, root, name):
-    """One entry for `<root>/<name>/tasks.md`, plus the warnings it produced (adapter)."""
-    entry, result = specs_source.scan_spec_dir(cache, repo, root, name)
-    return entry, [problem.render() for problem in result.problems]
-
-
-def scan_specs(repos, spec_dirs=specs_source.SPEC_DIRS, cache=None):
-    """Every `<repo>/<spec dir>/*/tasks.md` as (items, warnings) (adapter)."""
-    result = specs_source.scan_specs(repos, spec_dirs=spec_dirs, cache=cache)
-    return result.data, [problem.render() for problem in result.problems]
-
-
-def apply_journal_markers(items, spec_rows):
-    """Disk-scanned spec items with the journal's markers folded in (adapter).
-
-    The floor rule moved to `harness/sources/specs_on_disk.py`; a marker row is
-    counted into its owner spec and the scan's counters are raised to it, never
-    replaced by it.
-    """
-    return specs_source.apply_journal_markers(items, spec_rows)
-
-def build_specs_on_disk(items, rows, warnings=None, now=None):
-    """`summary.specsOnDisk`: the disk scan joined with the ledger by repository.
-
-    The ledger keeps a spec as a path and a disk entry is a directory name, so
-    the name goes through `spec_join_name`: the parent directory of
-    `.../<name>/tasks.md`, a bare name as is. The join key is `(repo, name)`,
-    the very normalisation `_spec_key` uses for the claim join, both parts
-    lowercased and trimmed: a name may repeat across repositories, and a ledger
-    row of one repository must never label the same-named spec of another.
-    `dispatched` is "the ledger knows this spec in this repository"; a plan
-    untouched for 30 days without a dispatch is marked stale.
-    """
-    counts = {}
-    for row in rows:
-        key = _spec_key(row.get("repo"), row.get("spec"))
-        if key[1]:
-            counts[key] = counts.get(key, 0) + 1
-    now = now or dt.datetime.now(dt.timezone.utc)
-    out = []
-    for item in items:
-        key = _spec_key(item.get("repo"), item.get("spec") or item.get("path"))
-        ledger_rows = counts.get(key, 0)
-        dispatched = ledger_rows > 0
-        moment = parse_ts(item["mtime"])
-        stale = bool(moment and not dispatched
-                     and now - moment > dt.timedelta(days=SPEC_STALE_DAYS))
-        out.append({
-            "repo": item["repo"],
-            "spec": item["spec"],
-            "path": item["path"],
-            "mtime": item["mtime"],
-            "mode": item["mode"],
-            "total": item["total"],
-            "open": item["open"],
-            "inProgress": item["inProgress"],
-            "done": item["done"],
-            "optional": item["optional"],
-            "ledgerRows": ledger_rows,
-            "dispatched": dispatched,
-            "stale": stale,
-        })
-    return {
-        "items": out,
-        "count": len(out),
-        "undispatched": sum(1 for item in out if not item["dispatched"]),
-        "stale": sum(1 for item in out if item["stale"]),
-        "warnings": list(warnings or []),
-    }
-
-
-# --------------------------------------------------------------------------- #
-# the orchestrator's journal (SQLite, read-only)
-# --------------------------------------------------------------------------- #
-
-# `db_uri` and `open_db` moved to `harness/sources/journal.py` (imported
-# above): `sqlite3` appears only there, and only with `mode=ro`.
-
-
-# `db_rows`, `db_outcome`, `_minutes_between` and `build_claims` moved to
-# `harness/sources/journal_rows.py` (re-exported by `sources/journal.py`).
-
-
-# `_minutes_between` moved to `harness/sources/journal_rows.py` with the two
-# readers that measure distance between two journal stamps.
-
-
-# `_spec_key`, `_scan_spec_key`, `_spec_item_number` and `_spec_item_key` moved
-# to `harness/sources/specs_on_disk.py` (imported above): both the disk scan and
-# the journal join on them, so they live with the scan.
-
-
-# `build_claims` moved to `harness/sources/journal_rows.py`.
-
-
-# `build_db_rows` moved to `harness/sources/journal_rows.py` - the split the W2
-# table allows when one module would pass the 400-line budget.
-
-
-def empty_claim():
-    """The claim of a row the journal does not know: every part is unknown."""
-    return {"specMarker": None, "startedAt": None, "minutesSinceStart": None,
-            "hasCommit": None, "stale": False, "orphan": False}
-
-
-def add_stale_claims(violations, rows):
-    """Requirement 2.4: one `stale-claim` entry per stuck row, in the summary.
-
-    The shape is the one every other kind uses, so the KPI counts it without a
-    second code path. A `[~]` marker alone is not a violation: it becomes one
-    only with the 40 minutes and the missing commit `claim.stale` already
-    decided. A row the journal does not know contributes nothing.
-    """
-    violations = dict(violations or {})
-    stale = [row for row in rows if (row.get("claim") or {}).get("stale")]
-    existing = list(violations.get("byKind") or [])
-    kinds = {entry.get("kind"): dict(entry) for entry in existing}
-    kinds["stale-claim"] = {
-        "kind": "stale-claim",
-        "label": "[~] over %d min without a commit" % int(CLAIM_STALE_MINUTES),
-        "count": len(stale),
-        "computable": True,
-        "limit": 0,
-        "ruleIds": [],
-        "registered": False,
-        "tasks": [row.get("key") for row in stale],
-    }
-    # Keep the registry's order and put the journal-only kind after it, so the
-    # bar list stays stable between a files request and a db request.
-    order = list(VIOLATION_KINDS) + ["stale-claim"]
-    by_kind = [kinds[name] for name in order if name in kinds]
-    total = sum(entry["count"] for entry in by_kind if entry.get("computable"))
-    violations["byKind"] = by_kind
-    violations["total"] = total
-    violations["status"] = "green" if total == 0 else "red"
-    return violations
-
-
-SYNC_STALE_LAG_SECONDS = 120.0
-SYNC_IDLE_LAG_SECONDS = 600.0
-SYNC_LIVE_DISPATCH_AGE_SECONDS = 60 * 60.0
-# A dispatch stalls only past the harness ceiling for one dispatch: a worker
-# still inside its 40-minute budget has produced nothing yet, and that is the
-# normal shape of work, not a stall. Same cut as `CLAIM_STALE_MINUTES`.
-SYNC_STALL_MINUTES = 40.0
-SYNC_FINISHED_OUTCOMES = ("merged", "closed")
-
-
-def running_dispatch_keys(dispatches, rows, now=None):
-    """The task keys of the dispatches that are in flight right now.
-
-    The journal keeps `status='running'` on rows the producer's backfill inserted
-    and never updated when the dispatch ended (`harness-db.py` inserts with
-    `INSERT OR IGNORE`, and the hook only writes a finished row when the row was
-    absent). So `status` alone counts phantom rows, and a dispatch counts only
-    when all four hold:
-
-    1. `status` is `running` (a row the hooks never touched is not proven live);
-    2. `finished_at` is empty;
-    3. `started_at` is within the last `SYNC_LIVE_DISPATCH_AGE_SECONDS` (60 min);
-    4. the row's task outcome is neither `merged` nor `closed`.
-
-    A row with no `started_at` is not counted: an unknown start cannot prove the
-    work is alive. The resulting list repeats a key once per counted dispatch, so
-    its length is `runningDispatches` - a worker and its gate can be live on one
-    task at the same time, and that is two dispatches over one task. A caller
-    that wants the task names wants `distinct_keys()` below, never this list.
-    """
-    now = now or dt.datetime.now(dt.timezone.utc)
-    outcomes = {row.get("key"): row.get("outcome") for row in rows or []}
-    keys = []
-    for item in dispatches or []:
-        if str(item.get("status") or "").strip().lower() != "running":
-            continue
-        started = parse_ts(item.get("started_at"))
-        if started is None or parse_ts(item.get("finished_at")) is not None:
-            continue
-        if (now - started).total_seconds() > SYNC_LIVE_DISPATCH_AGE_SECONDS:
-            continue
-        key = item.get("task_key")
-        if outcomes.get(key) in SYNC_FINISHED_OUTCOMES:
-            continue
-        keys.append(key)
-    return keys
-
-
-def count_running_dispatches(dispatches, rows, now=None):
-    """How many dispatches are in flight right now: `len(running_dispatch_keys)`."""
-    return len(running_dispatch_keys(dispatches, rows, now))
-
-
-def stalled_dispatch_starts(dispatches, rows, now=None):
-    """`task_key -> start` for the dispatches that stalled, oldest start to task.
-
-    Silence is not a stall: a worker writes no journal event between its start
-    and its finish, so elapsed lag alone says nothing about its health. A row is
-    stalled only when all six hold, and the first four are the very same tests
-    `running_dispatch_keys` applies - a row can be stalled only if it would also
-    be counted as running:
-
-    1. `status` is `running`;
-    2. `finished_at` is empty;
-    3. `started_at` is within the last `SYNC_LIVE_DISPATCH_AGE_SECONDS` (60 min),
-       so a dispatch already past the live cutoff counts as running nowhere and
-       its silence never turns the board red;
-    4. the row's task outcome is neither `merged` nor `closed`;
-    5. `started_at` is more than `SYNC_STALL_MINUTES` (40 min) ago - the harness
-       ceiling for one dispatch;
-    6. the task has no commit after that start: `last_commit_at` is empty or not
-       newer than `started_at` - the journal's own measure of "produced nothing".
-
-    The four live conditions are tested on the row itself, never through the set
-    of keys `running_dispatch_keys` returns: that set only proves *some* dispatch
-    on the task is alive. A 61-minute phantom row and a 5-minute live worker on
-    one key both land in that set, so testing the key would read the phantom as
-    live and paint a healthy task red. A row with no `started_at` proves neither
-    elapsed time nor a commit ordering, so it cannot stall. The value is the
-    earliest start per task, so `stallMinutes` reads from the dispatch that has
-    been silent longest.
-    """
-    now = now or dt.datetime.now(dt.timezone.utc)
-    commits = {row.get("key"): parse_ts(row.get("lastCommitAt")
-                                        or row.get("last_commit_at"))
-               for row in rows or []}
-    outcomes = {row.get("key"): row.get("outcome") for row in rows or []}
-    oldest = {}
-    for item in dispatches or []:
-        key = item.get("task_key")
-        # Conditions 1-4, verbatim the tests `running_dispatch_keys` applies, but
-        # on this row rather than on the task key: a phantom is skipped by its own
-        # 61-minute start even while a live worker holds the same key.
-        if str(item.get("status") or "").strip().lower() != "running":
-            continue
-        started = parse_ts(item.get("started_at"))
-        if started is None or parse_ts(item.get("finished_at")) is not None:
-            continue
-        if (now - started).total_seconds() > SYNC_LIVE_DISPATCH_AGE_SECONDS:
-            continue
-        if outcomes.get(key) in SYNC_FINISHED_OUTCOMES:
-            continue
-        # Conditions 5-6: past the 40-minute budget with no commit since it began.
-        if (now - started).total_seconds() <= SYNC_STALL_MINUTES * 60.0:
-            continue
-        commit = commits.get(key)
-        if commit is not None and commit > started:
-            continue
-        if key not in oldest or started < oldest[key]:
-            oldest[key] = started
-    return oldest
-
-
-def distinct_keys(keys):
-    """`keys` without repeats, in order of first appearance.
-
-    Two readings of the same rows, and both are wanted: how many dispatches are
-    on the wire (`len(keys)`) and which tasks they belong to (`len(distinct)`).
-    A worker plus its gate on one task is four dispatch rows over two names, and
-    a board that prints the task names must not print a task twice.
-    """
-    seen = set()
-    ordered = []
-    for key in keys or []:
-        if key in seen:
-            continue
-        seen.add(key)
-        ordered.append(key)
-    return ordered
-
-
-def build_sync(info, db_rows, rows, now=None, error=None, history_from_files=0,
-               dispatches=None):
-    """`summary.sync`: where the rows came from and how alive that source is.
-
-    `lastEventAt` is the newest thing the journal knows - its events or a task
-    update, whichever is later. On the db path `state` says what the lag means:
-
-    - `stale` - at least one dispatch is stalled (`stalledKeys` is not empty):
-      work in flight past its budget that has committed nothing. This is the
-      only meaning of red.
-    - `idle` - nothing is running and the lag passed `SYNC_IDLE_LAG_SECONDS`
-      (600 s): a quiet harness, which is normal and must render quietly, never
-      red.
-    - `fresh` - anything else, and silence with a live worker is `fresh`:
-      a worker writes no journal event between its start and its finish, so
-      elapsed silence alone is never a stall.
-
-    `stalledKeys` lists the task keys of the stalled dispatches - distinct, in
-    order of first appearance - and `stallMinutes` is the whole minutes since
-    the oldest stalled start, `null` when nothing is stalled.
-    `stalled_dispatch_starts` owns the rule: a live dispatch whose start is more
-    than `SYNC_STALL_MINUTES` (40 min) ago and whose task has no commit after
-    that start.
-
-    `runningDispatches` counts only dispatches that are alive by
-    `running_dispatch_keys`: `status='running'`, no `finished_at`, a `started_at`
-    within the last 60 minutes, and a task outcome still open. `runningKeys`
-    lists the same rows' `task_key`s as a set of tasks - distinct, in order of
-    first appearance - so one live worker plus its live gate on one task shows
-    one name and a count of two. The two numbers answer two questions: how many
-    dispatches are on the wire, and which tasks are busy. Neither is derived
-    from the other.
-
-    `historyFromFiles` is the honesty flag of the friction numbers: how many rows
-    took at least one friction field from the ledger snapshot instead of the
-    journal (a row that borrowed three facts still counts once, so the number
-    never exceeds `tasks`).
-    """
-    now = now or dt.datetime.now(dt.timezone.utc)
-    source = "db" if db_rows else "files"
-    last = parse_ts(info.get("lastEventAt"))
-    lag = round2((max((now - last).total_seconds(), 0.0))) if last else None
-    state = "fresh"
-    running = 0
-    running_rows = []
-    stalled = {}
-    open_tasks = 0
-    if source == "db":
-        idle_after = SYNC_IDLE_LAG_SECONDS
-        running_rows = running_dispatch_keys(dispatches, rows, now)
-        open_tasks = sum(1 for row in rows
-                         if row.get("outcome") not in ("merged", "closed"))
-        running = len(running_rows)
-        # Red needs a stalled dispatch, not silence: a quiet journal with a live
-        # worker is `fresh`. `idle` is only about a harness with nothing running.
-        stalled = stalled_dispatch_starts(dispatches, rows, now)
-        quiet = lag is not None and lag >= idle_after
-        if stalled:
-            state = "stale"
-        elif running == 0 and quiet:
-            state = "idle"
-    stall_minutes = None
-    if stalled:
-        oldest = min(stalled.values())
-        stall_minutes = int((now - oldest).total_seconds() // 60)
-    return {
-        "source": source,
-        # The files path reports its own freshness in `summary.freshness`; here
-        # the block only has to name the source honestly.
-        "state": state,
-        "lastEventAt": info.get("lastEventAt"),
-        "lagSeconds": lag,
-        # Stalled work: in flight past its budget with nothing committed since it
-        # started. The keys are task names, the minutes read from the oldest of
-        # them. Empty and null on the files path (no dispatch table there).
-        "stalledKeys": distinct_keys(stalled),
-        "stallMinutes": stall_minutes,
-        # Work in flight, and what `idle` is idle about. On the files path there
-        # is no dispatch table to read, so both are 0 there.
-        "runningDispatches": running,
-        # The keys behind that number, name per task: a task with a worker and a
-        # gate in flight appears once here and twice above. Empty on the files
-        # path for the same reason.
-        "runningKeys": distinct_keys(running_rows),
-        "openTasks": open_tasks,
-        "tasks": len(db_rows) if source == "db" else len(rows),
-        "dispatches": int(info.get("dispatches") or 0),
-        "schemaVersion": info.get("schemaVersion"),
-        "schemaExpected": DB_SCHEMA_VERSION,
-        # Rows whose friction came from the snapshot, not from the journal.
-        # On the files path there is nothing to borrow from, so it is 0 there.
-        "historyFromFiles": int(history_from_files or 0) if source == "db" else 0,
-        "warnings": [error] if error else [],
-    }
 
 
 def load_db_state(path, orca_keys=None, file_rows=None, now=None):
@@ -1903,479 +635,6 @@ def load_db_state(path, orca_keys=None, file_rows=None, now=None):
     return result.data
 
 
-def iso_week_start(moment):
-    day = moment.date() if isinstance(moment, dt.datetime) else moment
-    return day - dt.timedelta(days=day.weekday())
-
-
-# `row_is_priced` moved to `harness.domain.money`.
-
-def add_bucket_cost(bucket, row):
-    """Rubles only, and only from rows whose price is known."""
-    if not row_is_priced(row):
-        return
-    bucket["priced"] += 1
-    bucket["cost"] += row.get("costRub") or 0.0
-    bucket["costWork"] += row.get("costWorkRub") or 0.0
-    bucket["costGate"] += (row.get("costGateRoutineRub") or 0.0) + (row.get("costGateDeepRub") or 0.0)
-    if row.get("outcome") == "merged":
-        bucket["pricedMerged"] += 1
-
-
-# `_sum_known` stays in the carrier: `build_overhead` and the summary blocks read
-# it inside their own bodies, so W1 does not move it (it is not in the table).
-
-
-def _sum_known(values):
-    """Sum of the measured values, None when nothing was measured. A missing
-    number is never coerced to zero: zero is a measurement of its own."""
-    known = [value for value in values if value is not None]
-    return sum(known) if known else None
-
-
-def _total_rub(*parts):
-    """Requirement 9.4: the total is the sum of the parts that are known.
-
-    An unknown part is left out rather than counted as zero - that is exactly
-    what keeps `totalRub` equal to the measured number when no credits exist.
-    Rounded once, on the way out, so three round4 parts cannot drift apart.
-    """
-    total = _sum_known(parts)
-    return round4(total) if total is not None else None
-
-
-def priced_kiro_repo_credits(overhead, pricing):
-    """`overhead["perRepo"]` with `creditsRub` (Requirement 9.6), or without it.
-
-    Kept out of `build_overhead` on purpose: a price file that fails validation
-    must null every credit part (Requirement 9.7), and only `build_summary` knows
-    the `valuationStatus`. A repo whose Kiro rows cannot be priced gets `null`,
-    never a zero. The rest of the overhead block is passed through untouched.
-    """
-    block = overhead if isinstance(overhead, dict) else {}
-    per_repo = block.get("perRepo") or []
-    if not per_repo:
-        return block
-    entries = []
-    for item in per_repo:
-        entry = dict(item) if isinstance(item, dict) else {}
-        # Each repo carries its own `kind=kiro` rows privately; they never reach
-        # the payload, only the estimate they produce does.
-        entry["creditsRub"] = round4(credit_split(entry.pop("_kiro", None) or [], pricing)[2]) \
-            if pricing else None
-        entries.append(entry)
-    return dict(block, perRepo=entries)
-
-
-def build_overhead(rows, ledger_rows, dispatches, pricing=None):
-    """The overhead bucket, exactly the contract in design.md.
-
-    `ledger_rows` is accepted and deliberately not read: property 5 says an
-    overhead file must leave the task bill (`costRub`, `perMergedRub`) and every
-    existing summary field untouched, so this function cannot see them.
-
-    `pricing` only adds `creditsRub` to `perRepo[]`: the Kiro estimate for that
-    repository's `kind=kiro` rows, priced by `rate_at` on each row's own date,
-    exactly as the aggregate and the project pages are. No other field moves.
-
-    A duplicate `key` keeps the last row - the producer rewrites `account` in
-    place - and says so in a warning. Rubles and Kiro credits are summed apart:
-    an account bill in one unit and a subscription bill in another never meet.
-    """
-    by_key, duplicates = {}, []
-    for row in rows:
-        key = row.get("key")
-        if key in by_key and key not in duplicates:
-            duplicates.append(key)
-        by_key[key] = row
-    unique = list(by_key.values())
-
-    warnings = ["overhead-duplicate-key: %s" % key for key in duplicates]
-
-    def cost(row):
-        return row.get("costRub") if row.get("priced") else None
-
-    sessions = [row for row in unique if row.get("kind") == "session"]
-    residuals = [row for row in unique if row.get("kind") == "residual"]
-    kiro = [row for row in unique if row.get("kind") == "kiro"]
-    covered = [row for row in sessions if row.get("unpricedReason") == "covered-by-residual"]
-    priced_sessions = [row for row in sessions if row.get("priced")]
-    unpriced_sessions = [row for row in sessions
-                         if not row.get("priced")
-                         and row.get("unpricedReason") != "covered-by-residual"]
-
-    session_rub = _sum_known([cost(row) for row in sessions])
-    residual_rub = _sum_known([cost(row) for row in residuals])
-    total_rub = _sum_known([session_rub, residual_rub])
-    credits = _sum_known([row.get("credits") for row in kiro])
-
-    denominator = len(sessions) - len(covered)
-    coverage_pct = round2(100.0 * len(priced_sessions) / denominator) if denominator > 0 else None
-
-    residual_days = sorted({row["at"] for row in residuals})
-    priced_days = sorted({row["at"] for row in residuals if row.get("priced")})
-
-    # The period is every date that carries money or credits: a dispatch started
-    # on one of those days is already subtracted inside the residual, elsewhere
-    # it belongs to another period. The account row is a balance snapshot, not a
-    # day, so it neither appears in perDay nor widens the period to today.
-    dates = sorted({row["at"] for row in unique if row.get("kind") != "account"})
-    period = (dates[0], dates[-1]) if dates else None
-
-    def in_period(dispatch):
-        day = dispatch.get("day")
-        return bool(period and day and period[0] <= day <= period[1])
-
-    scoped = [dispatch for dispatch in dispatches if in_period(dispatch)]
-    window = [dispatch for dispatch in scoped
-              if dispatch.get("costSource") == "plusvibe-window"]
-    task_rub = _sum_known([dispatch.get("costRub") for dispatch in window])
-    task_bill_rub = _sum_known([dispatch.get("costRub") for dispatch in scoped])
-    task_priced_rows = sum(1 for dispatch in scoped if dispatch.get("costRub") is not None)
-
-    bill_total_rub = _sum_known([total_rub, task_bill_rub])
-    share_of_bill_pct = None
-    if total_rub is not None and bill_total_rub is not None and bill_total_rub > 0:
-        share_of_bill_pct = round2(100.0 * total_rub / bill_total_rub)
-
-    per_repo = {}
-    for row in sessions + kiro:
-        repo = row.get("repo") or "(unknown)"
-        bucket = per_repo.setdefault(repo, {"repo": repo, "sessions": 0, "pricedSessions": 0,
-                                            "cost": [], "credits": [], "kiro": []})
-        if row.get("kind") == "session":
-            bucket["sessions"] += 1
-            if row.get("priced"):
-                bucket["pricedSessions"] += 1
-            bucket["cost"].append(cost(row))
-        else:
-            bucket["credits"].append(row.get("credits"))
-            bucket["kiro"].append(row)
-    per_repo_list = [{
-        "repo": bucket["repo"],
-        "sessions": bucket["sessions"],
-        "pricedSessions": bucket["pricedSessions"],
-        "costRub": round4(_sum_known(bucket["cost"])),
-        "credits": round2(_sum_known(bucket["credits"])),
-        # Requirement 9.6: the Kiro estimate for this repo's `kind=kiro` rows, by
-        # the same `rate_at` on each row's own date. It is priced here only when
-        # a price file was handed in; `build_summary` re-prices it from these
-        # rows, because only it knows whether the file passed validation.
-        "creditsRub": round4(credit_split(bucket["kiro"], pricing)[2]),
-        "_kiro": bucket["kiro"],
-    } for bucket in per_repo.values()]
-    per_repo_list.sort(key=lambda item: (-(item["costRub"] or 0.0), -item["sessions"], item["repo"]))
-
-    per_day = []
-    for day in dates:
-        todays = [row for row in unique if row["at"] == day]
-        day_sessions = [row for row in todays if row.get("kind") == "session"]
-        day_residuals = [row for row in todays if row.get("kind") == "residual"]
-        day_kiro = [row for row in todays if row.get("kind") == "kiro"]
-        per_day.append({
-            "at": day,
-            "sessionRub": round4(_sum_known([cost(row) for row in day_sessions])),
-            "residualRub": round4(_sum_known([cost(row) for row in day_residuals])),
-            "kiroCredits": round2(_sum_known([row.get("credits") for row in day_kiro])),
-            "providerTotalRub": round4(_sum_known([
-                row.get("providerTotalRub") for row in day_residuals if row.get("priced")])),
-            "taskRub": round4(_sum_known([
-                dispatch.get("costRub") for dispatch in window if dispatch.get("day") == day])),
-        })
-
-    top = sorted(sessions, key=lambda row: (
-        row.get("costRub") is None, -(row.get("costRub") or 0.0)))[:10]
-    top_sessions = [{
-        "at": row["at"],
-        "agent": row.get("agent"),
-        "model": row.get("model"),
-        "repo": row.get("repo"),
-        "title": row.get("title"),
-        "costRub": round4(cost(row)),
-        "priced": bool(row.get("priced")),
-        "tokensIn": row.get("tokensIn"),
-        "tokensOut": row.get("tokensOut"),
-        "cacheRead": row.get("cacheRead"),
-        "hot": bool(cost(row) is not None and cost(row) >= OVERHEAD_HOT_RUB),
-        "unpricedReason": row.get("unpricedReason"),
-    } for row in top]
-
-    account_rows = [row for row in unique if row.get("kind") == "account"]
-    account = None
-    if account_rows:
-        row = account_rows[-1]
-        account = {"at": row["at"], "balanceRub": row.get("balanceRub"),
-                   "providerTotalRub": row.get("providerTotalRub")}
-
-    # A gap is a day whose provider total is measured: the difference between
-    # the provider and the tasks is exactly the residual, and it is shown as is.
-    gaps = [{"at": day["at"], "providerTotalRub": day["providerTotalRub"],
-             "taskRub": day["taskRub"], "residualRub": day["residualRub"]}
-            for day in per_day if day["providerTotalRub"] is not None]
-
-    for row in residuals:
-        if cost(row) is not None and cost(row) < 0:
-            warnings.append("overhead-negative-residual: %s" % row["at"])
-    reasons = []
-    for row in unique:
-        reason = row.get("unpricedReason")
-        if row.get("priced") or not reason or reason in OVERHEAD_BY_DESIGN:
-            continue
-        if reason not in reasons:
-            reasons.append(reason)
-    for reason in reasons:
-        count = sum(1 for row in unique
-                    if not row.get("priced") and row.get("unpricedReason") == reason)
-        warnings.append("overhead-unpriced: %s (%d row(s))" % (reason, count))
-
-    return {
-        "totalRub": round4(total_rub),
-        "sessionRub": round4(session_rub),
-        "residualRub": round4(residual_rub),
-        "credits": round2(credits),
-        "sessions": len(sessions),
-        "pricedSessions": len(priced_sessions),
-        "unpricedSessions": len(unpriced_sessions),
-        "coveredSessions": len(covered),
-        "coveragePct": coverage_pct,
-        "days": len(residual_days),
-        "pricedDays": len(priced_days),
-        "taskBillRub": round4(task_bill_rub),
-        "taskRub": round4(task_rub),
-        "billTotalRub": round4(bill_total_rub),
-        "shareOfBillPct": share_of_bill_pct,
-        "taskPricedRows": task_priced_rows,
-        "taskRows": len(scoped),
-        "perRepo": per_repo_list,
-        "perDay": per_day,
-        "topSessions": top_sessions,
-        "account": account,
-        "gaps": gaps,
-        "warnings": warnings,
-    }
-
-
-def build_summary(rows, rules, reviews, evals, overhead, warnings,
-                  pricing=None, pricing_problems=None, overhead_rows=None,
-                  spec_items=None, spec_problems=None, now=None, account=None):
-    """`summary` of `/api/state`: a thin adapter onto `views/summary.py`.
-
-    W3b1 moved the 372-line body out of this file and split it by block: the
-    assembling function, `harness.views.summary.build_summary`, takes a
-    `Snapshot` and calls one builder per block. This function keeps the
-    signature every call site in this file (and the selftests) has always used,
-    builds the `Snapshot` those arguments describe and returns what the
-    assembly produced. It computes nothing itself.
-
-    The arguments that are not a source - the lifecycle `rows`, the parsed
-    `rules`/`reviews`/`evals`, the already-built `overhead` block, the spec-scan
-    problems and the reference clock - travel unchanged; `warnings` is the list
-    the carrier appended `spec_problems` to (the ledger's own problem strings).
-    `pricing` may arrive as a parsed price file (the selftests hand one in) or
-    as a path, in which case it is read here through the same source the
-    builder reads.
-    """
-    pricing_data = pricing
-    if isinstance(pricing, str):
-        pricing_data = load_pricing(SourceCache(), pricing)[0]
-    snapshot = Snapshot(
-        generated_at=now.isoformat().replace("+00:00", "Z")
-        if isinstance(now, dt.datetime) else "",
-        ledger=list(rows or []),
-        rules=list(rules or []),
-        reviews=list(reviews or []),
-        evals=list(evals or []),
-        overhead=list(overhead_rows or ()),
-        dispatches=[],
-        journal=None,
-        pricing=pricing_data,
-        account=account,
-        spec_items=list(spec_items or []),
-        problems=list(warnings or []),
-        problem_lists=[],
-        pricing_problems=list(pricing_problems or []),
-    )
-    overhead_block = overhead if isinstance(overhead, dict) \
-        else build_overhead([], [], [])
-    return _summarise(snapshot, overhead_block, spec_items,
-                      spec_problems=spec_problems, now=now, account=account,
-                      rows=list(rows or []))
-
-
-def source_stamp(signature):
-    """Cache signature -> the ISO mtime the payload carries, or None."""
-    if not signature:
-        return None
-    return spec_stamp(dt.datetime.fromtimestamp(signature[0] / 1e9, dt.timezone.utc))
-
-
-def build_status(repo_root=None):
-    """`summary.build`: is the client bundle on disk built from these sources?
-
-    `dist/` is generated and never committed, so the page must say out loud
-    when the bundle is absent (`missing`) or older than an input (`stale`).
-    A manifest that cannot be trusted is `missing`, never `ok`: a quiet "fresh"
-    over a broken build.json is the one lie this block exists to prevent.
-    """
-    root = repo_root or BASE_DIR
-    dist = os.path.join(root, "dist")
-    bundle = os.path.join(dist, BUILD_BUNDLE)
-    manifest_path = os.path.join(dist, BUILD_MANIFEST)
-
-    def result(status, changed, built_at):
-        return {
-            "status": status,
-            "changed": sorted(changed),
-            "command": BUILD_COMMAND,
-            "builtAt": built_at,
-        }
-
-    missing = [name for name, path in (
-        (BUILD_MANIFEST, manifest_path), (BUILD_BUNDLE, bundle))
-        if not os.path.isfile(path)]
-    if missing:
-        return result("missing", ["dist/%s" % name for name in missing], None)
-
-    built_at = None
-    try:
-        with open(manifest_path, "r", encoding="utf-8") as handle:
-            manifest = json.load(handle)
-    except (OSError, ValueError, UnicodeDecodeError):
-        return result("missing", ["dist/%s" % BUILD_MANIFEST], None)
-    if not isinstance(manifest, dict):
-        return result("missing", ["dist/%s" % BUILD_MANIFEST], None)
-    built_at = manifest.get("builtAt") if isinstance(manifest.get("builtAt"), str) else None
-    files = manifest.get("files")
-    if not isinstance(files, list) or not manifest.get("entry"):
-        return result("missing", ["dist/%s" % BUILD_MANIFEST], built_at)
-
-    listed = set()
-    changed = []
-    broken = False
-    for entry in files:
-        if not isinstance(entry, dict) or not all(
-                name in entry for name in ("path", "size", "mtimeMs")):
-            broken = True
-            break
-        rel = str(entry["path"]).replace("\\", "/")
-        listed.add(rel)
-        source = os.path.join(root, rel)
-        try:
-            stat = os.stat(source)
-        except OSError:
-            changed.append(rel)
-            continue
-        if not isinstance(entry["size"], (int, float)) \
-                or not isinstance(entry["mtimeMs"], (int, float)):
-            broken = True
-            break
-        # A file resized after the build, or written after it beyond the mtime
-        # rounding tolerance, is a source the bundle does not carry.
-        if stat.st_size != entry["size"] \
-                or stat.st_mtime * 1000.0 - entry["mtimeMs"] > BUILD_MTIME_TOLERANCE_MS:
-            changed.append(rel)
-    if broken:
-        return result("missing", ["dist/%s" % BUILD_MANIFEST], built_at)
-
-    # A module that was never built is stale too, not absent from the contract:
-    # add src/foo.js, forget to rebuild, and the status still says `ok`.
-    src_root = os.path.join(root, "src")
-    if os.path.isdir(src_root):
-        for dirpath, _dirnames, filenames in os.walk(src_root):
-            for filename in filenames:
-                if not filename.endswith(".js"):
-                    continue
-                rel = os.path.relpath(os.path.join(dirpath, filename), root)
-                rel = rel.replace("\\", "/")
-                if rel not in listed:
-                    changed.append(rel)
-
-    if changed:
-        return result("stale", changed, built_at)
-    return result("ok", [], built_at)
-
-
-def build_freshness(cache, paths, source="files"):
-    """`summary.freshness`: does the snapshot still describe the live Orca state?
-
-    Two files and no thresholds: a snapshot older than the task state, or one
-    with fewer rows than there are tasks, is already behind - a five-minute
-    grace period is exactly the lie the owner complained about. Absent or
-    unreadable data is `unknown`, never `fresh`: the numbers on the page would
-    otherwise look as if they described today.
-
-    `source` is the row source of the board, and it decides what this block
-    claims. In `files` mode the snapshot *is* the lifecycle, so a lagging
-    snapshot is stale and the command that rebuilds it is the fix. In `db` mode
-    the journal owns the lifecycle and the snapshot is only the producer's
-    money-and-history dump: `mode` says `history`, `usedFor` says
-    `["money", "history"]`, and `stale` is always `false` - a snapshot that
-    lagged cannot make a database-backed board stale. The real numbers
-    (`ledgerAt`, `orcaAt`, `ledgerRows`, `orcaTasks`, `behind`, `warnings`) stay
-    in place so nothing is hidden, and `command` stays the producer's command
-    line, because the history is still worth refreshing.
-
-    The client hides its warning line when `stale` is false
-    (`renderFreshnessLine`), and that is intended here: a missing producer run
-    now costs money accuracy only, never lifecycle truth.
-    """
-    db_mode = source == "db"
-    ledger_stat = cache.stat(paths["ledger"])
-    orca_stat = cache.stat(paths["orca"])
-    warnings = []
-    rows = None
-    tasks = None
-    if ledger_stat is not None:
-        try:
-            rows = cache.read_jsonl(paths["ledger"])
-        except (OSError, UnicodeDecodeError, DataError):
-            rows = None
-        if rows is None:
-            warnings.append("ledger-unreadable")
-    else:
-        warnings.append("ledger-missing")
-    if orca_stat is not None:
-        try:
-            state = cache.read_json(paths["orca"])
-        except (OSError, UnicodeDecodeError, DataError):
-            state = None
-        tasks = len(state.get("tasks") or {}) if isinstance(state, dict) else None
-        if tasks is None:
-            warnings.append("orca-unreadable")
-    else:
-        warnings.append("orca-missing")
-
-    ledger_rows = len(rows or [])
-    orca_tasks = tasks or 0
-    known = rows is not None and tasks is not None
-    lagging = True
-    behind = None
-    if known:
-        behind = max(orca_tasks - ledger_rows, 0)
-        lagging = ledger_stat[0] < orca_stat[0] or orca_tasks > ledger_rows
-        if lagging and behind > 0:
-            warnings.append("ledger-stale:%d" % behind)
-    # The measured lag is what `warnings` reports in both modes; `stale` is the
-    # claim about the board, and on the db path the snapshot cannot make one.
-    stale = False if db_mode else lagging
-    if known:
-        status = "fresh" if db_mode else ("stale" if lagging else "fresh")
-    else:
-        status = "unknown"
-    return {
-        "status": status,
-        # What the board runs on, and what the snapshot is still good for.
-        "mode": "history" if db_mode else "lifecycle",
-        "usedFor": ["money", "history"] if db_mode else ["lifecycle"],
-        "ledgerAt": source_stamp(ledger_stat),
-        "orcaAt": source_stamp(orca_stat),
-        "ledgerRows": ledger_rows,
-        "orcaTasks": orca_tasks,
-        "behind": behind,
-        "stale": stale,
-        "command": FRESHNESS_COMMAND if lagging else None,
-        "warnings": warnings,
-    }
 
 
 def _built_payload(paths, cache=None, now=None):
@@ -2384,72 +643,16 @@ def _built_payload(paths, cache=None, now=None):
     The payload is assembled by `harness/app/payload.py` - the very function the
     server and `--dump-state` call - so a selftest property is checked on the
     document a client receives rather than on a second copy of the assembly.
-    The context is closed (`allow_run=False`): a selftest is not a server.
+    The context is closed (`allow_run=False`): a selftest is not a server. The
+    revision roots are the builder's own (`app/payload.py`), which is where W5a
+    moved them - the payload and this adapter must fold the same directories.
     """
     from harness.app import payload as _payload
     from harness.app import server as _server
     ctx = _server.context_for(dict(paths), allow_run=False, now=now,
-                              revision_roots=_revision_roots(paths["state_dir"]),
+                              revision_roots=_payload._revision_roots(paths["state_dir"]),
                               cache=cache)
     return _payload.build_payload(ctx)
-
-
-def _revision_roots(state_dir):
-    # W4b: the payload moved to `harness/app/payload.py`; this stays here because
-    # the CLI and the payload builder both call it and the carrier's selftest
-    # reads it with the rest of the module.
-    """The roots a revision folds out: the state dir, and the fixtures tree.
-
-    One root is enough when every path is under the state dir, which the
-    container guarantees for the files it reads. A copy of the whole fixture is
-    the case the portability test needs: its repository sits beside its state
-    dir, not under it, so without the wider root the revision of two equal
-    payloads would differ by the directory in a spec's `path` and in the
-    `spec-unreadable` line. The fixtures root is only folded when the state dir
-    genuinely lives inside a `tests/fixtures` tree - never for a user's own
-    state dir, whose sibling directories are none of the hash's business.
-
-    The list never repeats a path, and `revision_of` folds each root in every
-    spelling it can appear as, so a source that recorded the forward-slash form
-    of a directory is folded by the same rule as the native one.
-    """
-    roots = [os.path.abspath(state_dir)]
-    fixtures = os.path.abspath(os.path.join(roots[0], os.pardir, os.pardir))
-    if (os.path.basename(fixtures) == "fixtures"
-            and os.path.basename(os.path.dirname(fixtures)) == "tests"):
-        roots.append(fixtures)
-    return roots
-
-
-def _problems_about(snapshot, value):
-    """The problems of the one read that produced `value`.
-
-    By identity, never by name: the `Snapshot` keeps the reads in the order they
-    happened, and `ledger` and `pricing` are handed to `build_summary` as the
-    sources' own lists, so the strings it appends are the very ones the summary
-    has always appended.
-    """
-    for entry in snapshot.problem_lists:
-        if entry["data"] is value:
-            return entry["problems"]
-    return []
-
-
-def _read_data(snapshot, name):
-    """The value the read the builder labelled `name` returned.
-
-    The builder's own labels (`ledger`, `repos`, `specs`, `journal`, ...) are
-    module-private bookkeeping, so a caller must not depend on them - this is the
-    one place a label is read, and it is here only because the spec scan's data
-    is not a `Snapshot` field of its own: `snapshot.spec_items` holds exactly the
-    value of the `specs` read.
-    """
-    if name == "specs":
-        return snapshot.spec_items
-    for entry in snapshot.problem_lists:
-        if entry["name"] == name:
-            return entry["data"]
-    return None
 
 
 # W4b: the HTTP transport moved to `harness/app/server.py` and
@@ -2460,6 +663,21 @@ def _read_data(snapshot, name):
 # --------------------------------------------------------------------------- #
 # selftest / cli
 # --------------------------------------------------------------------------- #
+# The spec fixtures the disk-scan selftest reads: three directories that hold a
+# `tasks.md` (one clean, one with tasks, one that cannot be decoded) plus an
+# empty one that must not be counted.
+SPEC_FIXTURES = os.path.join(BASE_DIR, "tests", "fixtures", "specs")
+
+# W5a: the disk scan itself is `harness/sources/specs_on_disk.py`, and the
+# carriers of it were thin adapters onto its `SourceResult`. The one the
+# `--selftest` groups call stays, verbatim: `golden/selftest.txt` pins the
+# entries and warnings it returns.
+def scan_specs(repos, spec_dirs=specs_source.SPEC_DIRS, cache=None):
+    """Every `<repo>/<spec dir>/*/tasks.md` as (items, warnings) (adapter)."""
+    result = specs_source.scan_specs(repos, spec_dirs=spec_dirs, cache=cache)
+    return result.data, [problem.render() for problem in result.problems]
+
+
 def selftest_pricing(paths):
     """Fixture checks for the credit valuation, one line per property.
 
@@ -4642,10 +2860,19 @@ def selftest_spend(live_pricing=None):
     # 150 000 tokens, 0.45 RUB) is inside `dates`; the same model a year before
     # it is outside. Only the inside one may be counted - Blocker 1's fixture.
     old_session = covered("p10.13/old", "2025-11-18", "plusvibe/m", 100000, 50000)
+    # The block `build_spend` reports, computed here from the same fixture: the
+    # carrier's estimate table is what the group measures (W5a kept it for
+    # exactly this), and the two must agree row for row.
+    session_rates14 = derive_model_rates(base14_rows)
+    windowed_block, windowed_by_day = estimated_sessions(
+        base14_overhead + [syn, old_session], session_rates14, dates)
     windowed = build_spend(base14_rows, base14_overhead + [syn, old_session],
                            no_subs, True, dates)
     windowed_models = [item["model"] for item in windowed["estimatedByModel"]]
     report(windowed["estimatedRub"] == 0.45
+           and windowed["estimatedRub"] == windowed_block["rub"]
+           and windowed["estimatedSessions"] == windowed_block["sessions"]
+           and [{"date": "2026-11-18", "rub": 0.45, "sessions": 1}] == windowed_by_day
            and windowed["estimatedSessions"] == 1
            and [item["date"] for item in windowed["estimatedDays"]] == ["2026-11-18"]
            and sum(item["rub"] for item in windowed["estimatedDays"]) == 0.45

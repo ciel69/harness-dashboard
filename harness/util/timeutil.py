@@ -1,7 +1,9 @@
-"""Time: one ISO-8601 stamp into an aware UTC datetime.
+"""Time: one ISO-8601 stamp into an aware UTC datetime, and the week's start.
 
-`.opencode/specs/backend-structure/design.md`: `util/timeutil.py`. The body came
-over from `_legacy/serve_core.py` unchanged.
+`.opencode/specs/backend-structure/design.md`: `util/timeutil.py`. The bodies came
+over from `_legacy/serve_core.py` unchanged. `parse_ts` arrived with W1;
+`iso_week_start` with W5a, which moved it out of the carrier together with the
+rest of the reading helpers.
 """
 import datetime as dt
 import re
@@ -27,3 +29,9 @@ def parse_ts(value):
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt.timezone.utc)
     return parsed.astimezone(dt.timezone.utc)
+
+
+def iso_week_start(moment):
+    """The Monday of the ISO week `moment` falls in, as a `date`."""
+    day = moment.date() if isinstance(moment, dt.datetime) else moment
+    return day - dt.timedelta(days=day.weekday())
