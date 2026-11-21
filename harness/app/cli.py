@@ -1,9 +1,10 @@
-"""The command line: `--dump-state` and the reference clock, then the carrier's own main.
+"""The command line: `--dump-state`, `--sections` and the clock, then the carrier's main.
 
 Until W4 the server itself is still `_legacy/serve_core.main`, so every flag it has
 today keeps its today's meaning. The only additions are `--dump-state`, which prints
-one JSON object for a state directory and exits without opening a port, and `--now`,
-the reference clock that makes that dump repeatable.
+one JSON object for a state directory and exits without opening a port, `--sections`,
+which hands an `a,b` list to the same selection the handler applies to `?sections=`,
+and `--now`, the reference clock that makes that dump repeatable.
 """
 import argparse
 import datetime as dt
@@ -12,6 +13,7 @@ import os
 import sys
 
 from harness.config import DEFAULT_EVALS, DEFAULT_STATE_DIR, PRICING_FILE
+from harness.views.sections import select_sections
 from _legacy import serve_core
 
 
@@ -33,14 +35,19 @@ def parse_now(value):
     return moment.astimezone(dt.timezone.utc)
 
 
-def dump_state(state_dir, evals, pricing, now):
-    """One JSON object for `state_dir`, on stdout, and never a port."""
+def dump_state(state_dir, evals, pricing, now, sections=None):
+    """One JSON object for `state_dir`, on stdout, and never a port.
+
+    `sections` is the CLI's `a,b` list and goes through the same
+    `select_sections` the handler calls for `?sections=`; `None` prints the
+    whole payload, exactly as before the flag existed.
+    """
     paths = serve_core.resolve_paths(os.path.abspath(state_dir), os.path.abspath(evals),
                                      pricing)
     # The CLI is not a server: `allowRun` must not come from whatever the handler
     # global happens to hold (design.md, "Паритет").
     serve_core.DashboardHandler.allow_run = False
-    state = serve_core.build_state(paths, now=parse_now(now))
+    state = select_sections(serve_core.build_state(paths, now=parse_now(now)), sections)
     payload = json.dumps(state, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
     # UTF-8 whatever the console codepage is: the board carries `→` and Cyrillic, and
     # the contract says UTF-8, not "whatever this terminal happens to be".
@@ -76,12 +83,21 @@ def main(argv=None):
                              "(one line per property, exit non-zero on a failure)")
     parser.add_argument("--dump-state", metavar="DIR",
                         help="print the /api/state payload for DIR as one JSON object and exit")
+    parser.add_argument("--sections", metavar="A,B",
+                        help="with --dump-state, print only these sections of the payload "
+                             "(e.g. ledger,reviews; a section is a payload key, so the task "
+                             "rows are 'ledger', not 'tasks'); 'generatedAt' is always included")
     parser.add_argument("--now", metavar="ISO8601",
                         help="reference clock for --dump-state (default: the real UTC clock)")
     args = parser.parse_args(argv)
 
     if args.dump_state:
-        return dump_state(args.dump_state, args.evals, args.credits_pricing, args.now)
+        try:
+            return dump_state(args.dump_state, args.evals, args.credits_pricing, args.now,
+                              args.sections)
+        except ValueError as exc:
+            sys.stderr.write("serve.py: %s\n" % exc)
+            return 2
 
     # Everything else - the server, --selftest, --selftest-overhead, --no-run - is the
     # carrier's untouched main, given the very argv this parser already accepted.
