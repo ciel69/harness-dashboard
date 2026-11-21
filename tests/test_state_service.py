@@ -3,30 +3,18 @@
 
     py -3 tests/test_state_service.py
 
-Four properties, one failing test each, held against a throwaway copy of the
-committed fixture so a rebuild can be forced by editing a file:
+Four properties, held against a throwaway copy of the committed fixture so a
+rebuild can be forced by editing a file:
 
-* **memo** - two calls inside the TTL return the same `Snapshot` *object*
-  (`is`) and the builder ran once: the build is counted by a wrapper around a
-  real `SnapshotBuilder`;
-* **expiry** - after the TTL the second call rebuilds, so the builder runs
-  twice and the snapshot is a new object;
-* **revision** - stable across the memoised pair and across a rebuild of
-  identical content, and different once one value under the snapshot changes
-  (a temp copy of the ledger is edited between two services);
-* **mutex** - two threads that call `snapshot()` through a gate that holds both
-  of them at the entry produce exactly one build, and both get that build.
+* **memo** - two calls inside the TTL return the same `Snapshot` object and the
+  builder ran once;
+* **expiry** - after the TTL the second call rebuilds;
+* **revision** - stable for equal content, different once one value changes,
+  and independent of the process's hash seed;
+* **mutex** - two concurrent callers produce exactly one build.
 
-Each property was also mutated out of the implementation to prove the test
-catches it - the mutation and how it failed are recorded in the report, and the
-shape of them is in the test names: drop the memo and `test_memo` sees two
-builds; drop the TTL and `test_expiry` sees one; drop the hash and
-`test_revision` sees one number for two contents; drop the lock and
-`test_mutex` sees two builds.
-
-Stdlib only, no network, no writes outside temp dirs. The parity gate
-(`tests/test_state_parity.py`) owns the byte-level payload; this file owns the
-service's own contract.
+The parity gate (`tests/test_state_parity.py`) owns the byte-level payload; this
+file owns the service's own contract.
 """
 import datetime as dt
 import os
@@ -150,13 +138,7 @@ class ContainerTests(unittest.TestCase):
     """`build_service` accepts what its docstring advertises, a string included."""
 
     def test_an_iso_string_now_matches_the_datetime(self):
-        """The docstring says a string is accepted, so `str - datetime` must not happen.
-
-        The builder's own `_moment` could read a string, but the journal's
-        `claims` block subtracted `now` from a parsed stamp directly and raised
-        `TypeError` on one. Normalising at the container's boundary makes the two
-        spellings of the same moment produce the same payload and revision.
-        """
+        """An ISO string `now` must not reach the journal as `str - datetime`."""
         from_string = build_service(paths_for(STATE_DIR), now="2026-11-20T12:00:00Z")
         from_datetime = build_service(paths_for(STATE_DIR), now=NOW)
         snapshot, revision = from_string.snapshot()
@@ -239,14 +221,7 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(one, two, "identical content produced two revisions")
 
     def test_revision_survives_a_different_hash_seed(self):
-        """A set's `repr` order must not reach the hash.
-
-        The snapshot carries sets (`problem_lists[].data` is `load_orca_task_keys`'
-        own key set), and a set iterates in an order derived from the process's
-        hash seed. A same-process comparison cannot catch that - both snapshots
-        are built under one seed - so this test spawns subprocesses with the seed
-        pinned to two different values and insists on one revision.
-        """
+        """A set's `repr` order must not reach the hash, so two seeds give one revision."""
         first = revision_under_seed("0")
         second = revision_under_seed("12345")
         self.assertEqual(first, second, "the hash seed moved the revision")

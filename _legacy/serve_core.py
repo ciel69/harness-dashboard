@@ -85,7 +85,7 @@ from harness.sources.orca import repo_root
 # W4a: the snapshot now arrives through `harness/app/service.py` - the service
 # owns the memo, the mutex and the revision, and `build_state` asks it once.
 from harness.app.container import build_service as _build_service
-from harness.views.state import Snapshot, SnapshotBuilder as _snapshot_builder
+from harness.views.state import Snapshot
 # W3b1: the summary is assembled by `harness/views/summary.py`, one builder
 # per block, and `build_summary` below is only the adapter onto it.
 from harness.views.summary import build_summary as _summarise
