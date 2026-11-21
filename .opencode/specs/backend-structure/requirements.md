@@ -58,7 +58,7 @@ Scope: один серверный слой (`serve.py` → пакет `harness/
 
 1. WHEN проверяется архитектура THE `tests/test_layering.py` SHALL разбирать AST и падать на
    импорте из запрещённого слоя по таблице: `domain → util, domain`; `sources → util,
-   domain.models, sources`; `views → util, domain, views`; `telemetry → util, domain,
+   domain.models, sources`; `views → util, domain, sources, views`; `telemetry → util, domain,
    sources.base, telemetry`; `app → всё`; `util → util`.
 2. WHEN `domain` импортирует `os`, `json` или `sqlite3` THE тест SHALL падать.
 3. WHEN что-то кроме `app` импортирует `http.server` THE тест SHALL падать.
@@ -69,6 +69,10 @@ Scope: один серверный слой (`serve.py` → пакет `harness/
    из `harness/app/` (шим — часть транспортного слоя); импорт `_legacy` из `util`, `domain`,
    `sources`, `views` или `telemetry` SHALL валить тест. После W5, когда `_legacy/` удалён,
    запрещённым становится любой импорт `_legacy`.
+7. WHEN `views/` импортирует `harness.sources` THE это SHALL быть разрешено только файлу
+   `views/state.py` — читающей половине, собирающей `Snapshot`; любой другой модуль `views/`
+   SHALL принимать `Snapshot` и SHALL NOT читать источники, иначе «снимок как единственный вход
+   представлений» перестаёт быть проверяемым.
 
 ### Requirement 3: Read-only как свойство конструкции
 

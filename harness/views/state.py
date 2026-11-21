@@ -13,10 +13,10 @@ straight off a source or is the journal's own return value, unchanged.
 
 What this module may import is the carrier's own reading set: `harness.util`,
 `harness.domain` and `harness.sources` - the modules that read the state files
-and the journal, plus the two file-name constants their sources publish. The
-layer table in `test_layering` predates this module and still lists views as
-`util, domain, views`; closing it needs a spec change W3a was not given and is
-reported in `.orca/QUESTIONS.md`, not decided by editing the owner test.
+and the journal, plus the two file-name constants their sources publish.
+Requirement 2.7 names this file as the one exception in the layer table: `views`
+may import `sources`, and this is the only module of `views/` that may. Every
+other module here renders and takes a `Snapshot` instead of reading a source.
 
 Read-only by construction: every source it calls opens a file with `mode=ro`
 or not at all.
