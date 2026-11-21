@@ -30,8 +30,18 @@ if str(ROOT) not in sys.path:
 from harness.sources.sessions import project_of, read_sessions, resolve_store  # noqa: E402
 from harness.views.project_spend import build_block  # noqa: E402
 
-# A price file with one fx period: the rate every conversion below uses.
-PRICING = {"fx": [{"validFrom": "2026-11-01", "rubPerUsd": 90.0}], "tiers": []}
+# A price file with one fx period: the rate every conversion below uses. The
+# `fx[]` choice is shared with the tier choice (`domain.credits.rate_selection`
+# asks for both), so a period that prices nothing on its own carries one tier.
+PRICING = {"fx": [{"validFrom": "2026-11-01", "rubPerUsd": 90.0}],
+           "tiers": [{"id": "plus", "validFrom": "2026-11-01", "usdPerCredit": 0.04}]}
+
+# Two periods, so a row of each day converts at its own day's rate.
+PRICING_TWO_DAYS = {
+    "fx": [{"validFrom": "2026-05-01", "rubPerUsd": 80.0},
+           {"validFrom": "2026-11-01", "rubPerUsd": 90.0}],
+    "tiers": [{"id": "plus", "validFrom": "2026-05-01", "usdPerCredit": 0.04}],
+}
 
 SCHEMA = (
     "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, model TEXT,"
@@ -225,21 +235,80 @@ class ProjectSpendBlockTests(unittest.TestCase):
         self.assertEqual(projects["kanji-flow"]["sessions"], 2)
         self.assertEqual(projects["harness-dashboard"]["parts"], {"USD": 1.0})
 
-    def test_a_usd_part_is_converted_at_the_given_rate(self):
-        block = build_block(self.rows, 900.0, fx_rate=90.0)
+    def test_a_usd_part_is_converted_at_its_own_days_rate(self):
+        """`fx_rate` is the fallback; a row with a `startedAt` uses its own day."""
+        block = build_block(self.rows, 900.0, pricing=PRICING)
         row = by_project(block)["kanji-flow"]
         self.assertEqual(row["rub"], 630.0 + 10.0)
 
     def test_a_session_with_a_zero_cost_is_unpriced_not_dropped(self):
-        row = by_project(build_block(self.rows, 900.0))["wave-test"]
+        row = by_project(build_block(self.rows, 900.0, pricing=PRICING))["wave-test"]
         self.assertEqual(row["sessions"], 1)
         self.assertEqual(row["unpricedSessions"], 1)
         self.assertEqual(row["parts"], {})
 
     def test_a_nameless_provider_makes_its_row_unknown(self):
-        block = build_block(self.rows, 900.0, fx_rate=90.0)
+        block = build_block(self.rows, 900.0, pricing=PRICING)
         self.assertEqual(by_project(block)["(unattributed)"]["kind"], "unknown")
         self.assertEqual(by_project(block)["kanji-flow"]["kind"], "measured")
+
+    def test_money_with_no_provider_is_named_not_dropped(self):
+        """A nameless `cost != 0` row is priced-but-unnamed, never invisible."""
+        rows = [
+            {"session": "ses_1", "provider": None, "cost": 4.0, "project": "a"},
+            {"session": "ses_2", "provider": "deepseek", "cost": 2.0,
+             "project": "a", "startedAt": "2026-05-15T10:00:00Z"},
+        ]
+        block = build_block(rows, 900.0, pricing=PRICING_TWO_DAYS)
+        self.assertEqual(block["currencyUnknown"], {"sessions": 1, "amount": 4.0})
+        self.assertEqual(by_project(block)["a"]["rub"], 160.0,
+                         "the nameless 4.0 must not reach rub either")
+        self.assertEqual(by_project(block)["a"]["parts"], {"USD": 2.0},
+                         "the nameless 4.0 must not become a currency part")
+        self.assertEqual(by_project(block)["a"]["unpricedSessions"], 0,
+                         "a session that spent money is priced, just unnamed")
+        self.assertEqual(block["rub"], 160.0)
+
+    def test_money_with_no_provider_keeps_its_figure_across_every_row(self):
+        """`currencyUnknown` is one block, the same object whatever the project."""
+        rows = [
+            {"session": "ses_1", "provider": None, "cost": 2.5, "project": "a"},
+            {"session": "ses_2", "provider": None, "cost": 1.5, "project": "b"},
+            {"session": "ses_3", "provider": "plusvibe", "cost": 10.0, "project": "a"},
+        ]
+        block = build_block(rows, 100.0, fx_rate=90.0)
+        self.assertEqual(block["currencyUnknown"], {"sessions": 2, "amount": 4.0})
+        self.assertEqual(by_project(block)["a"]["unpricedSessions"], 0)
+        self.assertEqual(by_project(block)["b"]["sessions"], 1)
+        self.assertEqual(block["rub"], 10.0, "unnamed money was priced in rub")
+
+    def test_each_usd_row_converts_at_its_own_day(self):
+        """Requirement 1.4: the rate is the row's own day's, never the clock's."""
+        rows = [
+            {"session": "ses_old", "provider": "deepseek", "cost": 10.0,
+             "project": "p", "startedAt": "2026-05-15T10:00:00Z"},
+            {"session": "ses_new", "provider": "deepseek", "cost": 10.0,
+             "project": "p", "startedAt": "2026-11-15T10:00:00Z"},
+        ]
+        block = build_block(rows, 1000.0, pricing=PRICING_TWO_DAYS,
+                            day="2026-11-20")
+        self.assertEqual(block["rows"][0]["rub"], 1700.0,
+                         "the May row was priced at the November rate")
+        self.assertEqual(block["rub"], 1700.0, "the block total is the rows' sum")
+        self.assertEqual(block["rows"][0]["parts"], {"USD": 20.0})
+
+    def test_a_second_project_on_another_day_adds_its_own_rubles(self):
+        """Two days, two rates, two projects: the total is the sum of both."""
+        rows = [
+            {"session": "ses_old", "provider": "deepseek", "cost": 1.0,
+             "project": "a", "startedAt": "2026-05-15T10:00:00Z"},
+            {"session": "ses_new", "provider": "deepseek", "cost": 2.0,
+             "project": "b", "startedAt": "2026-11-15T10:00:00Z"},
+        ]
+        block = build_block(rows, 1000.0, pricing=PRICING_TWO_DAYS, day="2026-11-20")
+        self.assertEqual(by_project(block)["a"]["rub"], 80.0)
+        self.assertEqual(by_project(block)["b"]["rub"], 180.0)
+        self.assertEqual(block["rub"], 260.0)
 
     def test_a_nameless_row_carrying_no_money_does_not_make_a_project_unknown(self):
         """A named priced row beside an unnamed zero-cost one is still `measured`."""
@@ -254,11 +323,20 @@ class ProjectSpendBlockTests(unittest.TestCase):
         self.assertEqual(row["parts"], {"RUB": 12.0})
 
     def test_no_rate_leaves_the_usd_row_unpriced_and_names_it(self):
-        block = build_block(self.rows, 900.0)
+        """No `fx[]` period covers the rows' days: null rub, `fx-missing`, never zero."""
+        block = build_block(self.rows, 900.0, pricing={"fx": [], "tiers": [
+            {"id": "plus", "validFrom": "2026-11-01", "usdPerCredit": 0.04}]})
         row = by_project(block)["kanji-flow"]
         self.assertIsNone(row["rub"])
         self.assertEqual(row["parts"]["USD"], 7.0)
         self.assertIn("fx-missing:kanji-flow", block["warnings"])
+
+    def test_a_row_with_no_stamp_falls_back_to_the_reference_day(self):
+        """A store that never recorded `startedAt` prices at the caller's day."""
+        rows = [{"session": "ses_x", "provider": "deepseek", "cost": 2.0,
+                 "project": "p", "startedAt": None}]
+        block = build_block(rows, 100.0, day="2026-11-20", pricing=PRICING)
+        self.assertEqual(block["rub"], 180.0)
 
     def test_the_block_rub_is_the_sum_of_its_rows_and_nothing_else(self):
         block = build_block(self.rows, 900.0, fx_rate=90.0)

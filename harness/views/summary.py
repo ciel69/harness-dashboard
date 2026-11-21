@@ -1,9 +1,9 @@
 """`views/summary.py` - the `summary` dict of `/api/state`, assembled from blocks.
 
-Where the carrier had one 372-line `build_summary`, this module has the assembler:
-`build_summary(snapshot, ...)` takes a `Snapshot` and the
-few values the caller owns and hands every block to its own builder; `build_frame`
-keeps the frame - the
+Where the carrier had one 372-line `build_summary`, this module has the
+assembling function. `build_summary(snapshot, ...)` takes a `Snapshot` and the
+few values the caller owns and hands every block to the builder of its own
+module; `build_frame` keeps the blocks that are the payload's own frame - the
 window, `counts`, `workP90`, `fixShare`, `violations`, `weeks`, `days`,
 `tokens`, `evals`, `limits` and `warnings` - because they describe the
 presentation rather than a subject of it.
@@ -12,7 +12,8 @@ The assignment is:
 
     spendByProject -> views/project_spend.build_block
     spend       -> views/spend.build_spend_block
-    credits     -> views/spend.build_credits_block    cost        -> views/spend.build_cost_block
+    credits     -> views/spend.build_credits_block
+    cost        -> views/spend.build_cost_block
     activity    -> views/activity.build_activity_block
     projects    -> views/projects.build_projects_block (and `specs`)
     overhead    -> views/overhead.build_overhead_block
@@ -67,18 +68,18 @@ def _reference(now):
 
 def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
                   account=None, rows=None, db_rows=None, cache=None, paths=None,
-                  source=None, build_root=None, sessions=None):
+                  source=None, build_root=None):
     """The whole `summary` dict for a `Snapshot`, one block builder per subject.
 
     `overhead` is the block `views/overhead.build_overhead_block` built from the
     same snapshot, `spec_items` the scanned specs re-marked from the journal, and
     `rows` the lifecycle rows `build_state` assembled (the journal's, carrying
     their claims) - the ledger when nothing passed one. `db_rows`, `cache`,
-    `paths`, `source` and `build_root` are the `sync`, `freshness`, `build`
-    blocks' own inputs; `sessions` is `sources/sessions.read_sessions`.
+    `paths`, `source` and `build_root` are the `sync`, `freshness` and `build`
+    blocks' own inputs: they describe the request, not the read. The store's
+    rows come off `snapshot.sessions`.
     """
-    if rows is None:
-        rows = snapshot.ledger
+    rows = snapshot.ledger if rows is None else rows
     now = _reference(now)
     state = build_frame(snapshot, rows, spec_problems, now)
     # Every money block is cut from the journal's rows, never the ledger file.
@@ -100,8 +101,6 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         estimator=spend_days_view.estimate_window,
         rates=spend_days_view.derive_model_rates(rows),
         account=snapshot.account)
-    # The store's money per project: no store read, no rows.
-    store = sessions or {}
     summary = {
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "window": state["window"],
@@ -135,10 +134,12 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
             snapshot, spend, [bucket["start"] for bucket in state["days"]], now,
             rows=rows),
         "tokens": state["tokens"],
-        # The store's money per project: no store read, no rows.
+        # The store's money per project, from the rows the builder read into
+        # the snapshot; a view never reads the store itself.
         "spendByProject": spend_project_view.build_block(
-            store.get("rows") or [], money.get("confirmedRub"), day=now.date().isoformat(),
-            pricing=snapshot.pricing, warnings=store.get("warnings") or []),
+            (snapshot.sessions or {}).get("rows") or [], money.get("confirmedRub"),
+            day=now.date().isoformat(), pricing=snapshot.pricing,
+            warnings=(snapshot.sessions or {}).get("warnings") or []),
         "evals": state["evals"],
         "limits": state["limits"],
         "warnings": state["warnings"],

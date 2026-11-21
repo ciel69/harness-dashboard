@@ -48,7 +48,6 @@ from harness.sources.evals import load_eval_tasks
 from harness.sources.journal import DB_FILE
 from harness.sources.journal_rows import empty_claim
 from harness.sources.orca import load_orca_spaces
-from harness.sources.sessions import read_sessions
 from harness.sources.specs_on_disk import apply_journal_markers
 from harness.views import volatile
 from harness.views.overhead import build_overhead
@@ -122,18 +121,6 @@ def _read_data(snapshot, name):
     return None
 
 
-def _sessions(paths):
-    """The OpenCode store's session rows for `summary.spendByProject`.
-
-    Read here, not in `views/summary.py`: the store is a source, and a view may
-    not read one (requirement 2.7). It resolves like every other fixture path -
-    a `state_dir/opencode.db` wins over the owner's own store - so a dump of a
-    fixture is deterministic and a live run sees the real thing. The store is
-    allowed to vanish: an absent one is no rows and one warning, never an error.
-    """
-    return read_sessions(state_dir=paths.get("state_dir"))
-
-
 def assemble(snapshot, paths, ctx, state_dir):
     """The container out of one `Snapshot`, exactly as `build_state` built it."""
     journal = snapshot.journal
@@ -149,8 +136,7 @@ def assemble(snapshot, paths, ctx, state_dir):
         + _problems_about(snapshot, _read_data(snapshot, "specs")),
         now=ctx.now, account=account, rows=rows, db_rows=db_rows,
         cache=ctx.cache, paths=paths,
-        source="db" if db_rows else "files", build_root=BASE_DIR,
-        sessions=_sessions(paths))
+        source="db" if db_rows else "files", build_root=BASE_DIR)
     # Sits next to the numbers it qualifies: every figure above was computed
     # from the snapshot, and this block says whether it is still current.
     summary["violations"] = add_stale_claims(summary["violations"], rows)

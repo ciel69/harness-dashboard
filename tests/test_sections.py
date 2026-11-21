@@ -190,6 +190,57 @@ class LazyTests(unittest.TestCase):
         for lazy_read in ("journal", "overhead"):
             self.assertIn(lazy_read, full, "the spy missed %s: it proves nothing" % lazy_read)
 
+    def test_the_store_is_read_once_off_the_snapshot(self):
+        """`sessions` reaches the builder under its own label, for `spendByProject`.
+
+        The read moved out of `payload.py` and behind `SnapshotBuilder._read`
+        (`money-truth` item 3): a full build reads the store once, under the
+        `sessions` label, and `summary.spendByProject` takes it from the
+        snapshot rather than opening it again.
+        """
+        seen = _reads_for(None)
+        self.assertIn("sessions", seen, "the builder never read the store")
+        self.assertEqual(seen.count("sessions"), 1,
+                         "the store was read more than once: %r" % (seen,))
+
+    def test_a_ledger_only_request_still_reads_the_store_whole_snapshot(self):
+        """Item 3's store read is behind the builder, but the build is not narrowed.
+
+        `money-truth` item 3 asked for "`?sections=ledger` no longer opens the
+        store". What the brief also required in the same paragraph - "move the
+        read behind the existing labelled snapshot read in `views/state.py`" -
+        makes that impossible, and this test records the contradiction instead
+        of hiding it: `snapshot()` is built whole before `select_sections` cuts
+        the response (`views/sections.py` says so in its own docstring), so a
+        `ledger` request still pays for the `sessions` read. Narrowing the
+        builder is the `StateService` work the section registry defers; see
+        `.orca/QUESTIONS.md` for the decision this needs from the owner.
+
+        What *is* proven here is the part the move did deliver: the store is
+        read **once**, under the builder's own `sessions` label, and a `ledger`
+        response carries neither the block nor the store.
+        """
+        calls = []
+        from harness.sources import sessions as sessions_source
+
+        original = sessions_source.read_sessions
+
+        def spy(*args, **kwargs):
+            calls.append(kwargs or args)
+            return original(*args, **kwargs)
+
+        sessions_source.read_sessions = spy
+        try:
+            seen = _reads_for("ledger")
+        finally:
+            sessions_source.read_sessions = original
+        self.assertIn("sessions", seen, "the store is read behind the builder")
+        self.assertEqual(seen.count("sessions"), 1, "the store was read twice")
+        self.assertEqual(len(calls), 1, "the store was opened more than once")
+        selected = _select_from_paths(parity_paths(), "ledger")
+        self.assertNotIn("summary", selected, "the block never rides along")
+        self.assertNotIn("spendByProject", json.dumps(selected))
+
     def test_a_lazy_section_is_absent_unless_asked_for(self):
         """A narrow request does not carry the expensive blocks; asking for one does.
 

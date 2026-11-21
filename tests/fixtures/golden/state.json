@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 8391024309586751330,
+  "revision": 8465325684961472489,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -7274,6 +7274,10 @@
       "warnings": []
     },
     "spendByProject": {
+      "currencyUnknown": {
+        "amount": 3.5,
+        "sessions": 1
+      },
       "parts": {
         "RUB": 58.5848,
         "USD": 4.5

@@ -5,9 +5,10 @@ was billed and `spendByProject` says which project the store saw that money
 through. The two are never the same number, and the block makes the difference a
 named one instead of a silent gap:
 
-    rows      one per project, in rubles, from the session rows
-    parts     the raw currency totals of every row, unconverted
-    residual  confirmedRub (the money block's own figure, passed in) minus storeRub
+    rows              one per project, in rubles, from the session rows
+    parts             the raw currency totals of every row, unconverted
+    currencyUnknown   money with no currency name, named instead of dropped
+    residual          confirmedRub (the money block's own figure, passed in) minus storeRub
 
 The residual is the honest half. A Kiro task has no OpenCode session at all, and
 a provider bill (RouterAI's counter) has no session either, so the store always
@@ -20,6 +21,11 @@ provider into the currency its row is priced in. A USD part is converted with
 the dated `domain.credits.rub_per_usd` of its own session's day. A day with no
 `fx[]` entry leaves the row's `rub` null and names `fx-missing:<project>` - the
 USD amount stays in `parts`, never silently dropped and never priced at zero.
+
+Money with no currency name at all (`provider is None` and `cost != 0`) is not
+converted - no currency means no rate - and is not added to `rub`. It is counted
+in `currencyUnknown` instead, so the reader sees it: money that vanishes is the
+one thing this block exists to prevent.
 """
 from __future__ import annotations
 
@@ -35,6 +41,9 @@ UNATTRIBUTED = "(unattributed)"
 
 # The currencies `parts` may name, in the order a reader expects them.
 CURRENCIES = ("RUB", "USD")
+
+# A UTC day of a row: the day its own `fx[]` rate is chosen by.
+DAY_LEN = 10
 
 
 def _currency_of(row):
@@ -62,10 +71,45 @@ def _group(session_rows):
     return groups
 
 
-def _project_row(project, rows, fx_rate):
-    """One `rows[]` entry: its parts and its rubles, nothing compared."""
+def _day_of(row):
+    """`YYYY-MM-DD` of the row's own `startedAt`, or None when it carries none.
+
+    A session is priced on the day it started: the `fx[]` entry is chosen by
+    that day, not by the request's clock, so old money keeps the rate of the day
+    it was spent. A row with no stamp has no day, and its USD therefore has no
+    rate - the same answer as a day before the first `fx[]` period.
+    """
+    stamp = row.get("startedAt")
+    if not isinstance(stamp, str) or len(stamp) < DAY_LEN:
+        return None
+    return stamp[:DAY_LEN]
+
+
+def _rate_on(pricing, day):
+    """The `rubPerUsd` of one day, or None when no `fx[]` entry covers it."""
+    if pricing is None or day is None:
+        return None
+    rate, _ref = rub_per_usd(pricing, day)
+    return rate
+
+
+def _project_row(project, rows, pricing, fx_rate):
+    """One `rows[]` entry: its parts, its rubles and its unnamed money.
+
+    Returns `(entry, warnings, unnamed_sessions, unnamed_amount)`: the last two
+    are real money no currency could name - the sessions that spent it and the
+    sum - counted by the caller for the block's `currencyUnknown` and kept out
+    of every part and out of `rub`.
+
+    `fx_rate` is the caller's fallback for a row that carries no day of its own;
+    the rows that do carry a `startedAt` convert at their own day's rate through
+    the same `domain.credits.rub_per_usd` the money block prices with.
+    """
     parts, warnings = {}, []
-    sessions, unpriced = set(), set()
+    sessions, unpriced, unnamed_sessions = set(), set(), set()
+    unnamed = 0.0
+    usd_total = 0.0
+    rub_missing = False
     for row in rows:
         session = row.get("session")
         sessions.add(session)
@@ -75,19 +119,24 @@ def _project_row(project, rows, fx_rate):
             continue
         currency = _currency_of(row)
         if currency is None:
-            # Real money with no name: it stays out of every currency part and is
-            # already counted in `unpricedSessions`, never invented into RUB.
+            # Real money with no name: it stays out of every currency part and
+            # out of `rub`, and is counted once under `currencyUnknown`.
+            unnamed += amount
+            unnamed_sessions.add(session)
             continue
         parts[currency] = parts.get(currency, 0.0) + amount
-
-    rub = parts.get("RUB") or 0.0
-    usd = parts.get("USD")
-    if usd:
-        if fx_rate is None:
+        if currency != "USD":
+            continue
+        # This row's own day, not the request's: old money keeps its rate.
+        day = _day_of(row)
+        rate = _rate_on(pricing, day) if day is not None else fx_rate
+        if rate is None:
             warnings.append("%s:%s" % (FX_MISSING, project))
-            rub = None
+            rub_missing = True
         else:
-            rub += usd * fx_rate
+            usd_total += amount * rate
+
+    rub = None if rub_missing else (parts.get("RUB") or 0.0) + usd_total
     return {
         "project": project,
         "sessions": len(sessions),
@@ -95,7 +144,7 @@ def _project_row(project, rows, fx_rate):
         "parts": {currency: round4(parts[currency]) for currency in CURRENCIES
                   if parts.get(currency)},
         "rub": round2(rub) if rub is not None else None,
-    }, warnings
+    }, warnings, unnamed_sessions, unnamed
 
 
 def _kinds(session_rows):
@@ -134,28 +183,35 @@ def _sort_key(entry):
     return (entry["project"] == UNATTRIBUTED, -rub, entry["project"])
 
 
-def build_block(session_rows, confirmed_rub, fx_rate=None, fx_ref=None, pricing=None,
-                day=None, warnings=None):
+def build_block(session_rows, confirmed_rub, fx_rate=None, pricing=None, day=None,
+                warnings=None):
     """`summary.spendByProject`: the store's spend per project and what it cannot see.
 
     `confirmed_rub` is the caller's `money.confirmedRub`, never recomputed here -
     the money block owns that figure and this block only says how much of it the
-    store accounts for. The rate is whatever the caller gives; with none, the
-    price file and the reference day are asked through `domain.credits.rub_per_usd`,
-    which is the very function the money block prices with. No rate at all leaves
-    a USD row's `rub` null with an `fx-missing:<project>` warning. `warnings` is
-    the read's own list (`sessions-unavailable`, `sessions-not-read`), kept first.
+    store accounts for. A USD row converts at the rate of **its own**
+    `startedAt` day, read through `domain.credits.rub_per_usd` - the very
+    function the money block prices with. `fx_rate` and `day` are the fallback
+    for a row with no stamp of its own: the caller's reference day (or, given a
+    price file, that day's rate). A day with no `fx[]` entry leaves that row's
+    `rub` out with an `fx-missing:<project>` warning. `warnings` is the read's
+    own list (`sessions-unavailable`, `sessions-not-read`), kept first.
     """
     if fx_rate is None and pricing is not None:
-        fx_rate, fx_ref = rub_per_usd(pricing, day)
+        fx_rate, _ref = rub_per_usd(pricing, day)
     warnings = list(warnings or [])
     kinds = _kinds(session_rows)
     rows = []
     block_parts = {}
+    unnamed_total = 0.0
+    unnamed_sessions = 0
     for project, group in _group(session_rows).items():
-        entry, found = _project_row(project, group, fx_rate)
+        entry, found, unnamed_rows, unnamed = _project_row(
+            project, group, pricing, fx_rate)
         entry["kind"] = kinds.get(project, "unknown")
         warnings.extend(found)
+        unnamed_total += unnamed
+        unnamed_sessions += len(unnamed_rows)
         for currency, amount in entry["parts"].items():
             block_parts[currency] = block_parts.get(currency, 0.0) + amount
         rows.append(entry)
@@ -175,6 +231,8 @@ def build_block(session_rows, confirmed_rub, fx_rate=None, fx_ref=None, pricing=
         "parts": {currency: round4(block_parts[currency]) for currency in CURRENCIES
                   if block_parts.get(currency)},
         "rub": store_rub,
+        "currencyUnknown": {"sessions": unnamed_sessions,
+                            "amount": round4(unnamed_total)},
         "residual": residual,
         "warnings": warnings,
     }

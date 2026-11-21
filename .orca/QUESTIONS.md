@@ -102,3 +102,33 @@ would eat the human's inbox, so the current code deliberately does not.
 Until one of these lands, the button works end to end, but the "wait" leg burns its timeout when the
 dispatch record never flips.
 
+---
+
+## 6. `?sections=ledger` still opens the store: the two halves of item 3 contradict each other
+
+**Blocks:** the acceptance sentence of `money-truth` item 3 — "Confirm `?sections=ledger` no longer
+opens the store, and say in the report which test proves it".
+
+**Why it cannot be satisfied as written.** The same paragraph also requires the read to "move behind the
+existing labelled snapshot read in `views/state.py` (`SnapshotBuilder._read`), under the label
+`sessions`". That is done: `_sessions` is gone from `harness/app/payload.py`, the builder reads the
+store once under the `sessions` label, and `views/summary.py` takes it off `snapshot.sessions` — the
+module still reads no source, and its public signature lost the `sessions` argument it should never have
+had. But the request path is `build_payload` → `service.snapshot()` → `assemble` → **then**
+`select_sections`, so the snapshot is always built whole, before any section is known. A read behind
+`SnapshotBuilder._read` therefore runs for every request, `?sections=ledger` included. Narrowing the
+reads needs the service to be told which sections are wanted, which `views/sections.py` itself defers
+("Narrowing the reads is the `StateService` work of W4").
+
+**Recommended answer (taken, and what the code does now):** keep the move — it is the stated
+architecture, it puts the store behind the one module allowed to read a source, and it removes the
+ad-hoc read from `payload.py`. Do **not** claim the ledger-only saving. `tests/test_sections.py`
+records the truth in `test_a_ledger_only_request_still_reads_the_store_whole_snapshot`: the store is
+read once, under its own label, and a `ledger` response carries neither the block nor the store.
+
+**The real fix, if the saving matters now:** `build_payload` resolves `sections` first and hands the
+wanted keys to `StateService.snapshot(needs=…)`, which skips a read no requested section names
+(`spendByProject` is the only consumer of `sessions`). That is a `StateService`/`payload` change plus a
+section-to-read map, i.e. a task of its own — larger than a blocker fix in a reviewed block.
+
+
