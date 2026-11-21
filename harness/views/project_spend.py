@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from harness.domain.credits import rub_per_usd
 from harness.domain.currency import FX_MISSING, currency_for_provider
+from harness.domain.money import RESIDUAL_PROVIDER, allocate_bill
 from harness.util.numbers import round2, round4
 
 # The note a residual carries: the two halves of the store's blindness.
@@ -44,6 +45,133 @@ CURRENCIES = ("RUB", "USD")
 
 # A UTC day of a row: the day its own `fx[]` rate is chosen by.
 DAY_LEN = 10
+
+# The month the bill covers is the month of the account row's `at`: the
+# provider's counter is month-to-date, so the sessions it paid for are that
+# month's, never every session the store ever held (M12: one period, one bill).
+MONTH_LEN = 7
+
+# Which weight the allocation used, as the block reports it (2.4).
+WEIGHT_TOKENS = "tokens"
+WEIGHT_CCUSAGE = "ccusage"
+
+
+def month_of(stamp):
+    """`YYYY-MM` of a stamp, or None when it carries no readable month.
+
+    The account row's `at` is the only clock the bill is scoped by: a bill with
+    no month has no window, and a window invented from the request's clock would
+    spread one month's invoice over sessions it never paid for.
+    """
+    if not isinstance(stamp, str) or len(stamp) < MONTH_LEN:
+        return None
+    text = stamp[:MONTH_LEN]
+    if text[4:5] != "-" or not (text[:4].isdigit() and text[5:].isdigit()):
+        return None
+    return text
+
+
+def bill_rub_of(account):
+    """`(billRub, window)` from the raw account row, or `(None, None)`.
+
+    The bill is `plusvibe.spendMonthRub` - the provider's own month-to-date
+    figure - and the window is the month of the same row's `at`. A legacy flat
+    row (`spendMonthRub` at the top) is read too, because the source still hands
+    both shapes on. No bill or no readable month gives no allocation at all: the
+    block says so instead of inventing either one.
+    """
+    if not isinstance(account, dict):
+        return None, None
+    plusvibe = account.get("plusvibe")
+    bill = plusvibe.get("spendMonthRub") if isinstance(plusvibe, dict) else None
+    if bill is None:
+        bill = account.get("spendMonthRub")
+    if not isinstance(bill, (int, float)) or isinstance(bill, bool):
+        return None, None
+    window = month_of(account.get("at"))
+    if window is None:
+        return None, None
+    return float(bill), window
+
+
+def _pays_its_own(row):
+    """True when the store itself priced the row, so the bill did not pay for it.
+
+    A provider price is any non-zero `cost`: a `lmstudio` zero is a real zero and
+    does not make the session the bill's, while a plusvibe `cost == 0` is exactly
+    the row the gateway would not price and the invoice must cover.
+    """
+    return bool(row.get("cost") or 0.0)
+
+
+def _billed_sessions(session_rows, window, costs=None):
+    """`[(project, weight)]` of the sessions the window's bill paid for.
+
+    Only a session the invoice paid for is here: provider `plusvibe` (2.3) that
+    the store did not price itself (`cost == 0` is the gateway's own "no price",
+    not a free session), started in the bill's own month, and one entry per
+    session - a session that arrived twice must not take two shares.
+
+    The weight is the `ccusage` cost when the CLI answered for that session and
+    the row's five-counter `tokens` total otherwise. `tokens` is the figure task
+    3's row already carries (the five counters added up) and it is used as it
+    stands, never re-read from the store as a smaller subset: one row, one
+    weight, and `weightSource` says which of the two it was.
+    """
+    costs = costs or {}
+    billed, seen = [], set()
+    for row in session_rows or ():
+        if (row.get("provider") or "").strip().lower() != RESIDUAL_PROVIDER:
+            continue
+        if _pays_its_own(row) or month_of(row.get("startedAt")) != window:
+            continue
+        session = row.get("session")
+        if session in seen:
+            continue
+        seen.add(session)
+        weight = costs.get(session)
+        if not isinstance(weight, (int, float)) or isinstance(weight, bool):
+            # The CLI may know only some sessions: one it did not report keeps
+            # its token weight rather than a zero share.
+            weight = row.get("tokens") or 0.0
+        billed.append((row.get("project") or UNATTRIBUTED, float(weight)))
+    return billed
+
+
+def _allocation(session_rows, account, external=None):
+    """`(block, {project: share})`: the bill spread over the sessions it paid for.
+
+    `None` when the bill cannot be scoped - no account row, no `spendMonthRub`,
+    or no readable `at` to take the month from - because a window invented from
+    the request's clock would spread one invoice over sessions it never paid for.
+    The shares sum to the bill by construction (`allocate_bill`), so
+    `allocatedRub` is the sum of the shares and equals `billRub` to the kopeck:
+    that equality is what makes the spread an allocation of the invoice and not
+    a second estimate of it (M8).
+
+    `external` is the weight answer of the one place that shells out
+    (`sources/external/ccusage.py`): `{"costs", "ids", "available"}`. The
+    caller reads it, because a view never reads a source (requirement 2.7); when
+    it is absent or the CLI did not answer, the weights are the tokens.
+    """
+    bill, window = bill_rub_of(account)
+    if bill is None:
+        return None, {}
+    answer = external if isinstance(external, dict) else {}
+    available = bool(answer.get("available"))
+    costs = (answer.get("costs") or {}) if available else {}
+    billed = _billed_sessions(session_rows, window, costs)
+    shares = allocate_bill(bill, [weight for _project, weight in billed])
+    by_project = {}
+    for (project, _weight), share in zip(billed, shares):
+        by_project[project] = by_project.get(project, 0.0) + share
+    return {
+        "billRub": bill,
+        "allocatedRub": round4(sum(shares)),
+        "weightSource": WEIGHT_CCUSAGE if available else WEIGHT_TOKENS,
+        "window": window,
+        "sessions": len(billed),
+    }, {project: round4(share) for project, share in by_project.items()}
 
 
 def _currency_of(row):
@@ -184,7 +312,7 @@ def _sort_key(entry):
 
 
 def build_block(session_rows, confirmed_rub, fx_rate=None, pricing=None, day=None,
-                warnings=None):
+                warnings=None, account=None, external=None):
     """`summary.spendByProject`: the store's spend per project and what it cannot see.
 
     `confirmed_rub` is the caller's `money.confirmedRub`, never recomputed here -
@@ -196,11 +324,19 @@ def build_block(session_rows, confirmed_rub, fx_rate=None, pricing=None, day=Non
     price file, that day's rate). A day with no `fx[]` entry leaves that row's
     `rub` out with an `fx-missing:<project>` warning. `warnings` is the read's
     own list (`sessions-unavailable`, `sessions-not-read`), kept first.
+
+    `account` is the raw account row, and `external` the `ccusage` weight
+    answer: together they are the plusvibe bill and the weights it is spread by
+    (2.3). Each row gains `allocatedRub` - its share of the bill - beside a
+    `rub` that keeps meaning only what the store itself priced. The bill is
+    already inside `confirmedRub`, so the residual's definition does not move and
+    the allocation never folds into `rub`.
     """
     if fx_rate is None and pricing is not None:
         fx_rate, _ref = rub_per_usd(pricing, day)
     warnings = list(warnings or [])
     kinds = _kinds(session_rows)
+    allocation, shares = _allocation(session_rows, account, external)
     rows = []
     block_parts = {}
     unnamed_total = 0.0
@@ -209,6 +345,7 @@ def build_block(session_rows, confirmed_rub, fx_rate=None, pricing=None, day=Non
         entry, found, unnamed_rows, unnamed = _project_row(
             project, group, pricing, fx_rate)
         entry["kind"] = kinds.get(project, "unknown")
+        entry["allocatedRub"] = shares.get(project)
         warnings.extend(found)
         unnamed_total += unnamed
         unnamed_sessions += len(unnamed_rows)
@@ -234,5 +371,6 @@ def build_block(session_rows, confirmed_rub, fx_rate=None, pricing=None, day=Non
         "currencyUnknown": {"sessions": unnamed_sessions,
                             "amount": round4(unnamed_total)},
         "residual": residual,
+        "allocation": allocation,
         "warnings": warnings,
     }

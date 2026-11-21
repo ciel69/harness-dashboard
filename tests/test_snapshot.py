@@ -79,7 +79,13 @@ class SnapshotBuilderTests(unittest.TestCase):
         self.assertEqual([entry["name"] for entry in snapshot.problem_lists],
                          ["ledger", "rules", "reviews", "evals", "overhead",
                           "dispatches", "repos", "specs", "pricing", "account",
-                          "orcaKeys", "journal", "sessions"])
+                          "orcaKeys", "journal", "sessions", "ccusage"])
+        # The CLI answered (`None` is a live run, and an absent tool is a state,
+        # not an error): either way it is a plain dict and no warning.
+        self.assertEqual(set(snapshot.ccusage), {"costs", "ids", "available"})
+        self.assertEqual(snapshot.ccusage["ids"],
+                         [session for session in snapshot.ccusage["costs"]],
+                         "the ids are the sessions the weights cover")
         self.assertIsInstance(snapshot.journal, dict)
         self.assertTrue(snapshot.journal["info"]["present"], "the fixture ships a journal")
         self.assertTrue(snapshot.journal["rows"], "the journal knows the fixture tasks")

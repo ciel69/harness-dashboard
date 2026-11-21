@@ -24,6 +24,7 @@ from harness.sources import account as account_source, evals as evals_source, \
     pricing as pricing_source, reviews as reviews_source, rules as rules_source, \
     specs_on_disk as specs_source
 from harness.sources.cache import SourceCache
+from harness.sources.external import ccusage as ccusage_source
 from harness.util.numbers import as_num, round4
 from harness.util.timeutil import parse_ts
 from harness.views.overhead import build_overhead
@@ -69,6 +70,9 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
         problems=list(warnings or []),
         problem_lists=[],
         pricing_problems=list(pricing_problems or []),
+        # The weight answer the CLI gives once, read here rather than in a view
+        # (money-truth 2.3); absent on this machine, so it is the empty state.
+        ccusage=ccusage_source.read(),
     )
     overhead_block = overhead if isinstance(overhead, dict) \
         else build_overhead([], [], [])

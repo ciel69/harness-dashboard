@@ -37,6 +37,7 @@ from harness.sources import account as account_source, evals as evals_source, \
     sessions as sessions_source, specs_on_disk as specs_source
 from harness.sources.account import ACCOUNT_FILE
 from harness.sources.cache import DataError, SourceCache
+from harness.sources.external import ccusage as ccusage_source
 from harness.sources.journal import DB_FILE, load_db_state
 from harness.sources.pricing import PRICING_FILE
 from harness.sources.specs_on_disk import spec_stamp
@@ -120,6 +121,10 @@ class Snapshot:
     # label: `summary.spendByProject` consumes it off the snapshot instead of a
     # caller opening the store beside the read (money-truth 2.1).
     sessions: dict | None = None
+    # The `ccusage` weight answer `{"costs", "ids", "available"}`, read once under
+    # its own label: the bill's weights are a read like every other, so the block
+    # takes them off the snapshot and no renderer shells out (money-truth 2.3).
+    ccusage: dict | None = None
 
 
 class SnapshotBuilder:
@@ -185,6 +190,10 @@ class SnapshotBuilder:
         # which is a state of its own, and the block names that warning.
         sessions = self._read("sessions", sessions_source.read_sessions(
             state_dir=paths.get("state_dir")))
+        # The weight the plusvibe bill is spread by is a read as well (money-truth
+        # 2.3): `ccusage` answers a plain dict and never raises - a CLI that is
+        # absent gives one empty answer, a state of its own that adds no warning.
+        weights = self._read("ccusage", ccusage_source.read())
         # Flattened once, at the end, in `PROBLEM_ORDER`: the read order decides
         # when a string is rendered, never where it lands in `warnings`.
         self.problems = _flatten(self.problem_lists)
@@ -204,6 +213,7 @@ class SnapshotBuilder:
             problem_lists=list(self.problem_lists),
             pricing_problems=list(self._pricing_problems()),
             sessions=sessions,
+            ccusage=weights,
         )
 
     def _pricing_problems(self):

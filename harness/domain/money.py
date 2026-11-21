@@ -39,6 +39,52 @@ from harness.util.numbers import as_num, round4
 # A PlusVibe session is the same bill as the provider invoice of its day.
 RESIDUAL_PROVIDER = "plusvibe"
 
+# The decimal place an allocation is written at: the kopeck is the ruble's
+# hundredth, and 4 decimals is what the rest of the money blocks round to.
+ALLOCATION_DECIMALS = 4
+
+
+def allocate_bill(bill_rub, weights):
+    """Shares of `bill_rub` proportional to `weights`, summing to it exactly.
+
+    Rule M8 of `docs/money-rules.md`: a provider that publishes no per-request
+    price is shared by weight, `bill * weight / sum(weight)`, and the shares are
+    the bill **by construction** - a sum that misses the invoice by a kopeck is
+    a defect of the allocation, not an acceptable rounding.
+
+    Each share is rounded to `ALLOCATION_DECIMALS` and the residual - positive or
+    negative - is added to the share of the largest weight. That keeps every
+    other share at its exact rounded value and puts the whole error where it is
+    least visible (the biggest number), so the sum is `bill_rub` to the kopeck.
+
+    A `None` or negative bill, no weights, weights that sum to zero, or weights
+    that are not a positive number share out `0.0` each and nothing is divided:
+    no bill means no allocation, and the caller decides what that means. The
+    return is a list of floats, one per weight, in the same order.
+    """
+    weights = list(weights or ())
+    shares = [0.0] * len(weights)
+    if not weights or not isinstance(bill_rub, (int, float)) \
+            or isinstance(bill_rub, bool) or bill_rub <= 0:
+        return shares
+    known = []
+    for index, weight in enumerate(weights):
+        value = weight if isinstance(weight, (int, float)) and not isinstance(weight, bool) \
+            else 0.0
+        known.append(max(float(value), 0.0))
+    total = sum(known)
+    if not total:
+        return shares
+    largest = known.index(max(known))
+    spent = 0.0
+    for index, weight in enumerate(known):
+        if index == largest:
+            continue
+        shares[index] = round(bill_rub * weight / total, ALLOCATION_DECIMALS)
+        spent += shares[index]
+    shares[largest] = round(bill_rub - spent, ALLOCATION_DECIMALS)
+    return shares
+
 
 def is_kiro_model(name):
     """A Kiro model name carries no `provider/` prefix: `claude-*`, `glm-*`, ..."""
