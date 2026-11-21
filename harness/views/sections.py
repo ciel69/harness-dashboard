@@ -49,8 +49,10 @@ The three expensive sections, and why each one is `lazy`:
 * `specs` - the spec table is cut per spec over every task row and joins the
   per-repo credit index; the Review and Rules panels render without it.
 
-`revision` is deliberately **not** part of this wave: a revision is an identity
-of the state a payload was cut from, and it belongs to `StateService` in W4.
+`revision` is the identity of the state a payload was cut from: `StateService`
+(W4a) derives it from the `Snapshot`, and the registry names it here as a
+top-level section so the completeness test sees the two lists equal. Narrowing
+the reads is still W4b's work; this wave only declares the key.
 
 Read-only by construction: nothing here opens a file. `full` arrives already
 built, and the selection only drops keys and copies dicts.
@@ -97,6 +99,7 @@ _TOP_LEVEL = (
     SectionSpec("orcaSpaces", ("orca",), "cheap", False),
     SectionSpec("overhead", ("overhead",), "expensive", True),
     SectionSpec("reviews", ("reviews",), "cheap", False),
+    SectionSpec("revision", ("clock", "memo"), "cheap", False),
     SectionSpec("rules", ("rules",), "cheap", False),
     SectionSpec("sources", ("paths",), "cheap", False),
     SectionSpec("summary", ("ledger", "rules", "reviews", "evals", "overhead",
