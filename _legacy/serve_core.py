@@ -82,7 +82,10 @@ from harness.sources.rules import RULES_REQUIRED, RULE_STATUSES
 from harness.sources.orca import repo_root
 # W3a: the reading half of `build_state` lives in `harness/views/state.py` as
 # `SnapshotBuilder`; this file only builds the container out of what it returns.
-from harness.views.state import SnapshotBuilder as _snapshot_builder
+from harness.views.state import Snapshot, SnapshotBuilder as _snapshot_builder
+# W3b1: the summary is assembled by `harness/views/summary.py`, one builder
+# per block, and `build_summary` below is only the adapter onto it.
+from harness.views.summary import build_summary as _summarise
 
 
 def load_orca_repos(cache, path):
@@ -2391,375 +2394,48 @@ def build_overhead(rows, ledger_rows, dispatches, pricing=None):
 def build_summary(rows, rules, reviews, evals, overhead, warnings,
                   pricing=None, pricing_problems=None, overhead_rows=None,
                   spec_items=None, spec_problems=None, now=None, account=None):
-    # The overhead block travels next to the task bill and never inside it: the
-    # four money fields below are copies, `perMergedRub` keeps its own inputs.
-    # `now` is an injected reference clock (a `datetime` or a `date`) for the
-    # 14-day window, so the properties can be proven on a fixed day; absent, the
-    # real UTC clock is used exactly as before.
-    overhead = overhead if isinstance(overhead, dict) else build_overhead([], [], [])
-    warnings = list(warnings or []) + list(spec_problems or [])
-    merged = [row for row in rows if row.get("outcome") == "merged"]
-    work_values = [row.get("workMinutesMax") for row in rows if row.get("workMinutesMax") is not None]
-    work_p90 = percentile(work_values, 0.9)
+    """`summary` of `/api/state`: a thin adapter onto `views/summary.py`.
 
-    fix_merged = [row for row in merged if (row.get("fixRounds") or 0) > 0]
-    fix_share = (100.0 * len(fix_merged) / len(merged)) if merged else None
+    W3b1 moved the 372-line body out of this file and split it by block: the
+    assembling function, `harness.views.summary.build_summary`, takes a
+    `Snapshot` and calls one builder per block. This function keeps the
+    signature every call site in this file (and the selftests) has always used,
+    builds the `Snapshot` those arguments describe and returns what the
+    assembly produced. It computes nothing itself.
 
-    kinds = {}
-    for kind, spec in VIOLATION_KINDS.items():
-        if spec["test"] is None:
-            kinds[kind] = {"kind": kind, "label": spec["label"], "count": 0,
-                           "computable": False, "limit": spec["limit"],
-                           "ruleIds": []}
-            continue
-        count = sum(1 for row in rows if kind in row.get("violationKinds", ()))
-        kinds[kind] = {"kind": kind, "label": spec["label"], "count": count,
-                       "computable": True, "limit": spec["limit"],
-                       "ruleIds": []}
-
-    for rule in rules:
-        kind = rule.get("kind")
-        if kind and kind in kinds:
-            kinds[kind]["ruleIds"].append(rule.get("id"))
-    for entry in kinds.values():
-        entry["registered"] = bool(entry["ruleIds"])
-
-    by_rule = []
-    for rule in rules:
-        kind = rule.get("kind")
-        if not kind:
-            continue
-        entry = kinds.get(kind)
-        by_rule.append({
-            "id": rule.get("id"),
-            "kind": kind,
-            "metric": rule.get("metric"),
-            "count": entry["count"] if entry else 0,
-            "computable": entry["computable"] if entry else False,
-            "limit": entry["limit"] if entry else None,
-        })
-    total_violations = sum(entry["count"] for entry in kinds.values() if entry["computable"])
-
-    if now is None:
-        now = dt.datetime.now(dt.timezone.utc)
-    elif isinstance(now, dt.datetime):
-        now = now.astimezone(dt.timezone.utc)
-    else:
-        now = dt.datetime(now.year, now.month, now.day, tzinfo=dt.timezone.utc)
-    stamps = [row.get("createdAtParsed") for row in rows if row.get("createdAtParsed")]
-    days_seen = sorted({stamp[:10] for stamp in stamps})
-    window = {
-        "from": days_seen[0] if days_seen else None,
-        "to": days_seen[-1] if days_seen else None,
-        "days": len(days_seen),
-        "rows": len(rows),
-    }
-    reference = max([now.date()] + [dt.date.fromisoformat(stamp[:10]) for stamp in stamps])
-
-    week_start = iso_week_start(reference)
-    week_starts = [week_start - dt.timedelta(weeks=offset) for offset in reversed(range(12))]
-    weeks = []
-    for start in week_starts:
-        weeks.append({
-            "key": "W%02d" % start.isocalendar()[1],
-            "start": start.isoformat(),
-            "end": (start + dt.timedelta(days=6)).isoformat(),
-            "merged": 0, "fix": 0, "total": 0,
-            "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0,
-            "tokens": 0, "tokensMerged": 0, "over30": 0, "contTasks": 0,
-            "violationRows": 0, "workSum": 0.0, "workCount": 0, "slowGate": 0,
-        })
-    week_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in weeks}
-    for row in rows:
-        stamp = row.get("createdAtParsed")
-        if not stamp:
-            continue
-        day = dt.date.fromisoformat(stamp[:10])
-        bucket = week_index.get(iso_week_start(day))
-        if bucket is None:
-            continue
-        bucket["total"] += 1
-        if row.get("outcome") == "merged":
-            bucket["merged"] += 1
-        if (row.get("fixRounds") or 0) > 0:
-            bucket["fix"] += 1
-        if (row.get("workMinutesMax") or 0) > WORK_LIMIT_MINUTES:
-            bucket["over30"] += 1
-        if (row.get("continuations") or 0) > 0:
-            bucket["contTasks"] += 1
-        if row.get("violationKinds"):
-            bucket["violationRows"] += 1
-        if row.get("workMinutesMax") is not None:
-            bucket["workSum"] += row["workMinutesMax"]
-            bucket["workCount"] += 1
-        if (row.get("minutesToFirstGate") or 0) > FIRST_GATE_LIMIT_MINUTES:
-            bucket["slowGate"] += 1
-        add_bucket_cost(bucket, row)
-        add_bucket_tokens(bucket, row)
-
-    days = []
-    for offset in reversed(range(14)):
-        day = reference - dt.timedelta(days=offset)
-        days.append({"key": day.strftime("%d"), "start": day.isoformat(), "merged": 0, "fix": 0, "total": 0,
-                     "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0, "costGate": 0.0,
-                     "tokens": 0, "tokensMerged": 0, "over30": 0, "contTasks": 0,
-                     "violationRows": 0, "workSum": 0.0, "workCount": 0, "slowGate": 0})
-    day_index = {dt.date.fromisoformat(bucket["start"]): bucket for bucket in days}
-    for row in rows:
-        stamp = row.get("createdAtParsed")
-        if not stamp:
-            continue
-        day = dt.date.fromisoformat(stamp[:10])
-        bucket = day_index.get(day)
-        if bucket is None:
-            continue
-        bucket["total"] += 1
-        if row.get("outcome") == "merged":
-            bucket["merged"] += 1
-        if (row.get("fixRounds") or 0) > 0:
-            bucket["fix"] += 1
-        if (row.get("workMinutesMax") or 0) > WORK_LIMIT_MINUTES:
-            bucket["over30"] += 1
-        if (row.get("continuations") or 0) > 0:
-            bucket["contTasks"] += 1
-        if row.get("violationKinds"):
-            bucket["violationRows"] += 1
-        if row.get("workMinutesMax") is not None:
-            bucket["workSum"] += row["workMinutesMax"]
-            bucket["workCount"] += 1
-        if (row.get("minutesToFirstGate") or 0) > FIRST_GATE_LIMIT_MINUTES:
-            bucket["slowGate"] += 1
-        add_bucket_cost(bucket, row)
-        add_bucket_tokens(bucket, row)
-
-    for bucket in weeks + days:
-        for name in ("cost", "costWork", "costGate"):
-            bucket[name] = round4(bucket[name])
-        score, factors = bucket_efficiency(bucket)
-        bucket["eff"] = score
-        bucket["effFactors"] = factors
-
-    credits_work = [row.get("creditsWork") for row in rows if row.get("creditsWork") is not None]
-    credits_gate = [row.get("creditsGate") for row in rows if row.get("creditsGate") is not None]
-    credits_all = [row.get("credits") for row in rows if row.get("credits") is not None]
-
-    # Money. Sums cover priced rows only; the coverage number is reported next
-    # to them so a partial total never reads as the whole bill.
-    priced = [row for row in rows if row_is_priced(row)]
-    cost_rows = [row for row in rows if row.get("costReported") is not None]
-
-    def cost_sum(field):
-        values = [row.get(field) for row in priced if row.get(field) is not None]
-        return sum(values) if values else None
-
-    cost_total = cost_sum("costRub")
-    cost_work = cost_sum("costWorkRub")
-    cost_routine = cost_sum("costGateRoutineRub")
-    cost_deep = cost_sum("costGateDeepRub")
-    foreign_values = [row.get("costForeign") for row in priced if row.get("costForeign") is not None]
-    unfiltered_values = [row.get("costUnfiltered") for row in rows if row.get("costUnfiltered") is not None]
-    unfiltered_total = sum(unfiltered_values) if unfiltered_values else 0
-    priced_merged = [row for row in priced if row.get("outcome") == "merged"]
-
-    # Tokens are recorded independently of the price: an unpriced row can still
-    # carry exact token counts.
-    def token_sum(field):
-        values = [row.get(field) for row in rows if row.get(field) is not None]
-        return sum(values) if values else None
-
-    token_rows = [row for row in rows if row.get("tokensIn") is not None or row.get("tokensOut") is not None]
-    tokens_in = token_sum("tokensIn")
-    tokens_out = token_sum("tokensOut")
-    tokens_cache = token_sum("cacheRead")
-    tokens_total = None
-    if tokens_in is not None or tokens_out is not None:
-        tokens_total = (tokens_in or 0) + (tokens_out or 0) + (tokens_cache or 0)
-    token_merged = [row for row in token_rows if row.get("outcome") == "merged"]
-
-    run_names = sorted({row.get("run") for row in evals if row.get("run")})
-    last_run = None
-    last_run_rows = []
-    if evals:
-        def stamp_of(row):
-            return row.get("atParsed") or ""
-        last_run_rows = []
-        ordered = sorted(evals, key=stamp_of)
-        last_run = ordered[-1].get("run")
-        last_run_rows = [row for row in ordered if row.get("run") == last_run]
-    last_pass = sum(1 for row in last_run_rows if row.get("result") == "pass")
-
-    counts = {name: 0 for name in OUTCOMES}
-    for row in rows:
-        outcome = row.get("outcome")
-        if outcome in counts:
-            counts[outcome] += 1
-    counts["rows"] = len(rows)
-
-    # The estimate is a separate block: `valuation` never reaches into `cost`,
-    # and a missing or invalid price file leaves measured money untouched.
-    if pricing is None:
-        status = "invalid" if any(
-            str(code).startswith(PRICING_INVALID) for code in (pricing_problems or ())) \
-            else "missing"
-        valuation = None
-    else:
-        status = "ok"
-        valuation = build_valuation(credit_rows(rows, overhead_rows), pricing)
-
-    # Requirement 9.7: without a valuation every credit part is null and each
-    # total falls back to the measured sum alone. The broken price file is the
-    # only failure that reaches here, so `cost` cannot disagree with the block.
-    credit_pricing = pricing if valuation is not None else None
-    credit_source = credit_rows(rows, overhead_rows, credit_repo_index(rows))
-    project_credits = project_credit_index(credit_source, credit_pricing)
-    # Requirement 9.6/9.7: `perRepo[].creditsRub` follows the same status as every
-    # other credit part, and the private `_kiro` rows never reach the payload.
-    overhead = priced_kiro_repo_credits(overhead, credit_pricing)
-    specs = build_specs(rows, pricing=credit_pricing)
-    task_credit_rub = credit_split([row for row in credit_source if row.get("ledger")],
-                                   credit_pricing)[1]
-    overhead_credit_rub = credit_split([row for row in credit_source if not row.get("ledger")],
-                                       credit_pricing)[2]
-    # The account total adds the measured bill to both halves; `totalRub` itself
-    # is left exactly as measured (Requirement 9.3).
-    credit_total = credit_split(credit_source, credit_pricing)[0]
-    cost_credit_rub = round4(credit_total) if credit_total is not None else None
-    total_with_credits = _total_rub(cost_total, cost_credit_rub)
-
-    # The spend row reads the measured fields above and writes none of them.
-    # It runs after the valuation (it needs `status`) and after the overhead
-    # block (it needs the residual rows), and it takes the day list from the
-    # very bucket `summary.days` was built from - one window, one definition.
-    spend_ok = status == "ok"
-    spend = build_spend(rows, overhead_rows or (), pricing, spend_ok,
-                        [bucket["start"] for bucket in days], account=account, now=now)
-    activity = build_activity(rows, overhead_rows or (), spend,
-                              [bucket["start"] for bucket in days])
-    # The calendar reads a year of the same rows while the chart keeps the
-    # window; the year owns its own date list and its own `build_spend` call.
-    activity["year"] = build_activity_year(rows, overhead_rows or (), pricing, spend_ok,
-                                           now.date(), days_seen[-1] if days_seen else None)
-
-    return {
-        "generatedAt": now.isoformat().replace("+00:00", "Z"),
-        "window": window,
-        "specs": specs,
-        "projects": build_projects(rows, specs, overhead, project_credits),
-        "specsOnDisk": build_specs_on_disk(spec_items or [], rows, spec_problems, now=now),
-        "counts": counts,
-        "workP90": {
-            "value": round2(work_p90),
-            "n": len(work_values),
-            "missing": len(rows) - len(work_values),
-            "limit": WORK_LIMIT_MINUTES,
-            "status": limit_status(work_p90, WORK_LIMIT_MINUTES, len(work_values)),
-        },
-        "fixShare": {
-            "value": round2(fix_share),
-            "merged": len(merged),
-            "withFix": len(fix_merged),
-            "limit": FIX_SHARE_LIMIT_PCT,
-            "status": limit_status(fix_share, FIX_SHARE_LIMIT_PCT, len(merged)),
-        },
-        "violations": {
-            "total": total_violations,
-            "byKind": list(kinds.values()),
-            "byRule": by_rule,
-            # The registry targets zero violations, so any computable count is
-            # above the limit; an unowned kind is red for the same reason.
-            "status": "green" if total_violations == 0 else "red",
-        },
-        "weeks": weeks,
-        "days": days,
-        "credits": {
-            "work": round2(sum(credits_work)),
-            "gate": round2(sum(credits_gate)),
-            "total": round2(sum(credits_all)),
-            "tasksWithCredits": len(credits_all),
-            "tasksWithWork": len(credits_work),
-            "tasksWithGate": len(credits_gate),
-            # What those credits would cost, dated and marked as an estimate.
-            # `ok | missing | invalid`; the failure code travels in the top-level
-            # warnings, so the two can never disagree.
-            "valuationStatus": status,
-            "valuation": valuation,
-        },
-        # Kiro credits and rubles never meet: different unit, different bill.
-        "cost": {
-            "totalRub": round4(cost_total),
-            "workRub": round4(cost_work),
-            "gateRoutineRub": round4(cost_routine),
-            "gateDeepRub": round4(cost_deep),
-            "pricedTasks": len(priced),
-            "rows": len(rows),
-            "unpricedTasks": sum(
-                1 for row in rows
-                if row.get("costReported") is not None and not row_is_priced(row)),
-            "tasksWithCostField": len(cost_rows),
-            "coveragePct": round2(100.0 * len(priced) / len(cost_rows)) if cost_rows else None,
-            "deepSharePct": round2(100.0 * (cost_deep or 0) / cost_total) if cost_total else None,
-            "foreignRequests": int(sum(foreign_values)) if foreign_values else None,
-            # Requests whose model was unknown: their rubles are counted, but the
-            # work/gate split is approximate, and the UI says so per task.
-            "unfilteredTasks": sum(
-                1 for row in rows if (row.get("costUnfiltered") or 0) > 0),
-            "unfilteredRequests": int(unfiltered_total) if unfiltered_values else None,
-            "pricedMergedTasks": len(priced_merged),
-            "perMergedRub": round4(cost_total / len(priced_merged))
-            if cost_total is not None and priced_merged else None,
-            # Requirement 9.3: the credit side of the same account. `totalRub`
-            # above stays the measured number; these two only add the estimate,
-            # and both are null when there is no valuation at all.
-            "creditsRub": cost_credit_rub,
-            "creditsTasksRub": round4(task_credit_rub) if task_credit_rub is not None else None,
-            "creditsOverheadRub": round4(overhead_credit_rub)
-            if overhead_credit_rub is not None else None,
-            "totalWithCreditsRub": total_with_credits,
-            # The same level as `perMergedRub`, now over the credit-inclusive
-            # total, and approximate for the same reason (Requirement 9.8). It is
-            # null whenever the credit part is: no credits, no credit-inclusive
-            # level - the measured `perMergedRub` above is the whole story then.
-            "perMergedWithCreditsRub": round4(total_with_credits / len(priced_merged))
-            if cost_credit_rub is not None and total_with_credits is not None
-            and priced_merged else None,
-            # The same period, the other half of the bill. Kept apart from the
-            # task sums so `rubles per merge` never absorbs the orchestrator.
-            "billTotalRub": overhead.get("billTotalRub"),
-            "shareOfBillPct": overhead.get("shareOfBillPct"),
-            "taskPricedRows": overhead.get("taskPricedRows"),
-            "taskRows": overhead.get("taskRows"),
-        },
-        "overhead": overhead,
-        # Requirement 4 and 5: one unit, one window. `spend` is what the
-        # account paid in rubles, `activity` is what happened on the same days.
-        "spend": spend,
-        "activity": activity,
-        "tokens": {
-            "in": tokens_in,
-            "out": tokens_out,
-            "cache": tokens_cache,
-            "total": tokens_total,
-            "tasksWithTokens": len(token_rows),
-            "tasksWithTokensMerged": len(token_merged),
-            "coveragePct": round2(100.0 * len(token_rows) / len(rows)) if rows else None,
-            "perMerged": round(tokens_total / len(token_merged))
-            if tokens_total is not None and token_merged else None,
-        },
-        "evals": {
-            "runs": len(run_names),
-            "rows": len(evals),
-            "tasks": len({row.get("task") for row in evals if row.get("task")}),
-            "lastRun": last_run,
-            "lastRunPassRate": round2(100.0 * last_pass / len(last_run_rows)) if last_run_rows else None,
-            "lastRunRows": len(last_run_rows),
-        },
-        "limits": {
-            "workMinutes": WORK_LIMIT_MINUTES,
-            "fixSharePct": FIX_SHARE_LIMIT_PCT,
-            "firstGateMinutes": FIRST_GATE_LIMIT_MINUTES,
-        },
-        "warnings": warnings,
-    }
+    The arguments that are not a source - the lifecycle `rows`, the parsed
+    `rules`/`reviews`/`evals`, the already-built `overhead` block, the spec-scan
+    problems and the reference clock - travel unchanged; `warnings` is the list
+    the carrier appended `spec_problems` to (the ledger's own problem strings).
+    `pricing` may arrive as a parsed price file (the selftests hand one in) or
+    as a path, in which case it is read here through the same source the
+    builder reads.
+    """
+    pricing_data = pricing
+    if isinstance(pricing, str):
+        pricing_data = load_pricing(SourceCache(), pricing)[0]
+    snapshot = Snapshot(
+        generated_at=now.isoformat().replace("+00:00", "Z")
+        if isinstance(now, dt.datetime) else "",
+        ledger=list(rows or []),
+        rules=list(rules or []),
+        reviews=list(reviews or []),
+        evals=list(evals or []),
+        overhead=list(overhead_rows or ()),
+        dispatches=[],
+        journal=None,
+        pricing=pricing_data,
+        account=account,
+        spec_items=list(spec_items or []),
+        problems=list(warnings or []),
+        problem_lists=[],
+        pricing_problems=list(pricing_problems or []),
+    )
+    overhead_block = overhead if isinstance(overhead, dict) \
+        else build_overhead([], [], [])
+    return _summarise(snapshot, overhead_block, spec_items,
+                      spec_problems=spec_problems, now=now, account=account,
+                      rows=list(rows or []))
 
 
 def source_stamp(signature):
@@ -2992,23 +2668,21 @@ def build_state(paths, cache=None, now=None):
     summary_spec_items = apply_journal_markers(spec_items, journal["specItems"])
 
     overhead = build_overhead(overhead_rows, ledger, dispatches, pricing)
-    summary = build_summary(rows, rules, reviews, evals, overhead, ledger_problems,
-                            pricing=pricing, pricing_problems=pricing_problems,
-                            overhead_rows=overhead_rows,
-                            spec_items=summary_spec_items,
-                            spec_problems=_problems_about(snapshot, _read_data(
-                                snapshot, "repos"))
-                            + _problems_about(snapshot, _read_data(snapshot, "specs")),
-                            now=now,
-                            account=account)
+    # The summary is one call into `views/summary.py`: the snapshot is the read,
+    # and the five values below are what this request owns rather than the read -
+    # the lifecycle rows with their claims, the built overhead block, the scanned
+    # specs, the spec-scan problems, the clock and the account line.
+    summary = _summarise(
+        snapshot, overhead, summary_spec_items,
+        spec_problems=_problems_about(snapshot, _read_data(snapshot, "repos"))
+        + _problems_about(snapshot, _read_data(snapshot, "specs")),
+        now=now, account=account, rows=rows,
+        db_rows=db_rows_by_key, cache=cache, paths=paths,
+        source="db" if db_rows_by_key else "files", build_root=BASE_DIR)
     # Sits next to the numbers it qualifies: every figure below was computed from
     # the snapshot, and the block says whether that snapshot is still current -
     # and, on the db path, that it is no longer what the lifecycle runs on.
-    summary["freshness"] = build_freshness(
-        cache, paths, source="db" if db_rows_by_key else "files")
-    summary["sync"] = sync
     summary["violations"] = add_stale_claims(summary["violations"], rows)
-    summary["build"] = build_status(BASE_DIR)
     # The row keeps its measured rubles; the estimate arrives as a labelled
     # sibling joined by `key`, never folded into `costRub`.
     attach_credit_estimates(rows, (summary.get("credits") or {}).get("valuation"))
