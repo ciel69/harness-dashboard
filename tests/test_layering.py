@@ -45,6 +45,10 @@ ALLOWED_EDGES: dict[str, frozenset[str]] = {
     "views": frozenset({"util", "domain", "sources", "views"}),
     "telemetry": frozenset({"util", "domain", "sources.base", "telemetry"}),
     "app": frozenset({"util", "domain", "sources", "views", "telemetry", "app"}),
+    # W8: the writer is its own layer and imports nothing but itself and `util`.
+    # It is not `app`: it may not reach views, sources or the HTTP transport, and
+    # it opens the journal for writing, which no other layer is allowed to do.
+    "journal_writer": frozenset({"util", "journal_writer"}),
 }
 # A module directly under harness/ is app-level.
 DOUBLED_LAYER = "app"
