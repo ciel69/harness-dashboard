@@ -49,6 +49,15 @@ ALLOWED_EDGES: dict[str, frozenset[str]] = {
     # It is not `app`: it may not reach views, sources or the HTTP transport, and
     # it opens the journal for writing, which no other layer is allowed to do.
     "journal_writer": frozenset({"util", "journal_writer"}),
+    # W5b: the selftests exercise the whole package - a check builds a `Snapshot`
+    # through `app/payload.py`, reads a source through its adapter and renders the
+    # blocks the page renders - so the layer reaches everything it tests. It is
+    # not `app`: nothing in the package may import it, and it may not import
+    # `http.server`, so a check can never serve a request. It reads
+    # `harness/config.py` too, which is the name table a check needs to find a
+    # fixture and build a throwaway state dir; no other row admits it.
+    "selftest": frozenset({"util", "domain", "sources", "views", "app", "config",
+                           "selftest"}),
 }
 # A module directly under harness/ is app-level.
 DOUBLED_LAYER = "app"

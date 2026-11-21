@@ -4,7 +4,7 @@
 valuation is pure arithmetic". Credits are not rubles; they become rubles only
 through the owner's price file, and only with the `estimate` label.
 
-W1 moves `build_valuation` from `_legacy/serve_core.py` verbatim together with
+W1 moved `build_valuation` from the old `serve.py` verbatim together with
 every helper it reads: the rate selection (`rate_selection`, `rate_ref`,
 `rate_of`, `rate_at`, `rub_from_usd`), the two readers of a row's day
 (`pricing_day`, `row_credit_day`), the per-row estimates (`row_estimates`) and

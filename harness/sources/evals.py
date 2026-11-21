@@ -1,6 +1,6 @@
 """The evals source: `evals.jsonl` from the harness lab, one run per line.
 
-Moved verbatim from `_legacy/serve_core.py` (W2) except for the return type
+Moved verbatim from the old `serve.py` (W2) except for the return type
 (`SourceResult`) and the problems (`Problem`). The file is documented as
 optional: a missing one is `present=False`, an empty list and no problem - the
 loop starts with an empty matrix, and `summary` renders that as such.

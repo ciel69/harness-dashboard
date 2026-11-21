@@ -1,6 +1,6 @@
 """The Orca source: `orca-orch.json`, the orchestrator's own state file.
 
-Moved verbatim from `_legacy/serve_core.py` (W2) except for the return type
+Moved verbatim from the old `serve.py` (W2) except for the return type
 (`SourceResult`) and the problems (`Problem`):
 
 * `load_dispatches` - every dispatch of every task, flattened, so the overhead

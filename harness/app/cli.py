@@ -11,9 +11,10 @@ place that decides what a process may do:
   handler reads its server's context, so two servers in one process never share
   configuration, and a test can build the same container without touching a
   module-level name;
-* `--selftest` and `--selftest-overhead` are still the carrier's, given the very
-  argv this parser already accepted (W5b moves them, and they are the only
-  reason this module still imports the carrier).
+* `--selftest` and `--selftest-<group>` are `harness/selftest/`'s (W5b moved
+  them out of the carrier and deleted it). A group is looked up in that package's
+  `GROUPS`, so a name this parser accepts and a name the dispatcher runs cannot
+  drift apart.
 
 `allow_run` is decided here and nowhere else: `--no-run` closes it, and a bind
 outside loopback closes it too, because the page's run button must not be
@@ -35,10 +36,7 @@ from harness.app.jobs import EvalJobs
 from harness.app.payload import _revision_roots, build_payload
 from harness.config import (BASE_DIR, DEFAULT_EVALS, DEFAULT_STATE_DIR, PRICING_FILE,
                             resolve_paths)
-
-# The carrier, for the two selftests only: W5b moves them into `harness/` and
-# retires this import with the file it reaches.
-from _legacy import serve_core
+from harness import selftest as selftest_package
 
 # The read-only banner's version, spelled once for the package.
 VERSION = "1.0.0"
@@ -145,6 +143,16 @@ def main(argv=None):
     parser.add_argument("--selftest-overhead", metavar="FIXTURE",
                         help="check the overhead contract against a JSONL fixture "
                              "(one line per property, exit non-zero on a failure)")
+    # `--selftest-<group>` for every group the package publishes, minus the one
+    # that already has a flag of its own: `--selftest-overhead <FIXTURE>` takes
+    # the directory it checks, so `--selftest-overhead` is a store, not a switch.
+    # The names come from the package, not from a list copied here, so a group
+    # that is renamed or added is reachable the day it exists.
+    for group in selftest_package.GROUPS:
+        if group == "overhead":
+            continue
+        parser.add_argument("--selftest-%s" % group, action="store_true",
+                            help="run the %s selftest group alone" % group)
     parser.add_argument("--dump-state", metavar="DIR",
                         help="print the /api/state payload for DIR as one JSON object and exit")
     parser.add_argument("--sections", metavar="A,B",
@@ -164,12 +172,19 @@ def main(argv=None):
             return 2
 
     if args.selftest_overhead:
-        return serve_core.selftest_overhead(os.path.abspath(args.selftest_overhead))
+        return selftest_package.GROUPS["overhead"](os.path.abspath(args.selftest_overhead))
 
     paths = resolve_paths(os.path.abspath(args.state_dir),
                           os.path.abspath(args.evals), args.credits_pricing)
     if args.selftest:
-        return serve_core.selftest(paths)
+        return selftest_package.run_all(paths)
+
+    # One group alone: `--selftest-overhead <dir>` keeps its own flag above (it
+    # takes the fixture), and the rest are looked up in the package's `GROUPS`.
+    for group, runner in selftest_package.GROUPS.items():
+        if group == "overhead" or not getattr(args, "selftest_%s" % group, False):
+            continue
+        return runner(paths) if group == "pricing" else runner()
 
     # The run button is offered only where it can be honoured: not with
     # `--no-run`, and never to a caller that is not this machine.

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Owner test for the one process runner (W4c).
 
     py -3 tests/test_jobs.py
@@ -46,7 +46,7 @@ if ROOT not in sys.path:
 
 from harness.app import jobs  # noqa: E402
 from harness.app import server as web  # noqa: E402
-from _legacy import serve_core  # noqa: E402  (the carrier still resolves the runner)
+from harness.config import resolve_paths  # noqa: E402  (the fixture's path map)
 
 # A command that ends at once with a code this test chose. It is python itself,
 # so no shell quoting is involved and nothing beyond exit status is spawned.
@@ -178,7 +178,7 @@ class AllowRunRefusalTests(unittest.TestCase):
 
     def setUp(self):
         self.runner = jobs.EvalJobs()
-        paths = serve_core.resolve_paths(STATE_DIR, EVALS)
+        paths = resolve_paths(STATE_DIR, EVALS)
         self.server = web.make_server(
             "127.0.0.1", 0,
             web.context_for(paths, allow_run=False, evals=self.runner))

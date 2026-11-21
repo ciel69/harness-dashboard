@@ -1,9 +1,9 @@
 """Time: one ISO-8601 stamp into an aware UTC datetime, and the week's start.
 
 `.opencode/specs/backend-structure/design.md`: `util/timeutil.py`. The bodies came
-over from `_legacy/serve_core.py` unchanged. `parse_ts` arrived with W1;
-`iso_week_start` with W5a, which moved it out of the carrier together with the
-rest of the reading helpers.
+over from the old `serve.py` unchanged. `parse_ts` arrived with W1; `iso_week_start`
+with W5a, which moved it out of the carrier together with the rest of the reading
+helpers.
 """
 import datetime as dt
 import re

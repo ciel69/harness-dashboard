@@ -40,6 +40,17 @@ PACKAGE = ROOT / "harness"
 EXCEPTIONS: dict[str, str] = {
     "journal_writer/schema.py": "W8: the writer's one write connection to harness.db",
     "journal_writer/outbox.py": "W8: the writer queues a lost write in the outbox",
+    # W5b: `selftest/` is the check suite, not the board. A check builds its
+    # fixture in a temp directory (a ledger, an oracle state, a synthetic repo),
+    # and the journal cases open a throwaway database for writing because they
+    # have to *create* the journal the reader is then tested against. Nothing
+    # here is reachable from a request: `--selftest` is the only caller, and it
+    # never opens the owner's real files for writing.
+    "selftest/account.py": "W5b: the account check writes its one-line account fixture",
+    "selftest/freshness.py": "W5b: the freshness check builds a temp state dir",
+    "selftest/status.py": "W5b: the build-status check builds a synthetic repository",
+    "selftest/sync/claims.py": "W5b: the sync check removes a temp journal to prove 'files'",
+    "selftest/sync/journal.py": "W5b: the sync check creates its throwaway journal for writing",
 }
 
 WRITE_MODES = ("w", "a", "x", "+")

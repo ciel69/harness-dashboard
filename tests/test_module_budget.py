@@ -13,8 +13,9 @@ budget, and an entry is added only together with its reason, so it is visible
 in the acceptance diff (5.3) and removed by the wave that splits the module
 (5.4).
 
-`_legacy/` sits outside `harness/` on purpose and is never scanned - the 7 500
-line carrier needs no exception entry.
+The scan is `harness/**/*.py` and nothing else: the carrier that used to sit
+outside it is deleted (W5b), so the budget now covers every line the dashboard
+runs.
 
 Stdlib only, no network, no writes outside temp dirs.
 """

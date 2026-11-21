@@ -4,21 +4,21 @@
 dollars are never added to each other, an unknown price is `None` and never a
 zero, and an estimate is labelled as one.
 
-W1 moves the functions from `_legacy/serve_core.py` verbatim, together with the
+W1 moved the functions from the old `serve.py` verbatim, together with the
 helpers they read. The helpers are here rather than left behind on purpose: a
 moved function cannot be "bit-identical" while it resolves part of its own
-arithmetic through the carrier, and W3's `views/*` must be able to call
-`spend_components` without reaching for `_legacy` - which the layering test
-forbids for every layer except `app`.
+arithmetic through an outside module, and W3's `views/*` must be able to call
+`spend_components` without a layer edge the layering test forbids.
 
 The evidence layer - implied price, the pair median, `price_flag` and
 `derive_model_rates` - is one import away in `domain.rates`: a second reason for
 a module to change, and this one stays inside the 400-line budget.
 
 What is deliberately **not** here: `session_total_tokens`, `estimate_session_rub`
-and `estimated_sessions`. They belong to the same block in the carrier but W1
-does not move them, so `domain.rates` cannot call `session_total_tokens`; it
-inlines that very expression, and says so at the call site.
+and `estimated_sessions`. They belong to the same block but W1 did not move
+them, so `domain.rates` cannot call `session_total_tokens`; it inlines that very
+expression, and says so at the call site. W5b put the three in
+`harness/selftest/support.py`, where their last reader is.
 """
 from harness.domain.credits import pricing_day, rate_at, row_credit_day, rub_from_usd, \
     subscriptions_for_day

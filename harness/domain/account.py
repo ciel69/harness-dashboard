@@ -3,7 +3,7 @@
 `.opencode/specs/backend-structure/design.md`: `domain/account.py` - "the
 provider account is its own domain".
 
-W1 moves `provider_entries` and `account_block` from `_legacy/serve_core.py`
+W1 moved `provider_entries` and `account_block` from the old `serve.py`
 verbatim together with the helpers they read: the three readers of one line
 (`_account_plusvibe`, `_account_deepseek`, `_account_currency`), the day lookups
 (`_today_day`, `_today_is_account_day`) and the sign-keeping subtraction
