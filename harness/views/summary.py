@@ -42,8 +42,8 @@ from harness.views.activity_buckets import add_bucket_cost, add_bucket_tokens, \
 from harness.views import activity as activity_view, money as money_view, \
     overhead as overhead_view, projects as projects_view, specs as specs_view, \
     project_spend as spend_project_view, reconcile as reconcile_view, \
-    spend as spend_view, spend_days as spend_days_view, status as status_view, \
-    sync as sync_view
+    sessions as sessions_view, spend as spend_view, spend_days as spend_days_view, \
+    status as status_view, sync as sync_view
 from harness.views.freshness import build_freshness_block
 
 # Limits are the ones the repo policy states, so the status chips and the
@@ -114,8 +114,7 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         "weeks": state["weeks"],
         "days": state["days"],
         "credits": credits,
-        "cost": projects_view.build_cost_block(snapshot, overhead_block,
-                                               rows=rows),
+        "cost": projects_view.build_cost_block(snapshot, overhead_block, rows=rows),
         "overhead": overhead_block,
         # Requirement 3: the four sorts of number, additive beside `cost`. The
         # estimate half is the one `spend` already builds (the window's dates,
@@ -133,6 +132,7 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
             snapshot, spend, [bucket["start"] for bucket in state["days"]], now,
             rows=rows),
         "tokens": state["tokens"],
+        "sessions": sessions_view.build_sessions_block(snapshot.session_facts),
         # Per project off the snapshot; `account` and `ccusage` are its reads (2.3).
         "spendByProject": spend_project_view.build_block(
             session_rows, money.get("confirmedRub"),
