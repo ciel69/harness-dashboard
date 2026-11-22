@@ -183,12 +183,15 @@ class Bus:
     def publish(self, message):
         """Hand `message` to every live subscriber once; never blocks.
 
-        Returns the number of subscribers the message reached. A subscriber
-        whose queue was full was reached too - with a `reload` in place of the
-        message - so it counts as reached; a subscriber that has left counts as
-        not, and is left for `drop()` to remove (removal under the publish lock
-        would mean a queue operation under two locks, and the subscriber is
-        already unreachable).
+        Returns the number of subscribers the message was **appended** to. A
+        subscriber whose queue was full is not counted: it was reached with a
+        `reload` instead of the message, and that collapse is counted on the
+        subscriber itself (`overflowed`), because "delivered this message" and
+        "told to refetch everything" are different facts and a caller that
+        sums them would read the fan-out as wider than it was. A subscriber
+        that has left counts as not reached, and is left for `drop()` to remove
+        (removal under the publish lock would mean a queue operation under two
+        locks, and the subscriber is already unreachable).
 
         No subscribers is a no-op and answers `0`: a tick with nobody listening
         is the normal state between requests, not an error.
