@@ -13,6 +13,16 @@ by the very same helpers the day series uses (`add_bucket_cost`,
 `add_bucket_tokens`, and the friction counters `summary.build_frame` increments
 inline). A row and a day therefore count a rework, or a slow gate, by one rule.
 
+The second seam is the money shape. `add_bucket_cost` and `groups_view.rub` read
+`costRub` + `costReported`, which is what a ledger row and a token row carry; a
+session fact carries `cost_rub` + `cost_kind` instead. `_pricing_row` is the one
+place that mapping lives: it normalises a fact into the pricing shape before
+anything reads it (`_fill` for the bucket, `groups_view.total` for the group's
+rubles), so one row is priced one way. A fact whose `cost_kind` is not priced
+(`covered-by-residual`, `unknown`, or absent with no amount) maps to
+`costReported: 0`, which keeps it out of the bucket without losing the row: the
+sort is preserved, never guessed as measured.
+
 Three decisions are visible here rather than hidden in the arithmetic:
 
 * **The score needs `MIN_WORK_SAMPLE` tasks.** A group of four is `effScore:
@@ -48,11 +58,18 @@ from harness.util.numbers import round4
 from harness.views import efficiency_groups as groups_view
 from harness.views.activity_buckets import MIN_WORK_SAMPLE, add_bucket_cost, \
     add_bucket_tokens, bucket_efficiency
+from harness.views.agents import COST_KEYS
 from harness.views.agents_vocab import OWNER
 
 # The version of this block's shape. A reader that caches a payload refuses a
 # block whose version it does not know, so a field change is never silent.
 VERSION = "v1"
+
+# A session fact's `cost_kind` (`docs/telemetry-plane.md` 3.1) says whether its
+# `cost_rub` is money the provider billed. Only these two sorts are priced: a
+# `covered-by-residual` figure is already inside the provider invoice, and an
+# `unknown` one was never converted, so neither may enter a bucket as a price.
+PRICED_COST_KINDS = ("measured", "estimate")
 
 # The row's own group kind: a declared agent, or the remainder row.
 KIND_AGENT = "agent"
@@ -79,8 +96,36 @@ def _fresh_bucket():
             "costGate": 0.0, "tokens": 0, "tokensMerged": 0}
 
 
+def _pricing_row(row):
+    """`row` in the shape `add_bucket_cost` and `groups_view.rub` already read.
+
+    The producer's facts (`sources/sessions.py`) carry `cost_rub` + `cost_kind`;
+    the ledger rows and the token rows carry `costRub` + `costReported`. Without
+    this one mapping the two halves of the block would price the same row from
+    two different key sets - the bucket counters stuck at zero while the group
+    total printed rubles - which is the drift this module exists to prevent.
+
+    The mapping is a copy, never a mutation: `row` may be a journal row another
+    block also reads. A row that already speaks the pricing keys is returned as
+    is, so a ledger row is never rewritten from a session fact's spelling.
+    """
+    if "costReported" in row:
+        return row
+    if not any(key in row for key in COST_KEYS):
+        return row
+    pictured = dict(row)
+    amount = groups_view.cost(row)
+    kind = row.get("cost_kind")
+    pictured["costRub"] = amount
+    priced = amount is not None and (kind in PRICED_COST_KINDS
+                                     if kind is not None else True)
+    pictured["costReported"] = 1 if priced else 0
+    return pictured
+
+
 def _fill(bucket, row):
     """One more row in `bucket`, counted by the rules the day series uses."""
+    row = _pricing_row(row)
     bucket["total"] += 1
     if row.get("outcome") == "merged":
         bucket["merged"] += 1

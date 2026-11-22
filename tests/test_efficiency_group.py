@@ -35,13 +35,14 @@ if str(ROOT) not in sys.path:
 from harness.views.activity_buckets import MIN_WORK_SAMPLE, bucket_efficiency  # noqa: E402
 from harness.views.agents_vocab import OWNER  # noqa: E402
 from harness.views.efficiency import VERSION, build_efficiency_block  # noqa: E402
+from harness.util.numbers import round4  # noqa: E402
 
 WINDOW = {"from": "2026-11-01", "to": "2026-11-30"}
 
 
 def fact(session, project="alpha", agent="backend", origin="dispatch", dispatch="d-1",
          join_kind="session-id", confidence=1.0, outcome="merged", cost=10.0,
-         cost_reported=True, fixed=0, continuations=0, violations=(),
+         cost_kind=None, fixed=0, continuations=0, violations=(),
          work_minutes=10.0, gate_minutes=10.0, day="2026-11-10"):
     """One session fact plus the frictions `bucket_efficiency` reads.
 
@@ -49,14 +50,20 @@ def fact(session, project="alpha", agent="backend", origin="dispatch", dispatch=
     added where a case wants them (`fixRounds`, `continuations`, `violationKinds`,
     `workMinutesMax`, `minutesToFirstGate`), so a row is built the way the real
     snapshot builds it instead of one shape per test.
+
+    The money is the producer's own two keys and nothing else: `cost_rub` and
+    `cost_kind` (`sources/sessions.py`, telemetry-plane 3.1). `cost=None` is an
+    unpriced fact - both keys `None`, as `priced_only` writes it - and never an
+    invented `costReported`/`costRub` pair, which no producer emits.
     """
+    if cost_kind is None:
+        cost_kind = "measured" if cost is not None else None
     return {
         "id": "opencode:%s" % session, "session_id": session, "runtime": "opencode",
         "repo": project, "agent": agent, "origin": origin,
         "dispatch_id": dispatch if origin == "dispatch" else None,
         "join_kind": join_kind, "join_confidence": confidence,
-        "outcome": outcome, "cost_rub": cost if cost_reported else None,
-        "costReported": cost if cost_reported else 0,
+        "outcome": outcome, "cost_rub": cost, "cost_kind": cost_kind,
         "fixRounds": fixed, "continuations": continuations,
         "violationKinds": list(violations), "workMinutesMax": work_minutes,
         "minutesToFirstGate": gate_minutes,
@@ -118,6 +125,27 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(row["effScore"], score)
         self.assertEqual(row["effFactors"], factors)
 
+    def test_a_facts_cost_reaches_the_bucket_not_only_the_group(self):
+        """The seam: one fact's `cost_rub` is a price for the bucket too.
+
+        A fact speaks `cost_rub` + `cost_kind`; `add_bucket_cost` reads
+        `costRub` + `costReported`. Before the normalisation the bucket's
+        counters stayed at zero while the group total priced the same row -
+        the drift the module docstring says it exists to prevent. Priced and
+        unpriced rows are both checked, because a mapping that priced
+        everything would hide the same bug from the other side.
+        """
+        from harness.views.efficiency import _fill, _fresh_bucket
+        priced = _fresh_bucket()
+        _fill(priced, fact("p", cost=2.5))
+        self.assertEqual(priced["priced"], 1, "a priced fact never reached the bucket")
+        self.assertAlmostEqual(priced["cost"], 2.5, places=4)
+        covered = _fresh_bucket()
+        _fill(covered, fact("c", cost=2.5, cost_kind="covered-by-residual"))
+        self.assertEqual(covered["priced"], 0,
+                         "a fact inside the provider invoice was counted as a price")
+        self.assertEqual(covered["total"], 1, "the unpriced fact was dropped, not priced")
+
 
 class RubPerMergeTests(unittest.TestCase):
     """A group that merged nothing is `null`, not zero; unpriced is labelled."""
@@ -129,7 +157,7 @@ class RubPerMergeTests(unittest.TestCase):
         self.assertEqual(row["merged"], 0)
 
     def test_an_unpriced_group_keeps_null_with_its_label(self):
-        facts = enough(MIN_WORK_SAMPLE, cost_reported=False)
+        facts = enough(MIN_WORK_SAMPLE, cost=None)
         row = group(block(facts), "backend")
         self.assertIsNone(row["rubPerMerge"])
         self.assertEqual(row["rubPerMergeKind"], "unpriced")
@@ -137,11 +165,17 @@ class RubPerMergeTests(unittest.TestCase):
 
     def test_a_measured_group_divides_by_its_merges(self):
         facts = [fact("a", cost=40.0), fact("b", cost=60.0), fact("c", cost=20.0),
-                 fact("d", cost=0.0, outcome="closed", cost_reported=False)]
+                 fact("d", cost=0.0, outcome="closed", cost_kind="unknown")]
         row = group(block(facts), "backend")
         self.assertEqual(row["merged"], 3)
         self.assertAlmostEqual(row["rubPerMerge"], 40.0, places=4)
-        self.assertEqual(row["rubPerMergeKind"], "measured")
+        # 120.0 over three merges. The fourth row is a rubric zero the money
+        # read left unpriced (`cost_kind = unknown`, as `priced_only` writes a
+        # dispatch it cannot price). `kind_of` asks `costReported > 0` of every
+        # row, and this one now maps to `costReported = 0` instead of the old
+        # fixture's invented `costReported = 60`, so the group is honestly
+        # `estimate`, not `measured`.
+        self.assertEqual(row["rubPerMergeKind"], "estimate")
 
 
 class InvariantTests(unittest.TestCase):
@@ -179,27 +213,61 @@ class InvariantTests(unittest.TestCase):
                           if row["project"] == "alpha")
         alpha = next(entry for entry in result["projects"]
                      if entry["project"] == "alpha")
-        self.assertAlmostEqual(facts_spend + 6.0, alpha["spendRub"], places=4,
-                              msg="Σ over alpha's agents + its owner != alpha")
+        # The owner is not an agent group, so alpha's own row is the agents'
+        # sum plus the remainder the block names in `other`. Both are derived
+        # from the grouping, never from a literal: retuning the owner's cost in
+        # the fixture moves `other` and the assertion follows it.
+        alpha_agents = {row["agent"] for row in result["agents"]
+                        if row["project"] == "alpha"}
+        self.assertEqual(alpha_agents, {"backend", "reviewer"},
+                         "the fixture's agent grouping changed")
+        remainder = result["other"]["spendRub"]
+        self.assertEqual(remainder, 6.0,
+                         "three owner sessions at 2.0 each: 3 x 2.0 = 6.0")
+        self.assertAlmostEqual(facts_spend + remainder, alpha["spendRub"],
+                               places=4,
+                               msg="Σ over alpha's agents + its owner != alpha")
 
     def test_a_penny_that_cannot_be_placed_is_named(self):
-        """A half-kopeck share: the residual carries what the rows cannot place."""
-        facts = ([fact("x%d" % i, project="a", agent="backend", cost=0.33335)
+        """A real sub-kopeck: the residual carries what the rounded rows cannot place.
+
+        `_residual` is *defined* as `grand - sum(projects)`, so asserting only
+        `placed + residual == total` restates the definition and cannot fail,
+        and `residual is not None` is always true (`0.0` is a number). This
+        case pins a residual that is neither.
+
+        One project, two agents, five rows each at `0.0000105` and `0.0000175`.
+        Each agent's five rows `round4` to `0.0001`, so two agents place
+        `0.0002`. The project row is the same ten rows in one bucket; their
+        float sum lands just under `0.00015`, so `round4` gives it `0.0001`.
+        The grand total is the sum of the two agent groups, `0.0002`. The
+        project axis therefore places `0.0001` against a `0.0002` total and
+        names the missing penny: `0.0002 - 0.0001 = 0.0001`.
+        """
+        facts = ([fact("x%d" % i, project="p", agent="alpha", cost=0.0000105)
                   for i in range(MIN_WORK_SAMPLE)]
-                 + [fact("y%d" % i, project="b", agent="backend", cost=0.33335)
+                 + [fact("y%d" % i, project="p", agent="beta", cost=0.0000175)
                     for i in range(MIN_WORK_SAMPLE)])
         result = block(facts)
-        placed = sum(entry["spendRub"] or 0.0 for entry in result["projects"])
-        self.assertIsNotNone(result["residual"], "a residual must be a number, not null")
-        self.assertAlmostEqual(placed + result["residual"],
-                               result["total"]["spendRub"], places=4)
+        per_project = [entry["spendRub"] for entry in result["projects"]]
+        self.assertEqual(per_project, [0.0001],
+                         "the ten rows in one project bucket round4 to 0.0001")
+        placed = sum(per_project)
+        self.assertEqual(result["total"]["spendRub"], 0.0002,
+                         "0.0001 + 0.0001, the two agent groups")
+        self.assertEqual(result["residual"], round4(result["total"]["spendRub"] - placed),
+                         "the residual must be the total minus the placed rows")
+        self.assertEqual(result["residual"], 0.0001,
+                         "0.0002 total against 0.0001 in projects")
+        self.assertEqual(result["shares"]["sumRub"], round4(placed),
+                         "`shares.sumRub` is the placed sum, not the grand total")
 
 
 class RatioTests(unittest.TestCase):
     """`efficiencyRatio` is null on a zero denominator, never infinity or `ZeroDivisionError`."""
 
     def test_a_zero_spend_share_gives_null(self):
-        facts = enough(MIN_WORK_SAMPLE, cost_reported=False)
+        facts = enough(MIN_WORK_SAMPLE, cost=None)
         facts += [fact("z%d" % i, project="beta", agent="backend", cost=9.0)
                   for i in range(MIN_WORK_SAMPLE)]
         row = group(block(facts), "backend", project="alpha")
