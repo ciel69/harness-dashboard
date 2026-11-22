@@ -159,8 +159,7 @@ class Subscriber:
                 # re-read is all a subscriber needs, so this message is folded
                 # into it - the owed `reload` takes this revision (the newest one
                 # missed) and the message itself is not queued. A dead
-                # subscriber is bounded at one message, never at a reload per
-                # collapse.
+                # subscriber is bounded at one message, never at a reload per collapse.
                 self._reload_owed["revision"] = revision
                 return False
             try:
