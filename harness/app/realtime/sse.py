@@ -178,7 +178,7 @@ def hold(stream, subscriber, watch, first, stamp=None, clock=None,
     `stop()` is the caller's own deadline; `None` means the connection decides.
     `writer(stream, message)` is the one seam a second transport needs: `None`
     is `write` (SSE), and a WebSocket passes a function that turns the same
-    envelope dict into an RFC 6455 text frame (`ws_sink` in
+    envelope dict into an RFC 6455 text frame (`ws_writer` in
     `handlers/events.py`). Nothing else in this loop knows the transport, so one
     loop serves both and they cannot drift apart. Cleanup is not this function's:
     call `finish(bus, subscriber)` in a `finally`.

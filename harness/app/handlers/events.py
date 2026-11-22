@@ -34,7 +34,7 @@ and nowhere else:
 
 **One loop, two writers.** `sse.hold` takes a `stream` with `write(bytes)` and
 answers `False` on a broken connection; a WebSocket wants framed messages, not
-JSON drafts with a blank line. `ws_sink` is the adapter: `write()` hands the
+JSON drafts with a blank line. `ws_writer` is the adapter: `write()` hands the
 bytes `protocol.wire` produced to `Connection.send_bytes(TEXT)`, so the same
 `hello`/`invalidate`/`reload` dicts leave as the same JSON bytes on either
 transport - which is what "transport is swappable" means and the reason the loop
