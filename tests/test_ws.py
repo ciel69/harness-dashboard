@@ -40,16 +40,28 @@ Round two (rt-6) adds the transport's limits and its read side, one test each:
 11. a frame whose declared length exceeds `MAX_FRAME` is refused with a `1009`
     close *without* the payload being read;
 12. three continuation frames that together exceed `MAX_MESSAGE` are refused;
-13. a first frame with `fin=0` and then silence ends at the deadline passed to
-    `recv` (a short one here) rather than hanging the reader;
-14. `_read_exact` tells an idle socket (a timeout before any byte) from a
-    broken one (a closed peer raises);
+13. a first frame with `fin=0` and then silence ends at the message deadline
+    rather than hanging the reader;
+14. an idle socket (a timeout before any byte) answers `None`; a closed peer
+    raises;
 15. the endpoint answers a client `ping` with a `pong` carrying the same
     payload - over a real socket, not a unit stub;
 16. `HEAD /api/events` with upgrade headers answers no `101`.
 
-The waits are short by construction: `recv` takes a `timeout`, and every
-endpoint assertion reads with a deadline rather than sleeping a fixed period.
+Round three splits the one read timeout into two, and each half gets its owner:
+
+17. two header bytes and then silence is a `ConnectionError` out of `recv` -
+    the first byte of a frame may time out, any later byte may not;
+18. a `_Reader` over such a connection drops its subscriber and leaves no thread
+    alive - the silent death the split timeout used to cause;
+19. fragments 300 ms apart but inside the message deadline are reassembled
+    intact, with a small `idle_timeout` and a generous `message_deadline`;
+20. a message that outlives its deadline raises `ConnectionError`;
+21. a 1 MiB frame dribbled in past the deadline is refused - the per-read
+    recompute, not a per-frame one.
+
+The waits are short by construction: `recv` takes the two deadlines explicitly,
+and every endpoint assertion reads with a deadline rather than sleeping.
 
 Stdlib only, no network beyond loopback, no writes outside temp dirs.
 """
@@ -71,6 +83,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from harness.app import server as web  # noqa: E402
+from harness.app.handlers import events as handler_events  # noqa: E402
 from harness.app.realtime import protocol, sse, ws  # noqa: E402
 from harness.app.realtime.bus import Bus  # noqa: E402
 from harness.app.realtime.watcher import Watcher, watched  # noqa: E402
@@ -237,7 +250,7 @@ class FrameTests(unittest.TestCase):
                 self.assertEqual(payload, data, "server-to-client %d bytes" % size)
 
                 self.send(ws.TEXT, data)
-                answer = self.connection.recv(timeout=5.0)
+                answer = self.connection.recv(idle_timeout=5.0, message_deadline=30.0)
                 self.assertIsNotNone(answer, "client-to-server %d bytes" % size)
                 self.assertEqual(answer[0], ws.TEXT)
                 self.assertEqual(answer[1], data, "client-to-server %d bytes" % size)
@@ -254,14 +267,14 @@ class FrameTests(unittest.TestCase):
     def test_a_masked_client_frame_is_unmasked(self):
         """A masked frame is the normal case; the payload arrives intact."""
         self.send(ws.TEXT, b"masked payload")
-        answer = self.connection.recv(timeout=5.0)
+        answer = self.connection.recv(idle_timeout=5.0, message_deadline=30.0)
         self.assertEqual(answer, (ws.TEXT, b"masked payload"))
 
     def test_an_unmasked_client_frame_raises(self):
         """RFC 6455 section 5.1: an unmasked client frame is a protocol error."""
         self.send(ws.TEXT, b"unmasked", mask=None)
         with self.assertRaises(ConnectionError):
-            self.connection.recv(timeout=5.0)
+            self.connection.recv(idle_timeout=5.0, message_deadline=30.0)
 
     # -- 5. fragmentation --------------------------------------------------- #
 
@@ -270,7 +283,7 @@ class FrameTests(unittest.TestCase):
         self.send(ws.TEXT, b"one ", fin=False)
         self.send(ws.CONTINUATION, b"two ", fin=False)
         self.send(ws.CONTINUATION, b"three", fin=True)
-        self.assertEqual(self.connection.recv(timeout=5.0), (ws.TEXT, b"one two three"))
+        self.assertEqual(self.connection.recv(idle_timeout=5.0, message_deadline=30.0), (ws.TEXT, b"one two three"))
 
     def test_a_ping_between_fragments_is_answered_and_the_message_continues(self):
         """A control frame may interleave with the fragments; it does not eat them."""
@@ -279,7 +292,7 @@ class FrameTests(unittest.TestCase):
         self.send(ws.CONTINUATION, b"and half", fin=True)
         # One `recv` drains the whole split message and answers the ping on the
         # way, so the pong is on the client's end by the time it returns.
-        self.assertEqual(self.connection.recv(timeout=5.0),
+        self.assertEqual(self.connection.recv(idle_timeout=5.0, message_deadline=30.0),
                          (ws.TEXT, b"half and half"))
         opcode, payload = read_server_frame(self.client_end)
         self.assertEqual((opcode, payload), (ws.PONG, b"mid"))
@@ -292,7 +305,7 @@ class FrameTests(unittest.TestCase):
         self.send(ws.TEXT, b"after")
         # The ping is answered inside `recv` and is not the answer it returns:
         # the next message is what the caller reads.
-        self.assertEqual(self.connection.recv(timeout=5.0), (ws.TEXT, b"after"))
+        self.assertEqual(self.connection.recv(idle_timeout=5.0, message_deadline=30.0), (ws.TEXT, b"after"))
         opcode, payload = read_server_frame(self.client_end)
         self.assertEqual((opcode, payload), (ws.PONG, b"beat"))
 
@@ -301,7 +314,7 @@ class FrameTests(unittest.TestCase):
     def test_a_received_close_is_echoed_with_its_code_and_ends_the_loop(self):
         """A close frame is answered with its code; `recv` answers it, never raises."""
         self.send(ws.CLOSE, struct.pack("!H", 1001) + b"bye")
-        opcode, payload = self.connection.recv(timeout=5.0)
+        opcode, payload = self.connection.recv(idle_timeout=5.0, message_deadline=30.0)
         self.assertEqual(opcode, ws.CLOSE)
         self.assertEqual(struct.unpack("!H", payload[:2])[0], 1001)
         echoed, body = read_server_frame(self.client_end)
@@ -330,7 +343,7 @@ class FrameTests(unittest.TestCase):
         head = bytes((0x80 | ws.TEXT, 0x80 | 127)) + struct.pack("!Q", claimed)
         self.client_end.sendall(head + b"\x01\x02\x03\x04")     # header, no body
         with self.assertRaises(ConnectionError):
-            self.connection.recv(timeout=2.0)
+            self.connection.recv(idle_timeout=2.0, message_deadline=30.0)
         opcode, payload = read_server_frame(self.client_end)
         self.assertEqual(opcode, ws.CLOSE)
         self.assertEqual(struct.unpack("!H", payload[:2])[0], 1009)
@@ -361,18 +374,18 @@ class FrameTests(unittest.TestCase):
         writer = threading.Thread(target=send_all, daemon=True)
         writer.start()
         with self.assertRaises(ConnectionError):
-            self.connection.recv(timeout=10.0)
+            self.connection.recv(idle_timeout=10.0, message_deadline=30.0)
         writer.join(timeout=10)
         self.assertEqual(self.connection.close_code, 1009, "no 1009 was sent")
 
     # -- 13. one deadline for the whole message ----------------------------- #
 
     def test_a_fin_zero_frame_then_silence_ends_at_the_deadline(self):
-        """`fin=0` and nothing else ends `recv` at its deadline, not never."""
+        """`fin=0` and nothing else ends `recv` at its message deadline, not never."""
         self.send(ws.TEXT, b"start", fin=False)   # and then the client goes silent
         started = time.monotonic()
         with self.assertRaises(ConnectionError):
-            self.connection.recv(timeout=0.3)
+            self.connection.recv(idle_timeout=5.0, message_deadline=0.3)
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 3.0, "the reader did not honour the deadline")
         self.assertGreaterEqual(elapsed, 0.2, "the deadline fired too early")
@@ -385,11 +398,125 @@ class FrameTests(unittest.TestCase):
         look idle.
         """
         # Nothing sent: the wait expires with no byte at all -> idle.
-        self.assertIsNone(self.connection.recv(timeout=0.2))
+        self.assertIsNone(self.connection.recv(idle_timeout=0.2))
         # The peer goes away: the wait for the first byte is a broken socket.
         self.client_end.close()
         with self.assertRaises(ConnectionError):
-            self.connection.recv(timeout=2.0)
+            self.connection.recv(idle_timeout=2.0)
+
+    # -- 17/20. the first byte may time out, a started frame may not -------- #
+
+    def test_two_header_bytes_then_silence_is_a_broken_connection(self):
+        """A frame that stops after its first two bytes is dead, not idle.
+
+        The first byte may time out - that is an idle stream - but a frame the
+        client has begun and abandoned is half-open, so `recv` must raise, not
+        answer `None` (which a loop would re-read forever, leaving the
+        subscriber in the bus and the writer sending into nothing). The message
+        deadline is short so the test costs a fraction of a second.
+        """
+        self.client_end.sendall(bytes((0x81, 0x80)))   # a TEXT frame's two header bytes
+        with self.assertRaises(ConnectionError):
+            self.connection.recv(idle_timeout=5.0, message_deadline=0.3)
+
+    def test_a_message_that_outlives_its_deadline_raises(self):
+        """The deadline is absolute: a `fin=0` start and no continuation is a drop."""
+        self.send(ws.TEXT, b"start", fin=False)          # the message never finishes
+        started = time.monotonic()
+        with self.assertRaises(ConnectionError):
+            self.connection.recv(idle_timeout=5.0, message_deadline=0.3)
+        self.assertLess(time.monotonic() - started, 3.0)
+
+    # -- 19. a slow message inside the deadline still arrives whole --------- #
+
+    def test_fragments_inside_the_deadline_are_reassembled_though_slow(self):
+        """Idle timeout 0.1 s, deadline 5 s, fragments 0.3 s apart: one message.
+
+        The reader polls every `sse.POLL_SECONDS`, so a message whose parts take
+        a third of a second cannot be judged by the poll - it must be judged by
+        the message deadline. This is the live client the old single number
+        disconnected for network jitter alone.
+        """
+        def deliver():
+            self.send(ws.TEXT, b"one ", fin=False)
+            time.sleep(0.3)
+            self.send(ws.CONTINUATION, b"two ", fin=False)
+            time.sleep(0.3)
+            self.send(ws.CONTINUATION, b"three", fin=True)
+
+        sender = threading.Thread(target=deliver, daemon=True)
+        sender.start()
+        answer = self.connection.recv(idle_timeout=0.1, message_deadline=5.0)
+        sender.join(timeout=5)
+        self.assertEqual(answer, (ws.TEXT, b"one two three"))
+
+    # -- 21. the deadline holds *inside* a frame ---------------------------- #
+
+    def test_a_large_frame_dribbled_past_the_deadline_is_refused(self):
+        """A 1 MiB frame dribbled in ends at the deadline, not at its last byte.
+
+        `settimeout` once per frame would let the payload arrive for as long as
+        the socket's own timeout allows on every read; the remaining budget is
+        recomputed before each read, so the frame is refused at the deadline
+        even though every individual read arrived in time.
+        """
+        length = ws.MAX_FRAME
+        head = (bytes((0x80 | ws.BINARY, 0x80 | 127)) + struct.pack("!Q", length)
+                + b"\x01\x02\x03\x04")
+        self.client_end.sendall(head + b"pad\x00")        # head, then some payload
+
+        def dribble():
+            # A chunk each 50 ms: every read succeeds well inside any one read's
+            # timeout, but the whole frame outlives a 0.4 s deadline for minutes.
+            try:
+                for _ in range(200):
+                    self.client_end.sendall(b"pad\x00" * 128)
+                    time.sleep(0.05)
+            except OSError:
+                pass                                   # the server gave up
+
+        sender = threading.Thread(target=dribble, daemon=True)
+        sender.start()
+        started = time.monotonic()
+        with self.assertRaises(ConnectionError):
+            self.connection.recv(idle_timeout=5.0, message_deadline=0.4)
+        self.assertLess(time.monotonic() - started, 3.0,
+                        "the per-read recompute did not hold")
+        sender.join(timeout=5)
+
+
+class ReaderTests(unittest.TestCase):
+    """The read side on its own thread: what a socket that stops does to the bus."""
+
+    def test_a_reader_over_a_stalled_frame_drops_its_subscriber(self):
+        """A frame of two header bytes and then silence ends the reader, not the bus.
+
+        This is the failure the split timeout exists to prevent: a `_Timeout`
+        escaping `recv` would kill the thread silently, the subscriber would stay
+        in the bus and the writer would keep sending to a peer that is gone.
+        """
+        server_end, client_end = socket.socketpair()
+        bus = Bus()
+        connection = ws.Connection(server_end)
+        subscriber = bus.subscribe(label="ws-stalled")
+        reader = handler_events._Reader(connection, bus, subscriber, message_deadline=0.3)
+        try:
+            reader.start()
+            client_end.sendall(bytes((0x81, 0x80)))   # a TEXT frame's header, no more
+            self.assertEqual(bus.count(), 1)
+            deadline = time.time() + 5
+            while bus.count() and time.time() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(bus.count(), 0, "the reader left its subscriber in the bus")
+            reader.join(timeout=5)
+            self.assertFalse(reader.is_alive(), "the reader thread never returned")
+        finally:
+            connection.close()
+            try:
+                client_end.close()
+            except OSError:
+                pass
+            bus.close()
 
 
 class EndpointTests(unittest.TestCase):

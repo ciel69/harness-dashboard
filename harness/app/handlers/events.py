@@ -49,6 +49,18 @@ answered by `Connection` itself, a `close` ends the stream cleanly, and a
 `CLOSED` sentinel - and one `Connection.close`. `sse.hold` still owns the
 `hello`/`invalidate`/`reload`/idle-`ping` order; the reader only ends it.
 
+**Two clocks on the read, not one.** The reader's wait for the *start* of a
+message is the poll interval (`sse.POLL_SECONDS`, 0.25 s), so `stop()` is noticed
+between frames and a quiet socket keeps a subscriber without being dropped. That
+same number is not a message's deadline: a client legitimately slow - jitter, a
+sleeping laptop, a big frame - may take longer to finish a message it has
+already started, and disconnecting it at a quarter of a second would cut live
+clients off for no fault of theirs. So the read carries two: `idle_timeout` is
+the poll (expiry is `None`, the loop ticks again) and `message_deadline` is
+`MESSAGE_SECONDS`, an absolute budget for one message from its first byte, so a
+half-open frame cannot hang the thread forever. A message over the budget is a
+`ConnectionError` and the subscriber is dropped.
+
 Read-only by construction: the request reads `watcher` and `bus`, and the loop
 does the same. Nothing here writes a file or builds a payload.
 """
@@ -69,6 +81,16 @@ NO_STACK = ("this process was started without the realtime watcher; "
 
 # The response when a request asks to upgrade and cannot be honoured.
 BAD_UPGRADE = "the WebSocket upgrade on GET %s is not a valid RFC 6455 request" % ROUTE
+
+# How long one client *message* may take once its first byte has arrived, in
+# seconds: every fragment and every byte of every frame. Not the poll interval -
+# a client may be slow (network jitter, a sleeping laptop, a large frame over a
+# thin link) and must not be cut off mid-message for it - but it may not take
+# forever either: a half-open frame would otherwise pin this reader thread to a
+# socket that will never finish, and the subscriber with it. Thirty seconds is
+# two orders above the sub-millisecond a real envelope needs and well under the
+# 45-minute window a livelock would cost.
+MESSAGE_SECONDS = 30.0
 
 
 def handles(route):
@@ -200,20 +222,27 @@ class _Reader(threading.Thread):
     and `handle_upgrade`'s `finally` closes it too).
     """
 
-    def __init__(self, connection, bus, subscriber):
+    def __init__(self, connection, bus, subscriber, message_deadline=MESSAGE_SECONDS):
         super().__init__(name="ws-reader", daemon=True)
         self.connection = connection
         self.bus = bus
         self.subscriber = subscriber
+        # The per-message budget is a parameter so a test can hold one open
+        # without waiting out the production thirty seconds; the number itself
+        # is one constant, `MESSAGE_SECONDS`.
+        self.message_deadline = message_deadline
         self._halt = threading.Event()
 
     def run(self):
         """Read until the client closes, the socket breaks or the loop ended."""
         while not self._halt.is_set():
             try:
-                # A short poll lets `stop()` interrupt a quiet socket; the read
-                # is idempotent and the deadline only bounds one idle stretch.
-                message = self.connection.recv(timeout=sse.POLL_SECONDS)
+                # The poll is the *idle* wait, not the message's deadline: a
+                # short wait lets `stop()` interrupt a quiet socket, and a
+                # message that started but has not finished is judged by its
+                # own budget, not by the poll interval.
+                message = self.connection.recv(idle_timeout=sse.POLL_SECONDS,
+                                               message_deadline=self.message_deadline)
             except ConnectionError:
                 self._drop()
                 return
