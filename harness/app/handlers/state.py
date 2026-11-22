@@ -4,12 +4,20 @@ The payload is the one `harness.app.payload.build_payload` assembles and this
 module does not change a byte of it: a request adds a response header and one
 short-circuit.
 
-* `ETag: "<revision>"` - the payload's own `revision` field, quoted as an entity
-  tag. There is no second number to keep in step, so the tag and the content
-  hash cannot disagree.
+* `ETag: W/"<revision>"` - the payload's own `revision` field, quoted as a weak
+  entity tag. There is no second number to keep in step, so the tag and the
+  content hash cannot disagree; weak, because the revision is a hash of the
+  payload with clock-derived and live-tail fields masked (see `etag_for`).
 * `If-None-Match` equal to that tag -> **304**, no body, the same `ETag`. The
-  client already holds exactly this document.
+  client already holds this document.
 * Anything else (no header, another tag) -> 200 with the payload.
+
+One answer carries **no** validator: a narrowed request whose sections include a
+block the revision masks out (`summary.logs`, a live tail). The revision cannot
+say whether that block moved, so a 304 on it would freeze the very panel that
+exists to watch the tail grow; the answer is `200` with `Cache-Control:
+no-store` instead. The full answer keeps its tag: the client refetches the whole
+board on an invalidate, and there the tag means "nothing but the tail moved".
 
 `?sections=a,b` cuts the payload exactly as `--sections` does. The names are
 resolved before the build so an unknown one costs a 400 that names it, not a
@@ -59,6 +67,21 @@ def etag_for(payload):
     the marker before matching, so a client that sends back either form matches.
     """
     return 'W/"%s"' % payload.get("revision")
+
+
+def carries_live_tail(payload):
+    """True when this answer carries a block the revision deliberately masks.
+
+    `summary.logs` counts lines in runtime log files that unrelated processes
+    append to continuously, so `views.volatile.HASH_MASKS` takes it out of the
+    revision (see that table). The revision then cannot say whether the block
+    moved - which is the intended trade on the full answer and a trap on a
+    narrowed one: `?sections=summary.logs` exists to watch the tail grow, and a
+    304 for it would freeze the panel. So an answer that carries the tail while
+    being asked for a named selection offers no validator at all.
+    """
+    summary = payload.get("summary")
+    return isinstance(summary, dict) and bool(summary.get("logs"))
 
 
 def requested_sections(path):
@@ -168,6 +191,12 @@ def handle(request, ctx, path):
     else:
         payload = payload_builder.build_payload(ctx, sections)
     etag = etag_for(payload)
+    if sections is not None and carries_live_tail(payload):
+        # The named selection is (or contains) a block the revision masks, so
+        # the revision is no validator for it: the client asks again and gets
+        # the tail as it is now. See `carries_live_tail`.
+        request.send_json(200, payload, {"Cache-Control": "no-store"})
+        return
     if str(payload.get("revision")) in _offered_tags(request):
         request.send_not_modified(etag)
         return

@@ -194,6 +194,29 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(status, 200, "a different tag must ask for the payload")
             self.assertTrue(body, "the 200 carries the payload again")
 
+    def test_a_narrowed_live_tail_offers_no_validator(self):
+        """`?sections=summary.logs` cannot be validated by the revision.
+
+        The log counters are masked out of the revision, so the revision cannot
+        say whether the tail moved; a 304 for this answer would freeze the panel
+        that exists to watch the tail grow. A still block beside it keeps its
+        validator and its 304.
+        """
+        with parity.stamped_fixture():
+            status, headers, body = self.get("/api/state?sections=summary.logs")
+            self.assertEqual(status, 200)
+            self.assertIn("logs", json.loads(body).get("summary", {}),
+                          "the fixture has no summary.logs to narrow to")
+            self.assertIsNone(headers.get("etag"),
+                              "a masked block must not be given a validator")
+            self.assertEqual(headers.get("cache-control"), "no-store")
+            _status, still, _body = self.get("/api/state?sections=ledger")
+            tag = still.get("etag")
+            self.assertTrue(tag, "a still section keeps its validator")
+            status, _headers, body = self.get("/api/state?sections=ledger",
+                                              {"If-None-Match": tag})
+            self.assertEqual(status, 304, "a still section still answers 304")
+
     # -- 4. health ---------------------------------------------------------- #
 
     def test_health_is_json(self):
