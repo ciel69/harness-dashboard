@@ -10,6 +10,7 @@ import { svgEl, niceStep, hostWidth, visibleBuckets } from './charts/svg.js';
 import { factorValue, medianOf, dayTipHtml, tipCard, priceTipCard, chartBand, openChartTip, placeChartTip, closeChartTip, scheduleChartTipClose, cancelChartTipClose, FACTOR_LABEL } from './tips.js';
 import { renderSpendChart } from './charts/spend.js';
 import { renderHeatmap } from './views/heatmap.js';
+import { renderAgents } from './views/agents.js';
 import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
 
 /* Tip close is deferred so the pointer can travel from a chart band into the
@@ -329,6 +330,7 @@ const VIEW_RENDERERS = {
   overview: renderOverview,
   tasks: renderTasks,
   money: renderMoney,
+  agents: renderAgents,
   projects: renderProjects,
   rules: renderRules,
   evals: renderEvals,
@@ -681,6 +683,7 @@ function renderAll() {
   guard(t('tab.overview'), renderOverview);
   guard(t('tab.tasks'), renderTasks);
   guard(t('tab.money'), renderMoney);
+  guard(t('tab.agents'), renderAgents);
   guard(t('tab.projects'), renderProjects);
   guard(t('tab.rules'), renderRules);
   guard(t('tab.evals'), renderEvals);

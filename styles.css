@@ -1032,3 +1032,23 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 @media (prefers-reduced-motion: reduce) {
   .heat-cell { transition: none; }
 }
+
+/* ---------- agents ---------- */
+
+.agents-group { margin: 16px 0 8px; }
+.agents-group:first-of-type { margin-top: 6px; }
+.agents-table td { white-space: normal; vertical-align: top; }
+.agents-table .agent-name { white-space: nowrap; }
+.agent-cell { min-width: 120px; }
+.agent-value { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--text); }
+.agent-note { color: var(--dim); font-size: 11px; margin-top: 2px; }
+.agent-note-warn { color: var(--yellow); }
+.agent-marker { color: var(--dim); font-size: 10.5px; margin-top: 3px; font-family: var(--mono); opacity: .8; }
+.agent-cell-undeclared { color: var(--dim); font-size: 11.5px; }
+/* not-runtime is a wall (dashed, flat); not-captured is a gap we can close (solid blue). */
+.agent-state-not-runtime .chip { border-style: dashed; background: transparent; }
+.agent-state-not-captured .chip { border-style: solid; }
+.agents-owner { margin-top: 26px; background: var(--bg-soft); border-style: dashed; }
+.agents-owner-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 18px; margin: 0; }
+.agents-owner-facts dt { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; }
+.agents-owner-facts dd { margin: 2px 0 0; color: var(--text); }
