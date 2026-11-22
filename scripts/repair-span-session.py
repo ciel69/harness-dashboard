@@ -35,9 +35,9 @@ import sys
 
 
 def _rows(conn):
-    """`(span_id, session_id)` of every span, ordered for a stable report."""
+    """`(span_id, session_id, parent_span_id)` of every span, by id for a stable report."""
     return [tuple(row) for row in conn.execute(
-        "SELECT span_id, session_id FROM spans ORDER BY span_id")]
+        "SELECT span_id, session_id, parent_span_id FROM spans ORDER BY span_id")]
 
 
 def _record_id(runtime, raw):
@@ -64,6 +64,17 @@ def _record_span(span_id, runtime, raw):
     return span_id
 
 
+def _parent(plan_by_old, parent_id):
+    """The record form of a parent id, from the row the plan already moves.
+
+    `parent_span_id` was written from the *raw* span id, so an old `tool` row
+    points at a turn id that no longer exists after the rewrite. The turn's new
+    id is already in the plan keyed by its old one; a parent that is not in the
+    plan (a live row, a row of another runtime) is left exactly as it was.
+    """
+    return plan_by_old.get(parent_id, parent_id)
+
+
 def _runtime_of(span_id):
     """The runtime segment of a span id: its first `:`-delimited part, or None."""
     head = str(span_id or "").split(":", 1)[0]
@@ -71,16 +82,19 @@ def _runtime_of(span_id):
 
 
 def plan(conn):
-    """`[(span_id, old_session_id, new_session_id, new_span_id)]` that can join.
+    """`[(span_id, old_session_id, new_session_id, new_span_id, old, new_parent)]`.
 
     A row is a candidate when its `session_id` is not itself a session record
     and `runtime:session_id` is one. Everything else - an already-correct row, a
     live span from the plugin, a row whose session was never ingested - is not
-    in the plan and is counted as untouched by `repair`.
+    in the plan and is counted as untouched by `repair`. A candidate's
+    `parent_span_id` is rewritten in the same pass when its parent is another
+    planned row, so the drill-down tree keeps its turn->tool nesting.
     """
     known = {row[0] for row in conn.execute("SELECT id FROM sessions")}
+    rows = _rows(conn)
     moves = []
-    for span_id, session_id in _rows(conn):
+    for span_id, session_id, parent in rows:
         raw = str(session_id or "")
         if not raw or raw in known:
             continue
@@ -90,9 +104,10 @@ def plan(conn):
         record = _record_id(runtime, raw)
         if record not in known:
             continue
-        new_span = _record_span(span_id, runtime, raw)
-        moves.append((span_id, session_id, record, new_span))
-    return moves
+        moves.append([span_id, session_id, record,
+                      _record_span(span_id, runtime, raw), parent])
+    renames = {move[0]: move[3] for move in moves}
+    return [tuple(move[:4]) + (_parent(renames, move[4]),) for move in moves]
 
 
 def join_count(conn):
@@ -105,16 +120,18 @@ def join_count(conn):
 
 
 def apply(conn, moves):
-    """Rewrite the plan in memory first, then one `span_id` update per moved row.
+    """One update per planned row: the record `span_id`, `session_id`, its parent.
 
-    The record form moves the runtime segment *inside* a span id, so writing
-    the new id under the old primary key first - and deleting the old key
-    second - never counts a row twice and never hits the key of a row it is
-    about to rewrite. An identical plan applied a second time is a no-op.
+    The record form moves the runtime segment *inside* a span id, so a new key
+    can sit between two old ones while rows are still being rewritten;
+    `PRAGMA defer_foreign_keys` is not needed because `spans` has no foreign
+    key, and SQLite checks a primary key per statement rather than per
+    transaction, so no new id can collide with an id still to be rewritten. An
+    identical plan applied a second time is a no-op.
     """
-    for old_span, _old, record, new_span in moves:
-        conn.execute("UPDATE spans SET span_id = ?, session_id = ? WHERE span_id = ?",
-                     (new_span, record, old_span))
+    for old_span, _old, record, new_span, parent in moves:
+        conn.execute("UPDATE spans SET span_id = ?, session_id = ?, parent_span_id = ?"
+                     " WHERE span_id = ?", (new_span, record, parent, old_span))
     conn.commit()
 
 
@@ -134,7 +151,7 @@ def repair(db_path, dry_run=False):
             "after": after[0], "after_total": after[1],
             "moved": len(moves), "left": before[1] - len(moves),
             "sample": [{"span_id": old_span, "from": old, "to": record}
-                       for old_span, old, record, _new in moves[:3]]}
+                       for old_span, old, record, _new, _parent in moves[:3]]}
 
 
 def _report(result):
