@@ -1,4 +1,4 @@
-"""`views/efficiency.py` - one row per `(project, agent)`: friction score and shares.
+"""`views/efficiency.py` - one row per agent (pooled) and per project: score and shares.
 
 `.opencode/specs/telemetry-plane` task 11. The day buckets already score a
 day's efficiency in `views/activity_buckets.py`; this block asks the same
@@ -23,11 +23,20 @@ rubles), so one row is priced one way. A fact whose `cost_kind` is not priced
 `costReported: 0`, which keeps it out of the bucket without losing the row: the
 sort is preserved, never guessed as measured.
 
+`agents` is the **pooled** axis: one row per agent across every project it
+worked in (`Requirements 9.4`). Pooling is not an average of the per-project
+rates - a mean of rates lets a small project with one bad week outweigh a big
+healthy one - so the group's rows are concatenated and the pool is scored by the
+very same `_score` / `groups_view.total` a `(project, agent)` group uses. The
+`(project, agent)` split lives in `projects[].agents`, where it belongs.
+
 Three decisions are visible here rather than hidden in the arithmetic:
 
 * **The score needs `MIN_WORK_SAMPLE` tasks.** A group of four is `effScore:
   null` with its own `tasks` count and the sample it needed - a number computed
   off four rows would be noise with a decimal point (`P1`: no source, no number).
+  The floor is read off the pool, so an agent whose single project would have
+  qualified still gets `null` when its pooled work is thin.
 * **The owner is not an agent.** Only `origin = dispatch` sessions with a
   dispatch id and a strong join form the agent rows (task 10's rule, and
   `views/efficiency_groups` owns it); the owner's interactive work and every
@@ -48,6 +57,7 @@ holds:
 
     sum(projects[].spendRub) + residual == total.spendRub
     sum(agents[].spendRub) ++ other.spendRub == total.spendRub
+    sum(projects[].agents[].spendRub) ++ other.spendRub == total.spendRub
 
 Rounding is `round4`, the one the money code uses; a penny that cannot be
 placed under 4 decimals goes into `residual` instead of letting two sums differ.
@@ -234,12 +244,56 @@ def _other_row(other, grand, merged_all):
     }
 
 
+def _agent_row(agent, members, grand, merged_all):
+    """The pooled row of one agent: same fields as a `(project, agent)` row.
+
+    `members` are the agent's groups of every project concatenated, so the pool
+    is scored and priced by the same `_score` / `groups_view.total` a single
+    group uses - `rubPerMerge` is `sum(rub) / count(merged)` over the pool, not
+    the mean of the per-project rates (9.4).
+    """
+    spent = groups_view.total(members)
+    score, factors, tasks = _score(members)
+    per_merge, per_merge_kind = _per_merge(members, spent)
+    merged = sum(1 for row in members if row.get("outcome") == "merged")
+    merge_share = _ratio(merged, merged_all)
+    spend_share = (_ratio(spent[0], grand[0])
+                   if spent[1] == grand[1] else None)
+    return {
+        "project": None, "agent": agent, "kind": KIND_AGENT,
+        "tasks": tasks,
+        "merged": merged,
+        "effScore": score,
+        "effFactors": factors,
+        "effSample": {"tasks": tasks, "needed": MIN_WORK_SAMPLE},
+        "spendRub": spent[0],
+        "rubKind": spent[1],
+        "rubPerMerge": per_merge,
+        "rubPerMergeKind": per_merge_kind,
+        "mergeShare": merge_share,
+        "spendShare": spend_share,
+        "efficiencyRatio": _efficiency_ratio(merge_share, spend_share),
+    }
+
+
+def _agents(grouped, grand, merged_all):
+    """One row per agent, pooled across its projects (`Requirements 9.4`)."""
+    by_agent = {}
+    for (_project, agent), members in grouped.items():
+        by_agent.setdefault(agent, []).extend(members)
+    return [_agent_row(agent, by_agent[agent], grand, merged_all)
+            for agent in sorted(by_agent)]
+
+
 def _projects(grouped, other, grand, merged_all):
     """One row per project: its agents' rows and merges, `other` attributed.
 
-    The remainder sessions carry a `repo` of their own, so they are placed in the
-    project they belong to - the `other` row is the *agent* axis's remainder, not
-    the project axis's, which is what lets `sum(projects) == the harness total`.
+    `agents` is the project's own `(project, agent)` split - the one detail the
+    pooled `agents` axis cannot carry - and it sums to the project row. The
+    remainder sessions carry a `repo` of their own, so they are placed in the
+    project they belong to - the `other` row is the *agent* axis's remainder,
+    not the project axis's, which is what lets `sum(projects) == the harness
+    total`.
     """
     by_project = {}
     for (project, _agent), members in grouped.items():
@@ -251,15 +305,34 @@ def _projects(grouped, other, grand, merged_all):
     for project in sorted(by_project):
         members = by_project[project]
         spent = groups_view.total(members)
+        merged = sum(1 for row in members if row.get("outcome") == "merged")
         out.append({
             "project": project,
             "spendRub": spent[0],
             "rubKind": spent[1],
-            "merged": sum(1 for row in members if row.get("outcome") == "merged"),
-            "mergeShare": _ratio(sum(1 for row in members
-                                     if row.get("outcome") == "merged"), merged_all),
+            "merged": merged,
+            "mergeShare": _ratio(merged, merged_all),
             "spendShare": (_ratio(spent[0], grand[0])
                            if spent[1] == grand[1] else None),
+            "agents": _project_agents(grouped, project),
+        })
+    return out
+
+
+def _project_agents(grouped, project):
+    """The project's `(project, agent)` groups, one entry each, summing to it."""
+    out = []
+    for (member_project, agent) in sorted(grouped):
+        if member_project != project:
+            continue
+        members = grouped[(project, agent)]
+        spent = groups_view.total(members)
+        out.append({
+            "agent": agent,
+            "spendRub": spent[0],
+            "rubKind": spent[1],
+            "tasks": len(members),
+            "merged": sum(1 for row in members if row.get("outcome") == "merged"),
         })
     return out
 
@@ -292,37 +365,16 @@ def build_efficiency_block(session_facts, rows=(), window=None):
     facts = (session_facts or {}).get("sessions") or []
     grouped, other = groups_view.group(facts, list(rows or ()), window or (None, None))
 
-    totals = [(name, members) for name, members in grouped.items()]
-    rows_out = []
-    for (project, agent), members in sorted(grouped.items(),
-                                            key=lambda item: (item[0][0], item[0][1])):
-        spent = groups_view.total(members)
-        score, factors, tasks = _score(members)
-        per_merge, per_merge_kind = _per_merge(members, spent)
-        rows_out.append({
-            "project": project, "agent": agent, "kind": KIND_AGENT,
-            "tasks": tasks,
-            "merged": sum(1 for row in members if row.get("outcome") == "merged"),
-            "effScore": score,
-            "effFactors": factors,
-            "effSample": {"tasks": tasks, "needed": MIN_WORK_SAMPLE},
-            "spendRub": spent[0],
-            "rubKind": spent[1],
-            "rubPerMerge": per_merge,
-            "rubPerMergeKind": per_merge_kind,
-        })
-
     # The harness total is the sum of every group, `other` included, so the two
     # halves of the invariant are the same number read twice.
-    spent_totals = [(name, groups_view.total(members)) for name, members in totals]
+    spent_totals = [(name, groups_view.total(members))
+                    for name, members in grouped.items()]
     grand = _total(spent_totals, other)
-    merged_all = sum(row["merged"] for row in rows_out) + sum(
-        1 for row in other if row.get("outcome") == "merged")
-    for row in rows_out:
-        row["mergeShare"] = _ratio(row["merged"], merged_all)
-        row["spendShare"] = (_ratio(row["spendRub"], grand[0])
-                             if row["rubKind"] == grand[1] else None)
-        row["efficiencyRatio"] = _efficiency_ratio(row["mergeShare"], row["spendShare"])
+    merged_all = (sum(1 for members in grouped.values() for row in members
+                      if row.get("outcome") == "merged")
+                  + sum(1 for row in other if row.get("outcome") == "merged"))
+
+    rows_out = _agents(grouped, grand, merged_all)
     other_row = _other_row(other, grand, merged_all)
 
     projects = _projects(grouped, other, grand, merged_all)

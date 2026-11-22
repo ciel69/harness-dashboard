@@ -11,6 +11,8 @@ five frictions - two definitions of "efficiency" would drift within a month.
 What each case pins:
 
 * five tasks get a score; four get `effScore: null` with their own count;
+* one agent in two projects has one pooled row: the pooled rate, not the mean
+  of the two project rates (requirement 9.4), and the floor is read off the pool;
 * a group that merged nothing gets `rubPerMerge: null`, never zero;
 * the two sums in the brief are equal on a fixture with several projects and
   agents - `sum(agents) == the project` and `sum(projects) == the harness`;
@@ -178,6 +180,83 @@ class RubPerMergeTests(unittest.TestCase):
         self.assertEqual(row["rubPerMergeKind"], "estimate")
 
 
+class PooledAgentTests(unittest.TestCase):
+    """Requirement 9.4: an agent in several projects is one pooled row, not a mean."""
+
+    def pooled(self):
+        """`backend` in alpha and beta, built so pooled and mean-of-rates differ.
+
+        alpha: three merges at 60.0 each -> its rate is 60.0.
+        beta:  one merge at 9.0            -> its rate is 9.0.
+        The mean of the two rates is 34.5; the pooled rate is 189.0 / 4 = 47.25.
+        A mean-of-rates implementation prints 34.5 and fails.
+        """
+        facts = ([fact("a%d" % i, project="alpha", agent="backend", cost=60.0)
+                  for i in range(3)]
+                 + [fact("b%d" % i, project="beta", agent="backend", cost=9.0)
+                    for i in range(1)])
+        return block(facts)
+
+    def test_one_agent_has_one_pooled_row(self):
+        result = self.pooled()
+        backend = [row for row in result["agents"] if row["agent"] == "backend"]
+        self.assertEqual(len(backend), 1, "an agent in two projects printed two rows")
+        self.assertIsNone(backend[0]["project"], "a pooled row carries no single project")
+        self.assertEqual(backend[0]["tasks"], 4)
+
+    def test_the_rate_is_pooled_not_the_mean_of_project_rates(self):
+        facts = self.pooled()
+        pooled = group(facts, "backend")["rubPerMerge"]
+        alpha = next(entry for entry in facts["projects"]
+                     if entry["project"] == "alpha")
+        beta = next(entry for entry in facts["projects"]
+                    if entry["project"] == "beta")
+        alpha_rate = alpha["spendRub"] / alpha["merged"]
+        beta_rate = beta["spendRub"] / beta["merged"]
+        mean_of_rates = round4((alpha_rate + beta_rate) / 2.0)
+        self.assertAlmostEqual(alpha_rate, 60.0, places=4)
+        self.assertAlmostEqual(beta_rate, 9.0, places=4)
+        self.assertAlmostEqual(pooled, 47.25, places=4,
+                               msg="the pooled rate is 189.0 rub over 4 merges")
+        self.assertNotAlmostEqual(pooled, mean_of_rates, places=4,
+                                  msg="the pooled rate equalled the mean of the "
+                                      "two rates (%.4f) - the fixture cannot tell "
+                                      "pooling from averaging" % mean_of_rates)
+        self.assertEqual(mean_of_rates, 34.5)
+
+    def test_the_floor_is_read_off_the_pool_and_can_be_already_met(self):
+        """Projects under the floor pool into a sample that scores.
+
+        alpha has three rows, beta one - neither project reaches
+        `MIN_WORK_SAMPLE` on its own, but the agent's pool of four is scored by
+        `bucket_efficiency` all the same and only the four-row floor decides.
+        The next case pins the four-row side: the pool of four is `null`.
+        """
+        under = ([fact("a%d" % i, project="alpha", agent="backend", cost=10.0)
+                  for i in range(MIN_WORK_SAMPLE - 2)]
+                 + [fact("b%d" % i, project="beta", agent="backend", cost=10.0)
+                    for i in range(1)])
+        row = group(block(under), "backend")
+        self.assertIsNone(row["effScore"], "a score was computed off a thin pool")
+        self.assertEqual(row["tasks"], MIN_WORK_SAMPLE - 1)
+        self.assertEqual(row["effSample"], {"tasks": MIN_WORK_SAMPLE - 1,
+                                            "needed": MIN_WORK_SAMPLE})
+        at_floor = under + [fact("c0", project="gamma", agent="backend", cost=10.0)]
+        qualifying = group(block(at_floor), "backend")
+        self.assertIsInstance(qualifying["effScore"], (int, float),
+                              "a pool of five must score across three projects")
+        self.assertEqual(qualifying["effSample"], {"tasks": MIN_WORK_SAMPLE,
+                                                   "needed": MIN_WORK_SAMPLE})
+
+    def test_the_project_agents_split_sums_to_the_project(self):
+        result = self.pooled()
+        placed = sum(member["spendRub"] or 0.0
+                     for entry in result["projects"]
+                     for member in entry["agents"])
+        self.assertAlmostEqual(placed, result["total"]["spendRub"], places=4,
+                               msg="Σ over projects[].agents != the harness total")
+
+
 class InvariantTests(unittest.TestCase):
     """The two sums of the brief, on a fixture with several projects and agents."""
 
@@ -209,17 +288,17 @@ class InvariantTests(unittest.TestCase):
 
     def test_the_agents_of_one_project_sum_to_it(self):
         result = self.fixture()
-        facts_spend = sum(row["spendRub"] or 0.0 for row in result["agents"]
-                          if row["project"] == "alpha")
         alpha = next(entry for entry in result["projects"]
                      if entry["project"] == "alpha")
-        # The owner is not an agent group, so alpha's own row is the agents'
-        # sum plus the remainder the block names in `other`. Both are derived
-        # from the grouping, never from a literal: retuning the owner's cost in
-        # the fixture moves `other` and the assertion follows it.
-        alpha_agents = {row["agent"] for row in result["agents"]
-                        if row["project"] == "alpha"}
-        self.assertEqual(alpha_agents, {"backend", "reviewer"},
+        # The `(project, agent)` split is `projects[].agents` - the pooled
+        # `agents` axis cannot carry a single project. The owner is not an agent
+        # group, so alpha's own row is the agents' sum plus the remainder the
+        # block names in `other`. Both are derived from the grouping, never from
+        # a literal: retuning the owner's cost moves `other` and the assertion
+        # follows it.
+        facts_spend = sum(member["spendRub"] or 0.0 for member in alpha["agents"])
+        self.assertEqual({member["agent"] for member in alpha["agents"]},
+                         {"backend", "reviewer"},
                          "the fixture's agent grouping changed")
         remainder = result["other"]["spendRub"]
         self.assertEqual(remainder, 6.0,
@@ -267,18 +346,44 @@ class RatioTests(unittest.TestCase):
     """`efficiencyRatio` is null on a zero denominator, never infinity or `ZeroDivisionError`."""
 
     def test_a_zero_spend_share_gives_null(self):
-        facts = enough(MIN_WORK_SAMPLE, cost=None)
-        facts += [fact("z%d" % i, project="beta", agent="backend", cost=9.0)
-                  for i in range(MIN_WORK_SAMPLE)]
-        row = group(block(facts), "backend", project="alpha")
+        # One agent, wholly unpriced: its pooled row spent nothing it can name,
+        # so the spend share is `null` and the ratio with it. Its five rows still
+        # count, so the tasks are the pool's own and none are lost.
+        row = group(block(enough(MIN_WORK_SAMPLE, cost=None)), "backend")
         self.assertEqual(row["rubKind"], "unpriced")
+        self.assertEqual(row["tasks"], MIN_WORK_SAMPLE)
         self.assertIsNone(row["spendShare"])
         self.assertIsNone(row["efficiencyRatio"])
 
+    def test_a_project_split_carries_the_unpriced_project(self):
+        """The pooled row prices what it can; the per-project split names the rest.
+
+        `backend` in alpha is unpriced and in beta is measured. The pooled row
+        sums both and labels itself `estimate` (one unpriced group inside it);
+        alpha's own entry in `projects[].agents` stays `unpriced`, so the split
+        never launders an unpriced project into money.
+        """
+        facts = (enough(MIN_WORK_SAMPLE, project="alpha", agent="backend", cost=None)
+                 + [fact("z%d" % i, project="beta", agent="backend", cost=9.0)
+                    for i in range(MIN_WORK_SAMPLE)])
+        result = block(facts)
+        alpha = next(member for member in
+                     next(entry for entry in result["projects"]
+                          if entry["project"] == "alpha")["agents"]
+                     if member["agent"] == "backend")
+        self.assertEqual(alpha["rubKind"], "unpriced")
+        self.assertIsNone(alpha["spendRub"])
+        self.assertEqual(group(result, "backend")["rubKind"], "estimate")
+
     def test_a_zero_merge_share_gives_null_not_infinity(self):
-        facts = [fact("c%d" % i, outcome="closed") for i in range(MIN_WORK_SAMPLE)]
+        # Two agents, one of whom never merges: its *pooled* row has no merge to
+        # speak of, so its share is 0.0 and the ratio is `null`. A single agent
+        # cannot show this - pooling it with its own second project would give it
+        # merges again - so the two agents are the fixture.
+        facts = [fact("c%d" % i, agent="reviewer", outcome="closed")
+                 for i in range(MIN_WORK_SAMPLE)]
         facts += enough(MIN_WORK_SAMPLE, project="beta", agent="backend")
-        row = group(block(facts), "backend", project="alpha")
+        row = group(block(facts), "reviewer")
         self.assertEqual(row["mergeShare"], 0.0)
         self.assertIsNone(row.get("efficiencyRatio"),
                           "a ratio over a zero share was printed")
