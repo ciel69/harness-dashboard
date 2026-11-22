@@ -31,6 +31,8 @@ import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
 /* boot                                                                */
 /* ------------------------------------------------------------------ */
 
+const TRANSPORT = 'sse'; // 'poll' brings the 15 s timer and the job polling back
+
 function init() {
   applyStaticLang();
   initEffMatrix();
@@ -262,7 +264,6 @@ function init() {
   });
   loadData();
   
-  const TRANSPORT = 'sse'; // 'poll' brings the 15 s timer back
   let refreshInterval = null;
   let events = null;
 
@@ -301,6 +302,7 @@ function init() {
     const handlers = {
       hello: () => {},
       ping: () => {},
+      job: (message) => onJobFrame(message.payload),
       invalidate: (message) => {
         const sections = message.payload && message.payload.sections;
         if (Array.isArray(sections) && sections.length) refreshSections(sections);
@@ -3623,6 +3625,63 @@ function noteSpaceOutcome(mode, task) {
     : t('evals.spaceAfterNone', { task })}`;
 }
 
+/* Job frames from /api/events. `waiters` holds the jobs this panel started;
+   `early` keeps the latest frame of an id nobody waits for yet, because the
+   frame can beat the POST response. Another tab's ids just age out of it. */
+const evalJobs = { waiters: new Map(), early: new Map() };
+
+function onJobFrame(payload) {
+  const id = payload && payload.id;
+  if (!id) return;
+  const waiter = evalJobs.waiters.get(id);
+  if (!waiter) {
+    evalJobs.early.set(id, payload);
+    if (evalJobs.early.size > 20) evalJobs.early.delete(evalJobs.early.keys().next().value);
+    return;
+  }
+  if (payload.state === 'started') return; // already shown as running
+  waiter.finish({
+    state: 'done', ok: payload.ok === true, code: payload.exitCode,
+    cancelled: payload.state === 'cancelled',
+  });
+}
+
+/* One GET at the start for what the frame does not carry (argv, writes); the
+   end of the job arrives as a frame, so nothing polls while it runs. */
+function waitEvalJob(jobId, started) {
+  const result = $('evals-run-result');
+  return new Promise((resolve, reject) => {
+    let info = {};
+    const ticker = setInterval(() => {
+      if (!result) return;
+      const seconds = Math.round((Date.now() - started) / 1000);
+      result.textContent = `${t('evals.runRunning')} ${seconds} ${t('evals.runSeconds')}`;
+    }, 1000);
+    const settle = (fn, value) => {
+      clearInterval(ticker);
+      evalJobs.waiters.delete(jobId);
+      fn(value);
+    };
+    evalJobs.waiters.set(jobId, {
+      finish: (frame) => settle(resolve, {
+        ...info, ...frame, seconds: Math.round((Date.now() - started) / 100) / 10,
+      }),
+    });
+    fetch(`/api/eval-job/${jobId}`, { cache: 'no-store' })
+      .then(async (response) => {
+        const job = await response.json();
+        if (response.status === 404) throw new Error(t('evals.runLost'));
+        if (!response.ok) throw new Error(job.error || `HTTP ${response.status}`);
+        info = { argv: job.argv, writes: job.writes };
+        if (job.state === 'done') { settle(resolve, job); return; }
+        const early = evalJobs.early.get(jobId);
+        evalJobs.early.delete(jobId);
+        if (early) onJobFrame(early);
+      })
+      .catch((error) => settle(reject, error));
+  });
+}
+
 async function pollEvalJob(jobId, started) {
   const result = $('evals-run-result');
   const stop = $('evals-run-stop');
@@ -3634,6 +3693,7 @@ async function pollEvalJob(jobId, started) {
     };
   }
   try {
+    if (TRANSPORT !== 'poll') return await waitEvalJob(jobId, started);
     for (;;) {
       const response = await fetch(`/api/eval-job/${jobId}`, { cache: 'no-store' });
       const job = await response.json();
