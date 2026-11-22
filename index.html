@@ -33,6 +33,7 @@
   <button type="button" role="tab" id="tab-overview" data-view="overview" aria-controls="view-overview" aria-selected="true" data-i18n="tab.overview">Overview</button>
   <button type="button" role="tab" id="tab-tasks" data-view="tasks" aria-controls="view-tasks" aria-selected="false" data-i18n="tab.tasks">Tasks</button>
   <button type="button" role="tab" id="tab-money" data-view="money" aria-controls="view-money" aria-selected="false" data-i18n="tab.money">Money</button>
+  <button type="button" role="tab" id="tab-agents" data-view="agents" aria-controls="view-agents" aria-selected="false" data-i18n="tab.agents">Agents</button>
   <button type="button" role="tab" id="tab-projects" data-view="projects" aria-controls="view-projects" aria-selected="false" data-i18n="tab.projects">Projects</button>
   <button type="button" role="tab" id="tab-rules" data-view="rules" aria-controls="view-rules" aria-selected="false" data-i18n="tab.rules">Rules</button>
   <button type="button" role="tab" id="tab-evals" data-view="evals" aria-controls="view-evals" aria-selected="false" data-i18n="tab.evals">Evals</button>
@@ -197,6 +198,17 @@
       </div>
       <p class="caption" id="money-specs-note"></p>
       <div class="table-wrap" id="money-specs"></div>
+    </div>
+  </section>
+
+  <section class="view" id="view-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
+    <div class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="agents.title">Agents</h2>
+        <span class="muted" id="agents-meta"></span>
+      </div>
+      <p class="caption" data-i18n="agents.caption">KPIs of the agents declared in the contract file.</p>
+      <div id="agents-body"></div>
     </div>
   </section>
 

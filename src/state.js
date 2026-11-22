@@ -27,7 +27,7 @@ export function initialLang() {
   return browser.indexOf('ru') === 0 ? 'ru' : 'en';
 }
 
-export const VIEWS = ['overview', 'tasks', 'money', 'projects', 'rules', 'evals', 'review'];
+export const VIEWS = ['overview', 'tasks', 'money', 'agents', 'projects', 'rules', 'evals', 'review'];
 
 export const state = {
   data: null,
