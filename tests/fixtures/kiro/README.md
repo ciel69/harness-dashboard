@@ -55,7 +55,8 @@ itself yields.
 Exercised: the envelope shape, `payload.type` as the kind, turn pairing by
 `turnId`, tool linkage to a turn by `turnId`/`executionId`, `success`/`durationMs`
 and the timestamp fallback, the `pending_interaction` -> `interaction` mapping,
-the credit running total (`creditSplit`) and the computed-sum fallback.
+the credit running total (`creditSplit`) and the `usage_summary`-sum fallback,
+both `measured` and told apart by `credit_source`.
 
 Unproven by these fixtures: a stream read *while* a run is live (a growing file, a
 `turn_start` with no `turn_end` yet), a model whose stream carries token counters

@@ -17,7 +17,8 @@ Three decisions live here:
 * **Credits are the figure Kiro reports.** ``credits()`` returns the *last*
   ``creditSplit.main`` - a monotonic running total Kiro itself keeps - marked
   `measured`; only a session without one falls back to the sum of its
-  ``usage_summary`` events, marked `computed`.
+  ``usage_summary`` events, also marked `measured` because that sum is still
+  Kiro's own events naming the figure.
 
 Read-only by construction: one ``open(..., "r")`` per stream and nothing else.
 """
@@ -37,9 +38,12 @@ USAGE, METADATA = "usage_summary", "session_metadata"
 # The metadata key whose value is Kiro's own running credit total for the session.
 CREDIT_SPLIT = "creditSplit"
 
-# `credit_kind`: a figure Kiro reports, or the sum of its executions we build when
-# Kiro reports no running total.
-CREDIT_MEASURED, CREDIT_COMPUTED = "measured", "computed"
+# `credit_kind`: Kiro's own figure. The four sorts are closed by
+# `docs/money-rules.md`, and a sum of the provider's own events is still the
+# provider naming the figure - so both credit paths are `measured`. Which path
+# produced it lives in `credit_source` (`"creditSplit"` or `"usageSummary"`),
+# which every credit row must carry.
+CREDIT_MEASURED = "measured"
 
 
 def text(value):
@@ -133,12 +137,19 @@ def turn_key(payload_value):
 
 
 def credits(records):
-    """`(credits, credit_kind, source)`: Kiro's running total, else our sum.
+    """`(credits, credit_kind, source)`: Kiro's running total, else the sum.
 
     The running total is the **last** `creditSplit` value: its `main` bucket is
     monotonic within a session, so the last event already sums every execution and
     the number is Kiro's own. Without one the value is the sum of the session's
-    `usage_summary` entries, marked `computed`. No figure is `(None, None, None)`.
+    `usage_summary` entries; `credit_kind` is `measured` either way, because a sum
+    of the provider's own events is still the provider naming the figure, and
+    `source` (`"creditSplit"` / `"usageSummary"`) is what tells the two apart.
+
+    The honest limit of the sum path: a session with no `usage_summary` for some
+    execution (an interrupted run) yields a lower bound that is still called
+    `measured`, because its executions' credits are what the owner ruled the
+    session's truthful credit figure. No figure is `(None, None, None)`.
     """
     last_split = None
     total = 0.0
@@ -159,7 +170,7 @@ def credits(records):
     if last_split is not None:
         return last_split, CREDIT_MEASURED, "creditSplit"
     if seen_usage:
-        return total, CREDIT_COMPUTED, "usageSummary"
+        return total, CREDIT_MEASURED, "usageSummary"
     return None, None, None
 
 

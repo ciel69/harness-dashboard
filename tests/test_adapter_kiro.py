@@ -194,8 +194,7 @@ class CreditTests(unittest.TestCase):
         whose sum is 2.7202820722719734 - identical to what Kiro itself reports in
         `creditSplit`. The test asserts the adapter's value equals that sum *and*
         that its source is Kiro's event, so a future change that starts summing
-        `usage_summary` would still have to report `credit_kind: "computed"` and
-        say so in `credit_source`.
+        `usage_summary` would still have to report `credit_source: "creditSplit"`.
         """
         session = one(FIXTURES / WITH_SPLIT)
         records = read_records(FIXTURES / WITH_SPLIT)
@@ -207,17 +206,18 @@ class CreditTests(unittest.TestCase):
         self.assertAlmostEqual(session.credits, sum(values))
         self.assertEqual(session.attrs["credit_source"], "creditSplit")
 
-    def test_without_a_running_total_the_sum_is_marked_computed(self):
-        """A session with no `creditSplit` gets the sum, labelled `computed`.
+    def test_without_a_running_total_the_sum_is_measured_from_usage_summary(self):
+        """A session with no `creditSplit` gets the sum of its `usage_summary`.
 
-        This is the honest half: 342 of the 406 sessions on this machine hold a
-        `usage_summary` but no running total, so their credit figure must be our
-        arithmetic - and say so rather than pretend Kiro reported it.
+        The sum is still Kiro's own events naming the figure, so it is `measured`
+        like the running total; `credit_source` is what says it came from
+        `usageSummary` rather than `creditSplit`. 342 of the 406 sessions on this
+        machine have no running total, so this is the common case, not an edge.
         """
         session = one(FIXTURES / NO_SPLIT)
         self.assertAlmostEqual(session.credits,
                                0.7014778827529021 + 0.1872631505804312)
-        self.assertEqual(session.credit_kind, "computed")
+        self.assertEqual(session.credit_kind, "measured")
         self.assertEqual(session.attrs["credit_source"], "usageSummary")
 
     def test_a_session_without_any_credit_event_reports_none_not_zero(self):

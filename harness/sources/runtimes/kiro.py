@@ -27,12 +27,14 @@ budget. Four decisions are made here:
   ``creditSplit.auxiliary`` (measured: ~0.006 credits, a near-constant background
   overhead) is **not** added: it is not the session's execution cost, and
   ``usage_summary`` - Kiro's own per-execution record - does not include it.
-* **A session with no running total still gets a number, honestly labelled.** 342
-  of the 406 sessions holding a ``usage_summary`` predate ``creditSplit``; there
-  the credits are the sum of those values and ``credit_kind`` says ``"computed"``,
-  so the screen tells Kiro's figure from our arithmetic.
-  ``attrs["credit_source"]`` names which one produced it. No figure is ``None``,
-  never a zero (P1).
+* **A session with no running total still gets a number, and it is `measured`.**
+  342 of the 406 sessions holding a ``usage_summary`` predate ``creditSplit``;
+  there the credits are the sum of those values, and that sum is still the
+  provider's own events naming the figure, so ``credit_kind`` stays
+  ``"measured"`` - the four sorts are closed by ``docs/money-rules.md``.
+  ``attrs["credit_source"]`` (``"creditSplit"`` or ``"usageSummary"``) is the
+  provenance and the only distinguisher, mandatory on every credit row. No
+  figure is ``None``, never a zero (P1).
 * **`ttft` is `"estimated"`.** No event carries a time-to-first-token, so the gap
   from a turn's ``turn_start`` to its first `assistant` event is an estimate;
   ``capability["ttft"]`` says ``estimated`` and a turn without an assistant event
