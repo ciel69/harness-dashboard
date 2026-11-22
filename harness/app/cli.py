@@ -34,6 +34,8 @@ import sys
 from harness.app import server as web
 from harness.app.jobs import EvalJobs
 from harness.app.payload import _revision_roots, build_payload
+from harness.app.realtime.bus import Bus
+from harness.app.realtime.watcher import Watcher, watched
 from harness.config import (BASE_DIR, DEFAULT_EVALS, DEFAULT_STATE_DIR, PRICING_FILE,
                             resolve_paths)
 from harness import selftest as selftest_package
@@ -107,7 +109,9 @@ def server_context(paths, host, allow_run, now=None, evals=None):
     `paths` is the resolved path map, `host` the bind address (`allow_run` was
     already narrowed by it in `main`), `evals` the process's job runner. The
     revision roots and the static table are the repository's own, computed once
-    so two requests cannot disagree about either.
+    so two requests cannot disagree about either. The realtime stack is built
+    here too, one watcher and one bus for the process: `GET /api/events` streams
+    from them, and a second watcher anywhere would be a second revision.
     """
     return web.context_for(
         paths,
@@ -119,6 +123,8 @@ def server_context(paths, host, allow_run, now=None, evals=None):
         evals=evals,
         started_at=dt.datetime.now(dt.timezone.utc),
         now=now,
+        watcher=Watcher(paths["db"], watched(paths["state_dir"])),
+        bus=Bus(clock=lambda: dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")),
     )
 
 
@@ -210,7 +216,9 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\nstopped")
     finally:
-        # A killed dashboard must not leave an eval process tree behind.
+        # A killed dashboard must not leave an eval process tree behind, nor a
+        # stream holding a subscriber: `bus.close()` wakes every open SSE loop.
         EVAL_JOBS.cancel_all()
+        ctx.bus.close()
         server.server_close()
     return 0

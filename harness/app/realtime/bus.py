@@ -136,6 +136,25 @@ class Subscriber:
                 return out
             out.append(message)
 
+    def get_next(self, timeout):
+        """The next message, waiting up to `timeout` seconds; `None` on idle or end.
+
+        The one blocking read a transport makes, kept here rather than in the
+        connection loop so the sentinel rule has a single owner: a `None` on the
+        queue (what `close()` writes) ends the stream, and a `queue.Empty`
+        (nothing arrived within `timeout`) is the idle case the caller answers
+        with a `ping`. `Subscriber.empty()` cannot tell those apart, so a
+        transport must go through this method and never around it.
+        """
+        with self._lock:
+            if self.dropped and self.queue.empty():
+                return None
+        try:
+            message = self.queue.get(timeout=max(0.0, float(timeout)))
+        except queue.Empty:
+            return None
+        return message
+
     def qsize(self):
         """How many messages are waiting - the number the transport reports."""
         with self._lock:
@@ -155,6 +174,29 @@ class Subscriber:
         """
         with self._lock:
             self.dropped = True
+
+    def close(self):
+        """`leave()` plus a wake-up: the sentinel a draining transport stops on.
+
+        A transport blocked in `queue.get(timeout=...)` cannot see `dropped`
+        flip, so a shutdown would wait for the whole timeout (one `ping`
+        period) before its thread noticed. One `None` is queued as that wake-up:
+        it is a sentinel no envelope can be (`Bus.publish` refuses a non-dict),
+        and it goes after whatever is already queued, so the transport drains
+        what it has and then meets the end. A full queue means the subscriber
+        is not reading anyway: dropping the backlog lets the sentinel in.
+        """
+        with self._lock:
+            self.dropped = True
+            try:
+                self.queue.put_nowait(None)
+            except queue.Full:
+                try:
+                    while True:
+                        self.queue.get_nowait()
+                except queue.Empty:
+                    pass
+                self.queue.put_nowait(None)
 
 
 class Bus:
@@ -236,9 +278,14 @@ class Bus:
             return sum(sub.overflowed for sub in self._subscribers)
 
     def close(self):
-        """Remove every subscriber - the server shutting down behind them."""
+        """Remove every subscriber and wake each draining transport.
+
+        `close()` is the server going away: a transport still blocked in
+        `Subscriber.get_next` must wake now rather than at its next timeout, so
+        each subscriber is woken before it leaves the table.
+        """
         with self._lock:
             subscribers, self._subscribers = self._subscribers, []
         for subscriber in subscribers:
-            subscriber.leave()
+            subscriber.close()
         return len(subscribers)

@@ -8,6 +8,7 @@ four reasons to change in one place, so the routing stays in `app/server.py`
 * `state.py`     - `GET /api/state`, `?sections=` and the `ETag`/304 contract;
 * `static.py`    - `GET /`, `/index.html`, `/styles.css`, `/dist/*`, `/src/*`;
 * `health.py`    - `GET /health`;
+* `events.py`    - `GET /api/events`, the SSE stream (realtime task 3);
 * `eval_runs.py` - `POST /api/eval-run`, `GET /api/eval-job/<id>`.
 
 Every handler receives the request (the `BaseHTTPRequestHandler` instance) and

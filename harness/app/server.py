@@ -31,9 +31,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from harness.app.handlers import eval_runs as eval_runs_handler
+from harness.app.handlers import events as events_handler
 from harness.app.handlers import health as health_handler
 from harness.app.handlers import static as static_handler
 from harness.app.handlers import state as state_handler
+from harness.app.realtime import sse as ssemod
 from harness.sources.cache import DataError, SourceCache
 
 # The name the server reports in its `Server:` header. The version travels with
@@ -41,7 +43,9 @@ from harness.sources.cache import DataError, SourceCache
 # that a process changes is a global again.
 SERVER_NAME = "HarnessDashboard"
 
-# The routes a 404 lists: the ones this server has always answered.
+# The routes a 404 lists: the ones this server has always answered. The SSE
+# stream (`/api/events`, realtime task 3) is deliberately absent - it never
+# 404s and it is opened by the page, not typed by a visitor.
 ROUTES = ["/", "/api/state", "/health", "/styles.css", "/app.js", "/app.js.map",
           "/README.md"]
 
@@ -76,6 +80,16 @@ class ServerContext:
     build_root: str = ""
     evals: object = None
     now: object = None
+    # The realtime stack the SSE route streams from (`handlers/events.py`): the
+    # process's one watcher and one bus, built by `app/cli.py`. Both default to
+    # `None` so a context that never asked for realtime answers 503 rather than
+    # inventing a second watcher - two of them would be two revisions.
+    watcher: object = None
+    bus: object = None
+    # The SSE keep-alive period (`handlers/events.py`): `realtime.sse.PING_SECONDS`
+    # (20 s) unless a test lowers it so the ping is proved in a second rather than
+    # in the time the real period would take to run.
+    ping_every: float = ssemod.PING_SECONDS
 
     def started(self):
         """The moment the process started, or now when nobody recorded one."""
@@ -235,6 +249,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             eval_runs_handler.handle_post(self, ctx, route)
         elif eval_runs_handler.handles(route):
             eval_runs_handler.handle_get(self, ctx, route)
+        elif events_handler.handles(route):
+            events_handler.handle(self, ctx)
         elif route == "/api/state":
             state_handler.handle(self, ctx, self.path)
         elif route == "/health":
@@ -245,12 +261,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
                 static=None, build_root="", evals=None, started_at=None, now=None,
-                cache=None):
+                cache=None, watcher=None, bus=None):
     """The `ServerContext` for one process, out of what the CLI decided.
 
     `static` defaults to an empty table, so a caller that only exercises the API
     answers 404 on `/` instead of reading a file it never named; a serving
-    process passes the table `app/cli.py` builds.
+    process passes the table `app/cli.py` builds. `watcher` and `bus` are the
+    realtime stack `GET /api/events` streams from and default to `None` - a
+    context without them still answers every JSON route and refuses the stream.
     """
     return ServerContext(
         paths=dict(paths or {}),
@@ -263,6 +281,8 @@ def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
         build_root=build_root,
         evals=evals,
         now=now,
+        watcher=watcher,
+        bus=bus,
     )
 
 
