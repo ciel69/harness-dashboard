@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Owner test for the session fact: one row per session (telemetry-plane 1.1-1.6).
+
+    py -3 tests/test_sessions_origin.py
+
+`.opencode/specs/telemetry-plane/requirements.md` requirement 1: every session
+earns an `origin`, a `repo`, a `purpose`, a `models[]` and a `liveness` read from
+the store's own idle signals. The reader is `sources/sessions.read_session_facts`
+(one row per session) beside the money reader `read_sessions` (one row per
+(session, provider)), which this file leaves alone.
+
+Every case is hermetic: the reader is handed a tiny store this file builds in a
+temporary directory, so the owner's real 15 GB store is never opened. `NOW` is a
+frozen clock, so a `live`/`stale` split is a property of the stamps, not of when
+the suite ran.
+
+Stdlib only, no network, no writes outside temp dirs.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from harness.sources.sessions import (  # noqa: E402
+    liveness_of, origin_of, purpose_of, read_session_facts)
+from harness.views.sessions import build_sessions_block  # noqa: E402
+
+# The reference clock every `live`/`stale` case is measured against.
+NOW = dt.datetime(2026, 11, 22, 12, 0, tzinfo=dt.timezone.utc)
+MINUTE = 60 * 1000
+
+
+def ms(moment):
+    """An aware datetime as the store's millisecond stamp."""
+    return int(moment.timestamp() * 1000)
+
+
+# The full live schema of `session_v2` the reader may read; a store missing a
+# column is a separate case below, so this one carries every column.
+SCHEMA = (
+    "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT,"
+    " title TEXT, model TEXT, time_created INTEGER, time_updated INTEGER,"
+    " time_archived INTEGER, idle_outcome TEXT)",
+    "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,"
+    " seq INTEGER, time_created INTEGER, data TEXT)",
+)
+
+
+def make_store(root, sessions, messages=()):
+    """Write a store the fact reader can read, from row dicts.
+
+    `sessions` is a list of dicts keyed by the columns above (absent -> NULL);
+    `messages` is a list of `(session, type, time_ms, data_dict)`.
+    """
+    path = Path(root) / "opencode.db"
+    connection = sqlite3.connect(str(path))
+    try:
+        for statement in SCHEMA:
+            connection.execute(statement)
+        columns = ("id", "directory", "parent_id", "title", "model",
+                   "time_created", "time_updated", "time_archived", "idle_outcome")
+        for row in sessions:
+            connection.execute(
+                "insert into session_v2 (%s) values (%s)"
+                % (", ".join(columns), ", ".join("?" for _ in columns)),
+                tuple(row.get(name) for name in columns))
+        for index, (session, kind, when, data) in enumerate(messages):
+            connection.execute(
+                "insert into session_message (id, session_id, type, seq,"
+                " time_created, data) values (?, ?, ?, ?, ?, ?)",
+                ("msg_%d" % index, session, kind, index, when, json.dumps(data)))
+        connection.commit()
+    finally:
+        connection.close()
+    return str(path)
+
+
+def facts_of(store, now=NOW):
+    """The reader's rows, keyed by `session_id`."""
+    return {row["session_id"]: row
+            for row in read_session_facts(store=store, now=now)["sessions"]}
+
+
+class OriginTests(unittest.TestCase):
+    """Requirement 1.1/1.2: an origin for every session, parent -> subagent."""
+
+    def test_every_row_has_one_of_the_five_origins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "directory": "E:/my-projects/x"}])
+            row = facts_of(store)["ses_a"]
+        self.assertIn(row["origin"], ("dispatch", "interactive", "automation",
+                                      "subagent", "probe"))
+
+    def test_no_parent_and_no_dispatch_is_interactive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "directory": "E:/my-projects/x",
+                                      "time_updated": ms(NOW)}])
+            row = facts_of(store)["ses_a"]
+        self.assertEqual(row["origin"], "interactive")
+
+    def test_a_parent_makes_it_a_subagent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "parent_id": "ses_root",
+                                      "directory": "E:/my-projects/x"}])
+            row = facts_of(store)["ses_a"]
+        self.assertEqual(row["origin"], "subagent")
+        self.assertEqual(row["parent_session_id"], "ses_root")
+
+    def test_origin_of_is_a_pure_rule(self):
+        self.assertEqual(origin_of(None), "interactive")
+        self.assertEqual(origin_of("ses_parent"), "subagent")
+
+
+class RepoTests(unittest.TestCase):
+    """Requirement 1.3: the money-truth 2.1 rule, and null for the unknown."""
+
+    def test_a_project_marker_names_the_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [
+                {"id": "ses_a", "directory": "E:/my-projects/kanji-flow/src"},
+                {"id": "ses_b", "directory": "C:/x/orca/workspaces/harness-dashboard/wt"},
+            ])
+            facts = facts_of(store)
+        self.assertEqual(facts["ses_a"]["repo"], "kanji-flow")
+        self.assertEqual(facts["ses_b"]["repo"], "harness-dashboard")
+
+    def test_an_unknown_directory_is_null_not_invented(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a",
+                                      "directory": "C:/Users/x/AppData/Local/Temp/y"}])
+            self.assertIsNone(facts_of(store)["ses_a"]["repo"])
+
+    def test_a_missing_directory_is_null(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "directory": None}])
+            self.assertIsNone(facts_of(store)["ses_a"]["repo"])
+
+
+class PurposeTests(unittest.TestCase):
+    """Requirement 1.4: the normalised title, else the first user text, cut to 120."""
+
+    def test_the_title_is_the_purpose(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "title": "  Metrics   of the  system "}])
+            self.assertEqual(facts_of(store)["ses_a"]["purpose"], "Metrics of the system")
+
+    def test_no_title_falls_back_to_the_first_user_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(
+                tmp, [{"id": "ses_a"}],
+                messages=[("ses_a", "user", 1000, {"text": "explain the harness"}),
+                          ("ses_a", "user", 2000, {"text": "a later prompt"})])
+            self.assertEqual(facts_of(store)["ses_a"]["purpose"], "explain the harness")
+
+    def test_the_fallback_is_cut_to_120_characters(self):
+        long_text = "x" * 200
+        self.assertEqual(purpose_of(None, long_text), "x" * 120)
+        self.assertIsNone(purpose_of(None, None))
+
+
+class ModelsTests(unittest.TestCase):
+    """Requirement 1.5: every model in `models[]`, the last in `model`."""
+
+    def test_a_switch_carries_both_models_and_the_last_is_the_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(
+                tmp, [{"id": "ses_a", "time_created": 1000}],
+                messages=[
+                    ("ses_a", "assistant", 1000,
+                     {"model": {"providerID": "deepseek", "id": "deepseek-flash"}}),
+                    ("ses_a", "model-switched", 1500,
+                     {"model": {"providerID": "plusvibe",
+                                "id": "deepseek-v4.1-flash-1017"}}),
+                    ("ses_a", "assistant", 2000,
+                     {"model": {"providerID": "plusvibe",
+                                "id": "deepseek-v4.1-flash-1017"}}),
+                ])
+            row = facts_of(store)["ses_a"]
+        self.assertEqual(row["models"], ["deepseek-flash", "deepseek-v4.1-flash-1017"])
+        self.assertEqual(row["model"], "deepseek-v4.1-flash-1017")
+
+    def test_a_single_model_session_lists_it_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(
+                tmp, [{"id": "ses_a"}],
+                messages=[("ses_a", "assistant", 1000,
+                           {"model": {"providerID": "deepseek", "id": "deepseek-flash"}})])
+            row = facts_of(store)["ses_a"]
+        self.assertEqual(row["models"], ["deepseek-flash"])
+        self.assertEqual(row["model"], "deepseek-flash")
+
+
+class LivenessTests(unittest.TestCase):
+    """Requirement 1.6: live within five minutes and not stopped, else stale."""
+
+    def test_a_fresh_unstopped_session_is_live(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{
+                "id": "ses_a", "time_updated": ms(NOW) - 2 * MINUTE}])
+            row = facts_of(store)["ses_a"]
+        self.assertEqual(row["liveness"], "live")
+        self.assertAlmostEqual(row["liveness_age_minutes"], 2.0, places=1)
+
+    def test_an_old_session_is_stale_with_its_age(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{
+                "id": "ses_a", "time_updated": ms(NOW) - 30 * MINUTE}])
+            row = facts_of(store)["ses_a"]
+        self.assertEqual(row["liveness"], "stale")
+        self.assertAlmostEqual(row["liveness_age_minutes"], 30.0, places=1)
+
+    def test_a_terminal_idle_outcome_is_stale_even_when_fresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{
+                "id": "ses_a", "time_updated": ms(NOW) - MINUTE,
+                "idle_outcome": "succeeded"}])
+            self.assertEqual(facts_of(store)["ses_a"]["liveness"], "stale")
+
+    def test_an_archived_session_is_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{
+                "id": "ses_a", "time_updated": ms(NOW) - MINUTE,
+                "time_archived": ms(NOW)}])
+            self.assertEqual(facts_of(store)["ses_a"]["liveness"], "stale")
+
+    def test_a_missing_time_updated_is_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "time_updated": None}])
+            row = facts_of(store)["ses_a"]
+        self.assertEqual(row["liveness"], "unknown")
+        self.assertIsNone(row["liveness_age_minutes"])
+
+    def test_liveness_of_is_a_pure_rule(self):
+        self.assertEqual(liveness_of(ms(NOW) - MINUTE, None, None, now=NOW)[0], "live")
+        self.assertEqual(liveness_of(ms(NOW) - 6 * MINUTE, None, None, now=NOW)[0], "stale")
+        self.assertEqual(liveness_of(None, None, None, now=NOW), ("unknown", None))
+
+
+class RowShapeTests(unittest.TestCase):
+    """The row carries every field the brief names, and capability is envelope."""
+
+    def test_a_row_has_the_whole_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(
+                tmp, [{"id": "ses_a", "directory": "E:/my-projects/x",
+                       "time_created": 1794000000000, "time_updated": ms(NOW)}],
+                messages=[("ses_a", "assistant", 1794000000001,
+                           {"model": {"id": "deepseek-flash"},
+                            "content": [{"type": "tool"}, {"type": "text"}]})])
+            row = facts_of(store)["ses_a"]
+        for field in ("id", "runtime", "session_id", "origin", "repo", "purpose",
+                      "model", "models", "started_at", "ended_at", "last_event_at",
+                      "turn_count", "tool_calls", "parent_session_id", "liveness",
+                      "liveness_age_minutes", "capability"):
+            self.assertIn(field, row)
+        self.assertEqual(row["id"], "opencode:ses_a")
+        self.assertEqual(row["runtime"], "opencode")
+        self.assertEqual(row["capability"], "envelope")
+        self.assertEqual(row["turn_count"], 1)
+        self.assertEqual(row["tool_calls"], 1)
+
+    def test_one_row_per_session_not_per_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(
+                tmp, [{"id": "ses_a", "directory": "E:/my-projects/x"}],
+                messages=[("ses_a", "assistant", 1, {"model": {"id": "a"}}),
+                          ("ses_a", "assistant", 2, {"model": {"id": "b"}}),
+                          ("ses_a", "user", 3, {"text": "hi"})])
+            self.assertEqual(len(read_session_facts(store=store)["sessions"]), 1)
+
+
+class StoreTests(unittest.TestCase):
+    """A foreign store may vanish: one warning, no rows, never a crash."""
+
+    def test_a_missing_store_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = read_session_facts(store=str(Path(tmp) / "absent.db"))
+        self.assertEqual(result, {"sessions": [], "warnings": ["sessions-unavailable"]})
+
+    def test_a_store_without_the_table_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "opencode.db"
+            connection = sqlite3.connect(str(path))
+            connection.execute("create table other (id integer)")
+            connection.commit()
+            connection.close()
+            result = read_session_facts(store=str(path))
+        self.assertEqual(result, {"sessions": [], "warnings": ["sessions-unavailable"]})
+
+    def test_a_store_missing_columns_reads_what_it_has(self):
+        """The parity fixture's `session_v2` has five columns; the reader survives it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "opencode.db"
+            connection = sqlite3.connect(str(path))
+            connection.execute("create table session_v2 (id TEXT PRIMARY KEY,"
+                               " directory TEXT, model TEXT, cost REAL,"
+                               " time_created INTEGER)")
+            connection.execute("create table session_message (id TEXT PRIMARY KEY,"
+                               " session_id TEXT, type TEXT, seq INTEGER,"
+                               " time_created INTEGER, data TEXT)")
+            connection.execute("insert into session_v2 values"
+                               " ('ses_a', 'E:/my-projects/x', NULL, 0.0, 1794000000000)")
+            connection.commit()
+            connection.close()
+            row = facts_of(str(path))["ses_a"]
+        self.assertEqual(row["repo"], "x")
+        self.assertEqual(row["liveness"], "unknown")
+        self.assertIsNone(row["parent_session_id"])
+
+
+class BlockTests(unittest.TestCase):
+    """The `summary.sessions` block: counts by origin, live/stale, the catalog row."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        store = make_store(self.tmp.name, [
+            {"id": "ses_proj", "directory": "E:/my-projects/kanji-flow",
+             "time_updated": ms(NOW) - MINUTE},
+            {"id": "ses_sub", "parent_id": "ses_proj", "directory": "E:/my-projects/kanji-flow",
+             "time_updated": ms(NOW) - MINUTE},
+            {"id": "ses_catalog", "directory": "C:/Users/x",
+             "time_updated": ms(NOW) - 30 * MINUTE},
+        ])
+        self.block = build_sessions_block(read_session_facts(store=store, now=NOW))
+
+    def test_counts_by_origin_name_all_five(self):
+        self.assertEqual(self.block["byOrigin"],
+                         {"dispatch": 0, "interactive": 2, "automation": 0,
+                          "subagent": 1, "probe": 0})
+
+    def test_the_live_stale_split(self):
+        self.assertEqual(self.block["liveness"], {"live": 2, "stale": 1, "unknown": 0})
+
+    def test_the_catalog_sessions_are_their_own_row(self):
+        self.assertEqual(self.block["catalog"]["repo"], None)
+        self.assertEqual(self.block["catalog"]["sessions"], 1)
+        repos = [row["repo"] for row in self.block["byRepo"]]
+        self.assertIn(None, repos)
+        self.assertIn("kanji-flow", repos)
+
+    def test_the_count_is_the_number_of_sessions(self):
+        self.assertEqual(self.block["count"], 3)
+
+    def test_an_empty_read_is_an_empty_block(self):
+        block = build_sessions_block({"sessions": [], "warnings": ["sessions-unavailable"]})
+        self.assertEqual(block["count"], 0)
+        self.assertEqual(block["warnings"], ["sessions-unavailable"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -105,7 +105,7 @@ _TOP_LEVEL = (
     SectionSpec("sources", ("paths",), "cheap", False),
     SectionSpec("summary", ("ledger", "rules", "reviews", "evals", "overhead",
                             "dispatches", "repos", "specs", "pricing", "account",
-                            "journal"), "cheap", False),
+                            "journal", "sessionFacts"), "cheap", False),
     SectionSpec("warnings", ("ledger", "rules", "reviews", "evals", "overhead",
                              "dispatches", "pricing", "repos", "specs", "account",
                              "journal"), "cheap", False),
@@ -130,6 +130,10 @@ _SUMMARY = (
     SectionSpec("projects", ("ledger", "journal", "overhead", "pricing"), "cheap", False),
     SectionSpec("specs", ("ledger", "journal", "pricing"), "expensive", True),
     SectionSpec("specsOnDisk", ("repos", "specs", "journal"), "cheap", False),
+    # One row per session off the store's `sessionFacts` read: the origin and
+    # liveness counts, beside the money the same store was spent through
+    # (telemetry-plane 1). Cheap: the costs are counters over rows already read.
+    SectionSpec("sessions", ("sessionFacts",), "cheap", False),
     SectionSpec("spend", ("ledger", "journal", "overhead", "pricing", "account"),
                 "cheap", False),
     # The OpenCode store's own money per project, beside `money` (money-truth 2.1):

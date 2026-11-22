@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 10493178674705776276,
+  "revision": 16848200929018577836,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6783,6 +6783,59 @@
         "workRub": null
       }
     ],
+    "sessions": {
+      "byOrigin": {
+        "automation": 0,
+        "dispatch": 0,
+        "interactive": 6,
+        "probe": 0,
+        "subagent": 0
+      },
+      "byRepo": [
+        {
+          "live": 0,
+          "repo": "cinderhold",
+          "sessions": 1,
+          "stale": 0
+        },
+        {
+          "live": 0,
+          "repo": "harness-dashboard",
+          "sessions": 1,
+          "stale": 0
+        },
+        {
+          "live": 0,
+          "repo": "kanji-flow",
+          "sessions": 2,
+          "stale": 0
+        },
+        {
+          "label": "(catalog)",
+          "live": 0,
+          "repo": null,
+          "sessions": 2,
+          "stale": 0
+        }
+      ],
+      "capability": {
+        "envelope": 6
+      },
+      "catalog": {
+        "label": "(catalog)",
+        "live": 0,
+        "repo": null,
+        "sessions": 2,
+        "stale": 0
+      },
+      "count": 6,
+      "liveness": {
+        "live": 0,
+        "stale": 0,
+        "unknown": 6
+      },
+      "warnings": []
+    },
     "specs": [
       {
         "costRub": null,

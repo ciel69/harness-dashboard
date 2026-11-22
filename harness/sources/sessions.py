@@ -185,3 +185,106 @@ def _stamp(milliseconds):
         moment = dt.datetime.fromtimestamp(milliseconds / 1000.0, tz=dt.timezone.utc)
         return moment.isoformat().replace("+00:00", "Z")
     return None
+def repo_of(directory):
+    """Requirement 1.3: the project name from a directory, or None (never invented).
+
+    The rule is money-truth 2.1's, reused by name: `<name>` from `/my-projects/`
+    or `/orca/workspaces/`, and an unknown directory gives `None` - not the
+    unattributed label the money block prints. A fact may say "no repo";
+    inventing one is what the requirement forbids.
+    """
+    name = project_of(directory)
+    return None if name == UNATTRIBUTED else name
+
+
+# The session-fact helpers live beside this module to keep it inside the
+# module budget; the reader below is what `views/state.py` calls, and the rule
+# functions it composes keep their names (`liveness_of`, `origin_of`, ...).
+from harness.sources.session_facts import (  # noqa: E402  (the fact helpers)
+    _columns, _dedupe, _fold_message, _json, _model_name, _selected_sql,
+    liveness_of, origin_of, purpose_of)
+def read_session_facts(store=None, state_dir=None, now=None):
+    """`{"sessions": [...], "warnings": [...]}`: one row per session (1.1-1.6).
+
+    Each row is `{id, runtime, session_id, origin, repo, purpose, model, models,
+    started_at, ended_at, last_event_at, turn_count, tool_calls,
+    parent_session_id, liveness, liveness_age_minutes, capability}`. `runtime` is
+    `opencode` for every fact this reader produces and `capability` is
+    `"envelope"` - real spans arrive with the adapters. A store that is missing,
+    lacks the tables or fails to read gives `{"sessions": [], "warnings":
+    ["sessions-unavailable"]}` and never raises, exactly like the money reader.
+    """
+    path = resolve_store(store, state_dir)
+    if not path or not os.path.isfile(path):
+        return {"sessions": [], "warnings": [UNAVAILABLE]}
+    try:
+        connection = sqlite3.connect(
+            "file:%s?mode=ro" % path.replace("\\", "/").replace("?", "%3f"), uri=True)
+    except sqlite3.Error:
+        return {"sessions": [], "warnings": [UNAVAILABLE]}
+    try:
+        columns = _columns(connection, "session_v2")
+        if not columns:
+            return {"sessions": [], "warnings": [UNAVAILABLE]}
+        wanted = ("id", "directory", "parent_id", "title", "model",
+                  "time_created", "time_updated", "time_archived", "idle_outcome")
+        rows = {row[0]: dict(zip(wanted, row)) for row in
+                connection.execute("select %s from session_v2"
+                                   % _selected_sql(wanted, columns))}
+        facts = {sid: {"parent": row["parent_id"], "directory": row["directory"],
+                       "title": row["title"], "created": row["time_created"],
+                       "updated": row["time_updated"], "archived": row["time_archived"],
+                       "idle_outcome": row["idle_outcome"], "turns": 0, "tools": 0,
+                       "first_user": None, "first_user_at": None,
+                       "last_event": row["time_updated"]}
+                 for sid, row in rows.items()}
+        # `(time_ms, model)` sightings: the session's own column seeds it at
+        # `time_created`, and a message that names a model appends its own time,
+        # so `model` is the last one seen and `models[]` is every model, in order.
+        sightings = {sid: [] for sid in rows}
+        for sid, row in rows.items():
+            seed = _model_name(_json(row["model"]))
+            if seed:
+                sightings[sid].append((row["time_created"] or 0, seed))
+        cursor = connection.execute(
+            "select session_id, type, time_created, data from session_message")
+        while True:
+            batch = cursor.fetchmany(20000)
+            if not batch:
+                break
+            for session, kind, created, data in batch:
+                fact = facts.get(session)
+                if fact is not None:
+                    _fold_message(fact, sightings[session], kind, created, data)
+    except sqlite3.Error:
+        return {"sessions": [], "warnings": [UNAVAILABLE]}
+    finally:
+        connection.close()
+
+    out = []
+    for sid, fact in facts.items():
+        live, age = liveness_of(fact["updated"], fact["archived"],
+                                fact["idle_outcome"], now=now)
+        ordered = [name for _, name in sorted(sightings[sid], key=lambda pair: pair[0])]
+        model_list = _dedupe(ordered)
+        out.append({
+            "id": "opencode:%s" % sid,
+            "runtime": "opencode",
+            "session_id": sid,
+            "origin": origin_of(fact["parent"]),
+            "repo": repo_of(fact["directory"]),
+            "purpose": purpose_of(fact["title"], fact["first_user"]),
+            "model": model_list[-1] if model_list else None,
+            "models": model_list,
+            "started_at": _stamp(fact["created"]),
+            "ended_at": _stamp(fact["archived"]),
+            "last_event_at": _stamp(fact["last_event"]),
+            "turn_count": fact["turns"],
+            "tool_calls": fact["tools"],
+            "parent_session_id": fact["parent"],
+            "liveness": live,
+            "liveness_age_minutes": age,
+            "capability": "envelope",
+        })
+    out.sort(key=lambda row: (row["repo"] or "", row["session_id"] or ""))
+    return {"sessions": out, "warnings": []}

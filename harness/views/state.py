@@ -121,6 +121,11 @@ class Snapshot:
     # label: `summary.spendByProject` consumes it off the snapshot instead of a
     # caller opening the store beside the read (money-truth 2.1).
     sessions: dict | None = None
+    # The store's second reader: `{"sessions", "warnings"}` - one row per session
+    # (`sources/sessions.read_session_facts`, telemetry-plane 1). A different
+    # question from the money row, so a different read under its own label;
+    # `summary.sessions` renders it (views/sessions.py).
+    session_facts: dict | None = None
     # The `ccusage` weight answer `{"costs", "ids", "available"}`, read once under
     # its own label: the bill's weights are a read like every other, so the block
     # takes them off the snapshot and no renderer shells out (money-truth 2.3).
@@ -190,6 +195,13 @@ class SnapshotBuilder:
         # which is a state of its own, and the block names that warning.
         sessions = self._read("sessions", sessions_source.read_sessions(
             state_dir=paths.get("state_dir")))
+        # The store's second reader, beside the money row: a session fact per
+        # session (telemetry-plane 1), under its own `sessionFacts` label so the
+        # money read stays the one `sessions` read (money-truth 2.1). The request
+        # clock is the session's own `now`, so liveness is measured against the
+        # same instant the rest of the build was - never a private clock.
+        session_facts = self._read("sessionFacts", sessions_source.read_session_facts(
+            state_dir=paths.get("state_dir"), now=self.now))
         # The weight the plusvibe bill is spread by is a read as well (money-truth
         # 2.3): `ccusage` answers a plain dict and never raises - a CLI that is
         # absent gives one empty answer, a state of its own that adds no warning.
@@ -213,6 +225,7 @@ class SnapshotBuilder:
             problem_lists=list(self.problem_lists),
             pricing_problems=list(self._pricing_problems()),
             sessions=sessions,
+            session_facts=session_facts,
             ccusage=weights,
         )
 
