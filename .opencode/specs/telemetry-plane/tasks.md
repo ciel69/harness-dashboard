@@ -163,7 +163,7 @@ _Tests: yes_
     доказательства в тестах нет. Добавить, когда появится свободный слот; на поведение это
     не влияет.
 
-- [ ] 2. Маркер диспатча в лаунчере
+- [x] 2. Маркер диспатча в лаунчере
   - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git; снимок фрагмента в
     `.opencode/specs/telemetry-plane/orca-marker-snippet.ps1`).
   - `start`: запись `.harness/dispatch.json` в worktree + `HARNESS_DISPATCH_ID` в окружение
@@ -173,7 +173,7 @@ _Tests: yes_
     запуске); при read-only worktree — предупреждение и продолжение.
   - _Requirements: 7.1, 7.2, 4.4_
 
-- [~] 3. Сессии из существующих данных
+- [x] 3. Сессии из существующих данных
   - Файлы: `harness/sources/sessions.py`, `harness/views/sessions.py`,
     `tests/test_sessions_origin.py`.
   - `origin`, `repo`, `purpose`, `models[]`, `liveness` из `overhead` + журнала; деньги — по
@@ -183,7 +183,7 @@ _Tests: yes_
     `stale`; сессии с `parent_id` — `subagent`.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 2.4_
 
-- [~] 4. Контракт адаптера, реестр и `envelope`
+- [x] 4. Контракт адаптера, реестр и `envelope`
   - Файлы: `harness/sources/runtimes/base.py`, `_stubs.py`, `tests/test_adapter_contract.py`.
   - `probe/sessions/spans/capability`, декоратор регистрации, `envelope`, заглушки claude и codex
     с `available: false`, фикстуры-образцы их транскриптов.
@@ -191,7 +191,7 @@ _Tests: yes_
     доказывает, что ядро не содержит имён рантаймов; заглушки возвращают `available: false`.
   - _Requirements: 3.1, 3.2, 3.3_
 
-- [ ] 5. Ingest и расписание
+- [~] 5. Ingest и расписание
   - Файлы: `harness/telemetry/ingest.py`, `C:\Users\alex4\.config\opencode\scripts\harness-sync.ps1`
     (вне git; снимок в спеке), `tests/test_ingest.py`.
   - Чтение хвоста по `telemetry_meta`, запись через писатель, идемпотентность; вызов из
@@ -200,7 +200,7 @@ _Tests: yes_
     в пределах одного такта синхронизации; при отсутствии `ccusage` или базы ingest не падает.
   - _Requirements: 7.5, 7.6, 2.2_
 
-- [ ] 6. Адаптер opencode и сверка `ccusage`
+- [~] 6. Адаптер opencode и сверка `ccusage`
   - Файлы: `harness/sources/runtimes/opencode.py`, `harness/sources/external/ccusage.py`,
     `scripts/harness-telemetry-check.ps1`, `tests/test_adapter_opencode.py`.
   - Сессии из `opencode.db`; спаны `turn`/`tool`; сверка токенов с `session_v2` и с `ccusage`.
