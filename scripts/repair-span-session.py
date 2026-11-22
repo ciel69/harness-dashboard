@@ -35,22 +35,36 @@ adapters' upsert on `span_id` would have done. The record `span_id` matters for
 more than the key: `parent_span_id` of a moved row points at its turn's record id
 too, and a parent that is not in the plan is left exactly as it was.
 
-The whole repair is **one transaction**. `BEGIN IMMEDIATE` takes the write lock
-up front, so either every rewrite lands or nothing does; a failure rolls back and
-the file is exactly what it was. The journal runs in WAL (`journal_writer/schema`),
-so a reader - the dashboard, the timer - sees the pre-repair snapshot until the
-`COMMIT` and the repaired one after it, never a half-applied table. A busy
-database is a **clean refusal**: `BEGIN IMMEDIATE` waits at most the busy timeout
-(no spin, no retry loop) and, when the lock is still not free, the script exits
-4 with a message and has written nothing.
+The whole repair is **one transaction, and the plan is inside it**. `BEGIN
+IMMEDIATE` takes the write lock first, *then* `plan` reads the rows, then
+`apply` rewrites them, then `COMMIT` - one lock over both halves. That ordering
+is the whole point: planned outside the lock, a row the timer inserts between
+plan and apply would be neither repaired nor reported, and a migration must
+never miss a row silently. Inside the lock a concurrent insert either happened
+before the plan (and is repaired with the rest) or waits for the `COMMIT` (and
+its row is already namespaced by the fixed adapter, so it needs nothing). Every
+statement runs on the one connection that holds the lock, so a reader - the
+dashboard, the timer - sees the pre-repair snapshot until the `COMMIT` and the
+repaired one after it, never a half-applied table; a failure rolls back and the
+file is exactly what it was.
+
+`apply` keeps the second, independent guard the brief allows: it recounts the
+`spans` rows inside the transaction and refuses (`PlanDrift`) when the count has
+drifted from the plan, so a plan and an apply that were ever split take no write.
+
+A busy database is a **clean refusal**: `BEGIN` waits at most the busy timeout
+(no spin, no retry loop) - whether the timer holds the lock at the first byte of
+the lock or only at the `COMMIT` - and, when the lock is still not free, the
+script exits 4 with a message and has written nothing.
 
     py -3 scripts/repair-span-session.py --db PATH [--dry-run]
 
 `--db` is required: the live journal is only written by the timer, so a repair
 is proven on a copy and the owner runs it for real. `--dry-run` prints the
-counts and the sample pairs and writes nothing (it never opens a transaction).
-Exit codes: 0 done (or dry run), 2 bad arguments, 3 the database is unreadable,
-4 the database is busy - nothing was written.
+counts and the sample pairs and writes nothing: it takes the same lock and runs
+the same plan so its numbers are the ones a real run would apply, then rolls
+back. Exit codes: 0 done (or dry run), 2 bad arguments, 3 the database is
+unreadable, 4 the database is busy - nothing was written.
 """
 import argparse
 import os
@@ -167,6 +181,20 @@ def plan(conn):
             tuple(duplicates), tuple(skipped))
 
 
+def candidates(conn):
+    """How many `spans` rows a plan would have to look at: every row, by id.
+
+    The guard's unit is the *rows the plan reads*, not the moves it emits: an
+    interposed row can change the plan's input without adding a move (a namespaced
+    twin already deleted, a session with no record), so counting moves would miss
+    exactly the inserts this guard exists for. `repair` takes this count before
+    `plan` and hands it to `apply`; a difference means another writer committed
+    between the two reads - impossible under the held lock, and refused if a
+    caller ever splits the halves.
+    """
+    return int(conn.execute("SELECT COUNT(*) FROM spans").fetchone()[0])
+
+
 def join_count(conn):
     """`(joined, total)`: spans whose `session_id` is a `sessions.id`."""
     joined = conn.execute(
@@ -176,19 +204,35 @@ def join_count(conn):
     return int(joined), int(total)
 
 
-def apply(conn, moves, duplicates):
-    """One `BEGIN IMMEDIATE` around every rewrite and every duplicate delete.
+class PlanDrift(Exception):
+    """The `spans` rows changed between the plan and the apply: nothing is written."""
 
-    `BEGIN IMMEDIATE` takes the write lock before the first statement, so the
-    plan is applied against the state it was computed on, or not at all. The
-    record form moves the runtime segment *inside* a span id, so a new key can
+
+def apply(conn, moves, duplicates, planned_candidates=None):
+    """Every rewrite and every duplicate delete, inside the caller's transaction.
+
+    The caller has already run `BEGIN IMMEDIATE` on this same connection - the
+    lock is held across the plan and this apply - so the statements below cannot
+    race a concurrent insert; they are written as one block with the `COMMIT`
+    here so a `repair` that starts a transaction of its own (a test, a caller
+    that plans and applies by hand) still gets the whole thing or nothing.
+
+    When `planned_candidates` is given, the row count is read again first and
+    `PlanDrift` is raised - before a single row moves - if it moved. A
+    `BEGIN IMMEDIATE` that no longer holds the lock (the timer grabbed it between
+    a caller's split plan and apply) is the same refusal: `OperationalError`
+    goes out untouched and `repair` turns it into exit 4.
+
+    The record form moves the runtime segment *inside* a span id, so a new key can
     sit between two old ones while rows are still being rewritten; `spans` has
     no foreign key, and SQLite checks a primary key per statement rather than
     per transaction, so a duplicate is deleted only after its namespaced twin
     (a different key) is already in place. A `COMMIT` failure rolls the whole
     block back and the file keeps its old rows.
     """
-    conn.execute("BEGIN IMMEDIATE")
+    if planned_candidates is not None and candidates(conn) != planned_candidates:
+        raise PlanDrift("spans rows changed: %d at the plan, %d now"
+                        % (planned_candidates, candidates(conn)))
     try:
         for old_span, _old, record, new_span, parent in moves:
             conn.execute("UPDATE spans SET span_id = ?, session_id = ?,"
@@ -203,16 +247,34 @@ def apply(conn, moves, duplicates):
 
 
 def repair(db_path, dry_run=False):
-    """`{before, after, moved, duplicates, left, total, sample}` over `db_path`."""
+    """`{before, after, moved, duplicates, left, skipped, total, sample}` over `db_path`.
+
+    The write lock is taken **before** the plan and released after the apply, so
+    what the plan decided is exactly what the apply rewrites. A dry run reads
+    inside the same lock and commits nothing (`ROLLBACK`), so it reports the
+    same plan a real run would apply; it still takes a lock, but never writes.
+    """
     conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_MS / 1000.0,
                            isolation_level=None)
     try:
         conn.execute("PRAGMA busy_timeout=%d" % BUSY_TIMEOUT_MS)
-        before = join_count(conn)
-        moves, duplicates, skipped = plan(conn)
-        if not dry_run and (moves or duplicates):
-            apply(conn, moves, duplicates)
-        after = join_count(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            before = join_count(conn)
+            expected = candidates(conn)
+            moves, duplicates, skipped = plan(conn)
+            if dry_run or not (moves or duplicates):
+                conn.execute("ROLLBACK")
+            else:
+                apply(conn, moves, duplicates, planned_candidates=expected)
+            after = join_count(conn)
+        except BaseException:
+            if conn.in_transaction:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass          # the lock was lost: the raise below carries the cause
+            raise
     finally:
         conn.close()
     return {"before": before[0], "before_total": before[1],

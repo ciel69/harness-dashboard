@@ -15,7 +15,10 @@ alone. Round two added the cases the live file needs: a namespaced row is
 skipped, a raw id with a colon in its hash is not mangled, `parent_span_id` is
 rewritten only when its target moves, a raw duplicate of a namespaced row is
 deleted and counted, and a busy file refuses cleanly with every row intact.
-Stdlib only, nothing outside a temp dir.
+Round three closes the gap between the plan and the apply: a writer that tries
+to insert at that seam is refused by the lock the plan now holds (the repair
+never silently misses a row), and an apply whose candidate count has drifted
+refuses before it rewrites anything. Stdlib only, nothing outside a temp dir.
 """
 
 from __future__ import annotations
@@ -68,6 +71,35 @@ def journal(directory, sessions=("opencode:ses_a",), spans=()):
                       "transcript", "2026-11-22T00:00:00Z"))
     ingest_target.close(conn)
     return path
+
+
+def interpose(path, span_id, parent=None, session_id="ses_a"):
+    """Try to insert a raw span from a *second* connection; what happened, as text.
+
+    This is the timer, as it really is: its own connection, asking for the write
+    lock with `BEGIN IMMEDIATE` and the repair's busy timeout. Returns
+    `inserted` when it got the lock and `busy` when it was refused. Called while
+    the repair holds the lock it is refused - the fix - and called while nothing
+    holds it the insert lands, which is the row an outside-the-lock plan would
+    silently miss. A failure that is not a lock conflict is raised: the row is
+    meant to be legal, so `UNIQUE` or a bad column would be a test bug, not an
+    outcome.
+    """
+    conn = sqlite3.connect(str(path), timeout=0.1, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT INTO spans (span_id, session_id, kind, parent_span_id,"
+                     " capability, updated_at) VALUES (?,?,?,?,?,?)",
+                     (span_id, session_id, "tool" if parent else "turn", parent,
+                      "transcript", "2026-11-22T00:00:00Z"))
+        conn.execute("COMMIT")
+        return "inserted"
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc) or "busy" in str(exc):
+            return "busy"
+        raise
+    finally:
+        conn.close()
 
 
 class RepairTests(unittest.TestCase):
@@ -239,6 +271,100 @@ class RepairTests(unittest.TestCase):
         rows = self.spans(path)
         self.assertEqual(rows["opencode:ses_a:turn:1111"][0], "ses_a")
         self.assertNotIn("opencode:opencode:ses_a:turn:1111", rows)
+
+    def test_a_row_inserted_while_the_plan_is_computed_is_not_missed(self):
+        """The seam between plan and apply, with the timer's row landing in it.
+
+        The gap this closes: computing the plan and applying it were two moments,
+        and a row the timer inserted between them was neither repaired nor
+        reported - a later run would see it, but the run that reported "done"
+        did not. `repair` now plans and applies under one `BEGIN IMMEDIATE`, so a
+        second connection that asks for the write lock at that seam - the timer,
+        with its own connection - is refused until the commit.
+
+        The test builds the seam on purpose instead of racing it: the plan and
+        the apply are public, so it calls them as separate halves. First the
+        interposed row lands while *nothing* holds the lock (the plan of a repair
+        that had not taken it yet would miss it: that is the bug, and the insert
+        is asserted to succeed so the case cannot pass by accident). Then the
+        fixed shape runs around both halves - one `BEGIN IMMEDIATE`, plan,
+        apply - and the same interposed insert is refused: **the repair refuses**
+        the concurrent write, which is one of the two outcomes the brief accepts,
+        and because the row it protects is a raw span of an existing session it
+        would have been a candidate. A table the repair owns yields a repaired
+        row either way, so the plan cannot fall behind the insert.
+        """
+        path = journal(self.tmp, spans=[
+            ("opencode:ses_a:turn:1111", "ses_a", None),
+            ("opencode:ses_a:tool:2222", "ses_a", "opencode:ses_a:turn:1111")])
+        late = "opencode:ses_a:tool:3333"
+        self.repair.BUSY_TIMEOUT_MS = 100
+        conn = sqlite3.connect(str(path), isolation_level=None)
+        conn.execute("PRAGMA busy_timeout=100")
+        try:
+            # 1. The bug, made visible. A plan with no lock held does not see a
+            #    row that lands after it: the timer's insert succeeds here, and
+            #    the plan lists the two rows it read and not the third.
+            before_plan = self.repair.candidates(conn)
+            moves, _duplicates, _skipped = self.repair.plan(conn)
+            self.assertEqual(interpose(
+                path, late, parent="opencode:ses_a:turn:1111"), "inserted")
+            self.assertEqual(len(moves), 2, "a plan without the lock cannot list it")
+
+            # 2. The fix. One `BEGIN IMMEDIATE` around plan and apply: the same
+            #    insert is now refused, so the plan cannot fall behind the table,
+            #    and the guard sees the row added since the count it was given.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.assertEqual(self.repair.candidates(conn), before_plan + 1,
+                                 "the interposed row is in the table the plan reads")
+                self.assertEqual(interpose(
+                    path, late + "b", parent="opencode:ses_a:turn:1111"), "busy")
+                with self.assertRaises(self.repair.PlanDrift):
+                    self.repair.apply(conn, moves, [], planned_candidates=before_plan)
+            finally:
+                conn.execute("ROLLBACK")
+        finally:
+            conn.close()
+
+        # 3. What `repair` itself does: one lock over both halves, so every row
+        #    in the table when the plan runs - including the interposed one - is
+        #    repaired, and a second run has nothing left to do.
+        result = self.repair.repair(path)
+        self.assertEqual((result["before"], result["after"], result["moved"]), (0, 3, 3))
+        rows = self.spans(path)
+        self.assertEqual({row[0] for row in rows.values()}, {"opencode:ses_a"})
+        self.assertNotIn(late, rows)
+        self.assertEqual(self.repair.repair(path)["moved"], 0)
+
+    def test_an_apply_refuses_a_plan_that_no_longer_owns_its_rows(self):
+        """The second, independent guard: a drifted candidate count takes no write.
+
+        `plan` and `apply` are public, so a caller can split them; the guard
+        recounts the candidates inside the transaction and raises `PlanDrift`
+        before a single row moves, so a plan built from a table that has changed
+        since is never written. (Inside `repair` the count cannot differ - the
+        lock is held across both - which is why the split call is what exercises
+        it.)
+        """
+        path = journal(self.tmp, spans=[("opencode:ses_a:turn:1111", "ses_a", None)])
+        conn = sqlite3.connect(str(path), isolation_level=None)
+        try:
+            planned = self.repair.candidates(conn)
+            moves, duplicates, _skipped = self.repair.plan(conn)
+            self.assertEqual(len(moves), 1)
+            interpose(path, "opencode:ses_a:tool:2222")
+            conn.execute("BEGIN IMMEDIATE")
+            with self.assertRaises(self.repair.PlanDrift):
+                self.repair.apply(conn, moves, duplicates, planned_candidates=planned)
+            conn.execute("ROLLBACK")
+        finally:
+            conn.close()
+
+        rows = self.spans(path)
+        self.assertEqual(rows["opencode:ses_a:turn:1111"][0], "ses_a",
+                         "nothing moved: the guard runs before the first rewrite")
+        self.assertIn("opencode:ses_a:tool:2222", rows)
 
     def test_a_missing_db_exits_three_and_dry_run_writes_nothing(self):
         """The CLI contract: 2 without `--db`, 3 without a file, a dry run is read-only."""
