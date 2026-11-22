@@ -138,11 +138,11 @@ def scan_runtime_names(paths) -> list[str]:
 
 
 class RegistryTests(unittest.TestCase):
-    """Requirement 1: the registry is the two stubs and opencode, and nothing else."""
+    """Requirement 1: the two stubs and the two real adapters, and nothing else."""
 
     def test_registry_holds_the_registered_adapters_at_import(self):
-        """`claude` and `codex` register as stubs; `opencode` as a real adapter."""
-        self.assertEqual(sorted(REGISTRY), ["claude", "codex", "opencode"])
+        """`claude` and `codex` register as stubs; `kiro` and `opencode` are real."""
+        self.assertEqual(sorted(REGISTRY), ["claude", "codex", "kiro", "opencode"])
 
     def test_opencode_is_available_on_this_machine(self):
         """The one adapter with raw data answers yes when its store is there."""

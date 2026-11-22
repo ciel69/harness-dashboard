@@ -24,6 +24,10 @@
   for the session, `session_message` for one `turn` per assistant message and
   one `tool` per tool part. Its `capability` says `ttft: "none"`, because the
   store records no time-to-first-token.
+* `kiro.py`   - Kiro's per-session event stream (`~/.kiro/sessions/<hash>/<id>/`):
+  `turn_start`/`turn_end` become `turn` spans, `tool_call`/`tool_result` become
+  `tool` spans, `pending_interaction` becomes an `interaction` span, and credits
+  are the running total Kiro reports (`creditSplit`), marked `measured`.
 
 `envelope()` is the floor of the capability matrix (section 4.1): any runtime it
 is handed becomes a session record with `capability: "envelope"` and no spans,
@@ -46,9 +50,10 @@ from .reader import load_records
 # `import harness.sources.runtimes` a caller writes - a real adapter later is a
 # new file plus one line here, with nothing else to edit.
 from . import _stubs  # noqa: E402  (side effect: registers `claude` and `codex`)
+from . import kiro  # noqa: E402  (side effect: registers `kiro`)
 from . import opencode  # noqa: E402  (side effect: registers `opencode`)
 
 __all__ = [
     "Adapter", "Probe", "RawSession", "Span", "REGISTRY", "adapter", "envelope",
-    "load_records", "opencode",
+    "load_records", "kiro", "opencode",
 ]
