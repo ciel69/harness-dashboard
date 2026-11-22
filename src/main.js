@@ -2,6 +2,7 @@
 
 /* Harness dashboard client. No frameworks, no external assets: charts are hand-built SVG. */
 
+import { fetchState, forgetTags } from './api.js';
 import { SVG_NS, LANG_KEY, DENSITY_KEY, METRIC_KEY, VIEWS, state, $, readStored, writeStored, initialLang, actions } from './state.js';
 import { ESCAPES, DASH, esc, num, int, money, moneyCell, moneyExact, compactNum, exactNum, cellClass, dayRange, shortTime, shortDateTime } from './format.js';
 import { I18N, t, fieldLabel, kindLabel, applyStaticLang } from './i18n.js';
@@ -261,9 +262,10 @@ function init() {
   });
   loadData();
   
-  /* Auto-refresh every 15s when page is visible */
+  const TRANSPORT = 'sse'; // 'poll' brings the 15 s timer back
   let refreshInterval = null;
-  
+  let events = null;
+
   function startAutoRefresh() {
     if (refreshInterval) return;
     refreshInterval = setInterval(() => {
@@ -272,23 +274,86 @@ function init() {
       }
     }, 15000);
   }
-  
+
   function stopAutoRefresh() {
     if (refreshInterval) {
       clearInterval(refreshInterval);
       refreshInterval = null;
     }
   }
-  
+
+  function closeEvents() {
+    if (events) {
+      events.close();
+      events = null;
+    }
+  }
+
+  function parseFrame(event) {
+    try { return JSON.parse(event.data); } catch (error) { return null; }
+  }
+
+  function connectEvents() {
+    if (events) return;
+    events = new EventSource('/api/events');
+    /* The server sends no `event:` line: the frame type is in the JSON body,
+       so named listeners would never fire. One onmessage dispatches on it. */
+    const handlers = {
+      hello: () => {},
+      ping: () => {},
+      invalidate: (message) => {
+        const sections = message.payload && message.payload.sections;
+        if (Array.isArray(sections) && sections.length) refreshSections(sections);
+        else loadData();
+      },
+      reload: () => {
+        forgetTags();
+        loadData();
+      },
+    };
+    events.onmessage = (event) => {
+      const message = parseFrame(event);
+      const handler = message && handlers[message.type];
+      if (handler) handler(message);
+    };
+  }
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      startAutoRefresh();
-    } else {
+      if (TRANSPORT === 'poll') startAutoRefresh();
+      else {
+        connectEvents();
+        loadData();
+      }
+    } else if (TRANSPORT === 'poll') {
       stopAutoRefresh();
+    } else {
+      closeEvents();
     }
   });
-  
-  startAutoRefresh();
+
+  if (TRANSPORT === 'poll') startAutoRefresh();
+  else if (document.visibilityState === 'visible') connectEvents();
+}
+
+async function refreshSections(names) {
+  let answer;
+  try {
+    answer = await fetchState('?sections=' + names.join(','));
+  } catch (error) {
+    setStatusDot('error');
+    return;
+  }
+  if (answer.status === 304) return;
+  if (answer.status < 200 || answer.status >= 300 || !answer.json || !state.data) return;
+  Object.keys(answer.json).forEach((key) => {
+    if (key === 'revision' || key === 'generatedAt') return;
+    state.data[key] = answer.json[key];
+  });
+  state.data.revision = answer.json.revision;
+  if (answer.json.ledger) decorateRows(state.data.ledger || []);
+  setStatusDot('ok');
+  renderAll();
 }
 
 function syncCostGrain() {
@@ -374,9 +439,15 @@ async function loadData() {
 
   let body = null;
   try {
-    const response = await fetch('/api/state', { cache: 'no-store' });
-    body = await response.json();
-    if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+    const answer = await fetchState('');
+    if (answer.status === 304 && state.data) {
+      hideBanner('error-banner');
+      setStatusDot('ok');
+      state.loading = false;
+      return;
+    }
+    body = answer.json;
+    if (answer.status < 200 || answer.status >= 300) throw new Error((body && body.error) || `HTTP ${answer.status}`);
   } catch (error) {
     setStatusDot('error');
     showBanner('error-banner', t('app.loadError', { msg: error.message }));
