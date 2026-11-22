@@ -27,6 +27,7 @@ Stdlib only, no network.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import shutil
 import sqlite3
@@ -59,12 +60,14 @@ def _ms(stamp):
     return int(dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() * 1000)
 
 
-def _make_store(directory, sessions=()):
+def _make_store(directory, sessions=(), tools=0):
     """A minimal `session_v2` + `session_message` store holding `sessions`.
 
-    Each entry is `(session_id, started_iso, last_event_iso)`; a last event that
-    differs from the start is stored as one `assistant` message, so the fact
-    reader's `last_event` is the later of the two - the field the cursor tracks.
+    Each entry is `(session_id, started_iso, last_event_iso)`; the start half is
+    the session row and the last half is one `assistant` message, so the fact
+    reader's `last_event` is that message's time - the field the cursor tracks.
+    `tools` tool parts are folded into that one message, so the OpenCode adapter
+    reads one `turn` span plus `tools` `tool` spans from it.
     """
     path = os.path.join(directory, "opencode.db")
     conn = sqlite3.connect(path)
@@ -74,13 +77,17 @@ def _make_store(directory, sessions=()):
         " time_archived INTEGER, idle_outcome TEXT);"
         "CREATE TABLE session_message (session_id TEXT, type TEXT,"
         " time_created INTEGER, data TEXT);")
-    for session_id, _started, last in sessions:
+    for session_id, started, last in sessions:
         conn.execute("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?)",
                      (session_id, "E:/my-projects/demo", None, "purpose " + session_id,
-                      None, _ms(_started), _ms(last), None, None))
+                      None, _ms(started), _ms(last), None, None))
+        parts = [{"type": "tool", "id": "prt_%s_%d" % (session_id, n),
+                  "name": "bash", "state": {"status": "ok"}} for n in range(tools)]
         conn.execute("INSERT INTO session_message VALUES (?,?,?,?)",
                      (session_id, "assistant", _ms(last),
-                      '{"model": {"id": "m1"}, "content": []}'))
+                      json.dumps({"model": {"id": "m1"},
+                                  "time": {"created": _ms(last), "completed": _ms(last)},
+                                  "content": parts})))
     conn.commit()
     conn.close()
     return path
@@ -123,7 +130,12 @@ class IngestTests(unittest.TestCase):
         return ingest(journal_path, now=NOW, **dict(HALVES, **kwargs))
 
     def test_two_passes_over_one_window_do_not_change_the_row_counts(self):
-        """Idempotency is the acceptance: a re-run rewrites, it never duplicates."""
+        """Idempotency is the acceptance: a re-run rewrites, it never duplicates.
+
+        The fixture's one assistant message is one `turn` span: the first pass
+        writes the session and its span, and the second pass - with the cursor on
+        the record it just wrote - rewrites the same two rows rather than adding.
+        """
         store = _make_store(self.tmp, [("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:30:00Z")])
         journal = _make_journal(self.tmp)
 
@@ -132,10 +144,12 @@ class IngestTests(unittest.TestCase):
 
         self.assertEqual(first["problems"], [])
         self.assertEqual(first["sessions"], 1)
+        self.assertEqual(first["spans"], 1, "the one assistant message is one turn span")
         self.assertEqual(second["sessions"], 0, "the second pass found nothing new")
+        self.assertEqual(second["spans"], 0, "and wrote no span either")
         self.assertEqual(second["problems"], [])
         sessions, spans, _ = _counts(journal)
-        self.assertEqual((sessions, spans), (1, 0))
+        self.assertEqual((sessions, spans), (1, 1), "the re-run added no row")
         self.assertEqual(first["cursor"], second["cursor"], "the window did not move")
 
     def test_a_record_landing_after_the_first_pass_is_picked_up(self):
@@ -259,6 +273,164 @@ class IngestTests(unittest.TestCase):
                 conn.close()
             self.assertIsNotNone(row)
             self.assertEqual(row[0], expected)
+
+
+def _kind_counts(journal_path):
+    """`{kind: n}` of the written spans, straight from the journal."""
+    conn = sqlite3.connect(journal_path)
+    try:
+        return dict(conn.execute("SELECT kind, COUNT(*) FROM spans GROUP BY kind").
+                    fetchall())
+    finally:
+        conn.close()
+
+
+class SpanWriteTests(unittest.TestCase):
+    """The pass asks an available adapter for spans and writes them, keyed by id.
+
+    The store is a real `session_v2`/`session_message` fixture and the adapter is
+    the shipped OpenCode one pointed at it, so the spans are the ones the store
+    itself produces: one `turn` per assistant message and one `tool` per tool
+    part. Nothing here is a made-up span count.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-spans-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def store(self, sessions=(), tools=0):
+        """A store whose one session per entry carries `tools` tool parts per turn."""
+        return _make_store(self.tmp, sessions, tools=tools)
+
+    def run_pass(self, store, **kwargs):
+        """One wired pass, the real registry pointed at this test's store."""
+        return ingest(self.journal, store=store, now=NOW,
+                      journal=ingest_target, reader=sessions_module,
+                      registry=_bound(store, self.tmp), **kwargs)
+
+    def setUp_journal(self):
+        self.journal = _make_journal(self.tmp)
+        return self.journal
+
+    def test_an_available_adapter_writes_its_spans_with_turn_and_tool_kinds(self):
+        """Acceptance: the pass writes the adapter's spans, not just its sessions."""
+        store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z")],
+                           tools=2)
+        journal = self.setUp_journal()
+
+        summary = self.run_pass(store)
+
+        self.assertEqual(summary["problems"], [])
+        self.assertEqual(summary["sessions"], 1)
+        self.assertEqual(summary["spans"], 3, "one turn and its two tool parts")
+        kinds = _kind_counts(journal)
+        self.assertEqual(kinds.get("turn"), 1)
+        self.assertEqual(kinds.get("tool"), 2)
+
+    def test_a_second_pass_over_the_same_window_writes_no_new_span(self):
+        """The cursor and the `span_id` upsert both hold: the count does not move."""
+        store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z")],
+                           tools=1)
+        journal = self.setUp_journal()
+
+        first = self.run_pass(store)
+        second = self.run_pass(store)
+
+        self.assertEqual(first["spans"], 2)
+        self.assertEqual(second["spans"], 0, "nothing new in the window")
+        self.assertEqual(sum(_kind_counts(journal).values()), 2, "no duplicate row")
+
+    def test_a_session_with_no_adapter_writes_its_row_and_no_span(self):
+        """A runtime the registry does not cover keeps the envelope and says why."""
+        store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z")])
+        journal = self.setUp_journal()
+        registry = dict(HALVES["registry"])
+        registry.pop("opencode", None)          # this runtime has no adapter now
+
+        summary = ingest(journal, store=store, now=NOW, journal=ingest_target,
+                         reader=sessions_module, registry=registry)
+
+        self.assertEqual(summary["sessions"], 1)
+        self.assertEqual(summary["spans"], 0)
+        self.assertEqual(summary["problems"], [])
+        self.assertEqual(_kind_counts(journal), {}, "no span was invented")
+        conn = sqlite3.connect(journal)
+        try:
+            row = conn.execute("SELECT capability FROM sessions").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row[0], "envelope")
+
+    def test_a_span_write_that_fails_leaves_the_cursor_before_the_session(self):
+        """A half-written tick keeps the cursor, so the next pass retries the session."""
+        store = self.store([
+            ("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z"),
+            ("ses_b", "2026-11-22T11:00:00Z", "2026-11-22T11:00:00Z"),
+        ])
+        journal = self.setUp_journal()
+
+        class Broken:
+            """The shipped writer, except that one span id cannot be stored."""
+
+            def __init__(self):
+                self.attempts = 0
+
+            def __getattr__(self, name):
+                return getattr(ingest_target, name)
+
+            def write_spans(self, conn, span, problems):
+                self.attempts += 1
+                if span.get("session_id") == "ses_a":
+                    problems.append("span-unwritable: rejected by the test")
+                    return 0
+                return ingest_target.write_spans(conn, span, problems)
+
+        writer = Broken()
+        summary = ingest(journal, store=store, now=NOW, journal=writer,
+                         reader=sessions_module,
+                         registry=_bound(store, self.tmp))
+
+        self.assertTrue(any("spans-failed" in problem for problem in summary["problems"]))
+        self.assertTrue(writer.attempts >= 1)
+        self.assertIsNone(summary["cursor"],
+                          "the first (failed) session's stamp is not stepped over")
+
+        # The cursor is still before `ses_a`, so a healthy pass reads it again.
+        retry = ingest(journal, store=store, now=NOW, journal=ingest_target,
+                       reader=sessions_module, registry=_bound(store, self.tmp))
+        self.assertEqual(retry["sessions"], 2, "both sessions were re-read")
+        self.assertEqual(retry["spans"], 2, "and both turns landed")
+        sessions, spans, cursor = _counts(journal)
+        self.assertEqual((sessions, spans), (2, 2))
+        self.assertEqual(cursor, "2026-11-22T11:00:00Z")
+
+
+def _bound(store, state_dir):
+    """The shipped registry, its store-reading adapters pointed at `store`.
+
+    `store` is the path the pass reads its facts from. When it is not named the
+    facts come from `sources.sessions.resolve_store`'s own chain: a
+    `HARNESS_OPENCODE_DB` override, else `<state_dir>/opencode.db`, else the
+    live store. The adapters are rebound to the same answer, so a pass over a copy
+    never asks the live store for its spans.
+    """
+    return runtimes.REGISTRY.bind(store=store or _resolved(state_dir),
+                                  state_dir=state_dir)
+
+
+def _resolved(state_dir):
+    """The store a pass with no explicit `store` reads, as the reader resolves it."""
+    if os.environ.get(HARNESS_ENV):
+        return os.environ[HARNESS_ENV]
+    if state_dir and os.path.isfile(os.path.join(state_dir, "opencode.db")):
+        return os.path.join(state_dir, "opencode.db")
+    return None
+
+
+# The override variable the store reader honours (`sources/sessions.py`).
+HARNESS_ENV = "HARNESS_OPENCODE_DB"
 
 
 if __name__ == "__main__":
