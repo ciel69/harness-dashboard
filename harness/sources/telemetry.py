@@ -2,29 +2,43 @@
 
 `docs/telemetry-plane.md` section 1.4 says the span token sum must agree with the
 store's own counters and that a difference is an adapter defect; section 13 (P1)
-names the figures: `tokenAgreement` and a `token-drift` that exits 1. This module
-is that comparison as arithmetic, so it is testable without a 15 GB store, and
-`scripts/harness-telemetry-check.py` is the one caller that hands it `ccusage`.
+names the figures. This module is that comparison as arithmetic, so it is testable
+without a 15 GB store, and `scripts/harness-telemetry-check.py` is the one caller
+that hands it `ccusage`.
 
-Three decisions are made here rather than left to the script:
+**The comparison is two, because it has two owners** (tp-6 round three, conductor
+measurement of 22 Nov 2026):
 
-* **The turn sum is compared against the session's cost-bearing turns, not
-  against the session row, when the store has them.** The store's per-message
-  `tokens` block repeats itself (a message and the anchor written with it) and
-  each new block is a fresh request rather than an increment - `input` moves
-  3 000 -> 1 676 -> 193 - so the materialised `session_v2.tokens_*` is not a sum
-  of `input` counters at all (a hand-read sum over seven turns overshoots the
-  column). What the store **does** make checkable is the amount of work: the
-  number of assistant messages and `tool` parts equals `turns`/`tool_calls` of
-  the fact, and the sum of a session's own `cost` rows is its materialised cost.
-  Agreement is reported on that basis, and the token-vs-column comparison is
-  reported **separately and honestly** rather than folded into a green number.
+* **`token-drift` - fatal, exit 1.** The sum of a session's `turn` spans against
+  the sum of *that session's own usage rows*, computed by the same reader that
+  builds the spans. One turn span is one assistant message carrying that
+  message's `tokens` block, so the two sum to the same number by construction. It
+  fires only when the adapter drops or duplicates a row, and the fix is then in
+  the adapter.
+* **`store-token-gap` - printed, exit 0.** Where the store's materialised
+  `session_v2.tokens_*` column disagrees with the sum of its own message rows, the
+  session and the two figures are named. This is a finding about OpenCode's
+  storage, never about the adapter: two independent measurements of the same
+  store, minutes apart, disagreed by 743 sessions (1 328 exact in one, 2 071 in
+  the other), so the column is not a reproducible oracle and a check that failed
+  on it would fail for a reason no code here can fix.
+
+The old code compared the span sum against the column and folded the answer into
+one fatal verdict, which made it fatal for something the adapter cannot control
+and silent about the thing it can. Split, each half has one owner.
+
+Three smaller decisions:
+
 * **A tolerance of 2 %, not an exact equality.** The store is written while it is
-  read: the session row is materialised from rows this check may not have seen
-  yet. `docs/telemetry-plane.md` 8.5 measured the original 17 sessions that way.
+  read: a message row may land between the span read and the row-sum read. It
+  applies to `token-drift` over the row-sum, where an emerging row is visible as a
+  drift of at most one message.
 * **`rate-drift` never fails the check.** A rate difference is a finding. A check
   that went red on it would be switched off within a week, and then the fatal
   half would stop being read too (the task's own words).
+* **Nothing is summed by a second reader.** `row_token_sum` reads the counters
+  `transcript.per_turn_counters` already decodes, so a span and a row sum cannot
+  disagree about which rows exist.
 
 Read-only by construction: no file, no connection, no import but stdlib.
 """
@@ -33,9 +47,11 @@ from __future__ import annotations
 # The runtime this task reconciles; the one adapter whose raw data is here.
 RUNTIME = "opencode"
 
-# The verdicts of the token comparison.
+# The verdicts of the two token comparisons. The first is fatal, the second is a
+# finding: `store-token-gap` describes OpenCode's storage, not this adapter.
 AGREE = "agree"
 TOKEN_DRIFT = "token-drift"
+STORE_GAP = "store-token-gap"
 
 # The verdicts of the rate comparison; none of them fails the check.
 RATE_AGREE = "rate-agree"
@@ -50,10 +66,13 @@ COVERAGE_FLOOR_PCT = 95.0
 # are a rate finding, not two roundings of one tariff.
 RATE_SPREAD = 1.05
 
-# The relative difference a token comparison forgives (see the docstring). The
-# brief names 100 % agreement over 17 sessions and the original measurement's 2 %
-# bar (`docs/telemetry-plane.md` 8.5), so 2 % it is.
+# The relative difference a token-drift comparison forgives (see the docstring).
+# The original measurement's 2 % bar (`docs/telemetry-plane.md` 8.5) is the one
+# still applied; it is not moved to make a number green.
 TOLERANCE = TOKEN_AGREEMENT_TOLERANCE = 0.02
+
+# The four counters a turn sum reports, under the store's own per-message names.
+COUNTERS = ("input", "output", "cached", "reasoning")
 
 
 def _within(implied, recorded):
@@ -66,8 +85,8 @@ def _within(implied, recorded):
 
 
 def turn_sum(spans):
-    """The five counters summed over a session's `turn` spans, missing counted as 0."""
-    totals = {"input": 0, "output": 0, "cached": 0, "reasoning": 0}
+    """The four counters summed over a session's `turn` spans, missing counted as 0."""
+    totals = {name: 0 for name in COUNTERS}
     for span in spans:
         if span.kind != "turn":
             continue
@@ -78,11 +97,31 @@ def turn_sum(spans):
     return totals
 
 
+def row_token_sum(rows):
+    """The four counters summed over usage rows, in `turn_sum`'s shape.
+
+    `rows` are `(row, entry, counters)` exactly as `transcript.per_turn_counters`
+    yields them - the counter names are the store's own, so the cache counter
+    arrives as `cache_read` and is reported as `cached` here, the name
+    `turn_sum` uses. A row whose counters are `{}` (no `tokens` block) contributes
+    nothing, and a counter the block omits is skipped rather than read as zero.
+    One reader for both sides is the point: a span sum and a row sum can never
+    disagree about which rows exist.
+    """
+    totals = {name: 0 for name in COUNTERS}
+    for _row, _entry, counters in rows:
+        totals["input"] += counters.get("input") or 0
+        totals["output"] += counters.get("output") or 0
+        totals["cached"] += (counters.get("cache_read") or counters.get("cached") or 0)
+        totals["reasoning"] += counters.get("reasoning") or 0
+    return totals
+
+
 def work_totals(spans):
     """`(turns, tool_calls, tool_errors)` of one session's spans."""
     turns = sum(1 for span in spans if span.kind == "turn")
     tools = [span for span in spans if span.kind == "tool"]
-    return turns, len(tools), sum(1 for span in tools if span.tool_ok is False)
+    return turns, len(tools), sum(1 for tool in tools if tool.tool_ok is False)
 
 
 def compare_work(spans, fact):
@@ -92,7 +131,7 @@ def compare_work(spans, fact):
     same session (`turn_count`, `tool_calls`). Every assistant message is one
     turn and every `tool` part one call in both readers, so the two must be equal
     exactly - this is one of section 13's acceptance lines, and it is the figure
-    a span sum can be held to on this store.
+    a span count can be held to on this store.
     """
     turns, tools, _errors = work_totals(spans)
     return turns == (fact.get("turn_count") or 0) and tools == (fact.get("tool_calls") or 0)
@@ -106,6 +145,12 @@ def compare_tokens(spans, counters):
     counter the block does not carry is skipped, never read as a zero; a block
     that carries no counter at all makes the comparison `None` - "not in the
     store" is an answer, not a pass.
+
+    This is the arithmetic behind **both** comparisons: the caller chooses what it
+    puts in `counters` - the session's own rows for `token-drift`, the store's
+    materialised column for `store-token-gap` - and `compare_tokens` has no view
+    of which one it was handed, so neither comparison can borrow the other's
+    verdict.
     """
     if not counters:
         return None
@@ -136,6 +181,31 @@ def token_agreement(rows):
         return None, 0
     agreed = sum(1 for verdict in compared if verdict == AGREE)
     return 100.0 * agreed / len(compared), len(compared)
+
+
+def store_gaps(rows):
+    """`[(session, gap_by_counter)]` of the sessions whose column beats its rows.
+
+    `rows` is `[(session, span_sum, column_sum_or_None)]`: the span sum and the
+    materialised column sum for one session. Only a session where a counter of the
+    column is **beyond** the row sum (by more than `TOLERANCE`) is a gap - a
+    column below its rows is a store total that lagged a write, not the finding
+    this check names. A `None` column is not comparable and is skipped.
+    """
+    out = []
+    for session, got, wanted in rows:
+        if not wanted:
+            continue
+        delta = {}
+        for name in COUNTERS:
+            if wanted.get(name) is None:
+                continue
+            missing = (wanted[name] or 0) - (got.get(name) or 0)
+            if missing > 0 and not _within(got.get(name), wanted[name]):
+                delta[name] = missing
+        if delta:
+            out.append((session, delta))
+    return out
 
 
 def coverage(rows):

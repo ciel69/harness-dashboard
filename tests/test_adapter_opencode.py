@@ -18,12 +18,16 @@ Six properties the brief names, one test class each, plus the reconciliation:
 
 `ReconcileTests` is the `token-drift` half: `sources/telemetry.py` is arithmetic,
 so a drifted store is a deliberate fixture rather than a broken one.
+`StoreGapTests` is its sibling: the store's own column ahead of its own rows is a
+printed finding with exit 0, never a fatal `token-drift`.
 
 Stdlib only, no network, no writes outside temp dirs.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import importlib.util
 import sqlite3
@@ -41,6 +45,7 @@ for path in (str(ROOT), str(FIXTURES)):
 import opencode_store  # noqa: E402  (the synthetic store builder)
 from harness.sources import telemetry  # noqa: E402
 from harness.sources.runtimes import REGISTRY  # noqa: E402
+from harness.sources.runtimes import opencode as opencode_adapter  # noqa: E402
 from harness.sources.runtimes.join import (  # noqa: E402
     JOIN_DIR,
     JOIN_NONE,
@@ -50,7 +55,20 @@ from harness.sources.runtimes.join import (  # noqa: E402
 )
 from harness.sources.runtimes.records import RawSession  # noqa: E402
 from harness.sources.sessions import read_session_facts  # noqa: E402
-from harness.sources.transcript import read_transcript  # noqa: E402
+from harness.sources.transcript import per_turn_counters, read_transcript  # noqa: E402
+
+# The acceptance script, loaded as a module so a test can call its `main` with a
+# fixture store. Loaded per test rather than once: importing it reads nothing, but
+# a shared module would make the order of two tests observable.
+CHECK = ROOT / "scripts" / "harness-telemetry-check.py"
+
+
+def check_module():
+    """The telemetry check script as a fresh module object."""
+    spec = importlib.util.spec_from_file_location("harness_telemetry_check", CHECK)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 # The worktree this repository's own dispatches use; the marker's `taskKey` is
 # what a real launcher writes (`orca-orch.ps1 start`).
@@ -78,11 +96,17 @@ def session(identifier, directory, messages, **extra):
     return row
 
 
-def chat(prefix, tokens, created=1794000000000, tools=(), error=None):
-    """A run of assistant messages and one `user` row, in the store's order."""
+def chat(prefix, tokens, created=1794000000000, tools=(), error=None, drop=()):
+    """A run of assistant messages and one `user` row, in the store's order.
+
+    `drop` names the indices of `tokens` whose row is left out of the store, so a
+    test can build a store the adapter can never reach in full.
+    """
     messages = [{"id": prefix + "-user", "type": "user", "time_created": created,
                  "data": {"text": "hi"}}]
     for index, block in enumerate(tokens):
+        if index in drop:
+            continue
         messages.append(opencode_store.assistant(
             "%s-%d" % (prefix, index), block, created + index * 1000,
             content=list(tools[index]) if index < len(tools) else [],
@@ -416,6 +440,109 @@ class ReconcileTests(unittest.TestCase):
         self.assertIn("spread", detail)
         unavailable, _detail = telemetry.rate_verdict([("a", 1.0, 1.0)])
         self.assertEqual(unavailable, telemetry.RATE_UNAVAILABLE)
+
+    def test_the_row_sum_comparison_is_exact_on_a_store_we_build(self):
+        """The span sum and the row sum are one number over a store with rows.
+
+        Both sides read the same rows through the same reader, so the adapter's
+        own comparison is exact, not merely inside the tolerance.
+        """
+        opencode_store.build(self.store, [session("ses_a", None, chat("m", TOKENS))])
+        transcript = read_transcript(str(self.store))
+        self.assertEqual(check_module().drift_rows(self.adapter(), transcript),
+                         [("ses_a", telemetry.AGREE)])
+        messages = transcript["sessions"]["ses_a"]["messages"]
+        row_sum = telemetry.row_token_sum(
+            per_turn_counters([row for row in messages if row[2] == "assistant"]))
+        self.assertEqual(telemetry.turn_sum(self.spans()), row_sum)
+        self.assertEqual(row_sum["cached"], 0 + 29056 + 30720)
+
+    def test_a_dropped_row_is_token_drift_and_exits_one(self):
+        """A message the store holds and the adapter cannot turn into a span.
+
+        The drop is built into the adapter (its span list loses one turn), never
+        into the store's column: the column is untouched, so the failure can only
+        come from the adapter's own consistency check.
+        """
+        opencode_store.build(self.store, [session("ses_a", None, chat("m", TOKENS))])
+        check = check_module()
+        original = check._spans
+        self.assertEqual(check.main(["--store", str(self.store)]), 0)
+
+        def dropping(instance, session_id):
+            spans = original(instance, session_id)
+            turns = [span for span in spans if span.kind == "turn"][1:]
+            return turns + [span for span in spans if span.kind == "tool"]
+
+        check._spans = dropping
+        try:
+            self.assertEqual(check.main(["--store", str(self.store)]), 1)
+        finally:
+            check._spans = original
+
+
+class StoreGapTests(unittest.TestCase):
+    """The store's column against its own rows: a printed finding, exit 0."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.store = self.root / "opencode.db"
+        self.check = check_module()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def adapter(self):
+        instance = REGISTRY["opencode"]
+        instance.store, instance.state_dir = str(self.store), None
+        return instance
+
+    def build(self, **column):
+        """One honest session, with the store's column set to `column`."""
+        opencode_store.build(self.store, [session(
+            "ses_a", None, chat("m", TOKENS), **column)])
+
+    def test_a_column_matching_its_rows_is_no_gap(self):
+        """A store whose column is exactly its row sum produces no gap."""
+        self.build(tokens_input=29030 + 1676 + 193, tokens_output=83 + 63 + 78,
+                   tokens_cache_read=0 + 29056 + 30720)
+        self.assertEqual(self.check.main(["--store", str(self.store)]), 0)
+
+    def test_a_column_ahead_of_its_rows_is_printed_and_exits_zero(self):
+        """A column that counted a row the store did not keep is a gap, not a drift.
+
+        The store is ahead by 18 494 input tokens; the adapter reproduced every
+        row it was given, so `token-drift` stays clean and the exit code stays 0.
+        """
+        self.build(tokens_input=29030 + 1676 + 193 + 18494)
+        transcript = read_transcript(str(self.store))
+        self.assertEqual(telemetry.store_gaps(self.check.gap_rows(self.adapter(), transcript)),
+                         [("ses_a", {"input": 18494})])
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(self.check.main(["--store", str(self.store)]), 0)
+        report = printed.getvalue()
+        self.assertIn("store-token-gap: 1 session(s)", report)
+        self.assertIn("ses_a", report)
+        self.assertIn("18494 tokens missing", report)
+        self.assertIn("telemetry-check: OK", report)
+
+    def test_the_gap_report_names_the_session_and_the_missing_tokens(self):
+        """`store_gaps` carries the session and the per-counter shortfall."""
+        gaps = telemetry.store_gaps([
+            ("ses_a", {"input": 100, "output": 10, "cached": 0, "reasoning": 0},
+             {"input": 160, "output": 10, "cached": 0, "reasoning": 0}),
+            ("ses_b", {"input": 100, "output": 10, "cached": 0, "reasoning": 0},
+             {"input": 100, "output": 10, "cached": 0, "reasoning": 0}),
+        ])
+        self.assertEqual(gaps, [("ses_a", {"input": 60})])
+
+    def test_a_column_behind_its_rows_is_not_a_gap(self):
+        """A column that has not caught up yet is a lagging write, not a finding."""
+        self.assertEqual(telemetry.store_gaps([
+            ("ses_a", {"input": 160, "output": 10, "cached": 0, "reasoning": 0},
+             {"input": 100, "output": 10, "cached": 0, "reasoning": 0})]), [])
 
 
 class TranscriptReaderTests(StoreCase):

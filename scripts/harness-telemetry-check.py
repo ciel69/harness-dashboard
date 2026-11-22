@@ -1,36 +1,39 @@
 #!/usr/bin/env python3
 """harness-telemetry-check.py - the opencode adapter against the store it reads.
 
-`docs/telemetry-plane.md` section 1.4 states the property this script measures:
-the adapter's spans must reproduce the store's own work counters, and a
-difference is an adapter defect rather than a data one. Section 13 spells the
-figures: turn coverage `>= 95 %`, `turn_count`/`tool_calls` equal to the store's,
-a `tokenAreement` figure, and a `token-drift` that **exits 1** - a drift that
-only printed would be read as a pass.
+`docs/telemetry-plane.md` section 1.4 states the property this script measures and
+section 13 (P1) spells the figures: turn coverage `>= 95 %`, `turn_count`/
+`tool_calls` equal to the store's, and a `token-drift` that **exits 1** - a drift
+that only printed would be read as a pass.
 
-The arithmetic is `harness/sources/telemetry.py` (one module, unit-tested); this
+**The token half is two comparisons with two owners** (tp-6 round three). The
+arithmetic is `harness/sources/telemetry.py` (one module, unit-tested); this
 script is the one caller that reads the store and runs `ccusage`. It is launched
-through its PowerShell face (`scripts/harness-telemetry-check.ps1`), which is
-what the task's acceptance line names.
+through its PowerShell face (`scripts/harness-telemetry-check.ps1`), which is what
+the task's acceptance line names.
 
 What is measured, and what is fatal:
 
 1. **work agreement** - the span count of turns and tool calls against the
-   session fact's `turn_count`/`tool_calls`. A mismatch is `token-drift` and
-   exits 1, because the adapter and the store have stopped describing one
-   session.
+   session fact's `turn_count`/`tool_calls`. A mismatch is `token-drift` and exits
+   1, because the adapter and the store have stopped describing one session.
 2. **turn coverage** - sessions with at least one `turn` span (floor 95 %).
-3. **turn token sum** - the sum of a session's `turn` tokens against its own
-   cost-bearing turns. Reported as a figure over the sessions it can reach; it
-   is not folded into the exit code, because the store's materialised
-   `session_v2.tokens_*` is not a sum of per-message `input` counters (see
-   `session_facts.per_turn_counters`), and a number forced to match it would be
-   invented rather than measured.
-4. **rate drift** - the cost implied by the recorded tokens against the model
+3. **red `token-drift`** - the sum of a session's `turn` spans against the sum of
+   that session's own usage rows, both taken from the reader that builds the
+   spans. This is the adapter's own consistency and it must be 100 % by
+   construction; a session below it is a dropped or duplicated row and **exits
+   1**. The 2 % tolerance applies over the row sum.
+4. **`store-token-gap`** - where `session_v2.tokens_*` disagrees with the sum of
+   its own message rows, the session and both figures are named. Printed, **never
+   fatal**: the column is OpenCode's storage, not this adapter, and it is not a
+   reproducible oracle (two measurements of the same store minutes apart differed
+   by 743 sessions). A column below its rows is not reported; only one ahead is,
+   because that is a row the store counted and did not keep.
+5. **rate drift** - the cost implied by the recorded tokens against the model
    tariff, compared with `ccusage` when it answers. Printed, **never fatal**.
 
-Nothing here writes: the store is opened `mode=ro` through the source modules,
-and the only output is the report on stdout.
+Nothing here writes: the store is opened `mode=ro` through the source modules, and
+the only output is the report on stdout.
 """
 from __future__ import annotations
 
@@ -48,13 +51,35 @@ from harness.sources.external import ccusage  # noqa: E402
 from harness.sources.runtimes import REGISTRY  # noqa: E402
 from harness.sources.runtimes.records import RawSession  # noqa: E402
 from harness.sources.sessions import read_session_facts  # noqa: E402
-from harness.sources.transcript import read_transcript  # noqa: E402
+from harness.sources.transcript import per_turn_counters, read_transcript  # noqa: E402
+
+# The message type whose rows become `turn` spans; the same constant the adapter
+# reads (`runtimes/opencode.ASSISTANT`). Repeating the literal here keeps this
+# script from importing a runtime module as a name (`test_adapter_contract`).
+ASSISTANT = "assistant"
+
+# How many `store-token-gap` sessions are listed before the list is cut.
+GAP_LIST = 20
 
 
 def _spans(instance, session_id):
     """The adapter's spans for one session id, as a real `RawSession`."""
     return instance.spans(RawSession(id=session_id, runtime=telemetry.RUNTIME,
                                      origin="interactive", started_at=""))
+
+
+def _session_rows(instance, session_id):
+    """`(row, entry, counters)` of one session's usage rows, in append order.
+
+    The rows the spans are built from, read through the same transcript reader
+    and ordered by the same function, so `telemetry.row_token_sum` and
+    `telemetry.turn_sum` cannot disagree about what the store holds.
+    """
+    record = read_transcript(instance.store, instance.state_dir,
+                             session_id=session_id)["sessions"].get(session_id)
+    if record is None:
+        return []
+    return per_turn_counters([row for row in record["messages"] if row[2] == ASSISTANT])
 
 
 def _sessions_by_id(store, state_dir):
@@ -64,7 +89,7 @@ def _sessions_by_id(store, state_dir):
 
 
 def work_rows(instance, transcript, facts):
-    """`[(session, agreed, turns, tools)]` - spans against the store's own counters."""
+    """`[(session, agreed, turns, tools, turns_expected, tools_expected)]`."""
     rows = []
     for session_id in sorted(transcript.get("sessions") or {}):
         fact = facts.get(session_id) or {}
@@ -73,6 +98,37 @@ def work_rows(instance, transcript, facts):
         rows.append((session_id, telemetry.compare_work(spans, fact), turns, tools,
                      fact.get("turn_count") or 0, fact.get("tool_calls") or 0))
     return rows
+
+
+def drift_rows(instance, transcript):
+    """`[(session, verdict)]` - the span sum against the session's own rows.
+
+    The one comparison the adapter owns: both sides read the same rows, so a
+    `TOKEN_DRIFT` here is the adapter having dropped or duplicated a message. A
+    session whose rows carry no counter at all is `None`: nothing to compare.
+    """
+    rows = []
+    for session_id in sorted(transcript.get("sessions") or {}):
+        got = telemetry.turn_sum(_spans(instance, session_id))
+        wanted = telemetry.row_token_sum(_session_rows(instance, session_id))
+        if not any(wanted[name] for name in telemetry.COUNTERS):
+            rows.append((session_id, None))
+            continue
+        agrees = all(telemetry._within(got[name], wanted[name])
+                     for name in telemetry.COUNTERS if wanted[name])
+        rows.append((session_id, telemetry.AGREE if agrees else telemetry.TOKEN_DRIFT))
+    return rows
+
+
+def gap_rows(instance, transcript):
+    """`[(session, span_sum, column_sum_or_None)]` for `telemetry.store_gaps`.
+
+    The column side is the store's own materialised total, carried on the session
+    row by `read_transcript`; the span sum is what the adapter read from the rows.
+    """
+    return [(session_id, telemetry.turn_sum(_spans(instance, session_id)),
+             (record["session"] or {}).get("token_totals"))
+            for session_id, record in sorted((transcript.get("sessions") or {}).items())]
 
 
 def rate_report(instance, transcript, weights):
@@ -92,8 +148,25 @@ def rate_report(instance, transcript, weights):
     return telemetry.rate_verdict(pairs)
 
 
+def _print_gaps(store_gap):
+    """Name every session the store's column beats its own rows on."""
+    if not store_gap:
+        print("store-token-gap: none (every column agrees with the sum of its own rows)")
+        return
+    missing = sum(sum(delta.values()) for _session, delta in store_gap)
+    print("store-token-gap: %d session(s) where session_v2 tokens_* exceeds the sum of "
+          "its own rows, %d tokens missing in total (a finding about the store, not "
+          "the adapter)" % (len(store_gap), missing))
+    for session_id, delta in store_gap[:GAP_LIST]:
+        print("  %s %s: column - rows = %s"
+              % (telemetry.STORE_GAP, session_id,
+                 ", ".join("%s -%d" % (name, value) for name, value in delta.items())))
+    if len(store_gap) > GAP_LIST:
+        print("  ... and %d more" % (len(store_gap) - GAP_LIST))
+
+
 def main(argv=None):
-    """Run the comparisons; return 1 only on lost work agreement or coverage."""
+    """Run the comparisons; return 1 only on lost work agreement, drift or coverage."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--store", default=os.environ.get("HARNESS_OPENCODE_DB"),
                         help="the store to read (default: $HARNESS_OPENCODE_DB, then the "
@@ -135,22 +208,29 @@ def main(argv=None):
     else:
         print("turn coverage: no session in the store")
 
-    token_pct, compared = telemetry.token_agreement(
-        [(sid, _token_verdict(instance, sid)) for sid in sessions])
-    if compared:
-        print("token agreement: %.1f %% over %d comparable sessions "
-              "(turn sum against the session's own token block, tolerance %.0f %%)"
-              % (token_pct, compared, telemetry.TOKEN_AGREEMENT_TOLERANCE * 100))
+    drift = drift_rows(instance, transcript)
+    drift_pct, drift_compared = telemetry.token_agreement(drift)
+    if drift_compared:
+        print("token drift: %.1f %% of %d comparable sessions (turn spans against the "
+              "session's own usage rows, tolerance %.0f %%)"
+              % (drift_pct, drift_compared, telemetry.TOKEN_AGREEMENT_TOLERANCE * 100))
     else:
-        print("token agreement: no comparable session (the store keeps no token block)")
+        print("token drift: no comparable session (no row carries a token block)")
+    for session_id, verdict in drift:
+        if verdict == telemetry.TOKEN_DRIFT:
+            print("  %s %s: turn spans do not sum to the session's own rows"
+                  % (telemetry.TOKEN_DRIFT, session_id))
+
+    _print_gaps(telemetry.store_gaps(gap_rows(instance, transcript)))
 
     verdict, detail = rate_report(instance, transcript, ccusage.read())
     print("rate drift: %s - %s" % (verdict, detail))
 
-    drift = [sid for sid, ok, *_rest in work if not ok]
-    if drift:
+    lost = [sid for sid, ok, *_rest in work if not ok]
+    lost += [sid for sid, verdict in drift if verdict == telemetry.TOKEN_DRIFT]
+    if lost:
         print("telemetry-check: FAIL token-drift in %d session(s): %s"
-              % (len(drift), ", ".join(drift[:10])))
+              % (len(lost), ", ".join(sorted(set(lost))[:10])))
         return 1
     if total and coverage_pct < telemetry.COVERAGE_FLOOR_PCT:
         print("telemetry-check: FAIL turn coverage %.1f %% below %.0f %%"
@@ -158,19 +238,6 @@ def main(argv=None):
         return 1
     print("telemetry-check: OK")
     return 0
-
-
-def _token_verdict(instance, session_id):
-    """`AGREE`, `TOKEN_DRIFT` or `None` for one session's turn sum."""
-    record = read_transcript(instance.store, instance.state_dir,
-                             session_id=session_id)["sessions"].get(session_id)
-    if record is None:
-        return None
-    totals = record["session"].get("token_totals")
-    verdict = telemetry.compare_tokens(_spans(instance, session_id), totals)
-    if verdict is None:
-        return None
-    return telemetry.AGREE if verdict else telemetry.TOKEN_DRIFT
 
 
 if __name__ == "__main__":
