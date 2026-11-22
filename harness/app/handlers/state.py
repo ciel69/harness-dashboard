@@ -42,6 +42,7 @@ from __future__ import annotations
 from urllib.parse import parse_qs, urlparse
 
 from harness.app import payload as payload_builder
+from harness.views import volatile
 from harness.views.sections import SECTION_REGISTRY, _requested
 
 SUMMARY_PREFIX = "summary."
@@ -70,18 +71,22 @@ def etag_for(payload):
 
 
 def carries_live_tail(payload):
-    """True when this answer carries a block the revision deliberately masks.
+    """True when this answer carries a block **nothing** can validate.
 
-    `summary.logs` counts lines in runtime log files that unrelated processes
-    append to continuously, so `views.volatile.HASH_MASKS` takes it out of the
-    revision (see that table). The revision then cannot say whether the block
-    moved - which is the intended trade on the full answer and a trap on a
-    narrowed one: `?sections=summary.logs` exists to watch the tail grow, and a
-    304 for it would freeze the panel. So an answer that carries the tail while
-    being asked for a named selection offers no validator at all.
+    `views.volatile.LIVE_TAIL` names the blocks that are only counters over files
+    other processes append to continuously, and `HASH_MASKS` masks them out of the
+    revision for that reason. The revision therefore cannot say whether such a
+    block moved - the intended trade on the full answer, and a trap on a narrowed
+    one: `?sections=summary.logs` exists to watch the tail grow, and a 304 for it
+    would freeze the panel. So an answer that carries the tail while being asked
+    for a named selection offers no validator at all.
+
+    The question is asked of the payload that is about to be served, path by path
+    out of that one table, so a block added to `LIVE_TAIL` later is covered here
+    without a second edit - and a block is in `LIVE_TAIL` only if someone declared
+    it one, never by falling through a default.
     """
-    summary = payload.get("summary")
-    return isinstance(summary, dict) and bool(summary.get("logs"))
+    return any(volatile.present(payload, spec) for spec in volatile.LIVE_TAIL)
 
 
 def requested_sections(path):
@@ -192,10 +197,11 @@ def handle(request, ctx, path):
         payload = payload_builder.build_payload(ctx, sections)
     etag = etag_for(payload)
     if sections is not None and carries_live_tail(payload):
-        # The named selection is (or contains) a block the revision masks, so
-        # the revision is no validator for it: the client asks again and gets
-        # the tail as it is now. See `carries_live_tail`.
-        request.send_json(200, payload, {"Cache-Control": "no-store"})
+        # No `ETag` at all: the named selection is (or contains) a block nothing
+        # can validate, so the client asks again and gets the tail as it is now.
+        # `Cache-Control: no-store` is the server's default on every answer, and
+        # sending it again here would put the header on the wire twice.
+        request.send_json(200, payload)
         return
     if str(payload.get("revision")) in _offered_tags(request):
         request.send_not_modified(etag)

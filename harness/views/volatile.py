@@ -12,6 +12,14 @@ the golden pins (it is frozen by `--now`) can still be derived from the wall
 clock on a live server, and `HASH_MASKS` names those. `mask_for_hash` is the one
 function that applies both, in that order.
 
+`HASH_MASKS` is built from two spelled-out groups, and the split is what lets the
+handler answer "may this answer be given an `ETag` at all": a **clock label** is a
+field derived from the request clock inside a block that is state (the weak tag
+stays honest), while a **live tail** (`LIVE_TAIL`) is a block that is nothing but
+counters over files being appended to right now, so no validator can describe it.
+Every mask therefore has to be classified by whoever adds it - there is no third
+kind to fall into by accident.
+
 `VOLATILE` maps a JSON path to the reason that field must never reach the
 golden. Two wildcards: `*` replaces every value of the object it names (the keys
 stay, so a renamed block still shows in a diff), `[]` walks every element of the
@@ -65,7 +73,14 @@ PLACEHOLDER = "<volatile>"
 # * `summary.sessions.detail.items[].liveness_age_minutes` - "now minus the
 #   session's own `time_updated`": the drill-down prints it, and it moves every
 #   request without a byte of the store changing.
+LIVE_TAIL = ("summary.logs",)
+
 HASH_MASKS = (
+    # -- clock labels -------------------------------------------------------- #
+    # The field is "now minus a stamp in the payload" (or a state the clock
+    # flips); the block around it is state. A narrowed answer carrying one of
+    # these keeps its weak tag: "nothing but the label moved" is exactly what a
+    # weak validator promises, and the panel renders the same content.
     "summary.sync.lagSeconds",
     "summary.sync.stallMinutes",
     "summary.sync.stalledKeys",
@@ -77,17 +92,20 @@ HASH_MASKS = (
     # different value a breath apart. The golden keeps the row's value on purpose
     # (the claim is the board's content), so this is hash-only like the rest.
     "ledger[].claim.minutesSinceStart",
-    # The whole `summary.logs` block: counts per error class and per scope over
-    # runtime log files that unrelated processes append to continuously. While an
-    # agent works, every request that lands between two appended lines prints new
-    # numbers for a block whose *content* did not move. Measured on the live
-    # board: two requests a second apart differed in 513 paths, every one of them
-    # under this block, so `If-None-Match` could never match and the `304` path
-    # was dead for exactly as long as the machine was busy. A live tail is not
-    # state: the panel reads it to watch the tail grow, and the revision names the
-    # state the page renders. Masking the block, not one counter at a time,
-    # because every number in it is a count over the same appends.
-    "summary.logs.*",
+) + tuple(
+    # -- live tails ---------------------------------------------------------- #
+    # Nothing but counters over files other processes append to continuously.
+    # There is no state under such a block to compare, so an answer carrying one
+    # offers no validator at all (`handlers/state.py::carries_live_tail`): a 304
+    # would freeze the panel that asked for it. The mask covers everything
+    # inside the block, because every number in it is a count over the same
+    # appends.
+    #
+    # Measured on the live board: two requests a second apart differed in 513
+    # paths, every one of them under `summary.logs`, so `If-None-Match` could
+    # never match and the `304` path was dead for as long as the machine was
+    # busy - which is exactly when the dashboard is open.
+    spec + ".*" for spec in LIVE_TAIL
 )
 
 
@@ -137,6 +155,41 @@ def replace_path(state, steps):
     count = []
     _replace(state, steps, count)
     return len(count)
+
+
+def _probe(node, steps, found):
+    """`_replace`'s walk without the write: append to `found` where it would hit."""
+    if not steps:
+        found.append(1)
+        return
+    kind, name = steps[0]
+    rest = steps[1:]
+    if kind == "element":
+        if isinstance(node, list):
+            for item in node:
+                _probe(item, rest, found)
+        return
+    if not isinstance(node, dict) or name not in node:
+        return
+    if name == "*":
+        # `a.b.*` names the keys inside `a.b`: the block is present as soon as
+        # it is a dict at all, empty or not.
+        found.append(1)
+        return
+    _probe(node[name], rest, found)
+
+
+def present(state, spec):
+    """True when `spec` names something that exists in `state`; mutates nothing.
+
+    The same path grammar as `replace_path`, asked as a question instead of a
+    rewrite, so a handler can decide something about a payload it is about to
+    serve without deep-copying it: `carries_live_tail` asks this about each
+    `LIVE_TAIL` block.
+    """
+    found = []
+    _probe(state, parse_path(spec), found)
+    return bool(found)
 
 
 def normalize(state):

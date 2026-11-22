@@ -197,11 +197,14 @@ class HttpTests(unittest.TestCase):
     def test_a_narrowed_live_tail_offers_no_validator(self):
         """`?sections=summary.logs` cannot be validated by the revision.
 
-        The log counters are masked out of the revision, so the revision cannot
-        say whether the tail moved; a 304 for this answer would freeze the panel
-        that exists to watch the tail grow. A still block beside it keeps its
-        validator and its 304.
+        The log counters are a live tail named in `views.volatile.LIVE_TAIL`, so
+        the revision cannot say whether the block moved; a 304 for this answer
+        would freeze the panel that exists to watch the tail grow. A block that is
+        state plus a clock label keeps its validator, and a still block keeps its
+        304.
         """
+        from harness.views import volatile
+
         with parity.stamped_fixture():
             status, headers, body = self.get("/api/state?sections=summary.logs")
             self.assertEqual(status, 200)
@@ -210,12 +213,27 @@ class HttpTests(unittest.TestCase):
             self.assertIsNone(headers.get("etag"),
                               "a masked block must not be given a validator")
             self.assertEqual(headers.get("cache-control"), "no-store")
+            # A clock label is not a tail: the sync block is state with a moving
+            # value beside it, so its answer keeps the weak tag.
+            status, clocked, _body = self.get("/api/state?sections=summary.sync")
+            self.assertEqual(status, 200)
+            self.assertTrue(clocked.get("etag"),
+                            "a clock-label block keeps its weak validator")
             _status, still, _body = self.get("/api/state?sections=ledger")
             tag = still.get("etag")
             self.assertTrue(tag, "a still section keeps its validator")
             status, _headers, body = self.get("/api/state?sections=ledger",
                                               {"If-None-Match": tag})
             self.assertEqual(status, 304, "a still section still answers 304")
+        # The classification behind the handler's question, pinned so a mask
+        # cannot be added without deciding which kind it is.
+        self.assertTrue(volatile.LIVE_TAIL, "no live tail is declared")
+        for spec in volatile.LIVE_TAIL:
+            self.assertIn(spec + ".*", volatile.HASH_MASKS,
+                          "%s is a tail that the revision still reads" % spec)
+        self.assertTrue(volatile.present({"summary": {"logs": {}}}, "summary.logs"),
+                        "an empty block is still a block")
+        self.assertFalse(volatile.present({"summary": {"cost": {}}}, "summary.logs"))
 
     # -- 4. health ---------------------------------------------------------- #
 
