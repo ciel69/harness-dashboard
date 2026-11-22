@@ -69,7 +69,9 @@ class EvalJobs:
     serving process; `None` in a test or a bare runner). Every event is an
     addition to `get()`'s answer, never a replacement: a client that reconnects
     after the finish still reads the result from the polling route. A publish
-    that raises is swallowed - a broken stream is not a failed eval.
+    that raises is swallowed - a broken stream is not a failed eval. A job
+    announces exactly one terminal frame, `finished` or `cancelled`, whichever
+    comes first; every later attempt to announce the end is a no-op.
     """
 
     MAX_JOBS = 20
@@ -79,19 +81,17 @@ class EvalJobs:
         self._jobs = {}
         self._publish = publish
 
-    def _revision(self):
-        """The current watcher revision, read through the publisher when it has one.
+    def attach(self, publish):
+        """Bind this runner to one publisher (`None` detaches it).
 
-        A bound `publish` (a bus's method) carries its bus; the bus is not the
-        watcher, so this stays `0` unless the publisher names a `revision`.
-        A job event never moves it, so a missing one is `0`, not an error.
+        The publisher is a per-server bus, so a runner handed to a second
+        context must be re-taught rather than left publishing into the first
+        server's stream: this always overwrites, it never silently keeps an old
+        binding. The attribute is private to this class, which is why this setter
+        exists - no caller writes `_publish` from outside.
         """
-        source = getattr(self._publish, "__self__", None)
-        value = getattr(source, "revision", None)
-        try:
-            return int(value) if value is not None else 0
-        except (TypeError, ValueError):
-            return 0
+        with self._lock:
+            self._publish = publish
 
     def _publish_job(self, job_id, state, exit_code=None, ok=None):
         """Send one `job` envelope; nothing a publisher does can reach the job.
@@ -99,16 +99,19 @@ class EvalJobs:
         The envelope is built here so the protocol stays the only shape owner,
         and the call is inside `try/except Exception`: a bus that is gone, a
         subscriber that raised while a frame was assembled - none of it is a
-        reason for a run to fail or hang.
+        reason for a run to fail or hang (a broken stream is not a failed eval).
+
+        `revision` is `0`: a job frame is not a state change, so there is no
+        watcher revision to carry, and the publisher's innards are not guessed at.
         """
-        if self._publish is None:
+        publisher = self._publish
+        if publisher is None:
             return
         at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
         at = at[:-6] + "Z" if at.endswith("+00:00") else at
         try:
-            self._publish(protocol.job_envelope(
-                self._revision(), job_id, state, at,
-                exit_code=exit_code, ok=ok))
+            publisher(protocol.job_envelope(
+                0, job_id, state, at, exit_code=exit_code, ok=ok))
         except Exception:  # noqa: BLE001 - a broken stream is not a failed eval
             pass
 
@@ -131,29 +134,56 @@ class EvalJobs:
             while len(self._jobs) > self.MAX_JOBS:
                 oldest = next(iter(self._jobs))
                 self._jobs.pop(oldest, None)
+        # `started` goes out after the record exists (the id is pollable) and
+        # before the thread does, so a run that exits instantly can never reach
+        # `finished` first: the order the client draws is always started, end.
+        self._publish_job(job_id, protocol.JOB_STARTED)
         thread = threading.Thread(
             target=self._run, args=(job_id, argv, timeout, meta.get("task") or None), daemon=True)
         thread.start()
-        self._publish_job(job_id, protocol.JOB_STARTED)
         return record
 
     def cancel(self, job_id):
-        """Stop the whole tree of a running job. Returns the job or None."""
-        signalled = False
+        """Stop the whole tree of a running job. Returns the job or None.
+
+        `cancelled` is claimed before the kill is signalled, so it is the frame
+        the client draws for a cancel the human asked for even though the killed
+        run then reaches the end of `_run` and computes a finish of its own: the
+        first terminal frame wins, and that first frame is `cancelled`. The
+        finish's own announcement is therefore a no-op, and a repeat `cancel()`
+        on a job that already announced its end publishes nothing.
+        """
         with self._lock:
             record = self._jobs.get(job_id)
             if record is None:
                 return None
+            if record.get("terminal"):
+                return dict(record)
             process = record.get("process")
             record["cancelRequested"] = True
+            record["terminal"] = protocol.JOB_CANCELLED
+        self._publish_job(job_id, protocol.JOB_CANCELLED,
+                          exit_code=None, ok=False)
         if process is not None and process.poll() is None:
             kill_tree(process.pid)
-            signalled = True
-        if signalled:
-            self._publish_job(job_id, protocol.JOB_CANCELLED,
-                              exit_code=None, ok=False)
         with self._lock:
             return dict(self._jobs.get(job_id) or {})
+
+    def _claim_terminal(self, job_id, state, exit_code=None, ok=None):
+        """Publish one terminal frame, the first for this job, and no other.
+
+        The guard is one flag the job record owns, set under `_lock`, so a
+        cancel racing a finish and a repeated cancel all agree on the winner:
+        whichever gets here first announces the end and marks the record, every
+        later call is a no-op and publishes nothing.
+        """
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None or record.get("terminal"):
+                return False
+            record["terminal"] = state
+        self._publish_job(job_id, state, exit_code=exit_code, ok=ok)
+        return True
 
     def cancel_all(self):
         with self._lock:
@@ -217,8 +247,8 @@ class EvalJobs:
             record = self._jobs.get(job_id)
             if record is not None:
                 record.update(update)
-        self._publish_job(job_id, protocol.JOB_FINISHED,
-                          exit_code=code, ok=update["ok"])
+        self._claim_terminal(job_id, protocol.JOB_FINISHED,
+                             exit_code=code, ok=update["ok"])
 
     def _run_full_cycle(self, job_id, argv, timeout, task):
         started = time.time()
@@ -281,10 +311,8 @@ class EvalJobs:
                     "process": None,
                     "pid": None,
                 })
-        self._publish_job(job_id, protocol.JOB_FINISHED,
-                          exit_code=code, ok=code == 0)
-        self._publish_job(job_id, protocol.JOB_FINISHED,
-                          exit_code=code, ok=code == 0)
+        self._claim_terminal(job_id, protocol.JOB_FINISHED,
+                             exit_code=code, ok=code == 0)
 
     def get(self, job_id):
         with self._lock:

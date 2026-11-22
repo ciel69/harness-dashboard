@@ -6,14 +6,17 @@
 `harness/app/jobs.py` gained a publisher: `start` says `started`, the end of a
 run says `finished`, `cancel` says `cancelled`. The wire shape is
 `protocol.job_envelope`, and it is pinned here exactly as the client half will
-read it. Five behaviours, one owner test each:
+read it. One owner test per behaviour:
 
 1. `start` publishes exactly one `started` envelope, for the id `get()` answers,
-   with no outcome yet;
-2. the run publishes one `finished` carrying the process's own exit code and
-   the `ok` that belongs to it, both ways round;
-3. `cancel` publishes `cancelled`, and an unknown or already-finished job
-   publishes nothing;
+   with no outcome yet - and it goes out before the thread can start, so a job
+   that exits instantly still yields `started` first;
+2. the run publishes exactly one `finished` carrying the process's own exit code
+   and the `ok` that belongs to it, both ways round - and a full cycle publishes
+   one too, not two;
+3. `cancel` publishes `cancelled`, and an unknown, already-finished or
+   already-cancelled job publishes nothing; a cancelled job's frames are exactly
+   `started` then `cancelled`, with no `finished` behind them;
 4. a publisher that raises does not stop the run: it still finishes and `get()`
    still answers;
 5. the envelope and its payload have exactly the keys the contract names.
@@ -23,10 +26,13 @@ the lab script and nothing touches the harness. Stdlib only.
 """
 from __future__ import annotations
 
+import atexit
 import os
 import sys
+import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -41,7 +47,53 @@ from harness.app.realtime import protocol  # noqa: E402
 # interpreter invocation and `start` records only the tail.
 FAST_OK = [sys.executable, "-c", "import sys; sys.exit(0)"]
 FAST_FAIL = [sys.executable, "-c", "import sys; sys.exit(4)"]
-SLOW = [sys.executable, "-c", "import time; time.sleep(300)"]
+# A long-running job the test kills. It is python written to a temp file rather
+# than `python -c`: a command line that itself contains `sleep(300)` would match
+# `taskkill /T`'s filter and take the test process down with it.
+SLOW_SOURCE = "import time\ntime.sleep(300)\n"
+
+
+class Slow:
+    """A pid-free `SLOW` command: the source lands in a temp dir on first use.
+
+    The file is removed when the interpreter exits, so a test run leaves nothing
+    behind outside the temp directory it belongs to.
+    """
+
+    argv = None
+
+    @classmethod
+    def get(cls):
+        if cls.argv is None:
+            handle = tempfile.NamedTemporaryFile(
+                "w", suffix=".py", delete=False, encoding="utf-8")
+            handle.write(SLOW_SOURCE)
+            handle.close()
+            atexit.register(lambda: os.path.exists(handle.name) and os.remove(handle.name))
+            cls.argv = [sys.executable, handle.name]
+        return cls.argv
+
+
+class _FakeProcess:
+    """A canned `Popen`: `communicate` answers at once and the exit code is 0.
+
+    The full-cycle test builds one through `mock.patch.object(jobs.subprocess,
+    "Popen", ...)`: the cycle runs the lab script twice, and that test is about
+    the frames it publishes, not about spawning. `kill_tree` is never reached
+    (`poll()` says the process is already gone), so no real pid is touched.
+    """
+
+    returncode = 0
+    pid = 0
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def communicate(self, timeout=None):
+        return "", ""
+
+    def poll(self):
+        return 0
 
 
 def wait_for(predicate, timeout=30.0, step=0.05):
@@ -94,6 +146,26 @@ class StartedTests(unittest.TestCase):
         self.assertIsNone(payload["ok"], "a started run has no verdict yet")
         self.assertTrue(wait_for(lambda: finished(runner, record["id"])))
 
+    def test_started_goes_out_before_a_run_that_exits_instantly(self):
+        """The thread starts after `started`, so an immediate exit cannot beat it."""
+        order = []
+
+        class RecordingThread:
+            def __init__(self, target, args, daemon):
+                self.target, self.args = target, args
+
+            def start(self):
+                order.append((list(recorder.states()), "thread.start"))
+
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        with mock.patch.object(jobs.threading, "Thread", RecordingThread), \
+                mock.patch.object(jobs.EvalJobs, "_run", lambda _self, *a: None):
+            record = runner.start(FAST_OK, 30, {"mode": "control", "task": ""})
+        self.assertEqual(order, [(["started"], "thread.start")],
+                         "`started` must be published before the thread is started")
+        self.assertEqual(recorder.envelopes[0]["payload"]["id"], record["id"])
+
 
 class FinishedTests(unittest.TestCase):
     """2. The end of a run publishes `finished` with its own code and verdict."""
@@ -120,6 +192,23 @@ class FinishedTests(unittest.TestCase):
         self.assertIs(payload["ok"], False)
         self.assertEqual(payload["exitCode"], job["code"])
 
+    def test_full_cycle_publishes_one_finished(self):
+        """`_run_full_cycle` used to announce the end twice; it announces once."""
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        # The cycle's only subprocess seam is its inner `run`; patching `Popen`
+        # to a canned process keeps the whole `_run_full_cycle` under test
+        # without spawning the lab script or touching `worker_done`.
+        with mock.patch.object(jobs.subprocess, "Popen", _FakeProcess), \
+                mock.patch.object(jobs, "worker_done", lambda _task: True):
+            record = runner.start(["powershell", "-File", "eval.ps1", "-Task", "t"],
+                                  30, {"mode": "run", "task": "fixture-1"})
+            self.assertTrue(wait_for(lambda: finished(runner, record["id"])))
+        done = [m for m in recorder.envelopes
+                if m["payload"]["state"] == "finished" and m["payload"]["id"] == record["id"]]
+        self.assertEqual(len(done), 1, "a full cycle publishes exactly one finished")
+        self.assertEqual(recorder.states()[0], "started")
+
 
 class CancelledTests(unittest.TestCase):
     """3. `cancel` says `cancelled` only when a process was actually signalled."""
@@ -127,7 +216,7 @@ class CancelledTests(unittest.TestCase):
     def test_cancel_of_a_running_job_publishes_cancelled(self):
         recorder = Recorder()
         runner = jobs.EvalJobs(publish=recorder)
-        record = runner.start(SLOW, 300, {"mode": "control", "task": ""})
+        record = runner.start(Slow.get(), 300, {"mode": "control", "task": ""})
         self.assertIsNotNone(wait_for(lambda: (runner.get(record["id"]) or {}).get("pid")))
         runner.cancel(record["id"])
         cancelled = [m for m in recorder.envelopes
@@ -137,6 +226,50 @@ class CancelledTests(unittest.TestCase):
         self.assertIsNone(cancelled[0]["payload"]["exitCode"])
         self.assertIs(cancelled[0]["payload"]["ok"], False)
         self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
+
+    def test_cancelled_job_yields_started_then_cancelled_and_no_finished(self):
+        """The killed run reaches the end of `_run` too; it must not say finished."""
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        record = runner.start(Slow.get(), 300, {"mode": "control", "task": ""})
+        self.assertIsNotNone(wait_for(lambda: (runner.get(record["id"]) or {}).get("pid")))
+        runner.cancel(record["id"])
+        self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])),
+                             "the killed run still settles in the job table")
+        self.assertEqual(recorder.states(), ["started", "cancelled"],
+                         "a cancelled job draws started then cancelled, never finished")
+
+    def test_a_repeat_cancel_adds_nothing(self):
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        record = runner.start(Slow.get(), 300, {"mode": "control", "task": ""})
+        self.assertIsNotNone(wait_for(lambda: (runner.get(record["id"]) or {}).get("pid")))
+        runner.cancel(record["id"])
+        # Read the state right away, before the killed run can announce anything
+        # of its own: a second cancel must add no frame on top of `cancelled`.
+        self.assertEqual(recorder.states(), ["started", "cancelled"])
+        runner.cancel(record["id"])
+        self.assertEqual(recorder.states(), ["started", "cancelled"],
+                         "a second cancel on a cancelled job publishes nothing")
+
+    def test_cancel_racing_a_finish_keeps_the_finish(self):
+        """The first terminal frame wins - here the finish, and a late cancel is a no-op.
+
+        A `cancel()` that arrives after the run announced `finished` publishes
+        nothing: the run is over, and the client never draws `cancelled` after
+        `finished` for one job. The other direction is the docstring's rule too,
+        and it is pinned by `test_cancelled_job_yields_started_then_cancelled...`:
+        a cancel that gets there first owns `cancelled`, and the finish computes
+        a record but announces nothing.
+        """
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        record = runner.start(FAST_OK, 30, {"mode": "control", "task": ""})
+        self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
+        self.assertEqual(recorder.states(), ["started", "finished"])
+        runner.cancel(record["id"])
+        self.assertEqual(recorder.states(), ["started", "finished"],
+                         "the finish owns the terminal frame; a late cancel is a no-op")
 
     def test_cancel_of_an_unknown_job_publishes_nothing(self):
         recorder = Recorder()
