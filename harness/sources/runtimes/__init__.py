@@ -17,6 +17,13 @@
 * `_stubs.py` - `claude` and `codex`: registered, `available: False`, no spans,
   and a `records()` that reads their fixture-shaped transcripts through
   `reader.py`.
+* `join.py`   - the session join ladder (section 3.2): `.harness/dispatch.json`
+  raises a session to `session-id` at confidence 1.0, and a directory without
+  the marker falls through to `dir` or `none`.
+* `opencode.py` - the one adapter with raw data on this machine: `session_v2`
+  for the session, `session_message` for one `turn` per assistant message and
+  one `tool` per tool part. Its `capability` says `ttft: "none"`, because the
+  store records no time-to-first-token.
 
 `envelope()` is the floor of the capability matrix (section 4.1): any runtime it
 is handed becomes a session record with `capability: "envelope"` and no spans,
@@ -39,8 +46,9 @@ from .reader import load_records
 # `import harness.sources.runtimes` a caller writes - a real adapter later is a
 # new file plus one line here, with nothing else to edit.
 from . import _stubs  # noqa: E402  (side effect: registers `claude` and `codex`)
+from . import opencode  # noqa: E402  (side effect: registers `opencode`)
 
 __all__ = [
     "Adapter", "Probe", "RawSession", "Span", "REGISTRY", "adapter", "envelope",
-    "load_records",
+    "load_records", "opencode",
 ]
