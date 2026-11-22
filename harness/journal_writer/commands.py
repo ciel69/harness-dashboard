@@ -72,6 +72,11 @@ def _int(value):
     return None if number is None else int(number)
 
 
+def _text(value):
+    """A flag is text; an empty flag is "not given", the way `upsert` reads None."""
+    return value if value not in (None, "") else None
+
+
 def cmd_dispatch(conn, args):
     values = {
         "id": args.id, "task_key": args.task_key, "role": args.role, "agent": args.agent,
@@ -79,6 +84,10 @@ def cmd_dispatch(conn, args):
         "started_at": args.started_at, "finished_at": args.finished_at,
         "exit_code": _int(args.exit_code), "status": args.status,
         "credits": _num(args.credits), "cost_rub": _num(args.cost_rub),
+        # v2: the trace link (requirement 4.1) - the session this dispatch ran in,
+        # how sure that link is, and what the runtime can measure at all.
+        "session_id": _text(args.session_id), "join_kind": _text(args.join_kind),
+        "capability": _text(args.capability),
     }
     if args.dry_run:
         out = {"ok": True, "dryRun": True, "key": args.id}
@@ -155,6 +164,106 @@ def cmd_event(conn, args):
     return {"ok": True, "table": "events", "key": str(event_id)}
 
 
+def cmd_session(conn, args):
+    """One trace session, keyed `runtime:session_id` (`design.md` «Схема v2»)."""
+    key = "%s:%s" % (args.runtime, args.session_id)
+    values = {
+        "id": key, "runtime": args.runtime, "session_id": args.session_id,
+        "origin": args.origin, "dispatch_id": _text(args.dispatch_id),
+        "task_key": _text(args.task_key), "repo": _text(args.repo),
+        "spec": _text(args.spec), "agent": _text(args.agent), "role": _text(args.role),
+        "models_json": _text(args.models_json), "provider": _text(args.provider),
+        "purpose": _text(args.purpose),
+        "attribution_json": _text(args.attribution_json),
+        "started_at": _text(args.started_at), "ended_at": _text(args.ended_at),
+        "last_event_at": _text(args.last_event_at),
+        "turns": _int(args.turns), "tool_calls": _int(args.tool_calls),
+        "tool_errors": _int(args.tool_errors), "tokens_in": _int(args.tokens_in),
+        "tokens_out": _int(args.tokens_out), "cache_read": _int(args.cache_read),
+        "cache_write": _int(args.cache_write),
+        "reasoning_tokens": _int(args.reasoning_tokens),
+        "cost_rub": _num(args.cost_rub), "cost_kind": _text(args.cost_kind),
+        "credits": _num(args.credits), "credit_kind": _text(args.credit_kind),
+        "parent_session_id": _text(args.parent_session_id),
+        "join_kind": _text(args.join_kind),
+        "join_confidence": _num(args.join_confidence),
+        "liveness": _text(args.liveness), "capability": args.capability,
+        "attrs_json": _text(args.attrs_json),
+    }
+    if args.dry_run:
+        out = {"ok": True, "dryRun": True, "key": key}
+        out.update(describe_upsert("sessions", values))
+        return out
+    upsert(conn, "sessions", values)
+    return {"ok": True, "table": "sessions", "key": key}
+
+
+def cmd_span(conn, args):
+    """One trace span, keyed `<runtime>:<session>:<kind>:<ordinal>` (requirement 2.2).
+
+    The key is the caller's `--span-id`, so the same transcript parsed twice
+    lands on the same row and the second payload wins.
+    """
+    values = {
+        "span_id": args.span_id, "session_id": args.session_id,
+        "dispatch_id": _text(args.dispatch_id), "task_key": _text(args.task_key),
+        "repo": _text(args.repo), "spec": _text(args.spec),
+        "runtime": _text(args.runtime), "agent": _text(args.agent),
+        "model": _text(args.model), "kind": args.kind,
+        "ordinal": _int(args.ordinal), "parent_span_id": _text(args.parent_span_id),
+        "started_at": _text(args.started_at), "ended_at": _text(args.ended_at),
+        "duration_ms": _int(args.duration_ms), "status": _text(args.status),
+        "error_class": _text(args.error_class),
+        "finish_reason": _text(args.finish_reason),
+        "tokens_in": _int(args.tokens_in), "tokens_out": _int(args.tokens_out),
+        "cache_read": _int(args.cache_read), "cache_write": _int(args.cache_write),
+        "reasoning_tokens": _int(args.reasoning_tokens),
+        "cost_rub": _num(args.cost_rub), "credits": _num(args.credits),
+        "ttft_ms": _int(args.ttft_ms), "ttft_kind": _text(args.ttft_kind),
+        "tool_name": _text(args.tool_name), "tool_call_id": _text(args.tool_call_id),
+        "tool_ok": _int(args.tool_ok), "source_path": _text(args.source_path),
+        "source_offset": _int(args.source_offset), "join_kind": _text(args.join_kind),
+        "join_confidence": _num(args.join_confidence),
+        "capability": args.capability, "attrs_json": _text(args.attrs_json),
+    }
+    if args.dry_run:
+        out = {"ok": True, "dryRun": True, "key": args.span_id}
+        out.update(describe_upsert("spans", values))
+        return out
+    upsert(conn, "spans", values)
+    return {"ok": True, "table": "spans", "key": args.span_id}
+
+
+def cmd_judgement(conn, args):
+    """One judge verdict on a session or a span (requirement 6.2)."""
+    values = {
+        "id": args.id, "session_id": _text(args.session_id),
+        "span_id": _text(args.span_id), "judge_model": _text(args.judge_model),
+        "rubric": _text(args.rubric), "rubric_version": _text(args.rubric_version),
+        "score": _num(args.score), "verdict": _text(args.verdict),
+        "rationale": _text(args.rationale), "cost_rub": _num(args.cost_rub),
+        "evidence_path": _text(args.evidence_path),
+        "created_at": _text(args.created_at),
+    }
+    if args.dry_run:
+        out = {"ok": True, "dryRun": True, "key": args.id}
+        out.update(describe_upsert("judgements", values))
+        return out
+    upsert(conn, "judgements", values)
+    return {"ok": True, "table": "judgements", "key": args.id}
+
+
+def cmd_telemetry_meta(conn, args):
+    """One `key = value` row of the ingest watermark (requirement 7.5)."""
+    values = {"key": args.key, "value": args.value}
+    if args.dry_run:
+        out = {"ok": True, "dryRun": True, "key": args.key}
+        out.update(describe_upsert("telemetry_meta", values))
+        return out
+    upsert(conn, "telemetry_meta", values)
+    return {"ok": True, "table": "telemetry_meta", "key": args.key}
+
+
 def cmd_backfill(conn, args):
     if not (args.ledger or args.overhead or args.state):
         raise BadQuery("backfill needs --ledger, --overhead or --state")
@@ -189,6 +298,10 @@ HANDLERS = {
     "dispatch": cmd_dispatch,
     "gate": cmd_gate,
     "spec-item": cmd_spec_item,
+    "session": cmd_session,
+    "span": cmd_span,
+    "judgement": cmd_judgement,
+    "telemetry-meta": cmd_telemetry_meta,
     "event": cmd_event,
     "backfill": cmd_backfill,
     "query": cmd_query,

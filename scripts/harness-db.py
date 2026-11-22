@@ -19,6 +19,26 @@ Commands (unchanged):
     harness-db.py gate       --id G --task K --kind routine|deep [--model --verdict
                                       --started-at --finished-at --credits]
     harness-db.py spec-item  --repo R --spec S --num N --marker " "|"~"|"x"
+    harness-db.py session    --runtime R --session-id S --origin O --capability C [--dispatch-id
+                              --task-key --repo --spec --agent --role --models-json --provider
+                              --purpose --attribution-json --started-at --ended-at
+                              --last-event-at --turns --tool-calls --tool-errors --tokens-in
+                              --tokens-out --cache-read --cache-write --reasoning-tokens
+                              --cost-rub --cost-kind --credits --credit-kind
+                              --parent-session-id --join-kind --join-confidence --liveness
+                              --attrs-json]
+    harness-db.py span       --span-id K --session-id S --kind session|turn|tool|interaction
+                              --capability C [--dispatch-id --task-key --repo --spec --runtime
+                              --agent --model --ordinal --parent-span-id --started-at --ended-at
+                              --duration-ms --status --error-class --finish-reason --tokens-in
+                              --tokens-out --cache-read --cache-write --reasoning-tokens
+                              --cost-rub --credits --ttft-ms --ttft-kind --tool-name
+                              --tool-call-id --tool-ok --source-path --source-offset
+                              --join-kind --join-confidence --attrs-json]
+    harness-db.py judgement  --id J [--session-id --span-id --judge-model --rubric
+                              --rubric-version --score --verdict --rationale --cost-rub
+                              --evidence-path --created-at]
+    harness-db.py telemetry-meta --key K --value V
     harness-db.py event      --kind K [--task KEY] [--payload-json JSON | --payload-file PATH]
     harness-db.py backfill   --ledger PATH --overhead PATH --state PATH
     harness-db.py query      --sql SQL | --name tasks-active|dispatching|gates-recent

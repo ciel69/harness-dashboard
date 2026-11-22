@@ -25,7 +25,11 @@ from harness.sources.specs_on_disk import _spec_item_key, spec_stamp
 from harness.util.timeutil import parse_ts
 
 DB_FILE = "harness.db"
-DB_SCHEMA_VERSION = 1
+DB_SCHEMA_VERSION = 2
+# The versions this reader can read. A version 1 file has every table the board
+# renders and only lacks the trace tables, so an older journal is a readable one,
+# not an error: the check is "in the set", never "== DB_SCHEMA_VERSION".
+DB_SCHEMA_READABLE = (1, DB_SCHEMA_VERSION)
 DB_TIMEOUT_SEC = 1.0
 # Requirement 2.3/2.5: a claim is stuck only past this many minutes of `[~]`
 # with no commit of its own. The journal being old is its own block (`sync`).
@@ -112,6 +116,34 @@ def db_rows(conn, sql, params=()):
     return [dict(row) for row in conn.execute(sql, params).fetchall()]
 
 
+def db_rows_if_present(conn, table, sql):
+    """`db_rows`, or `[]` when the table is not in this file (a version 1 journal).
+
+    The schema version says which tables *should* exist; this asks the file which
+    ones *do*, so a journal written by an older writer reads as empty trace, not
+    as `db-unreadable`.
+    """
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table,)).fetchone()
+    if exists is None:
+        return []
+    return db_rows(conn, sql)
+
+
+def schema_problem(version):
+    """`schema-unsupported` when the journal is a version this reader cannot read.
+
+    `None` (no `schema_meta` row at all) is not a version problem: a file that
+    cannot be probed already reads as `db-unreadable` or absent.
+    """
+    if version is None or int(version) in DB_SCHEMA_READABLE:
+        return None
+    detail = "schema-unsupported: version %s, this reader knows %s" % (
+        version, ", ".join(str(item) for item in DB_SCHEMA_READABLE))
+    return db_problem("schema-unsupported", detail)
+
+
 def db_available(path):
     """`{path, present, schemaVersion, tasks, dispatches}` - is there a journal to read?
 
@@ -139,7 +171,8 @@ def db_available(path):
 
 
 EMPTY_STATE = {"tasks": [], "rows": [], "dispatches": [], "gates": [], "specItems": [],
-               "events": [], "claims": {}, "warning": None, "historyFromFiles": 0}
+               "events": [], "sessions": [], "spans": [], "judgements": [],
+               "claims": {}, "warning": None, "historyFromFiles": 0}
 
 
 def load_db_state(path, orca_keys=None, file_rows=None, now=None, violations_of=None):
@@ -166,6 +199,12 @@ def load_db_state(path, orca_keys=None, file_rows=None, now=None, violations_of=
         return SourceResult(data=dict(EMPTY_STATE, info=info, warning=detail),
                             problems=[db_problem("db-unreadable", detail, path)],
                             present=True)
+    unsupported = schema_problem(info.get("schemaVersion"))
+    if unsupported is not None:
+        # A newer writer than this reader: say so once, render the files path, and
+        # never read half a schema whose columns have changed under us.
+        return SourceResult(data=dict(EMPTY_STATE, info=info, warning=unsupported.detail),
+                            problems=[unsupported], present=True)
     if not info.get("present") or not info.get("tasks"):
         return SourceResult(data=dict(EMPTY_STATE, info=info), problems=[],
                             present=bool(info.get("present")))
@@ -187,6 +226,14 @@ def load_db_state(path, orca_keys=None, file_rows=None, now=None, violations_of=
         last_task = updated[0] if updated is not None else None
         events = db_rows(conn, "SELECT id, at, kind, task_key, payload FROM events "
                                "ORDER BY id")
+        # Version 2's trace rows. A version 1 file has none of these tables, so
+        # the read is guarded per table: an older journal is read for the board,
+        # not rejected for the rows it predates.
+        sessions = db_rows_if_present(conn, "sessions", "SELECT * FROM sessions ORDER BY id")
+        spans = db_rows_if_present(conn, "spans",
+                                   "SELECT * FROM spans ORDER BY session_id, kind, ordinal, span_id")
+        judgements = db_rows_if_present(conn, "judgements",
+                                        "SELECT * FROM judgements ORDER BY id")
     except sqlite3.Error as exc:
         detail = "db-unreadable: %s" % exc
         return SourceResult(data=dict(EMPTY_STATE, info=info, warning=detail),
@@ -231,6 +278,8 @@ def load_db_state(path, orca_keys=None, file_rows=None, now=None, violations_of=
     return SourceResult(data={"info": info, "tasks": tasks, "rows": rows,
                               "dispatches": dispatches, "gates": gates, "costs": costs,
                               "specItems": spec_items, "events": events, "claims": claims,
+                              "sessions": sessions, "spans": spans,
+                              "judgements": judgements,
                               "warning": None, "historyFromFiles": borrowed},
                         present=True)
 

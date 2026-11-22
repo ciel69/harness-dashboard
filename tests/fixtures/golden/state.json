@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 6916457822077338282,
+  "revision": 10493178674705776276,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -7357,7 +7357,7 @@
       "openTasks": 2,
       "runningDispatches": 0,
       "runningKeys": [],
-      "schemaExpected": 1,
+      "schemaExpected": 2,
       "schemaVersion": 1,
       "source": "db",
       "stallMinutes": null,

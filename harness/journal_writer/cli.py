@@ -47,11 +47,33 @@ from harness.journal_writer.schema import (
     shutdown,
 )
 
-COMMANDS = ("init", "task", "dispatch", "gate", "spec-item", "event", "backfill", "query")
+COMMANDS = ("init", "task", "dispatch", "gate", "spec-item", "session", "span",
+            "judgement", "telemetry-meta", "event", "backfill", "query")
 
 # `query` is read-only and `init` is unnecessary: the schema exists by definition
 # once a connection succeeds.
-REPLAYABLE = {"task", "dispatch", "gate", "spec-item", "event", "backfill"}
+REPLAYABLE = {"task", "dispatch", "gate", "spec-item", "session", "span", "judgement",
+              "telemetry-meta", "event", "backfill"}
+
+# The optional `session` flags, in the design's column order: every column that is
+# not the primary key (`--runtime` + `--session-id` build it) or required
+# (`--origin`, `--capability`).
+TRACE_FLAGS = ["dispatch-id", "task-key", "repo", "spec", "agent", "role",
+               "models-json", "provider", "purpose", "attribution-json",
+               "started-at", "ended-at", "last-event-at", "turns", "tool-calls",
+               "tool-errors", "tokens-in", "tokens-out", "cache-read",
+               "cache-write", "reasoning-tokens", "cost-rub", "cost-kind",
+               "credits", "credit-kind", "parent-session-id", "join-kind",
+               "join-confidence", "liveness", "attrs-json"]
+
+# The optional `span` flags: identity and `kind`/`capability` are required above.
+SPAN_FLAGS = ["dispatch-id", "task-key", "repo", "spec", "runtime", "agent", "model",
+              "ordinal", "parent-span-id", "started-at", "ended-at", "duration-ms",
+              "status", "error-class", "finish-reason", "tokens-in", "tokens-out",
+              "cache-read", "cache-write", "reasoning-tokens", "cost-rub", "credits",
+              "ttft-ms", "ttft-kind", "tool-name", "tool-call-id", "tool-ok",
+              "source-path", "source-offset", "join-kind", "join-confidence",
+              "attrs-json"]
 
 
 class CleanArgParser(argparse.ArgumentParser):
@@ -75,7 +97,7 @@ def build_parser():
                         help="write nothing")
 
     parser = CleanArgParser(prog="harness-db.py",
-                            description="Write and read state/harness.db (schema_version 1).")
+                            description="Write and read state/harness.db (schema_version 2).")
     # A root copy of these flags is rejected on purpose: argparse keeps the last
     # action per dest, so a root `--db` would be overwritten by the subcommand's
     # default. `main` moves the flags behind the command before parsing, so both
@@ -99,7 +121,8 @@ def build_parser():
     dispatch.add_argument("--id", required=True)
     dispatch.add_argument("--task", dest="task_key", required=True)
     for name in ["role", "agent", "runtime", "model", "brief", "started-at",
-                 "finished-at", "exit-code", "status", "credits", "cost-rub"]:
+                 "finished-at", "exit-code", "status", "credits", "cost-rub",
+                 "session-id", "join-kind", "capability"]:
         dispatch.add_argument("--" + name)
 
     gate = sub.add_parser("gate", parents=[common], help="upsert a gate row")
@@ -114,6 +137,38 @@ def build_parser():
     spec_item.add_argument("--spec", required=True)
     spec_item.add_argument("--num", required=True)
     spec_item.add_argument("--marker", required=True, choices=[" ", "~", "x"])
+
+    # The trace tables of schema v2. One flag per design column that a caller can
+    # name; the three `dispatches` additions keep their names (`--session-id`,
+    # `--join-kind`, `--capability`) on `dispatch` itself.
+    session = sub.add_parser("session", parents=[common], help="upsert a trace session")
+    session.add_argument("--runtime", required=True)
+    session.add_argument("--session-id", required=True)
+    session.add_argument("--origin", required=True)
+    session.add_argument("--capability", required=True)
+    for name in TRACE_FLAGS:
+        session.add_argument("--" + name)
+
+    span = sub.add_parser("span", parents=[common], help="upsert a trace span")
+    span.add_argument("--span-id", required=True)
+    span.add_argument("--session-id", required=True)
+    span.add_argument("--kind", required=True,
+                      choices=["session", "turn", "tool", "interaction"])
+    span.add_argument("--capability", required=True)
+    for name in SPAN_FLAGS:
+        span.add_argument("--" + name)
+
+    judgement = sub.add_parser("judgement", parents=[common], help="upsert a judge verdict")
+    judgement.add_argument("--id", required=True)
+    for name in ["session-id", "span-id", "judge-model", "rubric", "rubric-version",
+                 "score", "verdict", "rationale", "cost-rub", "evidence-path",
+                 "created-at"]:
+        judgement.add_argument("--" + name)
+
+    telemetry_meta = sub.add_parser("telemetry-meta", parents=[common],
+                                    help="upsert one ingest watermark row")
+    telemetry_meta.add_argument("--key", required=True)
+    telemetry_meta.add_argument("--value", required=True)
 
     event = sub.add_parser("event", parents=[common], help="append one event")
     event.add_argument("--kind", required=True)
