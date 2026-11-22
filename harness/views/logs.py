@@ -12,10 +12,13 @@ decisions, each so a zero cannot be mistaken for a gap:
   count); a row that disappeared at zero would hide exactly that.
 * **"Without a session" is a row of its own**, never spread over the sessions by
   guessing from the timestamp. It is left out of `sessions` and carried as
-  `withoutSession`, so the two never add up twice.
+  `withoutSession`, so the two never add up twice; `unattributed` names the same
+  bucket at the top level (tp-19 round four: a run the facts cannot be held to
+  is not an agent's line, and the bundle carries the same count).
 * **The block is served per scope, not filtered in the browser.** `scopes` holds
   one complete block for every agent and every window the selectors offer, and
-  each is built by `domain/logscope.scope` - the same call the analyst bundle
+  each is built by `domain/logscope.scope` over the report **after
+  `logscope.translate`** - the same join and the same call the analyst bundle
   makes - so the panel and the bundle cannot disagree about one pair. The top
   level of the block is the unfiltered scope (every agent, the whole log).
 * **A row opens the session it came from, or nothing.** An address that is the
@@ -117,6 +120,17 @@ def build_logs_block(report, session_facts=None, contract=None, day=None):
     `contract` the declared agents and `day` the payload's own `YYYY-MM-DD`, the
     anchor the relative windows count back from.
 
+    **One join, applied once (tp-19 round four).** The reader addresses a line
+    by the id it carried - a `sessionID` when the runtime wrote one, and
+    otherwise the process `run` (`96d2744a`) - and only the first kind names a
+    session. `logscope.run_agent` answers which of those the session facts can
+    be held to (the facts joined at `session-id`), and `logscope.translate`
+    re-keys the report onto those sessions; this block and the analyst bundle
+    (`bundle_logs`) both do exactly that before scoping, so they cannot print
+    two figures for one (agent, window) pair. `unattributed` is the bucket no
+    join claims - a run no session can be held to, or a line with no address -
+    named once for the top level and carried by the bundle too.
+
     A scope that found no line of its agent in its window is reported **as its
     window**: `from`/`to` are the window's bounds, not `None`. A consumer reads
     those two fields as "the scope this figure is about" (the analyst bundle
@@ -125,6 +139,8 @@ def build_logs_block(report, session_facts=None, contract=None, day=None):
     """
     report = report or {}
     index = logscope.session_index(session_detail.shipped(session_facts or []))
+    runs = logscope.run_agent(session_facts, logscope.log_addresses(report))
+    report = logscope.translate(report, runs)
     windows = _windows(day)
     # Only an agent the log names gets a scope: 70 declared agents with no log line
     # would be 70 identical zero blocks in a payload the page fetches every few seconds.
@@ -141,6 +157,7 @@ def build_logs_block(report, session_facts=None, contract=None, day=None):
         "present": bool(report.get("present")),
         "lines": _count(report.get("lines")),
         "malformed": _count(report.get("malformed")),
+        "unattributed": dict(block["withoutSession"]),
         "filter": {"agents": agents, "windows": windows, "all": ALL_AGENTS},
         "scopes": scopes,
     })

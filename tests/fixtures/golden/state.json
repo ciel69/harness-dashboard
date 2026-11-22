@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 11748810746643724213,
+  "revision": 9023932146638542095,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -8109,6 +8109,10 @@
       ],
       "sessionsTotal": 5,
       "to": "2026-11-19",
+      "unattributed": {
+        "errors": 2,
+        "retries": 0
+      },
       "withoutSession": {
         "errors": 2,
         "retries": 0

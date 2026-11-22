@@ -11,12 +11,19 @@ The rule, in three sentences:
 * **A window is a range of days** (`since`, `until`, each inclusive and each
   optional), applied to the day of the log line itself. A line with no timestamp
   belongs to the whole log and to no dated window.
-* **An agent owns the lines of its sessions.** A line is the agent's when its
-  address is the id of one of that agent's session facts (the fact's id is
-  `<runtime>:<native id>`, the log carries the native one). A line with no
-  address, or one that names a run or a directory no session claims, belongs to
-  nobody: it is counted under "every agent" and under no single agent - an
-  address is never guessed from the timestamp.
+* **An agent owns the lines of its sessions, and a run is joined first.**
+  The reader addresses a line by whatever id it carried: `sessionID` when the
+  runtime wrote one, and otherwise the `run` the process was started with
+  (`96d2744a`, `r-aaa`). Measured on the owner's log, 53 159 of 53 190 errors
+  are addressed that way, so a scope that only knew session ids attributed 31
+  of them - and the bundle, which asked the report for an `agent` field the log
+  does not carry, printed 0 beside the panel's 7 (tp-19 round four).
+  `run_agent` answers which addresses the session facts can be held to and
+  `translate` re-keys the report onto them; both callers apply that one join
+  before `scope`, so the two figures come from one reading. An address no
+  joined fact claims maps to **nothing**: it is counted under "every agent" and
+  under no single agent, never guessed from a timestamp and never handed to
+  some other agent's session.
 * **Counts come from `report["days"]`, never from `report["events"]`.** The
   event list is capped for the screen; the day map is not, so a scoped count
   cannot silently stop at the cap.
@@ -32,6 +39,21 @@ from harness.util.timeutil import UNDATED_DAY
 # The bucket a line with no address lands in (`sources/logclass.WITHOUT_SESSION`;
 # `domain` cannot import `sources`, and the test that pins both keeps them equal).
 WITHOUT_SESSION = "without-session"
+
+# The join kind that says "this fact is one session of one dispatch" (the
+# launcher's `.harness/dispatch.json`, `sources/session_facts.JOIN_SESSION_ID`).
+# Only such a fact may hand its run to an agent; `dir` dates a session to a
+# worktree, and a subagent inherits its parent's directory.
+JOIN_SESSION_ID = "session-id"
+
+# The fact fields a log's address may be carried in, strongest first. A fact read
+# by `sources/sessions` names the dispatch in `dispatch_id` and the runtime's own
+# session in `session_id`; `run` and `run_id` are the process ids the adapters
+# and the ingest carry. A log's address is whichever of them the runtime wrote -
+# `logclass.address_of` prefers `sessionID`, and the owner's log is otherwise
+# addressed by the process, not by a session. Only a fact joined at `session-id`
+# is read.
+RUN_KEYS = ("dispatch_id", "session_id", "run", "run_id")
 
 # The class name of an error the report counted but never classified (`sources/logclass`).
 ERROR_CLASS_UNKNOWN = "unknown"
@@ -51,6 +73,122 @@ def session_index(session_facts):
     """`{native id: fact id}` of every session fact, the address-to-session lookup."""
     return {native_id(fact.get("id")): fact["id"]
             for fact in session_facts or () if isinstance(fact, dict) and fact.get("id")}
+
+
+def run_agent(session_facts, addresses):
+    """`{log address: session id}` for the addresses a joined fact proves, `{}` otherwise.
+
+    `addresses` are the log's own addresses (`log_addresses`); an address that is
+    already a session id, or already "no address", is not a run, so it is never
+    answered here and `translate` leaves it alone.
+
+    A run is a **process id the runtime started**, and the only fact that says
+    "this session is the one whose process this is" is `join_kind ==
+    "session-id"` - the join kind that names one session of one dispatch, where
+    `dispatch_id` is the launcher's and `session_id` is the runtime's. `dir`
+    dates a session to a worktree rather than to a run, and a subagent inherits
+    its parent's directory, so neither may answer here (section 3.2: a join is
+    used only up to the confidence it claims).
+
+    The map is therefore built from facts joined at `session-id`, and only for
+    addresses the log actually carries - and it carries every id such a fact
+    names (`dispatch_id`, `session_id`, `run`), because the log's address is
+    whichever of them the runtime wrote. Each one maps to the fact's own native
+    session id, which is the address `addresses_of` gives its agent, so
+    `translate` then `scope` answers for the agent.
+
+    Two facts, two agendas for one address: it is dropped, because an ambiguous
+    address is unattributed rather than somebody's.
+
+    It answers `{log address: session id}` and nothing else: `translate` is the
+    one place its answer is applied, so the panel and the bundle cannot apply it
+    twice.
+    """
+    wanted = {str(address) for address in addresses or () if address}
+    joined = {}
+    for fact in session_facts or ():
+        if not isinstance(fact, dict) or fact.get("join_kind") != JOIN_SESSION_ID:
+            continue
+        agent = fact.get("agent")
+        target = native_id(fact.get("id")) if fact.get("id") else None
+        if not isinstance(agent, str) or not agent.strip() or not target:
+            continue
+        for key in RUN_KEYS:
+            name = fact.get(key)
+            if not isinstance(name, str) or not name.strip() or name not in wanted:
+                continue
+            if name in joined and joined[name] != target:
+                joined[name] = None
+            elif name not in joined:
+                joined[name] = target
+    return {name: target for name, target in joined.items() if target}
+
+
+def log_addresses(report):
+    """Every address `report` carries, days, retries and the flat maps together.
+
+    The input to `run_agent`: a join is asked about the addresses the log
+    actually wrote, so the answer is small however many sessions the facts name.
+    """
+    found = set()
+    for index in (day_index(report), retry_index(report)):
+        for by_address in (index or {}).values():
+            found.update(by_address)
+    for key in ("sessions", "retries"):
+        flat = report.get(key)
+        if isinstance(flat, dict):
+            found.update(flat)
+    if report.get("without_session") or report.get("retries_without_session"):
+        found.add(WITHOUT_SESSION)
+    return found
+
+
+def translate(report, mapping):
+    """`report` with every address its `mapping` ({log address: session id}) names re-keyed.
+
+    The one join the panel and the bundle share: both call this, then
+    `scope`, so the two figures cannot come from two readings (tp-19 round four).
+    `mapping` is the join's answer - every id a joined session fact carries, to
+    that fact's own native session id (`run_agent`) - so a line the runtime
+    addressed by a run lands on the session the fact proves instead of staying
+    an address no agent owns.
+
+    An address the map does not name is left exactly as it was, and a line
+    already on its session id is re-keyed to itself. A report with no mapping is
+    returned as it came in: a caller that read no session facts inherits no
+    attribution rather than a guess.
+    """
+    if not mapping:
+        return report
+    out = dict(report or {})
+    for key in ("days", "retry_days"):
+        index = report.get(key)
+        if isinstance(index, dict):
+            out[key] = {day: _translated(by_address, mapping)
+                        for day, by_address in index.items()}
+    for key in ("sessions", "retries"):
+        flat = report.get(key)
+        if isinstance(flat, dict):
+            out[key] = _translated(flat, mapping, fold=True)
+    return out
+
+
+def _translated(by_address, mapping, fold=False):
+    """One `{address: value}` map with each mapped address folded into `mapping[address]`."""
+    out = {}
+    for address, value in (by_address or {}).items():
+        target = mapping.get(address, address)
+        if fold and isinstance(value, dict):
+            slot = out.setdefault(target, {})
+            for name, count in value.items():
+                slot[name] = slot.get(name, 0) + count
+        elif target in out and isinstance(value, (int, float)) and not isinstance(value, bool):
+            out[target] = out[target] + value
+        elif isinstance(value, dict):
+            out[target] = dict(value)
+        else:
+            out[target] = value
+    return out
 
 
 def addresses_of(session_facts, agent=None):
@@ -197,5 +335,6 @@ def retry_index(report):
     return flat
 
 
-__all__ = ["DATED_DAY", "WITHOUT_SESSION", "addresses_of", "day_index", "days_of",
-           "native_id", "retry_index", "scope", "session_index"]
+__all__ = ["DATED_DAY", "JOIN_SESSION_ID", "RUN_KEYS", "WITHOUT_SESSION", "addresses_of",
+           "day_index", "days_of", "log_addresses", "native_id", "retry_index",
+           "run_agent", "scope", "session_index", "translate"]
