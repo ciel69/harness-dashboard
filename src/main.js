@@ -1673,12 +1673,12 @@ function efficiencyDays() {
   /* Use spend.days as the date axis source: both charts share the same dates */
   const spendDays = (state.data.summary.spend && state.data.summary.spend.days) || [];
   const summaryDays = state.data.summary.days || [];
-  
+
   if (!spendDays.length) {
     /* Fallback to old behavior if spend data is not available */
     return summaryDays.filter((bucket) => bucket.eff !== null && bucket.eff !== undefined);
   }
-  
+
   /* Map spend days to efficiency days, keeping nulls for gaps */
   const effMap = new Map();
   summaryDays.forEach((bucket) => {
@@ -1686,11 +1686,51 @@ function efficiencyDays() {
       effMap.set(bucket.start, bucket);
     }
   });
-  
+
   return spendDays.map((spendDay) => {
     const effDay = effMap.get(spendDay.date);
     return effDay || { start: spendDay.date, eff: null };
   });
+}
+
+/* The trend's own reading: summary.efficiency.trend, the server's break at the
+   switch from v1 to v2. The client draws what the server split; it never joins
+   two segments, and never computes a difference across the break (5.6.1 rule 4:
+   two rubrics are not a trend). A payload without a trend block keeps the old
+   one-rubric series and the v1 badge, so an older server still renders. */
+function efficiencyTrend() {
+  const block = state.data.summary && state.data.summary.efficiency;
+  const trend = block && block.trend;
+  if (!trend) {
+    const days = efficiencyDays();
+    return {
+      version: (block && block.version) || 'v1',
+      days,
+      segments: [{ version: (block && block.version) || 'v1', points: days }],
+      break: null,
+      boundary: null,
+    };
+  }
+  const byDate = new Map();
+  efficiencyDays().forEach((day) => {
+    if (day.eff !== null && day.eff !== undefined) byDate.set(day.start, day);
+  });
+  const segments = (trend.segments || []).map((segment) => ({
+    version: segment[0] ? segment[0].version : '?',
+    points: segment.map((point) => {
+      const day = byDate.get(point.date) || { start: point.date };
+      return { ...day, start: point.date, eff: point.value, version: point.version };
+    }),
+  }));
+  const latest = segments.length ? segments[segments.length - 1].version : null;
+  return {
+    version: latest || (block && block.version) || 'v1',
+    days: efficiencyDays(),
+    segments,
+    break: trend.break || null,
+    boundary: trend.boundary || null,
+    headline: trend.headline || null,
+  };
 }
 
 function renderEfficiencyTrend() {
@@ -1701,9 +1741,12 @@ function renderEfficiencyTrend() {
   host.innerHTML = '';
   host.classList.remove('ready');
 
-  const allDays = efficiencyDays();
-  const days = allDays.filter((d) => d.eff !== null && d.eff !== undefined);
-  
+  const reading = efficiencyTrend();
+  const allDays = reading.days;
+  const points = reading.segments.reduce((acc, segment) => acc.concat(segment.points), []);
+  const days = points.filter((d) => d.eff !== null && d.eff !== undefined);
+  const crossed = Boolean(reading.break);
+
   if (days.length < 2) {
     host.innerHTML = `<p class="chart-empty">${esc(t('eff.notEnough'))}</p>`;
     if (legend) legend.innerHTML = '';
@@ -1762,29 +1805,34 @@ function renderEfficiencyTrend() {
 
   /* Use allDays for spacing to match spend chart */
   const step = iw / Math.max(1, allDays.length - 1);
-  
-  /* Build segments: break line on nulls */
+
+  /* Build segments: break on a null day, and **also** where the rubric changed.
+     The server already split the series by version; a client that joined the
+     pieces would draw the v1 → v2 jump as if the harness had moved. */
+  const indexOf = new Map(allDays.map((day, index) => [day.start, index]));
   const segments = [];
-  let currentSegment = [];
-  
-  allDays.forEach((dayData, index) => {
-    if (dayData.eff !== null && dayData.eff !== undefined) {
-      currentSegment.push({
-        bucket: dayData,
-        x: M.l + index * step,
-        y: y(dayData.eff),
-        index,
-      });
-    } else {
-      if (currentSegment.length > 0) {
+  reading.segments.forEach((piece) => {
+    let currentSegment = [];
+    piece.points.forEach((dayData) => {
+      const index = indexOf.has(dayData.start) ? indexOf.get(dayData.start) : -1;
+      if (index >= 0 && dayData.eff !== null && dayData.eff !== undefined) {
+        currentSegment.push({
+          bucket: dayData,
+          version: piece.version,
+          x: M.l + index * step,
+          y: y(dayData.eff),
+          index,
+        });
+      } else if (currentSegment.length > 0) {
         segments.push(currentSegment);
         currentSegment = [];
       }
+    });
+    if (currentSegment.length > 0) {
+      segments.push(currentSegment);
+      currentSegment = [];
     }
   });
-  if (currentSegment.length > 0) {
-    segments.push(currentSegment);
-  }
 
   const series = svgEl('g', { class: 'series series-in' });
   
@@ -1812,6 +1860,29 @@ function renderEfficiencyTrend() {
   }));
 
   svg.appendChild(series);
+
+  /* The break: a vertical seam at the switch date, the label beside it, and the
+     v1/v2 word under each side's x-axis. Drawn only when the window crosses the
+     boundary - a break never crossed is not announced. */
+  if (crossed && reading.boundary && indexOf.has(reading.boundary)) {
+    const seamX = M.l + indexOf.get(reading.boundary) * step;
+    const seam = svgEl('g', { class: 'eff-break' });
+    seam.appendChild(svgEl('line', {
+      class: 'eff-break-line', x1: seamX, x2: seamX, y1: M.t, y2: M.t + ih,
+    }));
+    seam.appendChild(svgEl('text', {
+      class: 'eff-break-label', x: seamX + 6, y: M.t + 11, 'text-anchor': 'start',
+    }, t('eff.breakLabel')));
+    seam.appendChild(svgEl('text', {
+      class: 'eff-break-version mono', x: seamX - 6, y: M.t + ih - 5, 'text-anchor': 'end',
+    }, 'v1'));
+    seam.appendChild(svgEl('text', {
+      class: 'eff-break-version mono', x: seamX + 6, y: M.t + ih - 5, 'text-anchor': 'start',
+    }, 'v2'));
+    seam.appendChild(svgEl('title', {},
+      t('eff.breakHint', { label: t('eff.breakLabel'), from: allDays[0].start, date: reading.boundary })));
+    svg.appendChild(seam);
+  }
 
   const allPoints = segments.flat();
   const last = allPoints.length ? allPoints[allPoints.length - 1] : null;
@@ -1870,12 +1941,19 @@ function renderEfficiencyTrend() {
   });
 
   const bandWidth = Math.max(20, step);
-  
+  /* A day's own rubric: `v2` on and after the boundary, `v1` before it. The
+     tooltip's badge must name the version the number was scored by, never the
+     block's latest one - a v1 point with a v2 badge is a mixed rubric. */
+  const versionOf = (dayData) => dayData.version
+    || ((crossed && reading.boundary && dayData.start >= reading.boundary) ? 'v2' : 'v1');
+
   allDays.forEach((dayData, index) => {
     const hasEff = dayData.eff !== null && dayData.eff !== undefined;
     const x = M.l + index * step;
-    
-    const tip = hasEff ? dayTipHtml(dayData, median) : tipCard(dayData.start, null, null, [[t('eff.detailMerged'), DASH]]);
+
+    const tip = hasEff
+      ? dayTipHtml({ ...dayData, version: versionOf(dayData) }, median)
+      : tipCard(dayData.start, null, null, [[t('eff.detailMerged'), DASH]]);
 
     const band = svgEl('rect', {
       class: 'eff-band',
@@ -1959,7 +2037,9 @@ function renderEfficiencyTrend() {
       `<span><i class="swatch swatch-under"></i>${esc(t('eff.aboveMedian'))}</span>` +
       `<span><i class="swatch swatch-over"></i>${esc(t('eff.belowMedian'))}</span>` +
       `<span><i class="swatch swatch-line"></i>${esc(t('eff.medianLine', { value: num(median, 0) }))}</span>` +
-      `<span class="legend-hint">${esc(t('eff.hoverHint'))}</span>`;
+      (crossed
+        ? `<span class="legend-break"><i class="swatch swatch-break"></i>${esc(t('eff.breakTitle', { date: reading.boundary }))}</span>`
+        : `<span class="legend-hint">${esc(t('eff.hoverHint'))}</span>`);
   }
   if (scale) {
     scale.innerHTML = esc(t('eff.scale'));

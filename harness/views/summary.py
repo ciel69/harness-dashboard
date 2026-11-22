@@ -1,9 +1,9 @@
 """`views/summary.py` - the `summary` dict of `/api/state`, assembled from blocks.
 
 Where the carrier had one 372-line `build_summary`, this module has the
-assembling function: it takes a `Snapshot` and the few values the caller owns
-and hands every block to its own module's builder; `build_frame` keeps the
-payload's own frame - the window, `counts`, `workP90`, `fixShare`, `violations`,
+assembling function it always had: it takes a `Snapshot` and the few values the
+caller owns, and hands every block to its own module's builder; `build_frame`
+keeps the payload's own frame - window, `counts`, `workP90`, `fixShare`, `violations`,
 `weeks`, `days`, `tokens`, `evals`, `limits`, `warnings` - as they describe the
 presentation, not a subject.
 
@@ -21,8 +21,8 @@ The assignment is:
     build       -> views/status.build_status_block
     freshness   -> views/freshness.build_freshness_block
     money.warnings -> views/reconcile.warnings (the four codes)
-    agents      -> views/agents.build_agents_block (`snapshot.agents`, task 10)
-    efficiency  -> views/efficiency_matrix.build_efficiency_view (facts + rows, task 12)
+    agents      -> views/agents.build_agents_block (task 10)
+    efficiency  -> views/efficiency_matrix.build_efficiency_view (facts + rows + spans, 12/13)
 
 Nothing is renamed, reordered within a block or recomputed: the numbers are the
 carrier's, and `tests/test_state_parity.py` holds the golden byte for byte.
@@ -35,10 +35,8 @@ from harness.domain.limits import limit_status
 from harness.domain.violations import VIOLATION_KINDS
 from harness.views.state import OUTCOMES
 from harness.util.numbers import percentile, round2, round4
-# The weekly and daily buckets, and the money they carry, are built here from
-# the helpers the activity side already owns; nothing is copied a second time.
-from harness.views.activity_buckets import add_bucket_cost, add_bucket_tokens, \
-    bucket_efficiency, token_block
+# Weekly/daily buckets and their money: the activity helpers, never a copy.
+from harness.views.activity_buckets import add_bucket_cost, add_bucket_tokens, bucket_efficiency, token_block
 from harness.views import activity as activity_view, agents as agents_view, money as money_view, \
     overhead as overhead_view, projects as projects_view, specs as specs_view, \
     project_spend as spend_project_view, reconcile as reconcile_view, sessions as sessions_view, session_detail as detail_view, \
@@ -132,8 +130,10 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         "sessions": dict(sessions_view.build_sessions_block(snapshot.session_facts), detail=detail_view.from_snapshot(snapshot)),
         "agents": agents_view.build_agents_block(snapshot.agents, snapshot.session_facts,
                                                  state["window"]),  # per agent, + owner
-        "efficiency": efficiency_view.build_efficiency_view(snapshot.session_facts, rows, state["window"]),
-        # Per project off the snapshot; `account` and `ccusage` are its reads (2.3).
+        "efficiency": efficiency_view.build_efficiency_view(snapshot.session_facts,
+                                                            rows, state["window"],
+                                                            (snapshot.journal or {}).get("spans") or ()),
+        # Per project off the snapshot; `account`/`ccusage` are its reads (2.3)
         "spendByProject": spend_project_view.build_block(
             session_rows, money.get("confirmedRub"),
             day=now.date().isoformat(), pricing=snapshot.pricing,

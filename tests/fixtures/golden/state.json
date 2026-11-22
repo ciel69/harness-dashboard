@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 13261832215177874173,
+  "revision": 5000872236420617656,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6805,6 +6805,62 @@
           "tasks": 2
         }
       ],
+      "effV2": {
+        "refused": null,
+        "v1": {
+          "value": 85.6,
+          "version": "v1"
+        },
+        "v2": {
+          "coverage": {
+            "measured": 0,
+            "measuredKeys": [],
+            "missingKeys": [
+              "cont",
+              "gate",
+              "interruptions",
+              "retry",
+              "rework",
+              "selfGate",
+              "time",
+              "toolErrorRate",
+              "turns",
+              "viol"
+            ],
+            "of": 10,
+            "weight": 0.0
+          },
+          "factors": {},
+          "measured": [],
+          "missing": [
+            "cont",
+            "gate",
+            "interruptions",
+            "retry",
+            "rework",
+            "selfGate",
+            "time",
+            "toolErrorRate",
+            "turns",
+            "viol"
+          ],
+          "partial": true,
+          "reason": "no spans in this window: v2 reads the telemetry plane, which has no data before 2026-11-22",
+          "sample": {
+            "sessions": 6,
+            "spans": 0,
+            "tasks": 6
+          },
+          "value": null,
+          "version": "v2",
+          "weights": "eff-v2-weights"
+        },
+        "version": "v2",
+        "versions": [
+          "v1",
+          "v2"
+        ]
+      },
       "matrix": {
         "agents": [
           "backend",
@@ -7234,6 +7290,27 @@
         "rubKind": "unpriced",
         "spendRub": null,
         "tasks": 12
+      },
+      "trend": {
+        "blank": [],
+        "blankReason": null,
+        "boundary": "2026-11-22",
+        "break": null,
+        "breakLabel": "definition changed: v1 -> v2",
+        "drawnAcross": false,
+        "headline": "no point to draw",
+        "segments": [],
+        "versions": []
+      },
+      "v1": {
+        "days": [],
+        "tasks": 12,
+        "value": 85.6,
+        "version": "v1",
+        "window": {
+          "from": "2026-11-05",
+          "to": "2026-11-19"
+        }
       },
       "version": "v1",
       "warnings": []
