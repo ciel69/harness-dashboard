@@ -302,7 +302,7 @@ _Tests: yes_
     `v1`/`v2` виден у каждого числа и в подсказке тренда.
   - _Requirements: 9.7, 9.8, 9.9, 9.12_
 
-- [~] 13. v2: веса, версия и разрыв тренда
+- [x] 13. v2: веса, версия и разрыв тренда
   - Файлы: `harness/views/efficiency.py`, `harness-rules.jsonl` (запись весов),
     `src/main.js`, `tests/test_efficiency_v2.py`.
   - Второй набор трений из спанов и лога (`toolErrorRate`, `turns`, `interruptions`, `selfGate`,
