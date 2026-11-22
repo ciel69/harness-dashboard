@@ -252,7 +252,7 @@ _Tests: yes_
     сообщает `worker_done`); без плагина всё падает обратно на транскрипт.
   - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 4.1_
 
-- [~] 8. Адаптер Kiro
+- [x] 8. Адаптер Kiro
   - Файлы: `harness/sources/runtimes/kiro.py`, `tests/test_adapter_kiro.py`.
   - `turn_start`/`turn_end`, `tool_call`/`tool_result` (`success`, `durationMs`),
     `pending_interaction` → `interaction`, `usage_summary` → кредиты финальным значением.
@@ -260,7 +260,7 @@ _Tests: yes_
     `tool_error_rate` считается; кредиты — финальные, не сумма.
   - _Requirements: 2.3, 3.2_
 
-- [ ] 9. `reportTail` и разбор блока `METRICS:`
+- [x] 9. `reportTail` и разбор блока `METRICS:`
   - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git; снимок в спеке),
     `harness/telemetry/claims.py`, `tests/test_claims.py`.
   - На завершении диспатча — сохранить последние ≤8 КБ вывода в запись; парсер `METRICS:` →
@@ -270,7 +270,7 @@ _Tests: yes_
     форме.
   - _Requirements: 5.4, 5.5, 7.3_
 
-- [ ] 10. Контракт KPI и экран Agents
+- [x] 10. Контракт KPI и экран Agents
   - Файлы: `harness/views/agents.py`, `harness-agents.jsonl` (образец в спеке), `src/main.js`,
     `src/i18n.js`, `styles.css`.
   - Чтение контракта; агрегация только по `origin = dispatch` и сильной привязке; строка
@@ -279,7 +279,7 @@ _Tests: yes_
     возможности ячейка говорит «нет в рантайме»; unknown-рантайм показывает конверт.
   - _Requirements: 5.1, 5.2, 5.3_
 
-- [ ] 11. Эффективность: агрегация по (проект × агент)
+- [x] 11. Эффективность: агрегация по (проект × агент)
   - Файлы: `harness/views/efficiency.py`, `tests/test_efficiency_group.py`.
   - Переиспользовать `bucket_efficiency` (пять трений, `EFF_WEIGHTS`, 0–100) с группой
     `(project, agent)` вместо дня; `rubPerMerge` с ярлыком сорта; `mergeShare`, `spendShare`,
@@ -292,7 +292,7 @@ _Tests: yes_
     с существующим трендом эффективности на тех же данных.
   - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.10, 9.11, 9.12, 9.15_
 
-- [ ] 12. UI: матрица эффективности и блок проекта
+- [x] 12. UI: матрица эффективности и блок проекта
   - Файлы: `src/main.js`, `src/i18n.js`, `styles.css`.
   - Переключатель «суммарно / по проектам»; матрица «агент × проект» с `effScore` и
     `rubPerMerge` в ячейке, строка и столбец «Всего»; на странице проекта — таблица агентов и
@@ -314,7 +314,7 @@ _Tests: yes_
   - _Requirements: 9.12, 9.13, 9.14, 9.15, 9.16_
 
 
-- [ ] 14. Судья
+- [x] 14. Судья
   - Файлы: `harness/telemetry/{triggers,judge}.py`, `tests/test_judge.py`.
   - Шесть триггеров + 10 % случайных; рубрика и версия; бюджет 100 ₽/мес; калибровка на 30
     сессиях; запрет самооценки.
@@ -322,7 +322,7 @@ _Tests: yes_
     самооценка отвергается; вердикт без калибровки помечается `uncalibrated`.
   - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5_
 
-- [ ] 15. Drill-down по сессии
+- [x] 15. Drill-down по сессии
   - Файлы: `src/main.js`, `src/i18n.js`, `styles.css`.
   - Дерево `turn → tool`, TTFT, токены, ошибки инструментов, `interaction`, `join_kind`,
     `liveness`, блок `claimed` рядом с `measured`.
@@ -330,7 +330,7 @@ _Tests: yes_
     сессию работает.
   - _Requirements: 1.2, 5.5_
 
-- [~] 16. Источник логов: ошибки и ретраи провайдера
+- [x] 16. Источник логов: ошибки и ретраи провайдера
   - Файлы: `harness/sources/logs.py`, `tests/test_logs.py`.
   - Разбор logfmt из `~/.local/share/opencode/log/opencode.log` и `~/.kiro/logs/*/kiro.log`;
     классификация `error_class` (`provider-5xx`, `usage-limit`, `timeout`, `transport`, `mcp`,
@@ -341,7 +341,7 @@ _Tests: yes_
     вместо догадки по времени; при отсутствии каталога логов — пустое состояние, не ошибка.
   - _Requirements: 2.3, 8.4_
 
-- [ ] 17. Бандл для аналитика
+- [x] 17. Бандл для аналитика
   - Файлы: `harness/telemetry/bundle.py`, `scripts/harness-bundle.ps1` (вне git; снимок в спеке),
     `tests/test_bundle.py`.
   - Пять частей (`scope`, `numbers`, `evidence`, `inventory`, `history`), детерминированный вывод,
@@ -352,7 +352,7 @@ _Tests: yes_
     бандл собирается без сети и без запуска моделей.
   - _Requirements: 10.2, 10.3, 10.4_
 
-- [ ] 18. Агент-аналитик `harness-analyst`
+- [x] 18. Агент-аналитик `harness-analyst`
   - Файлы: `~/.config/opencode/opencode.jsonc` (профиль агента, вне git), `docs/harness-improvement.md`,
     `state/harness-proposals/` (выход).
   - Роль read-only: читает бандл и репозиторий, пишет только предложения; формат предложения —
@@ -364,7 +364,7 @@ _Tests: yes_
     видна в `costs`.
   - _Requirements: 10.5, 10.6, 10.7, 10.8, 10.9, 10.10_
 
-- [ ] 19. UI: панель логов и список предложений
+- [~] 19. UI: панель логов и список предложений
   - Файлы: `src/main.js`, `src/i18n.js`, `styles.css`.
   - Панель логов по агенту (фильтр по агенту и окну, разбивка `error_class`, ретраи по уровням,
     «без сессии» отдельно, переход в сессию); список `harness-proposals` со статусом `proposed` и
