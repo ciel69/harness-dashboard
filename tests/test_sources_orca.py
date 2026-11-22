@@ -54,7 +54,8 @@ class OrcaSourceTests(unittest.TestCase):
             path.write_text(json.dumps(GOOD), encoding="utf-8")
             result = load_dispatches(SourceCache(), str(path))
         self.assertTrue(result.present)
-        self.assertEqual(result.data, [{"repo": "demo", "task": "a", "role": "backend",
+        self.assertEqual(result.data, [{"id": None, "claim": None,
+                                        "repo": "demo", "task": "a", "role": "backend",
                                         "status": "done",
                                         "startedAt": "2026-11-05T09:00:00Z",
                                         "day": "2026-11-05", "costRub": 1.5,

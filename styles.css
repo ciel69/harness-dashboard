@@ -1081,3 +1081,13 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 .eff-sessions-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
 .eff-sessions-head h3 { margin: 0; text-transform: none; }
 .eff-sessions-head .copy-btn { margin-left: auto; }
+/* Session drill-down (telemetry-plane 15): claimed and measured side by side, never merged. */
+.sess-claim { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+.sess-claim section { border: 1px solid var(--line, #3a3f4b); border-radius: 6px; padding: 8px 12px; }
+.sess-claimed { border-style: dashed !important; }
+.sess-claim dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; }
+.sess-tree .sess-tool td { color: var(--muted, #8b93a1); }
+.sess-tree .sess-tool td:nth-child(2) { padding-left: 20px; }
+.sess-tree .sess-tool-fail td { color: var(--red, #e5534b); }
+.agent-sessions summary { cursor: pointer; font-size: 12px; color: var(--muted, #8b93a1); }
+@media (max-width: 700px) { .sess-claim { grid-template-columns: 1fr; } }

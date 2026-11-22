@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 3340020282483557794,
+  "revision": 13261832215177874173,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -7503,6 +7503,269 @@
         "stale": 0
       },
       "count": 6,
+      "detail": {
+        "cap": 100,
+        "items": [
+          {
+            "absent_kinds": [
+              "turn",
+              "tool",
+              "interaction"
+            ],
+            "accuracy": null,
+            "agent": null,
+            "capability": "envelope",
+            "claim_state": "no-dispatch",
+            "claimed": null,
+            "cost_kind": "unknown",
+            "cost_rub": 3.5,
+            "dispatch_id": null,
+            "id": "opencode:ses_fx_nodir",
+            "interactions": [],
+            "join_confidence": 0.0,
+            "join_kind": "none",
+            "last_event_at": "2026-11-06T21:20:00.007000Z",
+            "liveness": "unknown",
+            "liveness_age_minutes": null,
+            "loose_tools": [],
+            "models": [],
+            "origin": "interactive",
+            "parent_session_id": null,
+            "purpose": null,
+            "repo": null,
+            "runtime": "opencode",
+            "span_kinds": {},
+            "started_at": "2026-11-07T11:13:20Z",
+            "task_key": null,
+            "tool_calls": 0,
+            "tool_errors": 0,
+            "tool_errors_spans": {
+              "count": null,
+              "names": []
+            },
+            "turn_count": 1,
+            "turns": [],
+            "turns_total": 0
+          },
+          {
+            "absent_kinds": [
+              "turn",
+              "tool",
+              "interaction"
+            ],
+            "accuracy": null,
+            "agent": null,
+            "capability": "envelope",
+            "claim_state": "no-dispatch",
+            "claimed": null,
+            "cost_kind": "unknown",
+            "cost_rub": 2.0,
+            "dispatch_id": null,
+            "id": "opencode:ses_fx_elsewhere",
+            "interactions": [],
+            "join_confidence": 0.0,
+            "join_kind": "none",
+            "last_event_at": "2026-11-06T21:20:00.006000Z",
+            "liveness": "unknown",
+            "liveness_age_minutes": null,
+            "loose_tools": [],
+            "models": [
+              "deepseek-model"
+            ],
+            "origin": "interactive",
+            "parent_session_id": null,
+            "purpose": null,
+            "repo": null,
+            "runtime": "opencode",
+            "span_kinds": {},
+            "started_at": "2026-11-07T08:26:40Z",
+            "task_key": null,
+            "tool_calls": 0,
+            "tool_errors": 0,
+            "tool_errors_spans": {
+              "count": null,
+              "names": []
+            },
+            "turn_count": 1,
+            "turns": [],
+            "turns_total": 0
+          },
+          {
+            "absent_kinds": [
+              "turn",
+              "tool",
+              "interaction"
+            ],
+            "accuracy": null,
+            "agent": "reviewer",
+            "capability": "envelope",
+            "claim_state": "dispatch-unknown",
+            "claimed": null,
+            "cost_kind": "measured",
+            "cost_rub": 1.75,
+            "dispatch_id": "d-fixture-mt-sessions",
+            "id": "opencode:ses_fx_orca",
+            "interactions": [],
+            "join_confidence": 1.0,
+            "join_kind": "session-id",
+            "last_event_at": "2026-11-06T21:20:00.009000Z",
+            "liveness": "unknown",
+            "liveness_age_minutes": null,
+            "loose_tools": [],
+            "models": [
+              "deepseek-model"
+            ],
+            "origin": "dispatch",
+            "parent_session_id": null,
+            "purpose": null,
+            "repo": "harness-dashboard",
+            "runtime": "opencode",
+            "span_kinds": {},
+            "started_at": "2026-11-07T05:40:00Z",
+            "task_key": "demo-showcase/mt-sessions",
+            "tool_calls": 1,
+            "tool_errors": 0,
+            "tool_errors_spans": {
+              "count": null,
+              "names": []
+            },
+            "turn_count": 2,
+            "turns": [],
+            "turns_total": 0
+          },
+          {
+            "absent_kinds": [
+              "turn",
+              "tool",
+              "interaction"
+            ],
+            "accuracy": null,
+            "agent": null,
+            "capability": "envelope",
+            "claim_state": "no-dispatch",
+            "claimed": null,
+            "cost_kind": "unknown",
+            "cost_rub": 0.25,
+            "dispatch_id": null,
+            "id": "opencode:ses_fx_kanji_two",
+            "interactions": [],
+            "join_confidence": 0.5,
+            "join_kind": "dir",
+            "last_event_at": "2026-11-06T21:20:00.004000Z",
+            "liveness": "unknown",
+            "liveness_age_minutes": null,
+            "loose_tools": [],
+            "models": [
+              "deepseek-model"
+            ],
+            "origin": "interactive",
+            "parent_session_id": null,
+            "purpose": null,
+            "repo": "kanji-flow",
+            "runtime": "opencode",
+            "span_kinds": {},
+            "started_at": "2026-11-07T02:53:20Z",
+            "task_key": null,
+            "tool_calls": 0,
+            "tool_errors": 0,
+            "tool_errors_spans": {
+              "count": null,
+              "names": []
+            },
+            "turn_count": 1,
+            "turns": [],
+            "turns_total": 0
+          },
+          {
+            "absent_kinds": [
+              "turn",
+              "tool",
+              "interaction"
+            ],
+            "accuracy": null,
+            "agent": null,
+            "capability": "envelope",
+            "claim_state": "no-dispatch",
+            "claimed": null,
+            "cost_kind": "unknown",
+            "cost_rub": 7.7022,
+            "dispatch_id": null,
+            "id": "opencode:ses_fx_kanji_one",
+            "interactions": [],
+            "join_confidence": 0.5,
+            "join_kind": "dir",
+            "last_event_at": "2026-11-06T21:20:00.003000Z",
+            "liveness": "unknown",
+            "liveness_age_minutes": null,
+            "loose_tools": [],
+            "models": [
+              "deepseek-model",
+              "plusvibe-model"
+            ],
+            "origin": "interactive",
+            "parent_session_id": null,
+            "purpose": null,
+            "repo": "kanji-flow",
+            "runtime": "opencode",
+            "span_kinds": {},
+            "started_at": "2026-11-07T00:06:40Z",
+            "task_key": null,
+            "tool_calls": 0,
+            "tool_errors": 0,
+            "tool_errors_spans": {
+              "count": null,
+              "names": []
+            },
+            "turn_count": 2,
+            "turns": [],
+            "turns_total": 0
+          },
+          {
+            "absent_kinds": [
+              "turn",
+              "tool",
+              "interaction"
+            ],
+            "accuracy": null,
+            "agent": null,
+            "capability": "envelope",
+            "claim_state": "no-dispatch",
+            "claimed": null,
+            "cost_kind": "measured",
+            "cost_rub": 51.382625,
+            "dispatch_id": null,
+            "id": "opencode:ses_fx_cinderhold",
+            "interactions": [],
+            "join_confidence": 0.5,
+            "join_kind": "dir",
+            "last_event_at": "2026-11-06T21:20:00.008000Z",
+            "liveness": "unknown",
+            "liveness_age_minutes": null,
+            "loose_tools": [],
+            "models": [
+              "plusvibe-model"
+            ],
+            "origin": "interactive",
+            "parent_session_id": null,
+            "purpose": "hi",
+            "repo": "cinderhold",
+            "runtime": "opencode",
+            "span_kinds": {},
+            "started_at": "2026-11-06T21:20:00Z",
+            "task_key": null,
+            "tool_calls": 0,
+            "tool_errors": 0,
+            "tool_errors_spans": {
+              "count": null,
+              "names": []
+            },
+            "turn_count": 3,
+            "turns": [],
+            "turns_total": 0
+          }
+        ],
+        "total": 6
+      },
       "liveness": {
         "live": 0,
         "stale": 0,
