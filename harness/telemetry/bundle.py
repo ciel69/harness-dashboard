@@ -41,6 +41,7 @@ import json
 import math
 import os
 
+from harness.telemetry import bundle_logs
 from harness.telemetry.bundle_evidence import (
     RETRY_LEVELS,
     build_evidence,
@@ -67,7 +68,7 @@ ERROR_CLASSES = (
 
 def build_bundle(agent=None, window=None, repos=None, spec=None, session_facts=None,
                  spans=None, log_report=None, history=None, inventory_files=None,
-                 budget=BUDGET_TOKENS):
+                 budget=BUDGET_TOKENS, **inputs):
     """Assemble the five-part bundle from the local data handed in.
 
     Every input is optional, so an empty window produces a valid bundle with
@@ -82,17 +83,26 @@ def build_bundle(agent=None, window=None, repos=None, spec=None, session_facts=N
       `cost_rub`, `cost_kind`, `tokens_*`, ...); only the in-window rows are used;
     * `spans` - journal `spans`-shaped rows (`session_id`, `kind`, `status`,
       `error_class`, `tool_name`, `tool_ok`, `duration_ms`, `tokens_*`);
-    * `log_report` - the merged `sources/logs.collect` result, or its `data`;
+    * `log_report` - the merged `sources/logs.collect` result, or its `data`, or
+      an already-built `summary.logs` block; its counts are the
+      `domain/logscope.scope` reading of `agent` and `window` that the logs panel
+      draws (`bundle_logs`), so the panel and `numbers.logs` are one figure for
+      one pair. A caller that read the payload may also hand the same report in
+      as `logs=` (tp-19: the key was ignored, and the bundle printed zero beside
+      the panel's seven);
     * `history` - the rule registry rows (`harness-rules.jsonl`);
     * `inventory_files` - an iterable of `(label, path, base)` triples or
       `(label, path)` pairs; `base` makes the stored path relative.
 
     Returns `{scope, numbers, evidence, inventory, history, meta}`.
     """
-    scoped = _in_window(session_facts or [], window)
+    report = bundle_logs.report_from({"log_report": log_report, **inputs})
+    facts = session_facts or []
+    scoped = _in_window(facts, window)
     bundle = {
         "scope": _scope(agent, window, repos, spec, scoped, spans or []),
-        "numbers": _numbers(scoped, spans or [], log_report),
+        "numbers": _numbers(scoped, spans or [], bundle_logs.log_numbers(
+            report, ERROR_CLASSES, agent, window, facts)),
         "evidence": build_evidence(agent, scoped, spans or []),
         "inventory": _inventory(inventory_files or []),
         "history": _history(history or []),
@@ -223,8 +233,12 @@ def _repo_name(name):
     return text.split("/")[-1] or text
 
 
-def _numbers(scoped, spans, log_report):
-    """The aggregates: tokens, time, tools, errors, retries, money - never rows."""
+def _numbers(scoped, spans, logs):
+    """The aggregates: tokens, time, tools, errors, retries, money - never rows.
+
+    `logs` is `bundle_logs.log_numbers`: the log counted for the bundle's own
+    agent and window, the figure the Agents screen's logs panel prints for the pair.
+    """
     totals = {"tokens_in": 0, "tokens_out": 0, "cache_read": 0, "reasoning_tokens": 0,
               "cost_rub": 0.0, "duration_ms": 0, "ttft_ms": 0}
     cost_kinds = {}
@@ -255,11 +269,10 @@ def _numbers(scoped, spans, log_report):
             error_class[cls] = error_class.get(cls, 0) + 1
     # A provider retry has no turn span, and a class the log named is a class
     # the numbers carry: the log report is folded in where it exists.
-    for cls, count in _log_counts(log_report).items():
+    for cls, count in logs["errorClass"].items():
         error_class[cls] = error_class.get(cls, 0) + count
-    log_retries = _log_retries(log_report)
     span_retries = span_retry_levels(spans)
-    retries = {level: span_retries[level] + int(log_retries.get(level) or 0)
+    retries = {level: span_retries[level] + int(logs["retryLevels"].get(level) or 0)
                for level in RETRY_LEVELS}
     return {
         "sessions": len({row.get("id") for row in scoped if row.get("id")}),
@@ -270,6 +283,9 @@ def _numbers(scoped, spans, log_report):
         "tools": {name: tool_names[name] for name in sorted(tool_names)},
         "errorClass": {name: error_class[name] for name in ERROR_CLASSES},
         "retries": retries,
+        # The log alone, scoped as the screen scopes it (the figure the two must share).
+        "logs": {"errors": logs["errors"], "retries": logs["retries"],
+                 "errorClass": logs["errorClass"]},
         "tokens": {key: totals[key] for key in
                    ("tokens_in", "tokens_out", "cache_read", "reasoning_tokens")},
         "time": {"durationMs": totals["duration_ms"], "ttftMs": totals["ttft_ms"]},
@@ -362,38 +378,6 @@ def _history(history):
         })
     rows.sort(key=lambda row: (str(row["id"]), str(row["status"])))
     return rows
-
-
-def _log_counts(log_report):
-    """The non-zero per-class error counts of a `logs` report."""
-    counts = _log_data(log_report).get("counts") or {}
-    return {name: int(counts.get(name) or 0) for name in ERROR_CLASSES
-            if counts.get(name)}
-
-
-def _log_data(log_report):
-    """The report's data block: a `SourceResult`, its dict form, or the bare report."""
-    data = getattr(log_report, "data", None)
-    if isinstance(data, dict):
-        return data
-    if not isinstance(log_report, dict):
-        return {}
-    if isinstance(log_report.get("data"), dict):
-        return log_report["data"]
-    return log_report
-
-
-def _log_retries(log_report):
-    """The log's retry counts folded per level.
-
-    The log names the provider level (a retried request); the dispatch and turn
-    levels come from the spans. A `retries` block the caller already split per
-    level wins; a plain count lands on `provider`, the level the log speaks to.
-    """
-    retries = _log_data(log_report).get("retries")
-    if isinstance(retries, dict):
-        return {level: int(retries.get(level) or 0) for level in RETRY_LEVELS}
-    return {"provider": int(retries or 0)}
 
 
 __all__ = ["BUDGET_TOKENS", "PARTS", "RETRY_LEVELS", "build_bundle", "size_of",

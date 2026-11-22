@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 13261832215177874173,
+  "revision": 13473490691621063372,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -7272,6 +7272,699 @@
       "fixSharePct": 10.0,
       "workMinutes": 30.0
     },
+    "logs": {
+      "classes": [
+        {
+          "class": "provider-5xx",
+          "count": 1,
+          "share": 9.1
+        },
+        {
+          "class": "usage-limit",
+          "count": 1,
+          "share": 9.1
+        },
+        {
+          "class": "timeout",
+          "count": 2,
+          "share": 18.2
+        },
+        {
+          "class": "transport",
+          "count": 1,
+          "share": 9.1
+        },
+        {
+          "class": "mcp",
+          "count": 5,
+          "share": 45.5
+        },
+        {
+          "class": "catalog",
+          "count": 1,
+          "share": 9.1
+        },
+        {
+          "class": "unknown",
+          "count": 0,
+          "share": 0.0
+        }
+      ],
+      "dominant": "mcp",
+      "errors": 11,
+      "filter": {
+        "agents": [
+          "reviewer"
+        ],
+        "all": "*",
+        "windows": [
+          {
+            "from": null,
+            "id": "all",
+            "to": null
+          },
+          {
+            "from": "2026-10-22",
+            "id": "30d",
+            "to": "2026-11-20"
+          },
+          {
+            "from": "2026-11-14",
+            "id": "7d",
+            "to": "2026-11-20"
+          },
+          {
+            "from": "2026-11-20",
+            "id": "1d",
+            "to": "2026-11-20"
+          }
+        ]
+      },
+      "from": "2026-11-18",
+      "lines": 13,
+      "malformed": 0,
+      "present": true,
+      "retries": 1,
+      "scopes": {
+        "*": {
+          "1d": {
+            "classes": [
+              {
+                "class": "provider-5xx",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "usage-limit",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "timeout",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "transport",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "mcp",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "catalog",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "unknown",
+                "count": 0,
+                "share": null
+              }
+            ],
+            "dominant": null,
+            "errors": 0,
+            "from": "2026-11-20",
+            "retries": 0,
+            "sessions": [],
+            "sessionsTotal": 0,
+            "to": "2026-11-20",
+            "withoutSession": {
+              "errors": 0,
+              "retries": 0
+            }
+          },
+          "30d": {
+            "classes": [
+              {
+                "class": "provider-5xx",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "usage-limit",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "timeout",
+                "count": 2,
+                "share": 18.2
+              },
+              {
+                "class": "transport",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "mcp",
+                "count": 5,
+                "share": 45.5
+              },
+              {
+                "class": "catalog",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "unknown",
+                "count": 0,
+                "share": 0.0
+              }
+            ],
+            "dominant": "mcp",
+            "errors": 11,
+            "from": "2026-11-18",
+            "retries": 1,
+            "sessions": [
+              {
+                "counts": {
+                  "mcp": 2,
+                  "transport": 1
+                },
+                "session": "r-aaa",
+                "sessionId": null,
+                "total": 3
+              },
+              {
+                "counts": {
+                  "mcp": 1,
+                  "usage-limit": 1
+                },
+                "session": "r-bbb",
+                "sessionId": null,
+                "total": 2
+              },
+              {
+                "counts": {
+                  "provider-5xx": 1,
+                  "timeout": 1
+                },
+                "session": "ses_fx_orca",
+                "sessionId": "opencode:ses_fx_orca",
+                "total": 2
+              },
+              {
+                "counts": {
+                  "mcp": 1
+                },
+                "session": "<FIXTURE>",
+                "sessionId": null,
+                "total": 1
+              },
+              {
+                "counts": {
+                  "mcp": 1
+                },
+                "session": "ses_fx_nodir",
+                "sessionId": "opencode:ses_fx_nodir",
+                "total": 1
+              }
+            ],
+            "sessionsTotal": 5,
+            "to": "2026-11-19",
+            "withoutSession": {
+              "errors": 2,
+              "retries": 0
+            }
+          },
+          "7d": {
+            "classes": [
+              {
+                "class": "provider-5xx",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "usage-limit",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "timeout",
+                "count": 2,
+                "share": 18.2
+              },
+              {
+                "class": "transport",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "mcp",
+                "count": 5,
+                "share": 45.5
+              },
+              {
+                "class": "catalog",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "unknown",
+                "count": 0,
+                "share": 0.0
+              }
+            ],
+            "dominant": "mcp",
+            "errors": 11,
+            "from": "2026-11-18",
+            "retries": 1,
+            "sessions": [
+              {
+                "counts": {
+                  "mcp": 2,
+                  "transport": 1
+                },
+                "session": "r-aaa",
+                "sessionId": null,
+                "total": 3
+              },
+              {
+                "counts": {
+                  "mcp": 1,
+                  "usage-limit": 1
+                },
+                "session": "r-bbb",
+                "sessionId": null,
+                "total": 2
+              },
+              {
+                "counts": {
+                  "provider-5xx": 1,
+                  "timeout": 1
+                },
+                "session": "ses_fx_orca",
+                "sessionId": "opencode:ses_fx_orca",
+                "total": 2
+              },
+              {
+                "counts": {
+                  "mcp": 1
+                },
+                "session": "<FIXTURE>",
+                "sessionId": null,
+                "total": 1
+              },
+              {
+                "counts": {
+                  "mcp": 1
+                },
+                "session": "ses_fx_nodir",
+                "sessionId": "opencode:ses_fx_nodir",
+                "total": 1
+              }
+            ],
+            "sessionsTotal": 5,
+            "to": "2026-11-19",
+            "withoutSession": {
+              "errors": 2,
+              "retries": 0
+            }
+          },
+          "all": {
+            "classes": [
+              {
+                "class": "provider-5xx",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "usage-limit",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "timeout",
+                "count": 2,
+                "share": 18.2
+              },
+              {
+                "class": "transport",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "mcp",
+                "count": 5,
+                "share": 45.5
+              },
+              {
+                "class": "catalog",
+                "count": 1,
+                "share": 9.1
+              },
+              {
+                "class": "unknown",
+                "count": 0,
+                "share": 0.0
+              }
+            ],
+            "dominant": "mcp",
+            "errors": 11,
+            "from": "2026-11-18",
+            "retries": 1,
+            "sessions": [
+              {
+                "counts": {
+                  "mcp": 2,
+                  "transport": 1
+                },
+                "session": "r-aaa",
+                "sessionId": null,
+                "total": 3
+              },
+              {
+                "counts": {
+                  "mcp": 1,
+                  "usage-limit": 1
+                },
+                "session": "r-bbb",
+                "sessionId": null,
+                "total": 2
+              },
+              {
+                "counts": {
+                  "provider-5xx": 1,
+                  "timeout": 1
+                },
+                "session": "ses_fx_orca",
+                "sessionId": "opencode:ses_fx_orca",
+                "total": 2
+              },
+              {
+                "counts": {
+                  "mcp": 1
+                },
+                "session": "<FIXTURE>",
+                "sessionId": null,
+                "total": 1
+              },
+              {
+                "counts": {
+                  "mcp": 1
+                },
+                "session": "ses_fx_nodir",
+                "sessionId": "opencode:ses_fx_nodir",
+                "total": 1
+              }
+            ],
+            "sessionsTotal": 5,
+            "to": "2026-11-19",
+            "withoutSession": {
+              "errors": 2,
+              "retries": 0
+            }
+          }
+        },
+        "reviewer": {
+          "1d": {
+            "classes": [
+              {
+                "class": "provider-5xx",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "usage-limit",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "timeout",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "transport",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "mcp",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "catalog",
+                "count": 0,
+                "share": null
+              },
+              {
+                "class": "unknown",
+                "count": 0,
+                "share": null
+              }
+            ],
+            "dominant": null,
+            "errors": 0,
+            "from": "2026-11-20",
+            "retries": 0,
+            "sessions": [],
+            "sessionsTotal": 0,
+            "to": "2026-11-20",
+            "withoutSession": {
+              "errors": 0,
+              "retries": 0
+            }
+          },
+          "30d": {
+            "classes": [
+              {
+                "class": "provider-5xx",
+                "count": 1,
+                "share": 50.0
+              },
+              {
+                "class": "usage-limit",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "timeout",
+                "count": 1,
+                "share": 50.0
+              },
+              {
+                "class": "transport",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "mcp",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "catalog",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "unknown",
+                "count": 0,
+                "share": 0.0
+              }
+            ],
+            "dominant": "provider-5xx",
+            "errors": 2,
+            "from": "2026-11-18",
+            "retries": 1,
+            "sessions": [
+              {
+                "counts": {
+                  "provider-5xx": 1,
+                  "timeout": 1
+                },
+                "session": "ses_fx_orca",
+                "sessionId": "opencode:ses_fx_orca",
+                "total": 2
+              }
+            ],
+            "sessionsTotal": 1,
+            "to": "2026-11-19",
+            "withoutSession": {
+              "errors": 0,
+              "retries": 0
+            }
+          },
+          "7d": {
+            "classes": [
+              {
+                "class": "provider-5xx",
+                "count": 1,
+                "share": 50.0
+              },
+              {
+                "class": "usage-limit",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "timeout",
+                "count": 1,
+                "share": 50.0
+              },
+              {
+                "class": "transport",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "mcp",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "catalog",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "unknown",
+                "count": 0,
+                "share": 0.0
+              }
+            ],
+            "dominant": "provider-5xx",
+            "errors": 2,
+            "from": "2026-11-18",
+            "retries": 1,
+            "sessions": [
+              {
+                "counts": {
+                  "provider-5xx": 1,
+                  "timeout": 1
+                },
+                "session": "ses_fx_orca",
+                "sessionId": "opencode:ses_fx_orca",
+                "total": 2
+              }
+            ],
+            "sessionsTotal": 1,
+            "to": "2026-11-19",
+            "withoutSession": {
+              "errors": 0,
+              "retries": 0
+            }
+          },
+          "all": {
+            "classes": [
+              {
+                "class": "provider-5xx",
+                "count": 1,
+                "share": 50.0
+              },
+              {
+                "class": "usage-limit",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "timeout",
+                "count": 1,
+                "share": 50.0
+              },
+              {
+                "class": "transport",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "mcp",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "catalog",
+                "count": 0,
+                "share": 0.0
+              },
+              {
+                "class": "unknown",
+                "count": 0,
+                "share": 0.0
+              }
+            ],
+            "dominant": "provider-5xx",
+            "errors": 2,
+            "from": "2026-11-18",
+            "retries": 1,
+            "sessions": [
+              {
+                "counts": {
+                  "provider-5xx": 1,
+                  "timeout": 1
+                },
+                "session": "ses_fx_orca",
+                "sessionId": "opencode:ses_fx_orca",
+                "total": 2
+              }
+            ],
+            "sessionsTotal": 1,
+            "to": "2026-11-19",
+            "withoutSession": {
+              "errors": 0,
+              "retries": 0
+            }
+          }
+        }
+      },
+      "sessions": [
+        {
+          "counts": {
+            "mcp": 2,
+            "transport": 1
+          },
+          "session": "r-aaa",
+          "sessionId": null,
+          "total": 3
+        },
+        {
+          "counts": {
+            "mcp": 1,
+            "usage-limit": 1
+          },
+          "session": "r-bbb",
+          "sessionId": null,
+          "total": 2
+        },
+        {
+          "counts": {
+            "provider-5xx": 1,
+            "timeout": 1
+          },
+          "session": "ses_fx_orca",
+          "sessionId": "opencode:ses_fx_orca",
+          "total": 2
+        },
+        {
+          "counts": {
+            "mcp": 1
+          },
+          "session": "<FIXTURE>",
+          "sessionId": null,
+          "total": 1
+        },
+        {
+          "counts": {
+            "mcp": 1
+          },
+          "session": "ses_fx_nodir",
+          "sessionId": "opencode:ses_fx_nodir",
+          "total": 1
+        }
+      ],
+      "sessionsTotal": 5,
+      "to": "2026-11-19",
+      "withoutSession": {
+        "errors": 2,
+        "retries": 0
+      }
+    },
     "money": {
       "confirmedRub": 862.475,
       "estimatedRub": null,
@@ -7457,6 +8150,84 @@
         "workRub": null
       }
     ],
+    "proposals": {
+      "counts": {
+        "active": 1,
+        "proposed": 1,
+        "rejected": 1
+      },
+      "items": [
+        {
+          "acceptedAt": null,
+          "agent": "analyst",
+          "cause": "the gate brief does not name the files",
+          "change": "add the list of changed files to the gate brief",
+          "date": "2026-11-18",
+          "effect": "tool_error_rate below 5% on the same window",
+          "file": "agents/reviewer.md",
+          "hasNumbers": true,
+          "id": "2026-11-18-analyst.md#1",
+          "measure": "harness-ledger.ps1 -Check on the next 20 sessions",
+          "numbers": [
+            "34% of 12 sessions",
+            "tool_error_rate p90 8.5% against the 5% limit"
+          ],
+          "observation": "34% of 12 reviewer sessions have tool_error_rate above 5%",
+          "rejected": null,
+          "source": "2026-11-18-analyst.md",
+          "status": "proposed",
+          "title": "reviewer greps outside the diff",
+          "window": {
+            "from": "2026-11-04",
+            "to": "2026-11-18"
+          }
+        },
+        {
+          "acceptedAt": null,
+          "agent": "analyst",
+          "cause": "unknown",
+          "change": "tell it to hurry",
+          "date": "2026-11-18",
+          "effect": "faster",
+          "file": "agents/backend.md",
+          "hasNumbers": false,
+          "id": "2026-11-18-analyst.md#2",
+          "measure": null,
+          "numbers": [],
+          "observation": "the backend agent feels slow lately",
+          "rejected": "no-numbers",
+          "source": "2026-11-18-analyst.md",
+          "status": "rejected",
+          "title": "the backend agent should be faster",
+          "window": null
+        },
+        {
+          "acceptedAt": "2026-11-18",
+          "agent": "analyst",
+          "cause": "the brief names the changed files",
+          "change": "keep the file list in the gate brief",
+          "date": "2026-11-18",
+          "effect": "tool_error_rate stays below 5%",
+          "file": "agents/reviewer.md",
+          "hasNumbers": true,
+          "id": "2026-11-18-analyst.md#3",
+          "measure": "harness-ledger.ps1 -Check",
+          "numbers": [
+            "8.5% before, 3.1% after, 20 sessions"
+          ],
+          "observation": "tool_error_rate fell from 8.5% to 3.1% over 20 reviewer sessions",
+          "rejected": null,
+          "source": "2026-11-18-analyst.md",
+          "status": "active",
+          "title": "tool errors dropped after the file list went into the brief",
+          "window": {
+            "from": "2026-11-10",
+            "to": "2026-11-17"
+          }
+        }
+      ],
+      "numberless": 1
+    },
     "sessions": {
       "byOrigin": {
         "automation": 0,

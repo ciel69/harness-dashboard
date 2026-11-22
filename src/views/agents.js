@@ -17,6 +17,8 @@ import { DASH, esc, num, int, money } from '../format.js';
 import { t } from '../i18n.js';
 import { chip } from '../dom.js';
 import { renderEffMatrix } from './effmatrix.js';
+import { renderLogs } from './logs.js';
+import { renderProposals } from './proposals.js';
 import { agentSessionLinks } from './session.js';
 
 /* A dictionary word with a fallback: an id the dictionary does not know yet
@@ -157,6 +159,8 @@ function warningText(code) {
 export function renderAgents() {
   if (!state.data) return;
   renderEffMatrix();
+  renderLogs();
+  renderProposals();
   const block = (state.data.summary && state.data.summary.agents) || {};
   const agents = block.agents || [];
   const warnings = block.warnings || [];

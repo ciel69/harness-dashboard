@@ -42,7 +42,7 @@ from harness.views.activity_buckets import add_bucket_cost, add_bucket_tokens, \
 from harness.views import activity as activity_view, agents as agents_view, money as money_view, \
     overhead as overhead_view, projects as projects_view, specs as specs_view, \
     project_spend as spend_project_view, reconcile as reconcile_view, sessions as sessions_view, session_detail as detail_view, \
-    spend as spend_view, spend_days as spend_days_view, status as status_view, sync as sync_view, efficiency_matrix as efficiency_view
+    spend as spend_view, spend_days as spend_days_view, status as status_view, sync as sync_view, efficiency_matrix as efficiency_view, logs as logs_view
 from harness.views.freshness import build_freshness_block
 
 # Limits are the ones the repo policy states, so the status chips and the
@@ -130,9 +130,9 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
             rows=rows),
         "tokens": state["tokens"],
         "sessions": dict(sessions_view.build_sessions_block(snapshot.session_facts), detail=detail_view.from_snapshot(snapshot)),
-        "agents": agents_view.build_agents_block(snapshot.agents, snapshot.session_facts,
-                                                 state["window"]),  # per agent, + owner
+        "agents": agents_view.build_agents_block(snapshot.agents, snapshot.session_facts, state["window"]),  # per agent, + owner
         "efficiency": efficiency_view.build_efficiency_view(snapshot.session_facts, rows, state["window"]),
+        **logs_view.build_panels(snapshot, now),  # logs per agent and window, and the proposals
         # Per project off the snapshot; `account` and `ccusage` are its reads (2.3).
         "spendByProject": spend_project_view.build_block(
             session_rows, money.get("confirmedRub"),

@@ -202,6 +202,18 @@ class AddressTests(unittest.TestCase):
         self.assertEqual(report["without_session"], 0)
         self.assertEqual(report["sessions"]["abcd1234"], {"timeout": 1})
 
+    def test_a_session_id_outranks_the_run_and_the_day_map_keeps_every_line(self):
+        """`sessionID` is the address a panel row can open; the day map is not capped like `events`."""
+        from harness.util.timeutil import UNDATED_DAY
+        line = logfmt_line("TimeoutError: timed out", level="ERROR", run="proc1", sessionID="ses_a")
+        self.assertEqual(logs.address_of(logs.parse_line(line)), "ses_a")
+        undated = logfmt_line("TimeoutError: x", level="ERROR", run=None).replace(
+            "timestamp=2026-11-22T06:34:37.375Z ", "")
+        report = report_from([line, line.replace("2026-11-22", "2026-11-21"), undated])
+        self.assertEqual(report["days"]["2026-11-22"]["ses_a"], {"timeout": 1})
+        self.assertEqual(report["days"]["2026-11-21"]["ses_a"], {"timeout": 1})
+        self.assertEqual(report["days"][UNDATED_DAY][logs.WITHOUT_SESSION], {"timeout": 1})
+
     def test_directory_alone_is_an_address(self):
         """A directory with no run still names where the line happened."""
         line = logfmt_line("TimeoutError: timed out", level="ERROR",
@@ -430,6 +442,37 @@ class ReportShapeTests(unittest.TestCase):
         self.assertTrue(result.present)
         self.assertEqual(result.problems, [])
         self.assertEqual(result.data["errors"], 6)
+
+    def test_resolve_prefers_the_state_dirs_own_log_over_the_owners(self):
+        """A state dir with its own `opencode.log` is read alone, never beside the real one."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            own = Path(tmp) / logs.OPENCODE_LOG_NAME
+            own.write_text(EVERY_CLASS, encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop(logs.LOGS_ENV, None)
+                self.assertEqual(logs.resolve_logs(tmp), (str(own), ""))
+                self.assertEqual(logs.resolve_logs(str(Path(tmp) / "none")),
+                                 (logs.OPENCODE_LOG, logs.KIRO_LOGS))
+            with mock.patch.dict(os.environ, {logs.LOGS_ENV: "x.log"}):
+                self.assertEqual(logs.resolve_logs(tmp), ("x.log", ""))
+
+    def test_collect_with_a_cache_parses_once_until_the_file_moves(self):
+        """The 1.4 s parse is kept under the fingerprint: same file, one parse."""
+        from unittest import mock
+        from harness.sources.cache import SourceCache
+        cache = SourceCache()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "opencode.log"
+            path.write_text(EVERY_CLASS, encoding="utf-8")
+            with mock.patch.object(logs, "read_log", wraps=logs.read_log) as spy:
+                first = logs.collect(str(path), "", cache=cache)
+                again = logs.collect(str(path), "", cache=cache)
+                self.assertEqual(spy.call_count, 1)
+                self.assertIs(first, again)
+                path.write_text(EVERY_CLASS + EVERY_CLASS, encoding="utf-8")
+                self.assertEqual(logs.collect(str(path), "", cache=cache).data["errors"], 12)
+                self.assertEqual(spy.call_count, 2)
 
     def test_classify_ignores_a_plain_info_line(self):
         """A line that is not an error is None, so it never inflates a count."""
