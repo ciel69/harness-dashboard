@@ -202,6 +202,18 @@
   </section>
 
   <section class="view" id="view-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
+      <div class="panel" id="eff-panel">
+        <div class="panel-head">
+          <h2 data-i18n="effm.title">Efficiency</h2>
+          <div class="seg" id="eff-mode" role="group" data-i18n-aria="effm.modeAria" aria-label="Efficiency view">
+            <button type="button" data-mode="total" class="on" aria-pressed="true" data-i18n="effm.modeTotal">Overall</button>
+            <button type="button" data-mode="projects" aria-pressed="false" data-i18n="effm.modeProjects">By project</button>
+          </div>
+        </div>
+        <p class="caption" id="eff-caption"></p>
+        <div id="eff-body"></div>
+        <div class="eff-sessions" id="eff-sessions" hidden></div>
+      </div>
     <div class="panel">
       <div class="panel-head">
         <h2 data-i18n="agents.title">Agents</h2>

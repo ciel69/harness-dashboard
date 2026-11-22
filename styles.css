@@ -1052,3 +1052,32 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 .agents-owner-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 18px; margin: 0; }
 .agents-owner-facts dt { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; }
 .agents-owner-facts dd { margin: 2px 0 0; color: var(--text); }
+
+/* ---------- efficiency matrix (agents screen) ---------- */
+.ver {
+  display: inline-block; margin-left: 5px; padding: 0 4px; border: 1px solid var(--line-2); border-radius: 4px;
+  color: var(--dim); font: 9.5px/1.5 var(--mono); letter-spacing: .02em; vertical-align: middle; text-transform: lowercase;
+}
+.eff-table td, .eff-table th { white-space: normal; vertical-align: top; }
+.eff-table th.num, .eff-table td.num { text-align: right; }
+.eff-line { margin-bottom: 2px; }
+.eff-score { color: var(--text); font-size: 15px; }
+.eff-few { color: var(--yellow); font-size: 11.5px; }
+.eff-dash { color: var(--dim); }
+.eff-cell { min-width: 150px; padding: 0; }
+.eff-matrix td.eff-total, .eff-matrix td.eff-empty { padding: 6px 10px; }
+.eff-matrix .eff-total { background: var(--bg-soft); }
+.eff-cell-btn {
+  display: block; width: 100%; padding: 6px 10px; border: 0; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms var(--ease-out);
+}
+.eff-cell-btn[aria-pressed="true"] { background: rgba(77, 179, 255, .14); box-shadow: inset 0 0 0 1px var(--accent); }
+.eff-cell-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) { .eff-cell-btn:hover { background: rgba(232, 238, 246, .05); } }
+.eff-totals td { border-top: 1px solid var(--line-2); }
+.eff-owner td { border-top: 1px dashed var(--line-2); }
+.eff-owner .agent-name { color: var(--muted); }
+.eff-sessions { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line-2); }
+.eff-sessions-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.eff-sessions-head h3 { margin: 0; text-transform: none; }
+.eff-sessions-head .copy-btn { margin-left: auto; }

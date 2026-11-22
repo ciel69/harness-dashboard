@@ -122,6 +122,8 @@ _SUMMARY = (
     SectionSpec("counts", ("ledger", "journal"), "cheap", False),
     SectionSpec("credits", ("ledger", "journal", "pricing"), "cheap", False),
     SectionSpec("days", ("ledger", "journal"), "cheap", False),
+    # One row per agent, and the agent x project matrix with its sessions (task 12).
+    SectionSpec("efficiency", ("sessionFacts", "ledger", "journal"), "cheap", False),
     SectionSpec("evals", ("evals",), "cheap", False),
     SectionSpec("fixShare", ("ledger", "journal"), "cheap", False),
     SectionSpec("freshness", ("ledger", "orca"), "cheap", True),

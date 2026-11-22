@@ -7,6 +7,12 @@ export function chip(status, label, title) {
   return `<span class="chip chip-${esc(status || 'neutral')}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</span>`;
 }
 
+/* The index version beside a number: a score without its version is a number from an unknown era. */
+export function versionBadge(version) {
+  if (!version) return '';
+  return `<span class="ver" title="${esc(t('effm.verTip', { version }))}">${esc(version)}</span>`;
+}
+
 export function statusWord(status) {
   return t(`status.${status || 'unknown'}`);
 }

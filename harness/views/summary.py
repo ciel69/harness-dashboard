@@ -22,6 +22,7 @@ The assignment is:
     freshness   -> views/freshness.build_freshness_block
     money.warnings -> views/reconcile.warnings (the four codes)
     agents      -> views/agents.build_agents_block (`snapshot.agents`, task 10)
+    efficiency  -> views/efficiency_matrix.build_efficiency_view (facts + rows, task 12)
 
 Nothing is renamed, reordered within a block or recomputed: the numbers are the
 carrier's, and `tests/test_state_parity.py` holds the golden byte for byte.
@@ -41,7 +42,7 @@ from harness.views.activity_buckets import add_bucket_cost, add_bucket_tokens, \
 from harness.views import activity as activity_view, agents as agents_view, money as money_view, \
     overhead as overhead_view, projects as projects_view, specs as specs_view, \
     project_spend as spend_project_view, reconcile as reconcile_view, sessions as sessions_view, \
-    spend as spend_view, spend_days as spend_days_view, status as status_view, sync as sync_view
+    spend as spend_view, spend_days as spend_days_view, status as status_view, sync as sync_view, efficiency_matrix as efficiency_view
 from harness.views.freshness import build_freshness_block
 
 # Limits are the ones the repo policy states, so the status chips and the
@@ -114,14 +115,12 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         "credits": credits,
         "cost": projects_view.build_cost_block(snapshot, overhead_block, rows=rows),
         "overhead": overhead_block,
-        # Requirement 3: the four sorts of number, additive beside `cost`. The
-        # estimate half is the one `spend` already builds (the window's dates,
-        # the blended rate), so the two blocks cannot price a session twice or
-        # name two different windows. The account is the raw row `account.jsonl`
-        # gave the snapshot, **not** `spend.provider`: that projection drops a
-        # row that is not from today (`account_block`), so a `--now` in the past
-        # would take the bill away from a provider and change its sort. The
-        # bill the block reads must not depend on the reference clock.
+        # Requirement 3: the four sorts of number, additive beside `cost`. The estimate
+        # half is the one `spend` already builds (the window's dates, the blended rate),
+        # so the two blocks cannot price a session twice or name two different windows.
+        # The account is the raw row `account.jsonl` gave the snapshot, **not** `spend.provider`:
+        # that projection drops a row not from today (`account_block`), so a `--now` in the past would
+        # take the bill away from a provider and change its sort: it must not depend on the clock.
         "money": money,
         # Requirement 4 and 5: one unit, one window. `spend` is what the
         # account paid in rubles, `activity` is what happened on the same days.
@@ -133,6 +132,7 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         "sessions": sessions_view.build_sessions_block(snapshot.session_facts),
         "agents": agents_view.build_agents_block(snapshot.agents, snapshot.session_facts,
                                                  state["window"]),  # per agent, + owner
+        "efficiency": efficiency_view.build_efficiency_view(snapshot.session_facts, rows, state["window"]),
         # Per project off the snapshot; `account` and `ccusage` are its reads (2.3).
         "spendByProject": spend_project_view.build_block(
             session_rows, money.get("confirmedRub"),

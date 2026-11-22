@@ -16,6 +16,7 @@ import { state, $ } from '../state.js';
 import { DASH, esc, num, int, money } from '../format.js';
 import { t } from '../i18n.js';
 import { chip } from '../dom.js';
+import { renderEffMatrix } from './effmatrix.js';
 
 /* A dictionary word with a fallback: an id the dictionary does not know yet
    prints as itself, never as a raw `agents.*` key. */
@@ -154,6 +155,7 @@ function warningText(code) {
 
 export function renderAgents() {
   if (!state.data) return;
+  renderEffMatrix();
   const block = (state.data.summary && state.data.summary.agents) || {};
   const agents = block.agents || [];
   const warnings = block.warnings || [];

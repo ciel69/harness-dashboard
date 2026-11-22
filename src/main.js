@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 /* Harness dashboard client. No frameworks, no external assets: charts are hand-built SVG. */
 
@@ -11,6 +11,7 @@ import { factorValue, medianOf, dayTipHtml, tipCard, priceTipCard, chartBand, op
 import { renderSpendChart } from './charts/spend.js';
 import { renderHeatmap } from './views/heatmap.js';
 import { renderAgents } from './views/agents.js';
+import { initEffMatrix } from './views/effmatrix.js';
 import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
 
 /* Tip close is deferred so the pointer can travel from a chart band into the
@@ -29,6 +30,7 @@ import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
 
 function init() {
   applyStaticLang();
+  initEffMatrix();
 
   document.querySelectorAll('.tabs button').forEach((button) => {
     button.addEventListener('click', () => setView(button.dataset.view));

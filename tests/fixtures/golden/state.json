@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 5187611904284581103,
+  "revision": 3340020282483557794,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6762,6 +6762,482 @@
         "workSum": 0.0
       }
     ],
+    "efficiency": {
+      "agents": [
+        {
+          "agent": "backend",
+          "effFactors": {},
+          "effSample": {
+            "needed": 5,
+            "tasks": 1
+          },
+          "effScore": null,
+          "efficiencyRatio": null,
+          "kind": "agent",
+          "mergeShare": 1.0,
+          "merged": 1,
+          "project": null,
+          "rubKind": "unpriced",
+          "rubPerMerge": null,
+          "rubPerMergeKind": "unpriced",
+          "spendRub": null,
+          "spendShare": null,
+          "tasks": 1
+        },
+        {
+          "agent": "reviewer",
+          "effFactors": {},
+          "effSample": {
+            "needed": 5,
+            "tasks": 2
+          },
+          "effScore": null,
+          "efficiencyRatio": null,
+          "kind": "agent",
+          "mergeShare": 0.0,
+          "merged": 0,
+          "project": null,
+          "rubKind": "estimate",
+          "rubPerMerge": null,
+          "rubPerMergeKind": null,
+          "spendRub": 1.75,
+          "spendShare": null,
+          "tasks": 2
+        }
+      ],
+      "matrix": {
+        "agents": [
+          "backend",
+          "reviewer"
+        ],
+        "cells": {
+          "backend": {
+            "demo-showcase": {
+              "effSample": {
+                "needed": 5,
+                "tasks": 1
+              },
+              "effScore": null,
+              "merged": 1,
+              "rubKind": "unpriced",
+              "rubPerMerge": null,
+              "rubPerMergeKind": "unpriced",
+              "sessions": [
+                {
+                  "at": "2026-11-14T12:00:00+00:00",
+                  "id": "demo-showcase/2.1",
+                  "kind": "task",
+                  "origin": null,
+                  "outcome": "merged",
+                  "rub": null,
+                  "rubKind": "estimate",
+                  "title": "demo-showcase/2.1"
+                }
+              ],
+              "sessionsTotal": 1,
+              "spendRub": null,
+              "tasks": 1
+            }
+          },
+          "reviewer": {
+            "demo-showcase": {
+              "effSample": {
+                "needed": 5,
+                "tasks": 1
+              },
+              "effScore": null,
+              "merged": 0,
+              "rubKind": "unpriced",
+              "rubPerMerge": null,
+              "rubPerMergeKind": null,
+              "sessions": [
+                {
+                  "at": "2026-11-11T09:30:00+00:00",
+                  "id": "demo-showcase/1.3",
+                  "kind": "task",
+                  "origin": null,
+                  "outcome": "closed",
+                  "rub": null,
+                  "rubKind": "estimate",
+                  "title": "demo-showcase/1.3"
+                }
+              ],
+              "sessionsTotal": 1,
+              "spendRub": null,
+              "tasks": 1
+            },
+            "harness-dashboard": {
+              "effSample": {
+                "needed": 5,
+                "tasks": 1
+              },
+              "effScore": null,
+              "merged": 0,
+              "rubKind": "estimate",
+              "rubPerMerge": null,
+              "rubPerMergeKind": null,
+              "sessions": [
+                {
+                  "at": "2026-11-07T05:40:00Z",
+                  "id": "opencode:ses_fx_orca",
+                  "kind": "session",
+                  "origin": "dispatch",
+                  "outcome": null,
+                  "rub": 1.75,
+                  "rubKind": "measured",
+                  "title": null
+                }
+              ],
+              "sessionsTotal": 1,
+              "spendRub": 1.75,
+              "tasks": 1
+            }
+          }
+        },
+        "grand": {
+          "effSample": {
+            "needed": 5,
+            "tasks": 3
+          },
+          "effScore": null,
+          "merged": 1,
+          "residual": 0.0,
+          "rubKind": "estimate",
+          "rubPerMerge": 1.75,
+          "rubPerMergeKind": "estimate",
+          "spendRub": 1.75,
+          "tasks": 3
+        },
+        "owner": {
+          "cells": {
+            "(unknown)": {
+              "merged": 0,
+              "rubKind": "estimate",
+              "sessions": [
+                {
+                  "at": "2026-11-07T11:13:20Z",
+                  "id": "opencode:ses_fx_nodir",
+                  "kind": "session",
+                  "origin": "interactive",
+                  "outcome": null,
+                  "rub": 3.5,
+                  "rubKind": "unknown",
+                  "title": null
+                },
+                {
+                  "at": "2026-11-07T08:26:40Z",
+                  "id": "opencode:ses_fx_elsewhere",
+                  "kind": "session",
+                  "origin": "interactive",
+                  "outcome": null,
+                  "rub": 2.0,
+                  "rubKind": "unknown",
+                  "title": null
+                }
+              ],
+              "sessionsTotal": 2,
+              "spendRub": 5.5,
+              "tasks": 2
+            },
+            "cinderhold": {
+              "merged": 0,
+              "rubKind": "estimate",
+              "sessions": [
+                {
+                  "at": "2026-11-06T21:20:00Z",
+                  "id": "opencode:ses_fx_cinderhold",
+                  "kind": "session",
+                  "origin": "interactive",
+                  "outcome": null,
+                  "rub": 51.382625,
+                  "rubKind": "measured",
+                  "title": "hi"
+                }
+              ],
+              "sessionsTotal": 1,
+              "spendRub": 51.3826,
+              "tasks": 1
+            },
+            "demo-showcase": {
+              "merged": 0,
+              "rubKind": "unpriced",
+              "sessions": [
+                {
+                  "at": "2026-11-19T15:00:00+00:00",
+                  "id": "demo-showcase/2.3",
+                  "kind": "task",
+                  "origin": null,
+                  "outcome": "open",
+                  "rub": null,
+                  "rubKind": "estimate",
+                  "title": "demo-showcase/2.3"
+                },
+                {
+                  "at": "2026-11-17T08:00:00+00:00",
+                  "id": "demo-showcase/2.2",
+                  "kind": "task",
+                  "origin": null,
+                  "outcome": "active",
+                  "rub": null,
+                  "rubKind": "estimate",
+                  "title": "demo-showcase/2.2"
+                },
+                {
+                  "at": "2026-11-07T10:00:00+00:00",
+                  "id": "demo-showcase/1.2",
+                  "kind": "task",
+                  "origin": null,
+                  "outcome": "closed",
+                  "rub": null,
+                  "rubKind": "estimate",
+                  "title": "demo-showcase/1.2"
+                },
+                {
+                  "at": "2026-11-05T10:00:00+00:00",
+                  "id": "demo-showcase/1.1",
+                  "kind": "task",
+                  "origin": null,
+                  "outcome": "closed",
+                  "rub": null,
+                  "rubKind": "estimate",
+                  "title": "demo-showcase/1.1"
+                }
+              ],
+              "sessionsTotal": 4,
+              "spendRub": null,
+              "tasks": 4
+            },
+            "kanji-flow": {
+              "merged": 0,
+              "rubKind": "estimate",
+              "sessions": [
+                {
+                  "at": "2026-11-07T02:53:20Z",
+                  "id": "opencode:ses_fx_kanji_two",
+                  "kind": "session",
+                  "origin": "interactive",
+                  "outcome": null,
+                  "rub": 0.25,
+                  "rubKind": "unknown",
+                  "title": null
+                },
+                {
+                  "at": "2026-11-07T00:06:40Z",
+                  "id": "opencode:ses_fx_kanji_one",
+                  "kind": "session",
+                  "origin": "interactive",
+                  "outcome": null,
+                  "rub": 7.7022,
+                  "rubKind": "unknown",
+                  "title": null
+                }
+              ],
+              "sessionsTotal": 2,
+              "spendRub": 7.9522,
+              "tasks": 2
+            }
+          },
+          "total": {
+            "agent": "owner",
+            "effFactors": {},
+            "effSample": {
+              "needed": 5,
+              "tasks": 9
+            },
+            "effScore": 88.1,
+            "efficiencyRatio": null,
+            "kind": "other",
+            "mergeShare": 0.0,
+            "merged": 0,
+            "project": null,
+            "rubKind": "estimate",
+            "rubPerMerge": null,
+            "rubPerMergeKind": null,
+            "spendRub": 64.8348,
+            "spendShare": null,
+            "tasks": 9
+          }
+        },
+        "projects": [
+          "(unknown)",
+          "cinderhold",
+          "demo-showcase",
+          "harness-dashboard",
+          "kanji-flow"
+        ],
+        "residual": 0.0,
+        "totalCol": {
+          "backend": {
+            "effSample": {
+              "needed": 5,
+              "tasks": 1
+            },
+            "effScore": null,
+            "merged": 1,
+            "residual": 0.0,
+            "rubKind": "unpriced",
+            "rubPerMerge": null,
+            "rubPerMergeKind": "unpriced",
+            "spendRub": null,
+            "tasks": 1
+          },
+          "reviewer": {
+            "effSample": {
+              "needed": 5,
+              "tasks": 2
+            },
+            "effScore": null,
+            "merged": 0,
+            "residual": 0.0,
+            "rubKind": "estimate",
+            "rubPerMerge": null,
+            "rubPerMergeKind": null,
+            "spendRub": 1.75,
+            "tasks": 2
+          }
+        },
+        "totalRow": {
+          "demo-showcase": {
+            "effSample": {
+              "needed": 5,
+              "tasks": 2
+            },
+            "effScore": null,
+            "merged": 1,
+            "residual": 0.0,
+            "rubKind": "unpriced",
+            "rubPerMerge": null,
+            "rubPerMergeKind": "unpriced",
+            "spendRub": null,
+            "tasks": 2
+          },
+          "harness-dashboard": {
+            "effSample": {
+              "needed": 5,
+              "tasks": 1
+            },
+            "effScore": null,
+            "merged": 0,
+            "residual": 0.0,
+            "rubKind": "estimate",
+            "rubPerMerge": null,
+            "rubPerMergeKind": null,
+            "spendRub": 1.75,
+            "tasks": 1
+          }
+        },
+        "version": "v1"
+      },
+      "other": {
+        "agent": "owner",
+        "effFactors": {},
+        "effSample": {
+          "needed": 5,
+          "tasks": 9
+        },
+        "effScore": 88.1,
+        "efficiencyRatio": null,
+        "kind": "other",
+        "mergeShare": 0.0,
+        "merged": 0,
+        "project": null,
+        "rubKind": "estimate",
+        "rubPerMerge": null,
+        "rubPerMergeKind": null,
+        "spendRub": 64.8348,
+        "spendShare": null,
+        "tasks": 9
+      },
+      "projects": [
+        {
+          "agents": [],
+          "mergeShare": 0.0,
+          "merged": 0,
+          "project": "(unknown)",
+          "rubKind": "estimate",
+          "spendRub": 5.5,
+          "spendShare": null
+        },
+        {
+          "agents": [],
+          "mergeShare": 0.0,
+          "merged": 0,
+          "project": "cinderhold",
+          "rubKind": "estimate",
+          "spendRub": 51.3826,
+          "spendShare": null
+        },
+        {
+          "agents": [
+            {
+              "agent": "backend",
+              "merged": 1,
+              "rubKind": "unpriced",
+              "spendRub": null,
+              "tasks": 1
+            },
+            {
+              "agent": "reviewer",
+              "merged": 0,
+              "rubKind": "unpriced",
+              "spendRub": null,
+              "tasks": 1
+            }
+          ],
+          "mergeShare": 1.0,
+          "merged": 1,
+          "project": "demo-showcase",
+          "rubKind": "unpriced",
+          "spendRub": null,
+          "spendShare": null
+        },
+        {
+          "agents": [
+            {
+              "agent": "reviewer",
+              "merged": 0,
+              "rubKind": "estimate",
+              "spendRub": 1.75,
+              "tasks": 1
+            }
+          ],
+          "mergeShare": 0.0,
+          "merged": 0,
+          "project": "harness-dashboard",
+          "rubKind": "estimate",
+          "spendRub": 1.75,
+          "spendShare": null
+        },
+        {
+          "agents": [],
+          "mergeShare": 0.0,
+          "merged": 0,
+          "project": "kanji-flow",
+          "rubKind": "estimate",
+          "spendRub": 7.9522,
+          "spendShare": null
+        }
+      ],
+      "residual": 0.0,
+      "samples": {
+        "minSample": 5,
+        "tasks": 12,
+        "version": "v1"
+      },
+      "shares": {
+        "spendRub": null,
+        "sumRub": 66.5848
+      },
+      "sharesKind": "unpriced",
+      "total": {
+        "merged": 1,
+        "rubKind": "unpriced",
+        "spendRub": null,
+        "tasks": 12
+      },
+      "version": "v1",
+      "warnings": []
+    },
     "evals": {
       "lastRun": "run_demo",
       "lastRunPassRate": 100.0,

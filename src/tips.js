@@ -1,9 +1,17 @@
 'use strict';
 
-import { $ } from './state.js';
+import { state, $ } from './state.js';
 import { DASH, esc, num, int, money, moneyCell, compactNum } from './format.js';
 import { t } from './i18n.js';
 import { svgEl } from './charts/svg.js';
+import { versionBadge } from './dom.js';
+
+/* The index version the day series is scored by: summary.efficiency.version. A payload
+   that carries none still gets a badge, so the number is never printed bare. */
+function effVersion() {
+  const block = state.data && state.data.summary && state.data.summary.efficiency;
+  return (block && block.version) || '?';
+}
 
 /* Tip close is deferred so the pointer can travel from a chart band into the
    tip itself (it carries the copy button). */
@@ -48,6 +56,7 @@ export function dayTipHtml(bucket, median) {
   const brief = t('eff.brief', {
     date: bucket.start,
     value: num(bucket.eff, 1),
+    version: effVersion(),
     median: median === null ? DASH : num(median, 0),
     merged: int(bucket.merged),
     total: int(bucket.total),
@@ -68,7 +77,7 @@ export function dayTipHtml(bucket, median) {
 
   return `<div class="tip-head">
       <span class="tip-date mono">${esc(bucket.start)}</span>
-      <span class="tip-score mono">${num(bucket.eff, 1)}<small>%</small></span>
+      <span class="tip-score mono">${num(bucket.eff, 1)}<small>%</small>${versionBadge(effVersion())}</span>
     </div>
     ${delta === null ? '' : `<div class="tip-delta ${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '\u25b2' : '\u25bc'} ${num(Math.abs(delta), 1)} ${esc(t('eff.points'))} ${esc(t('eff.vsMedian'))}</div>`}
     <div class="tip-factors-head">${esc(t('eff.factorsHead'))}</div>

@@ -34,6 +34,8 @@ export const state = {
   view: 'overview',
   grain: 'week',
   costGrain: 'day',
+  effMode: 'total',
+  effPair: null,
   lang: initialLang(),
   density: readStored(DENSITY_KEY, ['compact', 'full']) || 'compact',
   filters: { q: '', repo: '', outcome: '', mode: '', runtime: '', spec: '', minMax: '', maxMax: '' },
