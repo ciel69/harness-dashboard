@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Owner test for `summary.efficiency`: one row per `(project, agent)` (tp-11).
+
+    py -3 tests/test_efficiency_group.py
+
+`.opencode/specs/telemetry-plane` task 11. The day buckets already score a day in
+`views/activity_buckets.py`; this block asks the same question with the group
+key `(project, agent)` and **must reuse** `bucket_efficiency`, not restate the
+five frictions - two definitions of "efficiency" would drift within a month.
+
+What each case pins:
+
+* five tasks get a score; four get `effScore: null` with their own count;
+* a group that merged nothing gets `rubPerMerge: null`, never zero;
+* the two sums in the brief are equal on a fixture with several projects and
+  agents - `sum(agents) == the project` and `sum(projects) == the harness`;
+* `efficiencyRatio` is `null` when either share is zero, never a division error;
+* the owner never appears in an agent group.
+
+Every case is hermetic: the facts and journal rows are dicts written here, and
+no store, ledger or network is touched. Stdlib only.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from harness.views.activity_buckets import MIN_WORK_SAMPLE, bucket_efficiency  # noqa: E402
+from harness.views.agents_vocab import OWNER  # noqa: E402
+from harness.views.efficiency import VERSION, build_efficiency_block  # noqa: E402
+
+WINDOW = {"from": "2026-11-01", "to": "2026-11-30"}
+
+
+def fact(session, project="alpha", agent="backend", origin="dispatch", dispatch="d-1",
+         join_kind="session-id", confidence=1.0, outcome="merged", cost=10.0,
+         cost_reported=True, fixed=0, continuations=0, violations=(),
+         work_minutes=10.0, gate_minutes=10.0, day="2026-11-10"):
+    """One session fact plus the frictions `bucket_efficiency` reads.
+
+    The shape is `read_session_facts`'s own, with the journal's friction fields
+    added where a case wants them (`fixRounds`, `continuations`, `violationKinds`,
+    `workMinutesMax`, `minutesToFirstGate`), so a row is built the way the real
+    snapshot builds it instead of one shape per test.
+    """
+    return {
+        "id": "opencode:%s" % session, "session_id": session, "runtime": "opencode",
+        "repo": project, "agent": agent, "origin": origin,
+        "dispatch_id": dispatch if origin == "dispatch" else None,
+        "join_kind": join_kind, "join_confidence": confidence,
+        "outcome": outcome, "cost_rub": cost if cost_reported else None,
+        "costReported": cost if cost_reported else 0,
+        "fixRounds": fixed, "continuations": continuations,
+        "violationKinds": list(violations), "workMinutesMax": work_minutes,
+        "minutesToFirstGate": gate_minutes,
+        "started_at": "%sT10:00:00Z" % day,
+    }
+
+
+def block(facts, rows=()):
+    """The block for one fact list and one journal-row list."""
+    return build_efficiency_block({"sessions": list(facts), "warnings": []},
+                                  rows, WINDOW)
+
+
+def group(result, agent, project=None):
+    """One agent row out of the block, by agent and (optionally) project."""
+    for row in result["agents"]:
+        if row["agent"] == agent and (project is None or row["project"] == project):
+            return row
+    raise AssertionError("no row %r/%r in %r"
+                         % (agent, project, [(r["project"], r["agent"])
+                                             for r in result["agents"]]))
+
+
+def enough(n=MIN_WORK_SAMPLE, **overrides):
+    """`n` dispatch facts in one group, with `overrides` applied to each."""
+    return [fact("s%03d" % index, **overrides) for index in range(n)]
+
+
+class ScoreTests(unittest.TestCase):
+    """The floor of the sample: five scores, four says so and prints its count."""
+
+    def test_five_tasks_get_a_score(self):
+        row = group(block(enough(MIN_WORK_SAMPLE)), "backend")
+        self.assertIsInstance(row["effScore"], (int, float))
+        self.assertEqual(row["tasks"], MIN_WORK_SAMPLE)
+        self.assertTrue(row["effFactors"], "a score with no factor list cannot be read")
+
+    def test_four_tasks_get_null_and_their_count(self):
+        row = group(block(enough(MIN_WORK_SAMPLE - 1)), "backend")
+        self.assertIsNone(row["effScore"], "a score was computed off four tasks")
+        self.assertEqual(row["tasks"], MIN_WORK_SAMPLE - 1)
+        self.assertEqual(row["effSample"]["tasks"], MIN_WORK_SAMPLE - 1)
+        self.assertEqual(row["effSample"]["needed"], MIN_WORK_SAMPLE)
+
+    def test_the_score_is_the_reused_bucket_efficiency(self):
+        """The one definition test: the row's score equals `bucket_efficiency`'s.
+
+        The block must not own a second implementation of the five frictions.
+        Rebuilding the bucket here by hand and asking the same function must give
+        the same number and the same factors; a drifted copy fails.
+        """
+        from harness.views.efficiency import _fill, _fresh_bucket
+        facts = enough(MIN_WORK_SAMPLE, fixed=1, work_minutes=45.0)
+        bucket = _fresh_bucket()
+        for row in facts:
+            _fill(bucket, row)
+        score, factors = bucket_efficiency(bucket)
+        row = group(block(facts), "backend")
+        self.assertEqual(row["effScore"], score)
+        self.assertEqual(row["effFactors"], factors)
+
+
+class RubPerMergeTests(unittest.TestCase):
+    """A group that merged nothing is `null`, not zero; unpriced is labelled."""
+
+    def test_a_group_with_no_merges_gets_null(self):
+        facts = [fact("c%d" % index, outcome="closed") for index in range(MIN_WORK_SAMPLE)]
+        row = group(block(facts), "backend")
+        self.assertIsNone(row["rubPerMerge"], "a merge-less group printed a price")
+        self.assertEqual(row["merged"], 0)
+
+    def test_an_unpriced_group_keeps_null_with_its_label(self):
+        facts = enough(MIN_WORK_SAMPLE, cost_reported=False)
+        row = group(block(facts), "backend")
+        self.assertIsNone(row["rubPerMerge"])
+        self.assertEqual(row["rubPerMergeKind"], "unpriced")
+        self.assertIsNone(row["spendRub"])
+
+    def test_a_measured_group_divides_by_its_merges(self):
+        facts = [fact("a", cost=40.0), fact("b", cost=60.0), fact("c", cost=20.0),
+                 fact("d", cost=0.0, outcome="closed", cost_reported=False)]
+        row = group(block(facts), "backend")
+        self.assertEqual(row["merged"], 3)
+        self.assertAlmostEqual(row["rubPerMerge"], 40.0, places=4)
+        self.assertEqual(row["rubPerMergeKind"], "measured")
+
+
+class InvariantTests(unittest.TestCase):
+    """The two sums of the brief, on a fixture with several projects and agents."""
+
+    def fixture(self):
+        facts = (enough(MIN_WORK_SAMPLE, project="alpha", agent="backend", cost=10.0)
+                 + [fact("a-r%d" % i, project="alpha", agent="reviewer", cost=4.0)
+                    for i in range(MIN_WORK_SAMPLE)]
+                 + [fact("b-b%d" % i, project="beta", agent="backend", cost=7.0)
+                    for i in range(MIN_WORK_SAMPLE)]
+                 + [fact("b-u%d" % i, project="beta", agent="ui-polisher", cost=3.0)
+                    for i in range(MIN_WORK_SAMPLE - 2)]
+                 + [fact("o-%d" % i, origin="interactive", project="alpha",
+                         agent="build", cost=2.0) for i in range(3)])
+        return block(facts)
+
+    def test_the_projects_sum_to_the_harness_total(self):
+        result = self.fixture()
+        placed = sum(entry["spendRub"] or 0.0 for entry in result["projects"])
+        self.assertAlmostEqual(placed, result["total"]["spendRub"], places=4,
+                              msg="Σ over projects != the harness total")
+        self.assertEqual(result["residual"], 0.0)
+
+    def test_the_agents_and_the_other_row_sum_to_the_harness_total(self):
+        result = self.fixture()
+        placed = sum(row["spendRub"] or 0.0 for row in result["agents"])
+        placed += result["other"]["spendRub"] or 0.0
+        self.assertAlmostEqual(placed, result["total"]["spendRub"], places=4,
+                              msg="Σ over agents + other != the harness total")
+
+    def test_the_agents_of_one_project_sum_to_it(self):
+        result = self.fixture()
+        facts_spend = sum(row["spendRub"] or 0.0 for row in result["agents"]
+                          if row["project"] == "alpha")
+        alpha = next(entry for entry in result["projects"]
+                     if entry["project"] == "alpha")
+        self.assertAlmostEqual(facts_spend + 6.0, alpha["spendRub"], places=4,
+                              msg="Σ over alpha's agents + its owner != alpha")
+
+    def test_a_penny_that_cannot_be_placed_is_named(self):
+        """A half-kopeck share: the residual carries what the rows cannot place."""
+        facts = ([fact("x%d" % i, project="a", agent="backend", cost=0.33335)
+                  for i in range(MIN_WORK_SAMPLE)]
+                 + [fact("y%d" % i, project="b", agent="backend", cost=0.33335)
+                    for i in range(MIN_WORK_SAMPLE)])
+        result = block(facts)
+        placed = sum(entry["spendRub"] or 0.0 for entry in result["projects"])
+        self.assertIsNotNone(result["residual"], "a residual must be a number, not null")
+        self.assertAlmostEqual(placed + result["residual"],
+                               result["total"]["spendRub"], places=4)
+
+
+class RatioTests(unittest.TestCase):
+    """`efficiencyRatio` is null on a zero denominator, never infinity or `ZeroDivisionError`."""
+
+    def test_a_zero_spend_share_gives_null(self):
+        facts = enough(MIN_WORK_SAMPLE, cost_reported=False)
+        facts += [fact("z%d" % i, project="beta", agent="backend", cost=9.0)
+                  for i in range(MIN_WORK_SAMPLE)]
+        row = group(block(facts), "backend", project="alpha")
+        self.assertEqual(row["rubKind"], "unpriced")
+        self.assertIsNone(row["spendShare"])
+        self.assertIsNone(row["efficiencyRatio"])
+
+    def test_a_zero_merge_share_gives_null_not_infinity(self):
+        facts = [fact("c%d" % i, outcome="closed") for i in range(MIN_WORK_SAMPLE)]
+        facts += enough(MIN_WORK_SAMPLE, project="beta", agent="backend")
+        row = group(block(facts), "backend", project="alpha")
+        self.assertEqual(row["mergeShare"], 0.0)
+        self.assertIsNone(row.get("efficiencyRatio"),
+                          "a ratio over a zero share was printed")
+        self.assertFalse(any(isinstance(value, float) and math.isinf(value)
+                             for value in row.values()))
+
+    def test_an_empty_block_has_no_ratio_at_all(self):
+        result = block([])
+        self.assertIsNone(result["other"]["efficiencyRatio"])
+        self.assertEqual(result["agents"], [])
+
+    def test_a_real_ratio_is_the_quotient_of_the_shares(self):
+        facts = enough(MIN_WORK_SAMPLE, outcome="merged")
+        result = block(facts)
+        row = group(result, "backend")
+        self.assertAlmostEqual(row["efficiencyRatio"],
+                               round(row["mergeShare"] / row["spendShare"], 4), places=4)
+
+
+class OwnerTests(unittest.TestCase):
+    """The owner is its own row and never inside an agent group."""
+
+    def test_the_owner_never_appears_in_an_agent_group(self):
+        facts = (enough(MIN_WORK_SAMPLE)
+                 + [fact("o%d" % i, origin="interactive", dispatch=None,
+                         join_kind=None, confidence=0.0, cost=500.0)
+                    for i in range(5)])
+        result = block(facts)
+        self.assertNotIn(OWNER, [row["agent"] for row in result["agents"]])
+        self.assertEqual(result["other"]["agent"], OWNER)
+        self.assertEqual(result["other"]["tasks"], 5)
+
+    def test_the_owner_does_not_move_an_agents_rubles(self):
+        alone = group(block(enough(MIN_WORK_SAMPLE)), "backend")
+        with_owner = group(block(enough(MIN_WORK_SAMPLE)
+                                 + [fact("o%d" % i, origin="interactive", dispatch=None,
+                                         join_kind=None, confidence=0.0, cost=900.0)
+                                    for i in range(5)]), "backend")
+        for field in ("tasks", "merged", "spendRub", "effScore"):
+            self.assertEqual(with_owner[field], alone[field],
+                             "the owner's sessions moved an agent's %s" % field)
+
+    def test_a_weak_join_is_not_an_agent(self):
+        facts = enough(MIN_WORK_SAMPLE) + [
+            fact("w", agent="backend", join_kind="dir", confidence=0.5)]
+        result = block(facts)
+        self.assertEqual(group(result, "backend")["tasks"], MIN_WORK_SAMPLE)
+        self.assertEqual(result["other"]["tasks"], 1)
+
+
+class VersionTests(unittest.TestCase):
+    """`v1` rides on the block itself and on every sub-block a reader caches."""
+
+    def test_the_block_carries_the_version(self):
+        result = block(enough(MIN_WORK_SAMPLE))
+        self.assertEqual(result["version"], VERSION)
+        self.assertEqual(result["samples"]["version"], VERSION)
+
+    def test_the_version_is_v1(self):
+        self.assertEqual(VERSION, "v1")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
