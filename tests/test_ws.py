@@ -35,6 +35,19 @@ Behaviours, one test each (an owner per behaviour, no second file):
 A tenth asserts what the transport must *not* do: a non-upgrade request on the
 same path is still served as SSE, so the new route did not replace the old one.
 
+Round two (rt-6) adds the transport's limits and its read side, one test each:
+
+11. a frame whose declared length exceeds `MAX_FRAME` is refused with a `1009`
+    close *without* the payload being read;
+12. three continuation frames that together exceed `MAX_MESSAGE` are refused;
+13. a first frame with `fin=0` and then silence ends at the deadline passed to
+    `recv` (a short one here) rather than hanging the reader;
+14. `_read_exact` tells an idle socket (a timeout before any byte) from a
+    broken one (a closed peer raises);
+15. the endpoint answers a client `ping` with a `pong` carrying the same
+    payload - over a real socket, not a unit stub;
+16. `HEAD /api/events` with upgrade headers answers no `101`.
+
 The waits are short by construction: `recv` takes a `timeout`, and every
 endpoint assertion reads with a deadline rather than sleeping a fixed period.
 
@@ -304,6 +317,80 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(struct.unpack("!H", payload[:2])[0], 1000)
         self.assertTrue(self.connection.closed)
 
+    # -- 11. MAX_FRAME is refused before the payload is read ---------------- #
+
+    def test_a_frame_over_max_frame_is_refused_without_reading_it(self):
+        """A header claiming more than `MAX_FRAME` is a `1009` close, unread.
+
+        The header promises `MAX_FRAME + 1` bytes; the payload is never sent, so
+        a server that read it would block waiting for bytes that never come.
+        `recv` returning without that block is the proof it refused first.
+        """
+        claimed = ws.MAX_FRAME + 1
+        head = bytes((0x80 | ws.TEXT, 0x80 | 127)) + struct.pack("!Q", claimed)
+        self.client_end.sendall(head + b"\x01\x02\x03\x04")     # header, no body
+        with self.assertRaises(ConnectionError):
+            self.connection.recv(timeout=2.0)
+        opcode, payload = read_server_frame(self.client_end)
+        self.assertEqual(opcode, ws.CLOSE)
+        self.assertEqual(struct.unpack("!H", payload[:2])[0], 1009)
+
+    # -- 12. MAX_MESSAGE caps the reassembled message ----------------------- #
+
+    def test_three_frames_over_max_message_are_refused(self):
+        """Continuations summing over `MAX_MESSAGE` are a `1009` close.
+
+        Each frame is under `MAX_FRAME` (the reassembled ceiling is the one
+        crossed), so the refusal has to happen on reassembly rather than on a
+        header. The frames go in from a writer thread and the reader refuses
+        early: the sender is told when the socket closes under it.
+        """
+        chunk = min(ws.MAX_FRAME // 2, 512 * 1024)
+        filler = b"x" * chunk
+        needed = ws.MAX_MESSAGE // chunk + 2       # enough to pass the ceiling
+
+        def send_all():
+            try:
+                self.send(ws.TEXT, filler, fin=False)
+                for _ in range(needed):
+                    self.send(ws.CONTINUATION, filler, fin=False)
+                self.send(ws.CONTINUATION, b"tail", fin=True)
+            except OSError:
+                pass                               # the server refused and closed
+
+        writer = threading.Thread(target=send_all, daemon=True)
+        writer.start()
+        with self.assertRaises(ConnectionError):
+            self.connection.recv(timeout=10.0)
+        writer.join(timeout=10)
+        self.assertEqual(self.connection.close_code, 1009, "no 1009 was sent")
+
+    # -- 13. one deadline for the whole message ----------------------------- #
+
+    def test_a_fin_zero_frame_then_silence_ends_at_the_deadline(self):
+        """`fin=0` and nothing else ends `recv` at its deadline, not never."""
+        self.send(ws.TEXT, b"start", fin=False)   # and then the client goes silent
+        started = time.monotonic()
+        with self.assertRaises(ConnectionError):
+            self.connection.recv(timeout=0.3)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 3.0, "the reader did not honour the deadline")
+        self.assertGreaterEqual(elapsed, 0.2, "the deadline fired too early")
+
+    def test_an_idle_socket_is_none_and_a_closed_one_raises(self):
+        """`_read_exact`: a timeout before any byte is idle; a closed peer raises.
+
+        These are the two halves of the distinction the transport depends on -
+        an idle stream must not look like a dead one, and a dead one must not
+        look idle.
+        """
+        # Nothing sent: the wait expires with no byte at all -> idle.
+        self.assertIsNone(self.connection.recv(timeout=0.2))
+        # The peer goes away: the wait for the first byte is a broken socket.
+        self.client_end.close()
+        with self.assertRaises(ConnectionError):
+            self.connection.recv(timeout=2.0)
+
 
 class EndpointTests(unittest.TestCase):
     """The real handler over a loopback socket: the RFC rules reach the route."""
@@ -424,6 +511,61 @@ class EndpointTests(unittest.TestCase):
                 break
             head += piece
         self.assertEqual(int(head.split(b"\r\n", 1)[0].split()[1]), 400)
+
+    # -- 15. the endpoint reads the client: a ping is answered -------------- #
+
+    def test_the_endpoint_answers_a_client_ping_with_its_payload(self):
+        """A client `ping` sent to the live socket comes back as a `pong`.
+
+        This is the reader thread doing its job over a real socket: without it
+        the frame would sit unread until the connection died, and a browser's
+        liveness probe would never be answered.
+        """
+        sock, head = self.upgrade()
+        self.assertTrue(head.startswith(b"HTTP/1.1 101 "), head)
+        self._frame(sock)                                    # hello
+        sock.sendall(client_frame(ws.PING, b"probe"))
+        payload = b""
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            opcode, body = self._frame(sock)
+            if opcode == ws.PONG and body == b"probe":
+                payload = body
+                break
+        self.assertEqual(payload, b"probe", "a client ping was never answered")
+
+    def test_a_client_close_ends_the_stream_and_drops_the_subscriber(self):
+        """A `close` frame is echoed and the subscriber leaves the bus."""
+        sock, _ = self.upgrade()
+        self._frame(sock)                                    # hello
+        before = self.bus.count()
+        self.assertGreaterEqual(before, 1, "the upgrade did not subscribe")
+        sock.sendall(client_frame(ws.CLOSE, struct.pack("!H", 1000)))
+        deadline = time.time() + 10
+        while time.time() < deadline and self.bus.count() >= before:
+            time.sleep(0.05)
+        self.assertEqual(self.bus.count(), before - 1, "the close left a subscriber")
+
+    # -- 16. a HEAD never gets a 101 ---------------------------------------- #
+
+    def test_head_with_upgrade_headers_answers_no_101(self):
+        """`HEAD /api/events` with upgrade headers answers SSE headers, no `101`."""
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.sockets.append(sock)
+        sock.sendall(
+            b"HEAD /api/events HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+            b"Connection: Upgrade\r\nSec-WebSocket-Key: " + RFC_KEY.encode() + b"\r\n"
+            b"Sec-WebSocket-Version: 13\r\n\r\n")
+        head = b""
+        while b"\r\n\r\n" not in head:
+            piece = sock.recv(65536)
+            if not piece:
+                break
+            head += piece
+        status = head.split(b"\r\n", 1)[0]
+        self.assertNotIn(b"101", status, "a HEAD was answered with 101")
+        self.assertEqual(int(status.split()[1]), 200, status)
+        self.assertIn(b"Content-Type: text/event-stream", head)
 
     # -- reading a frame the endpoint sent ---------------------------------- #
 
