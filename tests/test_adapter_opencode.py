@@ -545,6 +545,23 @@ class StoreGapTests(unittest.TestCase):
              {"input": 100, "output": 10, "cached": 0, "reasoning": 0})]), [])
 
 
+class GrowthTests(unittest.TestCase):
+    """A message written between the span read and the row read is not drift."""
+
+    def test_rows_ahead_of_spans_within_one_turn_is_growth(self):
+        """The store grew by one message while it was read: not drift."""
+        self.assertTrue(telemetry.spans_cover_rows(100, 140, one_turn=40))
+        self.assertTrue(telemetry.spans_cover_rows(100, 100))
+
+    def test_spans_ahead_of_rows_is_drift(self):
+        """A span sum above its own rows is a duplicated row, never growth."""
+        self.assertFalse(telemetry.spans_cover_rows(140, 100, one_turn=40))
+
+    def test_a_shortfall_beyond_one_turn_is_drift(self):
+        """A gap wider than one write can explain is a lost row."""
+        self.assertFalse(telemetry.spans_cover_rows(1000, 2000, one_turn=40))
+
+
 class TranscriptReaderTests(StoreCase):
     def test_read_transcript_narrows_to_one_session(self):
         """`session_id` reads that session's rows and no other session's."""

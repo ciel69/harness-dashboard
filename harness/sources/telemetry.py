@@ -183,6 +183,47 @@ def token_agreement(rows):
     return 100.0 * agreed / len(compared), len(compared)
 
 
+def spans_cover_rows(span_total, row_total, one_turn=None):
+    """True when a span sum accounts for its rows, allowing for a write mid-read.
+
+    `drift_rows` reads the spans and the rows in two passes over a store OpenCode
+    is writing to, and the session doing the work writes a message per tool call.
+    A row that lands between the passes makes `row_total` larger than
+    `span_total`; that is growth, and the next run sees it.
+
+    Growth is bounded by what one write can add: the largest counter of a single
+    message in a session's rows, `one_turn` (default 0 for a caller with no such
+    figure). A span sum *above* its rows is a duplicated row and never growth,
+    and a shortfall past `max(TOLERANCE * row_total, one_turn)` is the adapter
+    having lost a row.
+    """
+    if span_total is None or row_total is None:
+        return False
+    if row_total == 0:
+        return span_total == 0
+    if span_total > row_total:
+        return False
+    allowed = max(abs(row_total) * TOLERANCE, one_turn or 0)
+    return abs(row_total - span_total) <= allowed
+
+
+def largest_row(rows):
+    """The biggest single-message contribution, over the counters: what one write adds.
+
+    `rows` are the `(row, entry, counters)` a `row_token_sum` was taken over; the
+    answer is the largest counter any one row carries, which is the most a message
+    landing between two reads can add to the sum. A session with no counters gives
+    `0`.
+    """
+    biggest = 0
+    for _row, _entry, counters in rows:
+        for name in COUNTERS:
+            value = counters.get("cache_read") if name == "cached" else counters.get(name)
+            if isinstance(value, int) and not isinstance(value, bool) and value > biggest:
+                biggest = value
+    return biggest
+
+
 def store_gaps(rows):
     """`[(session, gap_by_counter)]` of the sessions whose column beats its rows.
 

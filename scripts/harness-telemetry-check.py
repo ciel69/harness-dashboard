@@ -106,16 +106,29 @@ def drift_rows(instance, transcript):
     The one comparison the adapter owns: both sides read the same rows, so a
     `TOKEN_DRIFT` here is the adapter having dropped or duplicated a message. A
     session whose rows carry no counter at all is `None`: nothing to compare.
+
+    The span read and the row read are two reads of a store that is being written
+    while it is read - the session doing the work writes a message per tool call -
+    so growth is expected and only a shortfall is drift: a row (and so a turn)
+    that landed between the two reads makes the rows ahead of the spans. What is
+    never expected is the spans summing to **more** than the rows, which is a
+    duplicated row, or to less than the rows beyond what a message can add.
+
+    Growth is bounded rather than ignored: `telemetry.row_token_sum` is the row
+    side and `telemetry.grew` decides, so the rule is one function the
+    `StoreGapTests` and `ReconcileTests` both exercise.
     """
     rows = []
     for session_id in sorted(transcript.get("sessions") or {}):
         got = telemetry.turn_sum(_spans(instance, session_id))
-        wanted = telemetry.row_token_sum(_session_rows(instance, session_id))
+        counters = _session_rows(instance, session_id)
+        wanted = telemetry.row_token_sum(counters)
         if not any(wanted[name] for name in telemetry.COUNTERS):
             rows.append((session_id, None))
             continue
-        agrees = all(telemetry._within(got[name], wanted[name])
-                     for name in telemetry.COUNTERS if wanted[name])
+        one_turn = telemetry.largest_row(counters)
+        agrees = all(telemetry.spans_cover_rows(got[name], wanted[name], one_turn)
+                     for name in telemetry.COUNTERS)
         rows.append((session_id, telemetry.AGREE if agrees else telemetry.TOKEN_DRIFT))
     return rows
 
