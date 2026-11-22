@@ -15,6 +15,7 @@ v1 block, never in place of it: 5.6.1 rule 5 forbids rescoring the past.
 from __future__ import annotations
 
 from harness.util.numbers import round4
+from harness.views import efficiency_groups as groups_view
 from harness.views import efficiency_v2 as eff_v2
 
 # The version label of the block's own score (`efficiency.VERSION`); spelled here
@@ -52,15 +53,21 @@ def v1_row(score, sampled, window):
 def days_out(rows, window, score_of):
     """v1's day series over the window: `[{date, version, value, tasks}]`.
 
-    `score_of(day_rows)` is the block's own day reading (`efficiency._score`):
-    a day is scored by exactly the function a pooled row is, so the trend and
-    the row cannot disagree. A day with no score is left out - the trend never
-    draws a point that was not measured.
+    `score_of(day_rows)` is the block's day reading - `efficiency_buckets.
+    load_so_far`, which is `_score`'s bucket with no `MIN_WORK_SAMPLE` floor: a
+    realistic day carries one or two tasks, and a bucket for a day scores one.
+    A day with no score at all is left out - the trend never draws a point that
+    was not measured.
+
+    A row is stamped by `groups_view.stamp` (`started_at or createdAtParsed`),
+    the clock the groups and `efficiency_v2._in_window` read: a session fact with
+    a `started_at` and no `createdAtParsed` used to land on no day at all, which
+    is how the trend went empty over a window that had data.
     """
     since, until = (window or (None, None))
     by_day = {}
     for row in rows or ():
-        day = str(row.get("createdAtParsed") or "")[:10]
+        day = str(groups_view.stamp(row))[:10]
         if not day or (since and day < since) or (until and day > until):
             continue
         by_day.setdefault(day, []).append(row)
@@ -81,16 +88,19 @@ def sample_of(facts, rows, spans, log_report):
     """The `sample_of(day)` `eff_v2.daily` reads: one ledger day's own rows.
 
     A day's sample is the journal rows stamped that day and the facts started
-    that day; a span carries no day of its own, so it joins through its session.
-    The log has no day split and is handed in whole - `retry` is the one friction
-    that reads it, and the rubric says so.
+    that day; both are read through `groups_view.stamp` (`started_at or
+    createdAtParsed`), the clock the groups and `days_out` read, so a day's
+    sample and a day's series point are the same rows. A span carries no day of
+    its own, so it joins through its session. The log has no day split and is
+    handed in whole - `retry` is the one friction that reads it, and the rubric
+    says so.
     """
     def of_day(day):
-        date = str(day.get("start") or "")[:10]
+        date = str(day.get("date") or day.get("start") or "")[:10]
         day_facts = [fact for fact in facts
-                     if str(fact.get("started_at") or "")[:10] == date]
+                     if str(groups_view.stamp(fact))[:10] == date]
         day_rows = [row for row in rows
-                    if str(row.get("createdAtParsed") or "")[:10] == date]
+                    if str(groups_view.stamp(row))[:10] == date]
         return {"sessions": day_facts, "rows": day_rows,
                 "spans": eff_v2.spans_for(spans, [f.get("id") for f in day_facts]),
                 "log": log_report}
@@ -98,7 +108,13 @@ def sample_of(facts, rows, spans, log_report):
 
 
 def trend_row(days, facts, rows, spans, log_report, fill):
-    """The `trend` member: v1's days before the boundary, v2's after it."""
+    """The `trend` member: v1's days before the boundary, v2's after it.
+
+    `days` is the block's own `v1.days` (`{date, version, value, tasks}`), never
+    the summary's 14-day buckets: those print `eff: null` for a day under
+    `MIN_WORK_SAMPLE` measured rows, and reading them here is how a window full
+    of scored days drew `"no point to draw"`.
+    """
     return eff_v2.daily(days, sample_of(facts, rows, spans, log_report), fill)
 
 

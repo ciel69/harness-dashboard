@@ -66,21 +66,18 @@ placed under 4 decimals goes into `residual` instead of letting two sums differ.
 from __future__ import annotations
 from harness.util.numbers import round4
 from harness.views import efficiency_groups as groups_view
+from harness.views import efficiency_buckets as buckets
 from harness.views import efficiency_versions as versions
-from harness.views.activity_buckets import MIN_WORK_SAMPLE, add_bucket_cost, \
-    add_bucket_tokens, bucket_efficiency
-from harness.views.agents import COST_KEYS
+from harness.views.efficiency_buckets import MIN_WORK_SAMPLE
 from harness.views.agents_vocab import OWNER
 
 # The version of this block's shape. A reader that caches a payload refuses a
 # block whose version it does not know, so a field change is never silent.
 VERSION = "v1"
 
-# A session fact's `cost_kind` (`docs/telemetry-plane.md` 3.1) says whether its
-# `cost_rub` is money the provider billed. Only these two sorts are priced: a
-# `covered-by-residual` figure is already inside the provider invoice, and an
-# `unknown` one was never converted, so neither may enter a bucket as a price.
-PRICED_COST_KINDS = ("measured", "estimate")
+# The priced cost kinds, the row bucket and both scorings are `efficiency_buckets`;
+# re-exported here so a caller of the block spells them one way.
+PRICED_COST_KINDS = buckets.PRICED_COST_KINDS
 
 # The row's own group kind: a declared agent, or the remainder row.
 KIND_AGENT = "agent"
@@ -88,82 +85,19 @@ KIND_OTHER = "other"
 
 # The three labels a group's money may carry, re-exported so the block and the
 # grouping module never spell them twice.
-MEASURED = groups_view.MEASURED
-ESTIMATE = groups_view.ESTIMATE
-UNPRICED = groups_view.UNPRICED
+MEASURED, ESTIMATE, UNPRICED = (groups_view.MEASURED, groups_view.ESTIMATE,
+                                groups_view.UNPRICED)
 
 
-def _fresh_bucket():
-    """An empty bucket with every counter `bucket_efficiency` reads.
-
-    The names `summary.build_frame` fills for a day: `add_bucket_cost` the money
-    counters, `add_bucket_tokens` the two token ones.
-    """
-    return {"total": 0, "merged": 0, "fix": 0, "over30": 0, "contTasks": 0,
-            "violationRows": 0, "workSum": 0.0, "workCount": 0, "slowGate": 0,
-            "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0,
-            "costGate": 0.0, "tokens": 0, "tokensMerged": 0}
-
-
-def _pricing_row(row):
-    """`row` in the shape `add_bucket_cost` and `groups_view.rub` already read.
-
-    The producer's facts (`sources/sessions.py`) carry `cost_rub` + `cost_kind`;
-    the ledger rows and the token rows carry `costRub` + `costReported`. Without
-    this one mapping the two halves of the block would price the same row from
-    two different key sets - the bucket counters stuck at zero while the group
-    total printed rubles - which is the drift this module exists to prevent.
-
-    The mapping is a copy, never a mutation: `row` may be a journal row another
-    block also reads. A row that already speaks the pricing keys is returned as
-    is, so a ledger row is never rewritten from a session fact's spelling.
-    """
-    if "costReported" in row:
-        return row
-    if not any(key in row for key in COST_KEYS):
-        return row
-    pictured = dict(row)
-    amount = groups_view.cost(row)
-    kind = row.get("cost_kind")
-    pictured["costRub"] = amount
-    priced = amount is not None and (kind in PRICED_COST_KINDS
-                                     if kind is not None else True)
-    pictured["costReported"] = 1 if priced else 0
-    return pictured
-
-
-def _fill(bucket, row):
-    """One more row in `bucket`, counted by the rules the day series uses."""
-    row = _pricing_row(row)
-    bucket["total"] += 1
-    if row.get("outcome") == "merged":
-        bucket["merged"] += 1
-    if (row.get("fixRounds") or 0) > 0:
-        bucket["fix"] += 1
-    if (row.get("workMinutesMax") or 0) > 30.0:
-        bucket["over30"] += 1
-    if (row.get("continuations") or 0) > 0:
-        bucket["contTasks"] += 1
-    if row.get("violationKinds"):
-        bucket["violationRows"] += 1
-    if row.get("workMinutesMax") is not None:
-        bucket["workSum"] += row["workMinutesMax"]
-        bucket["workCount"] += 1
-    if (row.get("minutesToFirstGate") or 0) > 90.0:
-        bucket["slowGate"] += 1
-    add_bucket_cost(bucket, row)
-    add_bucket_tokens(bucket, row)
+# The row bucket and both scorings (`buckets.load_so_far` for a day, `_score`
+# for a group) live in `efficiency_buckets`; these names are the block's own.
+_fresh_bucket = buckets.fresh_bucket
+_fill = buckets.fill
 
 
 def _score(rows):
     """`(effScore, effFactors, tasks)` of one group, by `bucket_efficiency`."""
-    bucket = _fresh_bucket()
-    for row in rows:
-        _fill(bucket, row)
-    score, factors = bucket_efficiency(bucket)
-    if bucket["total"] < MIN_WORK_SAMPLE:
-        return None, {}, bucket["total"]
-    return score, factors, bucket["total"]
+    return buckets.score_group(rows)
 
 
 def _per_merge(rows, spent):
@@ -376,7 +310,7 @@ def build_efficiency_block(session_facts, rows=(), window=None, spans=None,
     pool = [row for members in grouped.values() for row in members] + list(other)
     score, sampled = _score(pool)[0], len(pool)
     v1_row = versions.v1_row(score, sampled, window)
-    v1_row["days"] = versions.days_out(rows, window, _score)
+    v1_row["days"] = versions.days_out(rows, window, buckets.load_so_far)
     return {
         "version": VERSION,
         "effV2": versions.v2_row(facts, rows, spans, log_report, window,

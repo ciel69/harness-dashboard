@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import sys
 import unittest
 from pathlib import Path
@@ -43,10 +42,12 @@ from harness.views import efficiency_v2 as eff_v2  # noqa: E402
 from harness.views import efficiency_rubric as rubric  # noqa: E402
 from harness.views.efficiency import _fill, build_efficiency_block  # noqa: E402
 
-# The live registry the weights were written to. It is read here, never written:
-# the point of the case is that the recorded row predates this run.
-RULES_FILE = Path(os.path.expanduser("~")) / ".config" / "opencode" / "state" \
-    / "harness-rules.jsonl"
+# The registry the weights were written to, as a **fixture**: the test reads a
+# resolved row that predates this run and never the machine's own registry
+# (`~/.config/opencode/state/harness-rules.jsonl`), which made the case fail on a
+# clean checkout and pass on the owner's box. The fixture row is `eff_v2.rule_entry()`
+# with `evidence` added, so the recorded weights and the rubric are one table.
+RULES_FILE = ROOT / "tests" / "fixtures" / "eff-v2" / "harness-rules.jsonl"
 
 # A window whose every day is before the boundary: no span can exist there.
 PAST = {"from": "2026-10-01", "to": "2026-10-14"}
@@ -125,6 +126,16 @@ def read_rules(path=RULES_FILE):
         return []
 
 
+def day(date, value):
+    """One point of the block's own `v1.days`: `{date, version, value, tasks}`.
+
+    The trend consumes this series, never the summary's 14-day buckets: a bucket
+    prints `eff: null` for any day under `MIN_WORK_SAMPLE` measured rows, and
+    reading that field is how a window full of scored days drew "no point".
+    """
+    return {"date": date, "version": "v1", "value": value, "tasks": 1}
+
+
 class NoSourceTests(unittest.TestCase):
     """Rule 2: no source, no score - a window with no spans is null with a reason."""
 
@@ -146,7 +157,7 @@ class NoSourceTests(unittest.TestCase):
         The v1 points are present and labelled `v1` - the history is not lost -
         but no day is scored by v2 and every blank day carries its reason.
         """
-        points = [{"start": "2026-10-%02d" % day, "eff": 71.0} for day in range(1, 8)]
+        points = [day("2026-10-%02d" % index, 71.0) for index in range(1, 8)]
         trend = eff_v2.daily(points, lambda day: {}, _fill)
         drawn = [point for segment in trend["segments"] for point in segment]
         self.assertEqual({point["version"] for point in drawn}, {"v1"},
@@ -154,8 +165,7 @@ class NoSourceTests(unittest.TestCase):
         self.assertFalse(any(point["value"] == 0 for point in drawn),
                          "a pre-span day was drawn at zero")
         self.assertEqual(trend["blank"], [], "no day after the boundary is in this window")
-        no_spans = eff_v2.daily([{"start": "2026-11-22", "eff": None}], lambda day: {},
-                                _fill)
+        no_spans = eff_v2.daily([day("2026-11-22", None)], lambda day: {}, _fill)
         self.assertEqual(len(no_spans["blank"]), 1, "the blank day must be named")
         self.assertIsNone(no_spans["blank"][0].get("value"))
         self.assertIn("no spans", no_spans["blank"][0]["reason"])
@@ -210,11 +220,13 @@ class BothVersionsTests(unittest.TestCase):
 class TrendBreakTests(unittest.TestCase):
     """Rule 3: the trend carries the boundary date, the break label, and no line across."""
 
+    # One crossing series, oldest first: two v1 days, then a day on the switch
+    # whose v2 reading is a number (`sample` gives it spans).
+    CROSSING = [day("2026-11-20", 64.0), day("2026-11-21", 61.0),
+                day("2026-11-22", None)]
+
     def test_a_crossing_trend_carries_the_break(self):
-        points = [{"start": "2026-11-20", "eff": 64.0},
-                  {"start": "2026-11-21", "eff": 61.0},
-                  {"start": "2026-11-22", "eff": None}]
-        trend = eff_v2.daily(points, sample, _fill)
+        trend = eff_v2.daily(self.CROSSING, sample, _fill)
         self.assertEqual(trend["boundary"], eff_v2.BOUNDARY)
         self.assertIsNotNone(trend["break"], "a crossed boundary must be labelled")
         self.assertEqual(trend["break"]["date"], eff_v2.BOUNDARY)
@@ -222,10 +234,7 @@ class TrendBreakTests(unittest.TestCase):
         self.assertFalse(trend["drawnAcross"], "a line was drawn across the switch")
 
     def test_the_series_splits_into_two_segments_never_one(self):
-        points = [{"start": "2026-11-20", "eff": 64.0},
-                  {"start": "2026-11-21", "eff": 61.0},
-                  {"start": "2026-11-22", "eff": None}]
-        trend = eff_v2.daily(points, sample, _fill)
+        trend = eff_v2.daily(self.CROSSING, sample, _fill)
         self.assertEqual(trend["versions"], ["v1", "v2"],
                          "the two rubrics must be two segments")
         for segment in trend["segments"]:
@@ -233,11 +242,12 @@ class TrendBreakTests(unittest.TestCase):
                              "a segment mixed two rubrics - that is a line across")
 
     def test_a_window_on_one_side_announces_no_break(self):
-        points = [{"start": "2026-11-19", "eff": 70.0},
-                  {"start": "2026-11-20", "eff": 66.0}]
+        points = [day("2026-11-19", 70.0), day("2026-11-20", 66.0)]
         trend = eff_v2.daily(points, sample, _fill)
         self.assertIsNone(trend["break"], "an uncrossed boundary was announced")
         self.assertEqual(trend["versions"], ["v1"])
+        self.assertEqual([point["value"] for point in trend["segments"][0]],
+                         [70.0, 66.0], "the v1 values must be the ones the series carries")
 
 
 class RefusalTests(unittest.TestCase):
@@ -268,7 +278,7 @@ class WeightRecordTests(unittest.TestCase):
 
     def test_the_weights_entry_exists_and_is_the_rubric(self):
         rows = read_rules()
-        self.assertTrue(rows, "the registry file %s is unreadable" % RULES_FILE)
+        self.assertTrue(rows, "the fixture registry %s is unreadable" % RULES_FILE)
         entry = next((row for row in rows if row.get("id") == eff_v2.WEIGHTS_RULE),
                      None)
         self.assertIsNotNone(entry, "`%s` is not in harness-rules.jsonl"
@@ -296,6 +306,114 @@ class WeightRecordTests(unittest.TestCase):
         self.assertEqual(entry["weights"], rubric.WEIGHTS)
         self.assertEqual(entry["validFrom"], eff_v2.BOUNDARY)
         self.assertEqual(entry["status"], "proposed")
+
+
+class FrictionListTests(unittest.TestCase):
+    """A claimed friction must exist: listed, weighted, and computed by something."""
+
+    def test_every_listed_telemetry_friction_has_a_weight(self):
+        """`TELEMETRY_FRICTIONS` is what v2 adds, so each entry needs a `WEIGHTS` key.
+
+        `stalled` was listed with no weight and nothing computing it - a friction
+        the board claimed and never measured. It is either implemented (a weight
+        and a source, in the same change) or absent from the list.
+        """
+        self.assertEqual(set(rubric.TELEMETRY_FRICTIONS) - set(rubric.WEIGHTS),
+                         set(), "a listed friction has no weight")
+        self.assertNotIn("stalled", rubric.TELEMETRY_FRICTIONS)
+
+    def test_the_retry_friction_reads_the_log_that_was_handed_in(self):
+        """`log_report` is the source `retry` names; a block that drops it never measures it.
+
+        The live path passes `snapshot.logs` through `summary` into the block, so
+        a window with sessions, spans and a log measures `retry`; the same window
+        with no log leaves it missing. Both halves are checked, because a test
+        that only reads the reported number would pass on a hard-coded zero.
+        """
+        facts = [fact("s%d" % index) for index in range(5)]
+        spans = spans_of(*["opencode:s%d" % index for index in range(5)])
+        block = build_efficiency_block({"sessions": facts, "warnings": []},
+                                       rows=[], window=SWITCHING, spans=spans,
+                                       log_report={"retries": 4})
+        measured = block["effV2"]["v2"]["measured"]
+        self.assertIn("retry", measured, "the log was not read for the retry rate")
+        self.assertGreater(block["effV2"]["v2"]["factors"]["retry"]["raw"], 0.0,
+                           "the log's retries never reached the retry rate")
+        bare = build_efficiency_block({"sessions": facts, "warnings": []},
+                                      rows=[], window=SWITCHING, spans=spans,
+                                      log_report=None)
+        self.assertEqual(bare["effV2"]["v2"]["factors"]["retry"]["raw"], 0.0,
+                         "a retry was invented without a log")
+
+
+class DaySeriesTests(unittest.TestCase):
+    """Blocker 1: the day series fills for a realistic window, and the trend draws it.
+
+    The unit cases below (`trend_row`/`days_out` separately) are exactly how the
+    bug survived, so this group builds the **block** from a window with a few
+    dated rows and asserts the day points exist with their values.
+    """
+
+    WINDOW = {"from": "2026-11-05", "to": "2026-11-22"}
+
+    def rows(self):
+        """Six journal rows, one or two a day, stamped the way the journal stamps them.
+
+        Two rows carry only `started_at` (a session fact's clock) and two only
+        `createdAtParsed` (the journal's own), so a series that reads one key
+        alone drops half the days - the bug this group pins.
+        """
+        return [
+            {"key": "a/1", "repo": "alpha", "agent": "backend", "outcome": "merged",
+             "fixRounds": 0, "workMinutesMax": 12.0, "createdAtParsed": "2026-11-05T10:00:00+00:00"},
+            {"key": "a/2", "repo": "alpha", "agent": "backend", "outcome": "merged",
+             "fixRounds": 1, "workMinutesMax": 20.0, "createdAtParsed": "2026-11-06T11:00:00+00:00"},
+            {"key": "a/3", "repo": "alpha", "agent": "backend", "outcome": "closed",
+             "fixRounds": 0, "workMinutesMax": 30.0, "createdAtParsed": "2026-11-06T17:00:00+00:00"},
+            {"key": "a/4", "repo": "alpha", "agent": "backend", "outcome": "merged",
+             "fixRounds": 0, "workMinutesMax": 8.0, "started_at": "2026-11-07T09:00:00Z"},
+            {"key": "a/5", "repo": "alpha", "agent": "backend", "outcome": "merged",
+             "fixRounds": 0, "workMinutesMax": 15.0, "createdAtParsed": "2026-11-09T09:00:00+00:00"},
+            {"key": "a/6", "repo": "alpha", "agent": "backend", "outcome": "closed",
+             "fixRounds": 2, "workMinutesMax": 25.0, "started_at": "2026-11-12T09:00:00Z"},
+        ]
+
+    def block(self):
+        return build_efficiency_block({"sessions": [], "warnings": []},
+                                      rows=self.rows(), window=self.WINDOW)
+
+    def test_the_day_points_exist_with_their_values(self):
+        days = self.block()["v1"]["days"]
+        self.assertEqual([point["date"] for point in days],
+                         ["2026-11-05", "2026-11-06", "2026-11-07", "2026-11-09",
+                          "2026-11-12"],
+                         "a day of the window landed on no point")
+        self.assertTrue(all(isinstance(point["value"], (int, float)) for point in days),
+                        days)
+        self.assertTrue(all(point["version"] == "v1" for point in days))
+        self.assertEqual([point["tasks"] for point in days], [1, 2, 1, 1, 1])
+
+    def test_a_started_at_only_row_lands_on_its_own_day(self):
+        """A session fact's `started_at` with no `createdAtParsed` is still a day."""
+        days = {point["date"]: point for point in self.block()["v1"]["days"]}
+        self.assertIn("2026-11-07", days, "`started_at` was not read as a stamp")
+        self.assertIn("2026-11-12", days, "`started_at` was not read as a stamp")
+
+    def test_a_thin_day_is_scored_without_the_group_floor(self):
+        """One task on a day is still a day point: `MIN_WORK_SAMPLE` is a group floor."""
+        days = {point["date"]: point for point in self.block()["v1"]["days"]}
+        self.assertIsNotNone(days["2026-11-05"]["value"],
+                             "a one-task day was dropped by the group's floor")
+
+    def test_the_trend_draws_those_days(self):
+        """The trend is built from the block's own series, so it cannot be empty."""
+        trend = self.block()["trend"]
+        drawn = [point for segment in trend["segments"] for point in segment]
+        self.assertTrue(drawn, "the trend drew nothing over a window that has days")
+        self.assertEqual([point["date"] for point in drawn],
+                         ["2026-11-05", "2026-11-06", "2026-11-07", "2026-11-09",
+                          "2026-11-12"])
+        self.assertEqual(trend["headline"], "one rubric across this window (v1); no break to draw")
 
 
 if __name__ == "__main__":

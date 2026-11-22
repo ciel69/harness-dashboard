@@ -207,23 +207,28 @@ def readings(sessions, rows, spans, log_report=None, fill=None, window=None,
 def daily(points, sample_of, fill=None, boundary=BOUNDARY):
     """The `trend` member of a block, from the day series it already carries.
 
-    `points` are the summary's day buckets (`{start, eff, ...}`, oldest first);
-    `sample_of(day)` returns the `{sessions, rows, spans, log, tasks}` a v2
-    reading needs for that day - supplied by the caller, because which rows
-    belong to a day is the snapshot's answer, not this module's. A day before
-    `boundary` keeps the v1 `eff` it already carries and is labelled `v1`; a day
-    on or after it is scored by v2. A day with no reading at all (no span,
-    nothing to score) is **not drawn** - a gap is a gap, not a zero - and the
-    sentence that explains it travels in `blank`.
+    `points` are the block's own day series (`v1.days`, `{date, version, value,
+    tasks}`, oldest first) - not the summary's 14-day buckets: a bucket's `eff`
+    is `bucket_efficiency` with `MIN_WORK_SAMPLE` on the time friction
+    (`workCount`), a *group* floor, so a day with one or two measured tasks
+    prints `eff: null` while it is scored, and reading that `eff` here is how a
+    window full of scored days drew `"no point to draw"`. `sample_of(day)`
+    returns the `{sessions, rows, spans, log, tasks}` a v2 reading needs for that
+    day - supplied by the caller, because which rows belong to a day is the
+    snapshot's answer, not this module's.
+    A day before `boundary` is drawn at its v1 `value`; a day on or after it is
+    scored by v2. A day with no reading at all (no span, nothing to score) is
+    **not drawn** - a gap is a gap, not a zero - and the sentence that explains
+    it travels in `blank`.
     """
     ordered, blank = [], []
     for day in points or []:
-        date = str(day.get("start") or "")[:10]
+        date = str(day.get("date") or day.get("start") or "")[:10]
         if not date:
             continue
         if date < boundary:
-            if day.get("eff") is not None:
-                ordered.append({"date": date, "version": V1, "value": day["eff"]})
+            if day.get("value") is not None:
+                ordered.append({"date": date, "version": V1, "value": day["value"]})
             continue
         reading = sampled_v2(sample_of(day) if sample_of else {}, fill)
         if reading["value"] is None:

@@ -126,14 +126,19 @@ def build_matrix(facts, rows, window, block):
     }
 
 
-def build_efficiency_view(session_facts, rows=(), window=None, spans=()):
+def build_efficiency_view(session_facts, rows=(), window=None, spans=(),
+                          log_report=None):
     """`summary.efficiency`: the merged block, plus `matrix` for the by-project mode.
 
     `spans` are the journal's span rows; they reach the block's v2 half and the
     matrix does not use them (a cell is v1's score, by definition), so the v2
-    reading and the v1 rows keep one window and one sample.
+    reading and the v1 rows keep one window and one sample. `log_report` is the
+    merged runtime log (`sources/logs.collect`) - the source `retry` names - and
+    it is handed to the block too: without it that friction is always unmeasured
+    on live data (`summary.py` passes `snapshot.logs`).
     """
-    block = eff.build_efficiency_block(session_facts, rows, window, spans)
+    block = eff.build_efficiency_block(session_facts, rows, window, spans,
+                                       log_report)
     if isinstance(window, dict):
         window = ((window or {}).get("from"), (window or {}).get("to"))
     facts = (session_facts or {}).get("sessions") or []

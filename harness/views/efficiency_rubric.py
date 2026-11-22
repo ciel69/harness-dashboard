@@ -43,9 +43,13 @@ ZERO_AT = {
     "retriesPerThousand": 50.0,
 }
 
-# The six frictions that arrive with the telemetry plane (5.6.1's own list).
+# The frictions that arrive with the telemetry plane (5.6.1's own list). Five,
+# not six: `stalled` has no `WEIGHTS` entry and nothing computes it (a "stalled"
+# run is `summary.limits`, not an efficiency friction), so listing it would claim
+# a friction that does not exist. It joins this list and `WEIGHTS` with its own
+# source, in the same change - never one without the other.
 TELEMETRY_FRICTIONS = ("toolErrorRate", "turns", "interruptions", "selfGate",
-                       "retry", "stalled")
+                       "retry")
 
 # A score over the few frictions that happened to be visible is not a
 # measurement of the sample. Below this share of `WEIGHTS` measured, the value is

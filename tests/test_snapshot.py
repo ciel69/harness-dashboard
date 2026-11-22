@@ -80,7 +80,7 @@ class SnapshotBuilderTests(unittest.TestCase):
                          ["ledger", "rules", "reviews", "evals", "overhead",
                           "dispatches", "repos", "specs", "pricing", "account",
                           "orcaKeys", "journal", "sessions", "sessionFacts",
-                          "ccusage", "agents"])
+                          "ccusage", "agents", "logs"])
         # The CLI answered (`None` is a live run, and an absent tool is a state,
         # not an error): either way it is a plain dict and no warning.
         self.assertEqual(set(snapshot.ccusage), {"costs", "ids", "available"})
@@ -131,6 +131,12 @@ class SnapshotBuilderTests(unittest.TestCase):
         self.assertEqual(late.generated_at, "2026-11-21T12:00:00Z")
         for field in fields(Snapshot):
             if field.name in CLOCK_DEPENDENT:
+                continue
+            if field.name == "logs":
+                # The runtime log grows while the suite runs (the very sessions
+                # these tests spawn write to it), so a live read is a read of a
+                # moving file, not a clock-dependent field. `sources/logs` is
+                # proved clock-free by its own owner test (`test_logs.py`).
                 continue
             self.assertEqual(getattr(early, field.name), getattr(late, field.name),
                              "%s must not read the clock" % field.name)

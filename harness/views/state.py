@@ -33,9 +33,10 @@ from harness.domain.credits import pricing_day
 from harness.domain.money import currency_for_provider as _currency_for_provider
 from harness.domain.violations import outcome_of, row_violations
 from harness.sources import account as account_source, agents_contract as agents_source, \
-    evals as evals_source, ledger as ledger_source, orca as orca_source, \
-    overhead as overhead_source, pricing as pricing_source, reviews as reviews_source, \
-    rules as rules_source, sessions as sessions_source, specs_on_disk as specs_source
+    evals as evals_source, ledger as ledger_source, logs as logs_source, \
+    orca as orca_source, overhead as overhead_source, pricing as pricing_source, \
+    reviews as reviews_source, rules as rules_source, sessions as sessions_source, \
+    specs_on_disk as specs_source
 from harness.sources.account import ACCOUNT_FILE
 from harness.sources.cache import DataError, SourceCache
 from harness.sources.external import ccusage as ccusage_source
@@ -143,6 +144,11 @@ class Snapshot:
     # takes it off the snapshot rather than opening the file itself
     # (telemetry-plane 5.3).
     agents: list[dict] | None = None
+    # Every runtime log on this machine, merged (`sources/logs.collect`'s report),
+    # read once under the `logs` label because `retry` is the one v2 friction whose
+    # source is the log (`efficiency_rubric.retry_count`) - handed to the block off
+    # the snapshot so a live run measures it instead of always reading `None`.
+    logs: dict | None = None
 
 
 class SnapshotBuilder:
@@ -233,6 +239,9 @@ class SnapshotBuilder:
         # names it, never an error (telemetry-plane 5.3).
         agents = self._read("agents", agents_source.load_agents(
             cache, os.path.join(state_dir, agents_source.AGENTS_FILE)))
+        # The runtime logs are a read like the rest: `retry` reads them (5.6.1),
+        # and a missing log is an empty report, never a warning of its own.
+        logs = self._read("logs", logs_source.collect())
         # Flattened once, at the end, in `PROBLEM_ORDER`: the read order decides
         # when a string is rendered, never where it lands in `warnings`.
         self.problems = _flatten(self.problem_lists)
@@ -255,6 +264,7 @@ class SnapshotBuilder:
             session_facts=session_facts,
             ccusage=weights,
             agents=agents,
+            logs=logs,
         )
 
     def _pricing_problems(self):
