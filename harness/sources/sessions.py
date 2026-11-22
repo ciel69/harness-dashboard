@@ -201,18 +201,47 @@ def repo_of(directory):
 # module budget; the reader below is what `views/state.py` calls, and the rule
 # functions it composes keep their names (`liveness_of`, `origin_of`, ...).
 from harness.sources.session_facts import (  # noqa: E402  (the fact helpers)
-    _columns, _dedupe, _fold_message, _json, _model_name, _selected_sql,
-    liveness_of, origin_of, purpose_of)
-def read_session_facts(store=None, state_dir=None, now=None):
+    _columns, _dedupe, _fold_message, _json, _model_name, _selected_sql, _text,
+    cost_kind_of, dispatch_of, liveness_of, origin_of, priced_only, purpose_of)
+
+
+def _cost_of(money, currency_of=None):
+    """`(cost_rub, cost_kind)` of a fact's money rows, or `(None, None)`.
+
+    `currency_of` is the one provider -> currency map, handed in by the caller
+    that may import `domain` (`sources` may reach `domain.models` only): without
+    it the sum is real and its sort is `unknown`.
+    """
+    if not money:
+        return None, None
+    return round(sum(cost for _provider, cost in money), 6), cost_kind_of(
+        [provider for provider, _cost in money], currency_of=currency_of)
+
+
+def read_session_facts(store=None, state_dir=None, now=None, costs=None,
+                       currency_of=None):
     """`{"sessions": [...], "warnings": [...]}`: one row per session (1.1-1.6).
 
-    Each row is `{id, runtime, session_id, origin, repo, purpose, model, models,
-    started_at, ended_at, last_event_at, turn_count, tool_calls,
-    parent_session_id, liveness, liveness_age_minutes, capability}`. `runtime` is
-    `opencode` for every fact this reader produces and `capability` is
-    `"envelope"` - real spans arrive with the adapters. A store that is missing,
-    lacks the tables or fails to read gives `{"sessions": [], "warnings":
-    ["sessions-unavailable"]}` and never raises, exactly like the money reader.
+    Each row is `{id, runtime, session_id, origin, repo, purpose, agent,
+    dispatch_id, task_key, join_kind, join_confidence, model, models,
+    started_at, ended_at, last_event_at, turn_count, tool_calls, tool_errors,
+    cost_rub, cost_kind, parent_session_id, liveness, liveness_age_minutes,
+    capability}`. `runtime` is `opencode` for every fact this reader produces
+    and `capability` is `"envelope"` - real spans arrive with the adapters.
+
+    The join and aggregation fields are mapped here rather than left to the
+    caller (tp-10a): `agent`, `dispatch_id`, `task_key`, `origin` and `join_kind`
+    come from the session's own `.harness/dispatch.json` when it has one
+    (`session_facts.dispatch_of`), `tool_calls`/`tool_errors` from its message
+    rows, and `cost_rub` from the same rows the money reader prices. `costs` is
+    the money reader's own rows for the same store, when a caller already read
+    them: only a priced fact is summed over them (`money-rules`), and a fact
+    whose session is not in them keeps `cost_rub = None` - a session priced by no
+    row of the money read is unpriced, never zero.
+
+    A store that is missing, lacks the tables or fails to read gives
+    `{"sessions": [], "warnings": ["sessions-unavailable"]}` and never raises,
+    exactly like the money reader.
     """
     path = resolve_store(store, state_dir)
     if not path or not os.path.isfile(path):
@@ -226,15 +255,17 @@ def read_session_facts(store=None, state_dir=None, now=None):
         columns = _columns(connection, "session_v2")
         if not columns:
             return {"sessions": [], "warnings": [UNAVAILABLE]}
-        wanted = ("id", "directory", "parent_id", "title", "model",
+        wanted = ("id", "directory", "parent_id", "title", "model", "agent",
                   "time_created", "time_updated", "time_archived", "idle_outcome")
         rows = {row[0]: dict(zip(wanted, row)) for row in
                 connection.execute("select %s from session_v2"
                                    % _selected_sql(wanted, columns))}
         facts = {sid: {"parent": row["parent_id"], "directory": row["directory"],
-                       "title": row["title"], "created": row["time_created"],
+                       "title": row["title"], "agent": _text(row["agent"]),
+                       "created": row["time_created"],
                        "updated": row["time_updated"], "archived": row["time_archived"],
                        "idle_outcome": row["idle_outcome"], "turns": 0, "tools": 0,
+                       "tool_errors": 0, "money": [],
                        "first_user": None, "first_user_at": None,
                        "last_event": row["time_updated"]}
                  for sid, row in rows.items()}
@@ -267,13 +298,21 @@ def read_session_facts(store=None, state_dir=None, now=None):
                                 fact["idle_outcome"], now=now)
         ordered = [name for _, name in sorted(sightings[sid], key=lambda pair: pair[0])]
         model_list = _dedupe(ordered)
+        repo = repo_of(fact["directory"])
+        dispatch = dispatch_of(fact["directory"], repo, fact["parent"])
+        cost_rub, cost_kind = _cost_of(fact["money"], currency_of)
         out.append({
             "id": "opencode:%s" % sid,
             "runtime": "opencode",
             "session_id": sid,
-            "origin": origin_of(fact["parent"]),
-            "repo": repo_of(fact["directory"]),
+            "origin": dispatch["origin"],
+            "repo": repo,
             "purpose": purpose_of(fact["title"], fact["first_user"]),
+            "agent": dispatch["agent"] or fact["agent"],
+            "dispatch_id": dispatch["dispatch_id"],
+            "task_key": dispatch["task_key"],
+            "join_kind": dispatch["join_kind"],
+            "join_confidence": dispatch["join_confidence"],
             "model": model_list[-1] if model_list else None,
             "models": model_list,
             "started_at": _stamp(fact["created"]),
@@ -281,10 +320,40 @@ def read_session_facts(store=None, state_dir=None, now=None):
             "last_event_at": _stamp(fact["last_event"]),
             "turn_count": fact["turns"],
             "tool_calls": fact["tools"],
+            "tool_errors": fact["tool_errors"] if fact["turns"] else None,
+            "cost_rub": cost_rub,
+            "cost_kind": cost_kind,
             "parent_session_id": fact["parent"],
             "liveness": live,
             "liveness_age_minutes": age,
             "capability": "envelope",
         })
+    if costs is not None:
+        out = priced_only(out, _money_totals(costs))
     out.sort(key=lambda row: (row["repo"] or "", row["session_id"] or ""))
     return {"sessions": out, "warnings": []}
+
+
+def _money_totals(costs):
+    """`{session: cost}` from the money read's rows, or a map already in that shape.
+
+    `read_sessions` answers one row per (session, provider) pair, so a session
+    that switched provider has two rows: they are added, which is the same sum
+    the fact would have taken over its own message rows, because the two readers
+    price the same rows.
+    """
+    if not isinstance(costs, (dict, list, tuple)):
+        return {}
+    if isinstance(costs, dict):
+        rows = costs.get("rows")
+        if rows is None:
+            return dict(costs)
+        costs = rows
+    totals = {}
+    for row in costs or ():
+        session = row.get("session") if isinstance(row, dict) else None
+        cost = row.get("cost") if isinstance(row, dict) else None
+        if not session or isinstance(cost, bool) or not isinstance(cost, (int, float)):
+            continue
+        totals[session] = totals.get(session, 0.0) + float(cost)
+    return totals

@@ -8,6 +8,13 @@ rule of `money-truth` 2.1: both project markers, one project spelled twice (case
 and space), a session with no directory, a provider split across one session, an
 unpriced session and a message with no model at all. `--dump-state` resolves it
 through `state_dir`, so the parity golden is a fixed document.
+
+One row (tp-10a) names the fixture worktree rather than a fictional path: the
+store is the only place the session join is exercised end to end, and the
+launcher marker that raises a session to `dispatch` ships under
+`repos/demo-showcase/worktree-mt-sessions/.harness/dispatch.json`. A committed
+fixture may not carry an absolute path, so the row holds a placeholder that the
+parity gate rewrites on its own copy (`test_state_parity.store_for`).
 """
 import json
 import os
@@ -15,6 +22,12 @@ import sqlite3
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STORE = os.path.join(HERE, "state-dir", "opencode.db")
+
+# What a committed store row may say about the marker's worktree; the parity
+# gate rewrites it to `<fixtures>/repos/demo-showcase/worktree-mt-sessions` on
+# the copy it reads. It keeps a project marker and the single path segment after
+# it is the worktree name, so `project_of` reads one project from it.
+WORKTREE_PLACEHOLDER = "orca/workspaces/demo-showcase/worktree-mt-sessions"
 
 SCHEMA = (
     "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, model TEXT,"
@@ -28,8 +41,7 @@ SESSIONS = (
     ("ses_fx_cinderhold", "E:/my-projects/cinderhold/worktree-a", 1794000000000),
     ("ses_fx_kanji_one", "E:/my-projects/kanji-flow/src", 1794010000000),
     ("ses_fx_kanji_two", "E:/my-projects/Kanji Flow/", 1794020000000),
-    ("ses_fx_orca", "C:\\Users\\fx\\orca\\workspaces\\harness-dashboard\\mt-sessions",
-     1794030000000),
+    ("ses_fx_orca", WORKTREE_PLACEHOLDER, 1794030000000),
     ("ses_fx_elsewhere", "C:/Users/fx/AppData/Local/Temp/scratch", 1794040000000),
     ("ses_fx_nodir", None, 1794050000000),
 )
@@ -49,14 +61,20 @@ MESSAGES = (
     ("ses_fx_nodir", "assistant", None, 3.5, (6, 1, 0, 60, 0)),
     # A priced row cost 0: the session is unpriced, the tokens are still counted.
     ("ses_fx_cinderhold", "assistant", "plusvibe", 0.0, (1, 0, 0, 0, 0)),
+    # The dispatched session's second turn, with one tool call: the KPI sample
+    # (`turns_per_dispatch`, `tool_error_rate`) needs a turn that is not the
+    # priced row alone.
+    ("ses_fx_orca", "assistant", "deepseek", 0.0, (3, 1, 0, 10, 0)),
 )
 
 
-def data_of(provider, cost, tokens):
+def data_of(provider, cost, tokens, tool=None):
     entry = {"cost": cost,
              "tokens": {"input": tokens[0], "output": tokens[1],
                         "reasoning": tokens[2],
-                        "cache": {"read": tokens[3], "write": tokens[4]}}}
+                        "cache": {"read": tokens[3], "write": tokens[4]}},
+             "content": ([{"type": "tool", "id": tool, "name": "read",
+                           "state": {"status": "completed"}}] if tool else [])}
     if provider:
         entry["model"] = {"providerID": provider, "id": "%s-model" % provider}
     return json.dumps(entry)
@@ -73,7 +91,10 @@ def main():
             "insert into session_v2 (id, directory, model, cost, time_created)"
             " values (?, ?, NULL, 0.0, ?)", SESSIONS)
         rows = [("msg_%s_%d" % (session, index), session, kind, index,
-                 1794000000000 + index, data_of(provider, cost, tokens))
+                 1794000000000 + index,
+                 data_of(provider, cost, tokens,
+                         "tool-%s-%d" % (session, index) if session == "ses_fx_orca"
+                         and index == len(MESSAGES) - 1 else None))
                 for index, (session, kind, provider, cost, tokens)
                 in enumerate(MESSAGES)]
         connection.executemany(

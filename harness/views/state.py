@@ -30,6 +30,7 @@ from dataclasses import dataclass
 
 from harness.domain.account import _account_currency, _account_deepseek, _account_plusvibe
 from harness.domain.credits import pricing_day
+from harness.domain.money import currency_for_provider as _currency_for_provider
 from harness.domain.violations import outcome_of, row_violations
 from harness.sources import account as account_source, agents_contract as agents_source, \
     evals as evals_source, ledger as ledger_source, orca as orca_source, \
@@ -210,9 +211,16 @@ class SnapshotBuilder:
         # session (telemetry-plane 1), under its own `sessionFacts` label so the
         # money read stays the one `sessions` read (money-truth 2.1). The request
         # clock is the session's own `now`, so liveness is measured against the
-        # same instant the rest of the build was - never a private clock.
+        # same instant the rest of the build was - never a private clock. The
+        # money rows just read price a dispatch fact (tp-10a): one price path, so
+        # `cost_rub` on a fact is the sum of the same rows `sessions` returned.
         session_facts = self._read("sessionFacts", sessions_source.read_session_facts(
-            state_dir=paths.get("state_dir"), now=self.now))
+            state_dir=paths.get("state_dir"), now=self.now, costs=sessions,
+            currency_of=_currency_for_provider))
+        # The fact's `outcome` is the journal's own answer for its task: the KPI
+        # `cost_per_dispatch` counts merged dispatches only, and a fact that
+        # cannot say "merged" makes that cell empty over every live session.
+        session_facts = _with_outcomes(session_facts, journal, ledger)
         # The weight the plusvibe bill is spread by is a read as well (money-truth
         # 2.3): `ccusage` answers a plain dict and never raises - a CLI that is
         # absent gives one empty answer, a state of its own that adds no warning.
@@ -334,3 +342,48 @@ class SnapshotBuilder:
         self.problem_lists.append({"name": name, "data": data,
                                    "problems": rendered})
         return data
+
+
+# --------------------------------------------------------------------------- #
+# The fact's task outcome (tp-10a)
+# --------------------------------------------------------------------------- #
+
+
+def _task_outcomes(journal, ledger):
+    """`{task_key: outcome}` from the journal's tasks, else the ledger's rows.
+
+    The journal owns the lifecycle, so a task it knows answers from there; a
+    task only the ledger has answers from the file (the same precedence
+    `_read_journal` gives the journal). A key present in neither is absent, not
+    `active`: the fact then carries no outcome at all.
+    """
+    outcomes = {}
+    for row in (ledger or ()):
+        key = row.get("key") if isinstance(row, dict) else None
+        if key and isinstance(row.get("outcome"), str) and row["outcome"].strip():
+            outcomes[key] = row["outcome"].strip()
+    for row in ((journal or {}).get("rows") or ()):
+        key = row.get("key") if isinstance(row, dict) else None
+        if key and isinstance(row.get("outcome"), str) and row["outcome"].strip():
+            outcomes[key] = row["outcome"].strip()
+    return outcomes
+
+
+def _with_outcomes(session_facts, journal, ledger):
+    """The session facts with their dispatch's `outcome` attached.
+
+    A fact's `task_key` names the Orca task the launcher dispatched, and the
+    journal (or the ledger it falls back to) already answers that task's
+    outcome; the KPI `cost_per_dispatch` counts merged dispatches by it. A fact
+    whose task is not in either read keeps no outcome, and a non-dispatch fact
+    is never given one - it belongs to no task.
+    """
+    if not isinstance(session_facts, dict):
+        return session_facts
+    outcomes = _task_outcomes(journal, ledger)
+    sessions = []
+    for fact in session_facts.get("sessions") or ():
+        key = fact.get("task_key")
+        outcome = outcomes.get(key) if key and fact.get("origin") == "dispatch" else None
+        sessions.append(dict(fact, outcome=outcome))
+    return dict(session_facts, sessions=sessions)

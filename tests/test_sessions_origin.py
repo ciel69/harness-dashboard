@@ -33,6 +33,7 @@ if str(ROOT) not in sys.path:
 
 from harness.sources.sessions import (  # noqa: E402
     liveness_of, origin_of, purpose_of, read_session_facts)
+from harness.domain.money import currency_for_provider  # noqa: E402
 from harness.views.sessions import build_sessions_block  # noqa: E402
 
 # The reference clock every `live`/`stale` case is measured against.
@@ -277,6 +278,86 @@ class RowShapeTests(unittest.TestCase):
                           ("ses_a", "assistant", 2, {"model": {"id": "b"}}),
                           ("ses_a", "user", 3, {"text": "hi"})])
             self.assertEqual(len(read_session_facts(store=store)["sessions"]), 1)
+
+
+class JoinTests(unittest.TestCase):
+    """tp-10a: the join and aggregation fields are mapped, not invented."""
+
+    def _store(self, tmp, directory, messages=()):
+        return make_store(tmp, [{"id": "ses_a", "directory": directory,
+                                 "time_created": 1794000000000,
+                                 "time_updated": ms(NOW)}], messages=messages)
+
+    def _marker(self, tmp):
+        """A launcher marker in a worktree of its own, and that worktree's path."""
+        worktree = Path(tmp) / "worktree-a"
+        (worktree / ".harness").mkdir(parents=True)
+        (worktree / ".harness" / "dispatch.json").write_text(json.dumps(
+            {"dispatchId": "d-1", "taskKey": "repo/tp-1", "agent": "backend",
+             "runtime": "opencode"}), encoding="utf-8")
+        return str(worktree)
+
+    def test_a_marker_makes_a_dispatch_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            row = facts_of(self._store(tmp, self._marker(tmp)))["ses_a"]
+        self.assertEqual(row["origin"], "dispatch")
+        self.assertEqual(row["dispatch_id"], "d-1")
+        self.assertEqual(row["task_key"], "repo/tp-1")
+        self.assertEqual(row["agent"], "backend")
+        self.assertEqual(row["join_kind"], "session-id")
+        self.assertEqual(row["join_confidence"], 1.0)
+
+    def test_without_a_marker_the_join_is_the_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = facts_of(self._store(tmp, "E:/my-projects/x/worktree"))
+        self.assertEqual(rows["ses_a"]["origin"], "interactive")
+        self.assertIsNone(rows["ses_a"]["dispatch_id"])
+        self.assertEqual(rows["ses_a"]["join_kind"], "dir")
+        self.assertAlmostEqual(rows["ses_a"]["join_confidence"], 0.5)
+
+    def test_a_directory_outside_every_repo_joins_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = facts_of(self._store(tmp, "C:/Users/x/AppData/Local/Temp/y"))
+        self.assertEqual(rows["ses_a"]["join_kind"], "none")
+        self.assertEqual(rows["ses_a"]["join_confidence"], 0.0)
+
+    def test_a_tool_part_that_failed_is_counted_as_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._store(tmp, "E:/my-projects/x", messages=[
+                ("ses_a", "assistant", 1, {"content": [
+                    {"type": "tool", "id": "t1", "state": {"status": "completed"}},
+                    {"type": "tool", "id": "t2", "state": {"status": "error"}}]})])
+            row = facts_of(store)["ses_a"]
+        self.assertEqual(row["tool_calls"], 2)
+        self.assertEqual(row["tool_errors"], 1)
+
+    def test_cost_is_the_sum_of_the_priced_message_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._store(tmp, "E:/my-projects/x", messages=[
+                ("ses_a", "assistant", 1, {"cost": 1.5,
+                                           "model": {"providerID": "plusvibe", "id": "m"}}),
+                ("ses_a", "user", 2, {"text": "no money here"})])
+            row = read_session_facts(
+                store=store, currency_of=currency_for_provider)["sessions"][0]
+        self.assertEqual(row["cost_rub"], 1.5)
+        self.assertEqual(row["cost_kind"], "measured")
+
+    def test_an_unpriced_session_carries_no_cost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            row = facts_of(self._store(tmp, "E:/my-projects/x"))["ses_a"]
+        self.assertIsNone(row["cost_rub"])
+        self.assertIsNone(row["cost_kind"])
+
+    def test_a_dispatch_is_priced_by_the_money_read_when_it_is_given(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._store(tmp, self._marker(tmp), messages=[
+                ("ses_a", "assistant", 1, {"cost": 99.0,
+                                           "model": {"providerID": "plusvibe", "id": "m"}})])
+            priced = read_session_facts(store=store, costs={"ses_a": 4.0})
+            unpriced = read_session_facts(store=store, costs={})
+        self.assertEqual(priced["sessions"][0]["cost_rub"], 4.0)
+        self.assertIsNone(unpriced["sessions"][0]["cost_rub"],
+                          "a dispatch the money read does not carry was priced from elsewhere")
 
 
 class StoreTests(unittest.TestCase):

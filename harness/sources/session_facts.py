@@ -7,6 +7,21 @@ inside the module budget (`test_module_budget.py`). Nothing here opens a store:
 `liveness_of` reads the stamps it is given and takes `now` from the caller, and
 the message helpers decode one row at a time, so every rule in requirement 1 is
 testable without a database.
+
+The join and aggregation fields (tp-10a). A fact that only named a session would
+leave the Agents screen nothing to aggregate on live data, so this module also
+owns the three reads that turn a store row into a KPI input:
+
+* `dispatch_of` reads the launcher's `.harness/dispatch.json` from the session's
+  own directory (`runtimes/join.py` owns the file's shape) and lifts out the
+  dispatch id, task key and agent. A directory without the marker is the owner
+  working, so the join kind is the store's directory match (`dir`), never a
+  guessed dispatch - the same ladder section 3.2 spells;
+* `tool_failures` counts a message's `tool` parts whose `state.status` is
+  `"error"`, so `tool_errors` is measured, not invented;
+* `money_row` names the same `session_message` row the money reader prices
+  (`_message_parts` in `sessions.py`), so the fact's `cost_rub` is one sum over
+  the rows rather than a second price path.
 """
 from __future__ import annotations
 
@@ -117,12 +132,11 @@ def purpose_of(title, first_user):
 def origin_of(parent_id):
     """Requirement 1.2, the no-dispatch branch: parent -> subagent, else interactive.
 
-    In this task a dispatch id is not observable: `session_v2` carries none and
-    the launcher marker is a later task, so every fact takes the no-dispatch
-    branch. A `parent_id` makes the session a `subagent`; otherwise it is
-    `interactive` - the directory decides the repo, not the origin, once no
-    dispatch owns the session. `automation` and `probe` are in the vocabulary for
-    the adapters and the dispatch join, not guessed here.
+    This is the answer when no launcher marker owns the session: `parent_id`
+    makes it a `subagent`, otherwise it is `interactive`. The dispatch branch is
+    `dispatch_of`'s - a marker in the session's own directory raises the origin
+    to `dispatch` before this function is consulted. `automation` and `probe` are
+    in the vocabulary for the adapters and the dispatch join, not guessed here.
     """
     return "subagent" if parent_id else "interactive"
 
@@ -167,15 +181,162 @@ def _tool_calls(entry):
     return sum(1 for part in content if isinstance(part, dict) and part.get("type") == "tool")
 
 
+# --------------------------------------------------------------------------- #
+# The join and aggregation fields (tp-10a): dispatch marker, tool errors, money
+# --------------------------------------------------------------------------- #
+
+# The marker the launcher writes into a task worktree, relative to its root
+# (`docs/telemetry-plane.md` 3.2). `runtimes/join.py` owns the file's shape and
+# the ladder; this module only needs the values, so it reads the file itself
+# (a marker per session directory, not a second join ladder).
+MARKER = os.path.join(".harness", "dispatch.json")
+
+# The ladder's names this module can answer alone (sections 3.2/3.3): the
+# launcher's marker is a fact (`session-id`, 1.0); a directory in a repository
+# without one is `dir` (0.5), and a directory outside every repository is `none`.
+JOIN_SESSION_ID = "session-id"
+JOIN_DIR = "dir"
+JOIN_NONE = "none"
+JOIN_CONFIDENCE = {JOIN_SESSION_ID: 1.0, JOIN_DIR: 0.5, JOIN_NONE: 0.0}
+
+# A tool part's `state.status` that means the call failed (section 3.1).
+TOOL_ERROR_STATUS = "error"
+
+
+def _text(value):
+    """A stripped non-empty string, or None (never `""` for unknown)."""
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def read_marker(directory):
+    """`.harness/dispatch.json` under `directory` as a dict, or None.
+
+    None is every "there is no marker here": a missing directory, a missing file,
+    a file that is not a JSON object, and one without a `dispatchId`, which a
+    join of 1.0 must never be built on. A file that exists but cannot be read is
+    the same answer - a marker somebody else wrote must not fail the board.
+    """
+    if not directory:
+        return None
+    try:
+        with open(os.path.join(str(directory), MARKER), "r", encoding="utf-8") as handle:
+            marker = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(marker, dict) or not _text(marker.get("dispatchId")):
+        return None
+    return marker
+
+
+def dispatch_of(directory, repo, parent_id):
+    """`{origin, agent, dispatch_id, task_key, join_kind, join_confidence}`.
+
+    Requirement 1.2's dispatch branch, read from the launcher's marker: a session
+    in a marked directory is a `dispatch` with the marker's id, task key and
+    agent, joined at `session-id`/1.0. Without a marker the fact takes
+    `origin_of`'s answer (a `parent_id` makes it a `subagent`, else
+    `interactive`), and the join is the store's own directory match - `dir` when
+    the directory names a repo, `none` otherwise. `origin` is decided by the
+    marker only: a subagent of a dispatch stays a `subagent`, because the owner's
+    ladder joins a session to a dispatch by its own directory, not its parent.
+    """
+    marker = read_marker(directory)
+    if marker is not None:
+        return {"origin": "dispatch", "agent": _text(marker.get("agent")),
+                "dispatch_id": _text(marker.get("dispatchId")),
+                "task_key": _text(marker.get("taskKey")),
+                "join_kind": JOIN_SESSION_ID,
+                "join_confidence": JOIN_CONFIDENCE[JOIN_SESSION_ID]}
+    kind = JOIN_DIR if repo else JOIN_NONE
+    return {"origin": origin_of(parent_id), "agent": None, "dispatch_id": None,
+            "task_key": None, "join_kind": kind,
+            "join_confidence": JOIN_CONFIDENCE[kind]}
+
+
+def tool_failures(entry):
+    """How many of one message's `tool` parts failed (`state.status == "error"`)."""
+    content = entry.get("content") if isinstance(entry, dict) else None
+    if not isinstance(content, list):
+        return 0
+    calls = 0
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") != "tool":
+            continue
+        state = part.get("state") if isinstance(part.get("state"), dict) else {}
+        if str(state.get("status") or "").strip().lower() == TOOL_ERROR_STATUS:
+            calls += 1
+    return calls
+
+
+def money_row(data):
+    """`(provider, cost)` of a message row that carried money, or None.
+
+    The same test `sessions._message_parts` applies - a row with a `cost` key is
+    a model turn - so the fact's money is the money reader's own rows, summed in
+    place instead of a second price path. `provider` is the currency key: the
+    view that prices the sum reads the one map, never this module.
+    """
+    entry = _json(data)
+    if not isinstance(entry, dict) or "cost" not in entry:
+        return None
+    model = entry.get("model")
+    provider = None
+    if isinstance(model, dict):
+        provider = _text(model.get("providerID"))
+    cost = entry.get("cost")
+    cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 0.0
+    return (provider.lower() if provider else None), cost
+
+
+def cost_kind_of(providers, currency_of=None):
+    """The sort of a fact's `cost_rub`, from the currencies its money rows billed in.
+
+    `measured` - every row billed in rubles, so the sum is the provider's own
+    figure; `unknown` - no row, or a row in a currency the caller cannot turn
+    into rubles (USD was not converted here: the FX day is the view's argument,
+    not the reader's). `currency_of` is the one provider -> currency map
+    (`domain.currency.currency_for_provider`), passed in because a reader in
+    `sources/` may not import `domain`; without it nothing is `measured`.
+    """
+    if not providers or currency_of is None:
+        return None if not providers else "unknown"
+    if all(currency_of(provider) == "RUB" for provider in providers):
+        return "measured"
+    return "unknown"
+
+
+def priced_only(rows, costs):
+    """The facts priced by `costs` - the money reader's own rows for the store.
+
+    A fact that counts for an agent (`origin == dispatch`) is priced only from
+    the money read: `{session: cost}` is the sum of the same message rows, so
+    one session cannot be priced twice or from a second formula. A dispatch fact
+    the money read does not carry keeps `cost_rub = None` - unpriced, never a
+    zero (`money-rules`, P1).
+    """
+    out = []
+    for row in rows:
+        if row.get("origin") != "dispatch":
+            out.append(row)
+            continue
+        cost = (costs or {}).get(row.get("session_id"))
+        out.append(dict(row, cost_rub=cost, cost_kind="measured" if cost is not None else None))
+    return out
+
+
 def _fold_message(fact, sightings, kind, created, data):
     """Accumulate one `session_message` row into the fact and the model sightings."""
     stamp = created if isinstance(created, (int, float)) else 0
     if fact["last_event"] is None or stamp > fact["last_event"]:
         fact["last_event"] = stamp
     entry = _json(data)
+    money = money_row(data)
+    if money is not None:
+        fact["money"].append((money[0], money[1]))
     if kind == "assistant" and isinstance(entry, dict):
         fact["turns"] += 1
         fact["tools"] += _tool_calls(entry)
+        fact["tool_errors"] += tool_failures(entry)
         name = _model_name(entry.get("model"))
         if name:
             sightings.append((stamp, name))

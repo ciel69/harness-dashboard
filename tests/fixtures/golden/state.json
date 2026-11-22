@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 2908878673290324541,
+  "revision": 11473739367250808909,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6020,8 +6020,154 @@
       }
     },
     "agents": {
-      "agents": [],
-      "count": 0,
+      "agents": [
+        {
+          "agent": "backend",
+          "capability": {
+            "kiro": {
+              "tokens": "none",
+              "tools": "direct",
+              "ttft": "estimated",
+              "turns": "direct"
+            },
+            "opencode": {
+              "tokens": "direct",
+              "tools": "direct",
+              "ttft": "none",
+              "turns": "direct"
+            }
+          },
+          "class": "worker",
+          "dispatches": 0,
+          "excluded": {
+            "interactive": 0,
+            "no-dispatch": 0,
+            "total": 0,
+            "weak-join": 0
+          },
+          "kpiPartial": {
+            "computed": 0,
+            "configured": 4,
+            "label": "KPI частичный: 0 из 4"
+          },
+          "kpis": [
+            {
+              "direction": "lower",
+              "id": "cost_per_merged",
+              "limit": 60,
+              "n": 0,
+              "reason": "no session carries cost_per_dispatch",
+              "state": "partial",
+              "target": 40,
+              "unit": "RUB",
+              "value": null
+            },
+            {
+              "direction": "lower",
+              "id": "tool_error",
+              "limit": 0.05,
+              "n": 0,
+              "reason": "no tool spans recorded",
+              "state": "partial",
+              "target": 0.02,
+              "unit": "ratio",
+              "value": null
+            },
+            {
+              "direction": "lower",
+              "id": "turns",
+              "limit": 90,
+              "n": 0,
+              "reason": "no session carries turns_per_dispatch",
+              "state": "partial",
+              "target": 60,
+              "unit": "turns",
+              "value": null
+            },
+            {
+              "direction": "lower",
+              "id": "ttft",
+              "limit": 9000,
+              "n": 0,
+              "reason": "ttft_p90 is not measured here",
+              "runtimes": [],
+              "state": "not-in-runtime",
+              "target": 8000,
+              "unit": "ms",
+              "value": null
+            }
+          ],
+          "merged": 0,
+          "report": true,
+          "runtimes": [
+            "opencode",
+            "kiro"
+          ],
+          "sessions": 0,
+          "totalRub": null,
+          "turns": null
+        },
+        {
+          "agent": "reviewer",
+          "capability": {
+            "opencode": {
+              "tokens": "direct",
+              "tools": "direct",
+              "ttft": "none",
+              "turns": "direct"
+            }
+          },
+          "class": "gate",
+          "dispatches": 1,
+          "excluded": {
+            "interactive": 0,
+            "no-dispatch": 0,
+            "total": 0,
+            "weak-join": 0
+          },
+          "kpiPartial": {
+            "computed": 0,
+            "configured": 2,
+            "label": "KPI частичный: 0 из 2"
+          },
+          "kpis": [
+            {
+              "direction": "lower",
+              "id": "turns",
+              "limit": null,
+              "n": 1,
+              "reason": "1 sessions, 5 needed",
+              "state": "partial",
+              "target": null,
+              "unit": "turns",
+              "value": null
+            },
+            {
+              "direction": "lower",
+              "id": "ttft",
+              "limit": null,
+              "n": 0,
+              "reason": "ttft_p90: no runtime here records it",
+              "runtimes": [
+                "opencode"
+              ],
+              "state": "not-in-runtime",
+              "target": null,
+              "unit": "ms",
+              "value": null
+            }
+          ],
+          "merged": 0,
+          "report": true,
+          "runtimes": [
+            "opencode"
+          ],
+          "sessions": 1,
+          "totalRub": null,
+          "turns": 2
+        }
+      ],
+      "count": 2,
       "owner": {
         "agent": "owner",
         "capability": {},
@@ -6045,20 +6191,18 @@
         "runtimes": [
           "opencode"
         ],
-        "sessions": 6,
-        "totalRub": null,
-        "turns": 9
+        "sessions": 5,
+        "totalRub": 64.8348,
+        "turns": 8
       },
       "samples": {
-        "counted": 0,
+        "counted": 1,
         "excluded": 0,
         "minSample": 5,
         "sessions": 6,
         "strongJoin": 0.9
       },
-      "warnings": [
-        "agents-contract-missing"
-      ],
+      "warnings": [],
       "window": {
         "from": "2026-11-05",
         "to": "2026-11-19"
@@ -6831,8 +6975,8 @@
     "sessions": {
       "byOrigin": {
         "automation": 0,
-        "dispatch": 0,
-        "interactive": 6,
+        "dispatch": 1,
+        "interactive": 5,
         "probe": 0,
         "subagent": 0
       },
@@ -7403,7 +7547,7 @@
           "project": "harness-dashboard",
           "rub": 161.88,
           "sessions": 1,
-          "tokens": 102,
+          "tokens": 116,
           "unpricedSessions": 0
         },
         {
