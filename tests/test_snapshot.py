@@ -146,6 +146,12 @@ class SnapshotBuilderTests(unittest.TestCase):
         for field in fields(Snapshot):
             if field.name in CLOCK_DEPENDENT:
                 continue
+            if field.name == "logs":
+                # The runtime log grows while the suite runs (the very sessions
+                # these tests spawn write to it), so a live read is a read of a
+                # moving file, not a clock-dependent field. `sources/logs` is
+                # proved clock-free by its own owner test (`test_logs.py`).
+                continue
             self.assertEqual(getattr(early, field.name), getattr(late, field.name),
                              "%s must not read the clock" % field.name)
         # The journal is the same read of the same file; only its elapsed
@@ -222,6 +228,41 @@ class SnapshotBuilderTests(unittest.TestCase):
         self.assertEqual(len(journal_warnings), 1,
                          "the journal warning is doubled: %r" % (problems,))
         self.assertEqual(problems[-1], journal_warnings[0], "the journal warning is last")
+
+    def test_a_failing_log_collector_is_an_empty_report_and_a_problem(self):
+        """A collector that raises yields an empty logs report, names the problem, builds on.
+
+        The logs call used to sit outside `_read`, so an exception from
+        `collect()` escaped the snapshot build instead of degrading the way every
+        other source does. The collector is monkeypatched - production keeps no
+        dead failure path - and the build must still return a `Snapshot` whose
+        `logs` is the empty report and whose `warnings` name the failure.
+        """
+        from harness.sources import logs as logs_source
+
+        original = logs_source.collect
+
+        def raiser(*args, **kwargs):
+            raise RuntimeError("collector exploded")
+
+        logs_source.collect = raiser
+        try:
+            snapshot = SnapshotBuilder(NOW).build(paths_for(STATE_DIR))
+        finally:
+            logs_source.collect = original
+        empty = logs_source._empty_report(present=False)
+        self.assertIn(snapshot.logs, (empty,), "a failed read must be the empty report: %r"
+                      % (snapshot.logs,))
+        self.assertFalse(snapshot.logs["present"], "a failed read is not present")
+        self.assertEqual(snapshot.logs["retries"], 0, "no retry may be invented")
+        named = [text for text in snapshot.problems if text.startswith("logs unreadable")]
+        self.assertEqual(len(named), 1,
+                         "the failure must be named once in warnings: %r" % (snapshot.problems,))
+        self.assertIn("collector exploded", named[0], "the problem names the exception")
+        # The empty report is still a state the block can score: `retry` falls
+        # back to the spans, and nothing else in the build was lost.
+        self.assertEqual(snapshot.problems.count(named[0]), 1)
+        self.assertTrue(snapshot.ledger, "one failed read did not empty the rest")
 
     def test_a_date_clock_is_that_day_midnight_utc(self):
         """`now` as a `date` is that day's midnight UTC, never the real wall clock."""

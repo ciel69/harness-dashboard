@@ -6,9 +6,12 @@ import { t } from './i18n.js';
 import { svgEl } from './charts/svg.js';
 import { versionBadge } from './dom.js';
 
-/* The index version the day series is scored by: summary.efficiency.version. A payload
-   that carries none still gets a badge, so the number is never printed bare. */
-function effVersion() {
+/* The index version a number was scored by. A day carries its own version
+   (`summary.efficiency.trend` labels every point v1 or v2); a point without one
+   falls back to the block's version, and a payload that carries neither still
+   gets a badge, so a number is never printed bare. */
+function effVersion(bucket) {
+  if (bucket && bucket.version) return bucket.version;
   const block = state.data && state.data.summary && state.data.summary.efficiency;
   return (block && block.version) || '?';
 }
@@ -56,7 +59,7 @@ export function dayTipHtml(bucket, median) {
   const brief = t('eff.brief', {
     date: bucket.start,
     value: num(bucket.eff, 1),
-    version: effVersion(),
+    version: effVersion(bucket),
     median: median === null ? DASH : num(median, 0),
     merged: int(bucket.merged),
     total: int(bucket.total),
@@ -77,7 +80,7 @@ export function dayTipHtml(bucket, median) {
 
   return `<div class="tip-head">
       <span class="tip-date mono">${esc(bucket.start)}</span>
-      <span class="tip-score mono">${num(bucket.eff, 1)}<small>%</small>${versionBadge(effVersion())}</span>
+      <span class="tip-score mono">${num(bucket.eff, 1)}<small>%</small>${versionBadge(effVersion(bucket))}</span>
     </div>
     ${delta === null ? '' : `<div class="tip-delta ${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '\u25b2' : '\u25bc'} ${num(Math.abs(delta), 1)} ${esc(t('eff.points'))} ${esc(t('eff.vsMedian'))}</div>`}
     <div class="tip-factors-head">${esc(t('eff.factorsHead'))}</div>

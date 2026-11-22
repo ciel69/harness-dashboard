@@ -38,6 +38,7 @@ from harness.sources import account as account_source, agents_contract as agents
     reviews as reviews_source, rules as rules_source, sessions as sessions_source, \
     specs_on_disk as specs_source
 from harness.sources.account import ACCOUNT_FILE
+from harness.sources.base import SourceResult
 from harness.sources.cache import DataError, SourceCache
 from harness.sources.external import ccusage as ccusage_source
 from harness.sources.journal import DB_FILE, load_db_state
@@ -243,8 +244,10 @@ class SnapshotBuilder:
         # The runtime logs and the analyst's proposals: both optional, both an
         # empty state when absent. The log parse is kept in the cache under the
         # files' fingerprints, so a request over unchanged logs does not re-read 34 MB.
-        logs = self._read("logs", logs_source.collect(
-            *logs_source.resolve_logs(state_dir), cache=cache))
+        # The call is guarded at this seam, the way every other read here degrades:
+        # the collector's result is handed to `_read`, which guards nothing of its own,
+        # so a raising collector would escape the build instead of naming a problem.
+        logs = self._read("logs", self._collect_logs(state_dir, cache))
         proposals = self._read("proposals", proposals_source.load_proposals(cache, state_dir))
         # Flattened once, at the end, in `PROBLEM_ORDER`: the read order decides
         # when a string is rendered, never where it lands in `warnings`.
@@ -278,6 +281,23 @@ class SnapshotBuilder:
             if entry["name"] == "pricing":
                 return entry["problems"]
         return []
+
+    def _collect_logs(self, state_dir, cache):
+        """`logs_source.collect(...)`, degraded to an empty report when it raises.
+
+        Every other read in `build` degrades to an empty state plus a problem;
+        this seam is the one whose call sat outside `_read`, so a collector that
+        raised escaped the snapshot instead of naming itself. A failure answers
+        the empty report with one problem naming the exception, and the build
+        carries on - the same degradation the other sources get.
+        """
+        try:
+            return logs_source.collect(*logs_source.resolve_logs(state_dir), cache=cache)
+        except Exception as error:  # a broken read is a problem, never a crash
+            return SourceResult(data=logs_source._empty_report(present=False),
+                                problems=[logs_source.logs_problem(
+                                    "logs unreadable: %s" % error)],
+                                present=False)
 
     # -- the clock ---------------------------------------------------------- #
 

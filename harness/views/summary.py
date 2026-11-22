@@ -131,7 +131,7 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
         "tokens": state["tokens"],
         "sessions": dict(sessions_view.build_sessions_block(snapshot.session_facts), detail=detail_view.from_snapshot(snapshot)),
         "agents": agents_view.build_agents_block(snapshot.agents, snapshot.session_facts, state["window"]),  # per agent, + owner
-        "efficiency": efficiency_view.build_efficiency_view(snapshot.session_facts, rows, state["window"]),
+        "efficiency": efficiency_view.build_efficiency_view(snapshot.session_facts, rows, state["window"], (snapshot.journal or {}).get("spans") or (), snapshot.logs),
         **logs_view.build_panels(snapshot, now),  # logs per agent and window, and the proposals
         # Per project off the snapshot; `account` and `ccusage` are its reads (2.3).
         "spendByProject": spend_project_view.build_block(

@@ -36,7 +36,8 @@ Three decisions are visible here rather than hidden in the arithmetic:
   null` with its own `tasks` count and the sample it needed - a number computed
   off four rows would be noise with a decimal point (`P1`: no source, no number).
   The floor is read off the pool, so an agent whose single project would have
-  qualified still gets `null` when its pooled work is thin.
+  qualified still gets `null` when its pooled work is thin. `effV2` and `trend`
+  are v2 beside v1 (`efficiency_versions`), never in place of it.
 * **The owner is not an agent.** Only `origin = dispatch` sessions with a
   dispatch id and a strong join form the agent rows (task 10's rule, and
   `views/efficiency_groups` owns it); the owner's interactive work and every
@@ -63,23 +64,20 @@ Rounding is `round4`, the one the money code uses; a penny that cannot be
 placed under 4 decimals goes into `residual` instead of letting two sums differ.
 """
 from __future__ import annotations
-
 from harness.util.numbers import round4
 from harness.views import efficiency_groups as groups_view
-from harness.views.activity_buckets import MIN_WORK_SAMPLE, add_bucket_cost, \
-    add_bucket_tokens, bucket_efficiency
-from harness.views.agents import COST_KEYS
+from harness.views import efficiency_buckets as buckets
+from harness.views import efficiency_versions as versions
+from harness.views.efficiency_buckets import MIN_WORK_SAMPLE
 from harness.views.agents_vocab import OWNER
 
 # The version of this block's shape. A reader that caches a payload refuses a
 # block whose version it does not know, so a field change is never silent.
 VERSION = "v1"
 
-# A session fact's `cost_kind` (`docs/telemetry-plane.md` 3.1) says whether its
-# `cost_rub` is money the provider billed. Only these two sorts are priced: a
-# `covered-by-residual` figure is already inside the provider invoice, and an
-# `unknown` one was never converted, so neither may enter a bucket as a price.
-PRICED_COST_KINDS = ("measured", "estimate")
+# The priced cost kinds, the row bucket and both scorings are `efficiency_buckets`;
+# re-exported here so a caller of the block spells them one way.
+PRICED_COST_KINDS = buckets.PRICED_COST_KINDS
 
 # The row's own group kind: a declared agent, or the remainder row.
 KIND_AGENT = "agent"
@@ -87,84 +85,19 @@ KIND_OTHER = "other"
 
 # The three labels a group's money may carry, re-exported so the block and the
 # grouping module never spell them twice.
-MEASURED = groups_view.MEASURED
-ESTIMATE = groups_view.ESTIMATE
-UNPRICED = groups_view.UNPRICED
+MEASURED, ESTIMATE, UNPRICED = (groups_view.MEASURED, groups_view.ESTIMATE,
+                                groups_view.UNPRICED)
 
 
-def _fresh_bucket():
-    """An empty bucket with every counter `bucket_efficiency` reads.
-
-    The names are the ones `summary.build_frame` fills for a day
-    (`add_bucket_cost` adds `priced`, `cost`, `costWork`, `costGate`,
-    `pricedMerged`; `add_bucket_tokens` adds `tokens` and `tokensMerged`), so a
-    group is scored by exactly the same reading of a row.
-    """
-    return {"total": 0, "merged": 0, "fix": 0, "over30": 0, "contTasks": 0,
-            "violationRows": 0, "workSum": 0.0, "workCount": 0, "slowGate": 0,
-            "priced": 0, "pricedMerged": 0, "cost": 0.0, "costWork": 0.0,
-            "costGate": 0.0, "tokens": 0, "tokensMerged": 0}
-
-
-def _pricing_row(row):
-    """`row` in the shape `add_bucket_cost` and `groups_view.rub` already read.
-
-    The producer's facts (`sources/sessions.py`) carry `cost_rub` + `cost_kind`;
-    the ledger rows and the token rows carry `costRub` + `costReported`. Without
-    this one mapping the two halves of the block would price the same row from
-    two different key sets - the bucket counters stuck at zero while the group
-    total printed rubles - which is the drift this module exists to prevent.
-
-    The mapping is a copy, never a mutation: `row` may be a journal row another
-    block also reads. A row that already speaks the pricing keys is returned as
-    is, so a ledger row is never rewritten from a session fact's spelling.
-    """
-    if "costReported" in row:
-        return row
-    if not any(key in row for key in COST_KEYS):
-        return row
-    pictured = dict(row)
-    amount = groups_view.cost(row)
-    kind = row.get("cost_kind")
-    pictured["costRub"] = amount
-    priced = amount is not None and (kind in PRICED_COST_KINDS
-                                     if kind is not None else True)
-    pictured["costReported"] = 1 if priced else 0
-    return pictured
-
-
-def _fill(bucket, row):
-    """One more row in `bucket`, counted by the rules the day series uses."""
-    row = _pricing_row(row)
-    bucket["total"] += 1
-    if row.get("outcome") == "merged":
-        bucket["merged"] += 1
-    if (row.get("fixRounds") or 0) > 0:
-        bucket["fix"] += 1
-    if (row.get("workMinutesMax") or 0) > 30.0:
-        bucket["over30"] += 1
-    if (row.get("continuations") or 0) > 0:
-        bucket["contTasks"] += 1
-    if row.get("violationKinds"):
-        bucket["violationRows"] += 1
-    if row.get("workMinutesMax") is not None:
-        bucket["workSum"] += row["workMinutesMax"]
-        bucket["workCount"] += 1
-    if (row.get("minutesToFirstGate") or 0) > 90.0:
-        bucket["slowGate"] += 1
-    add_bucket_cost(bucket, row)
-    add_bucket_tokens(bucket, row)
+# The row bucket and both scorings (`buckets.load_so_far` for a day, `_score`
+# for a group) live in `efficiency_buckets`; these names are the block's own.
+_fresh_bucket = buckets.fresh_bucket
+_fill = buckets.fill
 
 
 def _score(rows):
     """`(effScore, effFactors, tasks)` of one group, by `bucket_efficiency`."""
-    bucket = _fresh_bucket()
-    for row in rows:
-        _fill(bucket, row)
-    score, factors = bucket_efficiency(bucket)
-    if bucket["total"] < MIN_WORK_SAMPLE:
-        return None, {}, bucket["total"]
-    return score, factors, bucket["total"]
+    return buckets.score_group(rows)
 
 
 def _per_merge(rows, spent):
@@ -183,19 +116,6 @@ def _ratio(part, whole):
     if not whole or part is None:
         return None
     return round4(part / whole)
-
-
-def _efficiency_ratio(merge_share, spend_share):
-    """`mergeShare / spendShare`, and `null` when **either** share is zero.
-
-    A group with no merges against a real spend is not "infinitely efficient":
-    it has no merge to speak of, so the ratio has no meaning and says so. The
-    same for a group that spent nothing measurable - both are an absent
-    denominator, so both are one rule.
-    """
-    if not merge_share or not spend_share:
-        return None
-    return round4(merge_share / spend_share)
 
 
 def _total(totals, other):
@@ -231,8 +151,7 @@ def _other_row(other, grand, merged_all):
         "effScore": score,
         "effFactors": {},
         "effSample": {"tasks": tasks, "needed": MIN_WORK_SAMPLE},
-        # An empty `other` group spent nothing it can name: `null`, not a 0.0
-        # that would read as "measured as zero".
+        # An empty `other` group spent nothing it names: `null`, not 0.0.
         "spendRub": None if not other else spent[0],
         "rubKind": UNPRICED if not other else spent[1],
         "rubPerMerge": None,
@@ -249,8 +168,7 @@ def _agent_row(agent, members, grand, merged_all):
 
     `members` are the agent's groups of every project concatenated, so the pool
     is scored and priced by the same `_score` / `groups_view.total` a single
-    group uses - `rubPerMerge` is `sum(rub) / count(merged)` over the pool, not
-    the mean of the per-project rates (9.4).
+    group uses: `rubPerMerge` is `sum(rub) / count(merged)` over the pool (9.4).
     """
     spent = groups_view.total(members)
     score, factors, tasks = _score(members)
@@ -272,7 +190,7 @@ def _agent_row(agent, members, grand, merged_all):
         "rubPerMergeKind": per_merge_kind,
         "mergeShare": merge_share,
         "spendShare": spend_share,
-        "efficiencyRatio": _efficiency_ratio(merge_share, spend_share),
+        "efficiencyRatio": versions.efficiency_ratio(merge_share, spend_share),
     }
 
 
@@ -351,7 +269,8 @@ def _residual(projects, grand):
     return round4(grand - placed)
 
 
-def build_efficiency_block(session_facts, rows=(), window=None):
+def build_efficiency_block(session_facts, rows=(), window=None, spans=None,
+                           log_report=None):
     """The `summary.efficiency` block: `{version, agents, projects, other, ...}`.
 
     `session_facts` is the snapshot's `{"sessions", "warnings"}` read; `rows`
@@ -359,6 +278,14 @@ def build_efficiency_block(session_facts, rows=(), window=None):
     carry the frictions per task; `window` is `{"from", "to"}` of `YYYY-MM-DD`
     days, or `(from, to)` of the same. An empty read is an empty block, never an
     error. Task 12 wires it into `summary`; this module changes nothing there.
+
+    `spans` and `log_report` are the telemetry reads the v2 half needs
+    (`Snapshot.journal["spans"]`, `sources/logs.collect`); both default to
+    absent, and then `effV2` is `null` with its reason - a block asked for
+    without the plane still answers, and says which half it could not compute.
+    v1 keeps its `version` and every one of its rows unchanged: `effV2` and
+    `trend` are **beside** it, never in place of it (`telemetry-plane` 5.6.1
+    rule 5 - the past is never rescored).
     """
     if isinstance(window, dict):
         window = ((window or {}).get("from"), (window or {}).get("to"))
@@ -379,8 +306,18 @@ def build_efficiency_block(session_facts, rows=(), window=None):
 
     projects = _projects(grouped, other, grand, merged_all)
     tasks = sum(row["tasks"] for row in rows_out) + len(other)
+    spans = list(spans or ())
+    pool = [row for members in grouped.values() for row in members] + list(other)
+    score, sampled = _score(pool)[0], len(pool)
+    v1_row = versions.v1_row(score, sampled, window)
+    v1_row["days"] = versions.days_out(rows, window, buckets.load_so_far)
     return {
         "version": VERSION,
+        "effV2": versions.v2_row(facts, rows, spans, log_report, window,
+                                 v1_row["value"], _fill),
+        "v1": v1_row,
+        "trend": versions.trend_row(v1_row["days"], facts, rows, spans,
+                                    log_report, _fill),
         "agents": rows_out,
         "projects": projects,
         "other": other_row,
