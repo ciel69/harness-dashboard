@@ -146,6 +146,27 @@ class SpanCountTests(unittest.TestCase):
         self.assertEqual(len(set(first)), len(first))
 
 
+class RecordJoinTests(unittest.TestCase):
+    """A span's `session_id` joins to the session **record**, not the directory's id."""
+
+    def test_every_span_carries_the_namespaced_record_id(self):
+        """`session_id` is `runtime:session_id` - the `sessions.id` a join uses."""
+        session = one(FIXTURES / WITH_SPLIT)
+        spans = adapter().spans(session)
+        self.assertTrue(spans)
+        for span in spans:
+            self.assertEqual(span.session_id, "kiro:" + WITH_SPLIT)
+            self.assertTrue(span.span_id.startswith("kiro:kiro:" + WITH_SPLIT + ":"),
+                            span.span_id)
+
+    def test_a_tool_still_links_to_its_namespaced_turn(self):
+        """`parent_span_id` and the turn's `span_id` are both in record form."""
+        spans = adapter().spans(one(FIXTURES / WITH_SPLIT))
+        turn_ids = {span.span_id for span in spans if span.kind == "turn"}
+        tools = [span for span in spans if span.kind == "tool"]
+        self.assertTrue(all(tool.parent_span_id in turn_ids for tool in tools))
+
+
 class ToolErrorTests(unittest.TestCase):
     """Property 2: `tool_error_rate` is computed from `success`, failures counted."""
 

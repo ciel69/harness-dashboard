@@ -30,6 +30,7 @@ import contextlib
 import io
 import json
 import importlib.util
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -225,13 +226,15 @@ class StabilityTests(StoreCase):
         self.assertEqual(len(rows), len(spans))
 
     def test_span_id_names_the_runtime_session_and_kind(self):
-        """Section 3.1's shape: `<runtime>:<session>:<kind>:<identity>`."""
+        """Section 3.1's shape, with the record's namespaced session: `<rt>:<rt>:<id>:<kind>`."""
         opencode_store.build(self.store, [session("ses_a", None, chat("m", TOKENS))])
         turn = self.adapter().spans(RawSession(id="ses_a", runtime="opencode",
                                                origin="interactive", started_at=""))[0]
-        self.assertEqual(turn.span_id.split(":")[:3], ["opencode", "ses_a", "turn"])
+        self.assertEqual(turn.span_id.split(":")[:4],
+                         ["opencode", "opencode", "ses_a", "turn"])
         self.assertEqual(turn.kind, "turn")
-        self.assertEqual(turn.session_id, "ses_a")
+        self.assertEqual(turn.session_id, "opencode:ses_a",
+                         "the record id the sessions table keys on, not the store's raw id")
 
 
 class ToolSpanTests(StoreCase):
@@ -363,6 +366,85 @@ class JoinTests(unittest.TestCase):
         """A directory that is not there answers `None`, never `FileNotFoundError`."""
         self.assertIsNone(read_marker(str(Path(self.tmp.name) / "nope")))
         self.assertIsNone(read_marker(None))
+
+
+class RecordJoinTests(StoreCase):
+    """The span's `session_id` joins to the session **record**, not the raw store id.
+
+    Found in the live journal on 22 Nov 2026: 4 701 spans were written under the
+    store's bare id, and `select count(*) from spans where session_id in
+    (select id from sessions)` returned 0 - the drill-down, the tool-error count
+    and the TTFT column all read that join. The spans are written by the real
+    `ingest_target` into a real `harness.db`, the session by the real adapter
+    through `REGISTRY.raw_session`, so this is the writer's own two rows.
+    """
+
+    def write_pass(self, messages):
+        """One ingest pass over a store holding `ses_a`; returns the journal path."""
+        from harness.journal_writer import ingest_target
+        from harness.sources import runtimes, sessions as sessions_module
+        from harness.telemetry.ingest import ingest
+
+        opencode_store.build(self.store, [session("ses_a", None, messages)])
+        journal = self.root / "harness.db"
+        problems = []
+        conn = ingest_target.connect(str(journal), problems)
+        self.assertEqual(problems, [])
+        ingest_target.close(conn)
+        summary = ingest(str(journal), store=str(self.store), now="2026-11-22T12:00:00Z",
+                         journal=ingest_target, reader=sessions_module,
+                         registry=runtimes.REGISTRY.bind(store=str(self.store)))
+        self.assertEqual(summary["problems"], [])
+        return journal, summary
+
+    def test_a_span_joins_its_session_by_session_id(self):
+        """Acceptance: `session_id = sessions.id` returns the session's spans."""
+        journal, summary = self.write_pass(chat("m", TOKENS, tools=[[opencode_store.tool_part("call_1", "read")]]))
+        conn = sqlite3.connect(str(journal))
+        try:
+            joined = conn.execute(
+                "SELECT COUNT(*) FROM spans JOIN sessions ON spans.session_id = sessions.id"
+            ).fetchone()[0]
+            total = conn.execute("SELECT COUNT(*) FROM spans").fetchone()[0]
+            record = conn.execute("SELECT id FROM sessions").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(summary["spans"], total)
+        self.assertEqual(joined, total, "every span joins its session record")
+        self.assertEqual(record, "opencode:ses_a")
+
+    def test_the_tree_query_returns_the_turns_and_their_tools(self):
+        """The drill-down's join yields one turn with its tool, through the view."""
+        from harness.views.session_detail import build_detail
+
+        journal, _summary = self.write_pass(
+            chat("m", TOKENS, tools=[[opencode_store.tool_part("call_1", "read")]]))
+        conn = sqlite3.connect(str(journal))
+        conn.row_factory = sqlite3.Row
+        try:
+            facts = [dict(row) for row in conn.execute("SELECT * FROM sessions")]
+            spans = [dict(row) for row in conn.execute("SELECT * FROM spans")]
+        finally:
+            conn.close()
+        item = build_detail(facts, spans, [])["items"][0]
+        self.assertEqual(item["span_kinds"], {"turn": 3, "tool": 1})
+        self.assertEqual(item["turns"][0]["tools"][0]["tool_name"], "read")
+        self.assertEqual(item["absent_kinds"], ["interaction"])
+
+    def test_a_span_without_its_session_record_still_joins_later(self):
+        """A span of an un-ingested session is written under the record id."""
+        from harness.sources.runtimes import opencode as opencode_adapter
+
+        opencode_store.build(self.store, [session("ses_orphan", None, chat("m", TOKENS[:1]))])
+        spans = self.adapter().spans(RawSession(id="ses_orphan", runtime="opencode",
+                                                origin="interactive", started_at=""))
+        self.assertTrue(spans)
+        prefix = "opencode:opencode:ses_orphan:"
+        for span in spans:
+            self.assertEqual(span.session_id, "opencode:ses_orphan")
+            self.assertTrue(span.span_id.startswith(prefix), span.span_id)
+            # The form is idempotent: applying it again changes nothing.
+            self.assertEqual(opencode_adapter._form(span.span_id), span.span_id)
 
 
 class ReconcileTests(unittest.TestCase):

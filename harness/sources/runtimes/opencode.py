@@ -36,6 +36,16 @@ Three decisions are made here rather than left to a caller:
   twice (or a fixture with a duplicated row) yields each turn once, because the
   caller writing into `spans` upserts on `span_id` and two spans with one id
   would race to be last.
+* **A span's `session_id` is the *record* id, not the store's raw id.** The span
+  table joins to `sessions` on `sessions.id`, which is `runtime:session_id`
+  (`telemetry/ingest.py`, `journal_writer`), so a span written under the store's
+  bare id joins to nothing: 4 701 rows of the live journal did exactly that. A
+  `RawSession` read by `sessions()` here still carries the raw id (the transcript
+  read keys on it); `_form` namespaces it at the one place the span is built, and
+  a session the store has never ingested gets the id a later write will use, so
+  the join closes retroactively. `span_id` is stored text, so `_form` doubles the
+  same runtime segment inside it and the raw->record rewrite is a prefix
+  substitution.
 
 Turn and tool counts are the store's own: `session_facts` already counts an
 assistant message as a turn and its `tool` parts as calls, and this adapter
@@ -106,14 +116,31 @@ def _digest(*parts) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:20]
 
 
+def _form(span_id):
+    """The **record** form of a span id: the `session` half namespaced (`runtime:`).
+
+    A span belongs to a session record, whose `id` is `runtime:session_id`
+    (`telemetry/ingest.py`, `journal_writer`), while a `RawSession` an adapter
+    reads carries the store's raw id. The span id is stored text and already
+    carries the runtime as its first segment, so the record form is the same
+    string with that one segment doubled - `opencode:opencode:ses_a:turn:<hash>`
+    - and the raw->record rewrite is a prefix substitution the repair can apply
+    to rows already written. A leading `runtime:` is not doubled twice, so the
+    function is idempotent.
+    """
+    prefix = NAME + ":"
+    return span_id if span_id.startswith(prefix + prefix) else prefix + span_id
+
+
 def span_id(session_id, kind, *identity_parts) -> str:
-    """The stable `span_id` of one span: `<runtime>:<session>:<kind>:<hash>`.
+    """The stable raw `span_id` of one span: `<runtime>:<session>:<kind>:<hash>`.
 
     Section 3.1 spells the id `<runtime>:<session>:<kind>:<ordinal>`; this adapter
     has no ordinal of its own and uses the store's row identity instead, so the
     id is a hash of the message (or message + part) id. Section 3.1 asks for
     "стабилен, идемпотентен" - the hash gives exactly that, even for a store that
-    renumbers `seq` between reads.
+    renumbers `seq` between reads. `session_id` here is the store's raw id; the
+    stored rows go through `_form` (see the module docstring).
     """
     return "%s:%s:%s:%s" % (NAME, session_id, kind, _digest(*identity_parts))
 
@@ -185,8 +212,8 @@ def _turn_span(session, row, entry, tokens, joined):
     created, completed, _first = message_times(entry)
     status, error_class = _status_of(entry)
     return Span(
-        span_id=span_id(session.id, TURN, row[ID]),
-        session_id=session.id,
+        span_id=_form(span_id(session.id, TURN, row[ID])),
+        session_id=_form(session.id),
         kind=TURN,
         capability=CAPABILITY_TRANSCRIPT,
         origin=session.origin,
@@ -221,8 +248,8 @@ def _tool_spans(session, row, entry, turn, joined):
         call_id = _text(part.get("id"))
         failed = state.get("status") == TOOL_ERROR_STATUS
         spans.append(Span(
-            span_id=span_id(session.id, TOOL, row[ID], call_id),
-            session_id=session.id,
+            span_id=_form(span_id(session.id, TOOL, row[ID], call_id)),
+            session_id=_form(session.id),
             kind=TOOL,
             capability=CAPABILITY_TRANSCRIPT,
             parent_span_id=turn.span_id,
