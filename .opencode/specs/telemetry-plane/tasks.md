@@ -200,7 +200,7 @@ _Tests: yes_
     в пределах одного такта синхронизации; при отсутствии `ccusage` или базы ingest не падает.
   - _Requirements: 7.5, 7.6, 2.2_
 
-- [~] 6. Адаптер opencode и сверка `ccusage`
+- [x] 6. Адаптер opencode и сверка `ccusage`
   - Файлы: `harness/sources/runtimes/opencode.py`, `harness/sources/external/ccusage.py`,
     `scripts/harness-telemetry-check.ps1`, `tests/test_adapter_opencode.py`.
   - Сессии из `opencode.db`; спаны `turn`/`tool`; сверка токенов с `session_v2` и с `ccusage`.
@@ -238,7 +238,7 @@ _Tests: yes_
     убран допуск (раунд четыре) — потому что при одном чтении он не нужен. Допуск 2 % остался
     только там, где судится само хранилище (`store-token-gap`), а не адаптер.
 
-- [ ] 7. Плагин OpenCode (живой слой)
+- [x] 7. Плагин OpenCode (живой слой)
   - Файлы: `~/.config/opencode/plugins/harness-spans.js` (вне git; снимок в
     `.opencode/specs/telemetry-plane/opencode-plugin-snippet.js`), `harness/telemetry/live.py`
     (читатель спула), `tests/test_live_spans.py`.
@@ -252,7 +252,7 @@ _Tests: yes_
     сообщает `worker_done`); без плагина всё падает обратно на транскрипт.
   - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 4.1_
 
-- [ ] 8. Адаптер Kiro
+- [~] 8. Адаптер Kiro
   - Файлы: `harness/sources/runtimes/kiro.py`, `tests/test_adapter_kiro.py`.
   - `turn_start`/`turn_end`, `tool_call`/`tool_result` (`success`, `durationMs`),
     `pending_interaction` → `interaction`, `usage_summary` → кредиты финальным значением.
@@ -330,7 +330,7 @@ _Tests: yes_
     сессию работает.
   - _Requirements: 1.2, 5.5_
 
-- [ ] 16. Источник логов: ошибки и ретраи провайдера
+- [~] 16. Источник логов: ошибки и ретраи провайдера
   - Файлы: `harness/sources/logs.py`, `tests/test_logs.py`.
   - Разбор logfmt из `~/.local/share/opencode/log/opencode.log` и `~/.kiro/logs/*/kiro.log`;
     классификация `error_class` (`provider-5xx`, `usage-limit`, `timeout`, `transport`, `mcp`,
