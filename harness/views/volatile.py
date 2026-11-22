@@ -73,39 +73,47 @@ PLACEHOLDER = "<volatile>"
 # * `summary.sessions.detail.items[].liveness_age_minutes` - "now minus the
 #   session's own `time_updated`": the drill-down prints it, and it moves every
 #   request without a byte of the store changing.
-LIVE_TAIL = ("summary.logs",)
-
+# Every entry here is a value that moves **without the data moving**: a field
+# computed from the request clock ("now minus a stamp in the payload", a state
+# the clock flips) or a counter over a file other processes append to. Two
+# consequences, and the handler owns the second:
+#
+# 1. The revision cannot read them: two requests over unchanged files a minute
+#    apart would print two revisions, `If-None-Match` could never match, and the
+#    `304` path would be dead code (realtime-4).
+# 2. An answer that **carries** one cannot be validated at all, so a narrowed
+#    one is served without an `ETag` (`handlers/state.py::carries_masked_field`).
+#    The block is not "state plus a label": `summary.sync` exists to show that
+#    the journal went quiet, and `summary.logs` to show the tail growing, so a
+#    304 would freeze the panel at exactly the moment it is worth watching.
+#
+# The two groups below are one table because the answer to both questions is the
+# same list - a second table would be a second thing to keep in step.
 HASH_MASKS = (
-    # -- clock labels -------------------------------------------------------- #
-    # The field is "now minus a stamp in the payload" (or a state the clock
-    # flips); the block around it is state. A narrowed answer carrying one of
-    # these keeps its weak tag: "nothing but the label moved" is exactly what a
-    # weak validator promises, and the panel renders the same content.
+    # The journal's liveness: "now minus the last write" and "now past the
+    # dispatch budget". `lagSeconds`, `stallMinutes`, `stalledKeys`,
+    # `runningDispatches`/`runningKeys` and the `state` they set move on the
+    # clock alone. The block's *content* (`lastEventAt`, `tasks`, `openTasks`,
+    # `dispatches`, the schema version) stays in the hash.
     "summary.sync.lagSeconds",
     "summary.sync.stallMinutes",
     "summary.sync.stalledKeys",
     "summary.sync.runningDispatches",
     "summary.sync.runningKeys",
     "summary.sync.state",
+    # "now minus the session's own `time_updated`": the drill-down prints it, and
+    # it moves every request without a byte of the store changing.
     "summary.sessions.detail.items[].liveness_age_minutes",
     # "now minus the dispatch start": every running task of the journal carries a
     # different value a breath apart. The golden keeps the row's value on purpose
     # (the claim is the board's content), so this is hash-only like the rest.
     "ledger[].claim.minutesSinceStart",
-) + tuple(
-    # -- live tails ---------------------------------------------------------- #
-    # Nothing but counters over files other processes append to continuously.
-    # There is no state under such a block to compare, so an answer carrying one
-    # offers no validator at all (`handlers/state.py::carries_live_tail`): a 304
-    # would freeze the panel that asked for it. The mask covers everything
-    # inside the block, because every number in it is a count over the same
-    # appends.
-    #
-    # Measured on the live board: two requests a second apart differed in 513
-    # paths, every one of them under `summary.logs`, so `If-None-Match` could
-    # never match and the `304` path was dead for as long as the machine was
-    # busy - which is exactly when the dashboard is open.
-    spec + ".*" for spec in LIVE_TAIL
+    # The whole `summary.logs` block: nothing but counters per error class and per
+    # scope over runtime log files that unrelated processes append to. Measured on
+    # the live board: two requests a second apart differed in 513 paths, every one
+    # of them under this block. Masking the block, not one counter at a time,
+    # because every number in it is a count over the same appends.
+    "summary.logs.*",
 )
 
 
@@ -169,12 +177,17 @@ def _probe(node, steps, found):
             for item in node:
                 _probe(item, rest, found)
         return
-    if not isinstance(node, dict) or name not in node:
+    if not isinstance(node, dict):
         return
     if name == "*":
         # `a.b.*` names the keys inside `a.b`: the block is present as soon as
-        # it is a dict at all, empty or not.
+        # it is a dict at all, empty or not - which is the one place this walk
+        # deliberately differs from `_replace` (that one replaces values, so an
+        # empty block replaces nothing). The check must come before the key
+        # lookup, as it does in `_replace`: `*` is not a literal key.
         found.append(1)
+        return
+    if name not in node:
         return
     _probe(node[name], rest, found)
 

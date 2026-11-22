@@ -28,6 +28,7 @@ Stdlib only, no network beyond loopback, no writes outside temp dirs.
 """
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -194,46 +195,66 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(status, 200, "a different tag must ask for the payload")
             self.assertTrue(body, "the 200 carries the payload again")
 
-    def test_a_narrowed_live_tail_offers_no_validator(self):
-        """`?sections=summary.logs` cannot be validated by the revision.
+    def test_a_narrowed_masked_answer_offers_no_validator(self):
+        """An answer carrying a hash-masked value cannot be validated at all.
 
-        The log counters are a live tail named in `views.volatile.LIVE_TAIL`, so
-        the revision cannot say whether the block moved; a 304 for this answer
-        would freeze the panel that exists to watch the tail grow. A block that is
-        state plus a clock label keeps its validator, and a still block keeps its
-        304.
+        `views.volatile.HASH_MASKS` names values that move without the data
+        moving. A panel that asks for such a block by name is asking to watch it,
+        so a 304 would freeze exactly what it came for. A block with nothing
+        masked in it keeps its weak tag and its 304.
         """
         from harness.views import volatile
 
-        with parity.stamped_fixture():
-            status, headers, body = self.get("/api/state?sections=summary.logs")
-            self.assertEqual(status, 200)
-            self.assertIn("logs", json.loads(body).get("summary", {}),
-                          "the fixture has no summary.logs to narrow to")
+        for path in ("?sections=summary.logs", "?sections=logs",
+                     "?sections=summary", "?sections=summary.sync",
+                     "?sections=ledger", "?sections=tasks"):
+            with parity.stamped_fixture():
+                status, headers, _body = self.get("/api/state" + path)
+            self.assertEqual(status, 200, path)
             self.assertIsNone(headers.get("etag"),
-                              "a masked block must not be given a validator")
-            self.assertEqual(headers.get("cache-control"), "no-store")
-            # A clock label is not a tail: the sync block is state with a moving
-            # value beside it, so its answer keeps the weak tag.
-            status, clocked, _body = self.get("/api/state?sections=summary.sync")
+                              "%s must not offer a validator" % path)
+        with parity.stamped_fixture():
+            status, still, _body = self.get("/api/state?sections=rules")
             self.assertEqual(status, 200)
-            self.assertTrue(clocked.get("etag"),
-                            "a clock-label block keeps its weak validator")
-            _status, still, _body = self.get("/api/state?sections=ledger")
             tag = still.get("etag")
-            self.assertTrue(tag, "a still section keeps its validator")
-            status, _headers, body = self.get("/api/state?sections=ledger",
+            self.assertTrue(tag, "a section with nothing masked keeps its validator")
+            status, _headers, body = self.get("/api/state?sections=rules",
                                               {"If-None-Match": tag})
-            self.assertEqual(status, 304, "a still section still answers 304")
-        # The classification behind the handler's question, pinned so a mask
-        # cannot be added without deciding which kind it is.
-        self.assertTrue(volatile.LIVE_TAIL, "no live tail is declared")
-        for spec in volatile.LIVE_TAIL:
-            self.assertIn(spec + ".*", volatile.HASH_MASKS,
-                          "%s is a tail that the revision still reads" % spec)
-        self.assertTrue(volatile.present({"summary": {"logs": {}}}, "summary.logs"),
-                        "an empty block is still a block")
-        self.assertFalse(volatile.present({"summary": {"cost": {}}}, "summary.logs"))
+            self.assertEqual(status, 304, "and still answers 304")
+
+    def test_present_agrees_with_replace_path(self):
+        """`present` asks `_replace`'s question without writing: same answers.
+
+        The one declared difference is an empty block under a `*` spec: `_replace`
+        replaces values, so it replaces nothing there, while `present` says the
+        block exists - which is what the handler needs (an empty tail today is a
+        tail that grows tomorrow).
+        """
+        from harness.views import volatile
+
+        state = {
+            "summary": {"logs": {"errors": 3, "classes": [{"count": 1}]},
+                        "sync": {"lagSeconds": 1.5, "tasks": 9},
+                        "sessions": {"detail": {"items": [{"liveness_age_minutes": 2}]}},
+                        "empty": {"logs": {}}},
+            "ledger": [{"key": "a", "claim": {"minutesSinceStart": 3}},
+                       {"key": "b"}],
+        }
+        specs = list(volatile.VOLATILE) + list(volatile.HASH_MASKS)
+        for spec in specs:
+            steps = volatile.parse_path(spec)
+            replaced = volatile.replace_path(copy.deepcopy(state), steps)
+            self.assertEqual(volatile.present(state, spec), replaced > 0,
+                             "present and replace_path disagree about %s" % spec)
+        # the declared difference, and the grammar branches behind it
+        self.assertTrue(volatile.present({"summary": {"empty": {"logs": {}}}},
+                                         "summary.empty.logs.*"))
+        self.assertFalse(volatile.present({"summary": {"empty": {}}},
+                                          "summary.empty.logs.*"))
+        self.assertFalse(volatile.present({"summary": {}}, "summary.empty.logs.x"))
+        self.assertTrue(volatile.present(
+            {"summary": {"sessions": {"detail": {"items": [{"a": 1}, {"b": 2}]}}}},
+            "summary.sessions.detail.items[].b"))
 
     # -- 4. health ---------------------------------------------------------- #
 

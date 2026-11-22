@@ -12,12 +12,13 @@ short-circuit.
   client already holds this document.
 * Anything else (no header, another tag) -> 200 with the payload.
 
-One answer carries **no** validator: a narrowed request whose sections include a
-block the revision masks out (`summary.logs`, a live tail). The revision cannot
-say whether that block moved, so a 304 on it would freeze the very panel that
-exists to watch the tail grow; the answer is `200` with `Cache-Control:
-no-store` instead. The full answer keeps its tag: the client refetches the whole
-board on an invalidate, and there the tag means "nothing but the tail moved".
+One answer carries **no** validator: a narrowed request whose answer contains any
+value `views.volatile.HASH_MASKS` names - a clock-derived field or a live tail.
+The revision cannot say whether such a value moved, and a panel asking for that
+block by name is asking to watch it, so a 304 would freeze the very panel it was
+requested for. The full answer keeps its weak tag: there the client refetches the
+whole board on an invalidate. `Cache-Control: no-store` is the server's default on
+every answer, so the absence of the tag is the whole signal.
 
 `?sections=a,b` cuts the payload exactly as `--sections` does. The names are
 resolved before the build so an unknown one costs a 400 that names it, not a
@@ -70,23 +71,22 @@ def etag_for(payload):
     return 'W/"%s"' % payload.get("revision")
 
 
-def carries_live_tail(payload):
-    """True when this answer carries a block **nothing** can validate.
+def carries_masked_field(payload):
+    """True when this answer carries anything the revision cannot describe.
 
-    `views.volatile.LIVE_TAIL` names the blocks that are only counters over files
-    other processes append to continuously, and `HASH_MASKS` masks them out of the
-    revision for that reason. The revision therefore cannot say whether such a
-    block moved - the intended trade on the full answer, and a trap on a narrowed
-    one: `?sections=summary.logs` exists to watch the tail grow, and a 304 for it
-    would freeze the panel. So an answer that carries the tail while being asked
-    for a named selection offers no validator at all.
+    `views.volatile.HASH_MASKS` names every value that moves without the data
+    moving. Such a value is not "state plus a label": `summary.sync` exists to
+    show that the journal went quiet and `summary.logs` to show the tail growing,
+    so a `304` on an answer carrying one would freeze the panel at exactly the
+    moment it is worth watching. The full answer keeps its weak tag - there the
+    client refetches the whole board on an invalidate - but a **narrowed** answer
+    that carries one is served with no validator at all.
 
-    The question is asked of the payload that is about to be served, path by path
-    out of that one table, so a block added to `LIVE_TAIL` later is covered here
-    without a second edit - and a block is in `LIVE_TAIL` only if someone declared
-    it one, never by falling through a default.
+    Asked path by path of the payload that is about to be served, out of that one
+    table, so a mask added later is covered here without a second edit and no
+    block is named twice.
     """
-    return any(volatile.present(payload, spec) for spec in volatile.LIVE_TAIL)
+    return any(volatile.present(payload, spec) for spec in volatile.HASH_MASKS)
 
 
 def requested_sections(path):
@@ -196,11 +196,9 @@ def handle(request, ctx, path):
     else:
         payload = payload_builder.build_payload(ctx, sections)
     etag = etag_for(payload)
-    if sections is not None and carries_live_tail(payload):
-        # No `ETag` at all: the named selection is (or contains) a block nothing
-        # can validate, so the client asks again and gets the tail as it is now.
-        # `Cache-Control: no-store` is the server's default on every answer, and
-        # sending it again here would put the header on the wire twice.
+    if sections is not None and carries_masked_field(payload):
+        # No `ETag` at all: the answer carries a value nothing can validate, so
+        # the client asks again and gets the block as it is now.
         request.send_json(200, payload)
         return
     if str(payload.get("revision")) in _offered_tags(request):
