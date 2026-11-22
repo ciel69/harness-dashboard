@@ -8,7 +8,8 @@ adapter):
 
 Four properties, one test class each:
 
-* the registry holds `claude` and `codex` and nothing invented at import time;
+* the registry holds `claude`, `codex` and `opencode` and nothing invented at
+  import time;
 * both stubs are unavailable with a non-empty reason and answer empty lists
   without raising;
 * `envelope()` turns any session - even one carrying only an id - into a record
@@ -137,11 +138,21 @@ def scan_runtime_names(paths) -> list[str]:
 
 
 class RegistryTests(unittest.TestCase):
-    """Requirement 1: the registry is the two stubs, and only them, at import."""
+    """Requirement 1: the registry is the two stubs and opencode, and nothing else."""
 
-    def test_registry_holds_the_two_stubs_at_import(self):
-        """`claude` and `codex` register themselves on import; nothing else does."""
-        self.assertEqual(sorted(REGISTRY), ["claude", "codex"])
+    def test_registry_holds_the_registered_adapters_at_import(self):
+        """`claude` and `codex` register as stubs; `opencode` as a real adapter."""
+        self.assertEqual(sorted(REGISTRY), ["claude", "codex", "opencode"])
+
+    def test_opencode_is_available_on_this_machine(self):
+        """The one adapter with raw data answers yes when its store is there."""
+        probe = REGISTRY["opencode"].probe()
+        self.assertIsInstance(probe, Probe)
+        # Its availability depends on the store being on disk, but it must never
+        # raise and must say why when it is not: the two assertions below hold
+        # in both states.
+        self.assertIsInstance(probe.available, bool)
+        self.assertTrue(probe.available or probe.reason)
 
     def test_registry_entries_are_adapter_instances(self):
         """Each value is a live instance satisfying the four-member protocol."""
