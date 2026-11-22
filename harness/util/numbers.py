@@ -33,6 +33,10 @@ def round4(value):
     return None if value is None else round(value, 4)
 
 
+def round1(value):
+    return None if value is None else round(value, 1)
+
+
 def percentile(values, q):
     """Linear-interpolation percentile (same method the review harness uses)."""
     vals = sorted(v for v in values if v is not None)

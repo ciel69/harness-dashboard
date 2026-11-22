@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,11 @@ if FIXTURES not in sys.path:
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 import stamp_fixture  # noqa: E402  (the fixture's one path helper)
+
+# The store row whose directory names the fixture worktree: a read-only reader
+# cannot open a placeholder, so a copy of the store is given the real path before
+# it is read (`stamp_fixture.restore_marker_path`).
+STORE_FILE = "opencode.db"
 
 # The volatile paths have exactly one definition, in `harness/views/volatile.py`:
 # this gate masks the fields a golden may not carry, and `build_state` hashes
@@ -133,7 +139,36 @@ def relocated_fixture(destination):
     return fixtures / "state-dir"
 
 
-def payload_of(state_dir, evals=None):
+def store_for(root):
+    """A copy of the store whose worktree row names a directory under `root`.
+
+    `read_session_facts` opens the store read-only, so a placeholder directory
+    cannot be replaced at read time. This is the only writer: the fixture's store
+    is copied into a temp dir, and the row that names the launcher worktree is
+    rewritten to `<root>/repos/demo-showcase/worktree-mt-sessions` - `root` is
+    the fixtures tree the dump will read (this checkout, or the relocated copy
+    `test_revision_describes_what_the_client_is_served` builds). A row already
+    carrying the placeholder (`MARKER_PLACEHOLDER`) or another checkout's
+    absolute path is rewritten the same way, so a copy of a copy is not a
+    special case.
+    """
+    directory = tempfile.mkdtemp(prefix="harness-store-")
+    copy = os.path.join(directory, STORE_FILE)
+    shutil.copyfile(os.path.join(STATE_DIR, STORE_FILE), copy)
+    worktree = os.path.join(str(root), "repos", "demo-showcase",
+                            "worktree-mt-sessions").replace(os.sep, "/")
+    connection = sqlite3.connect(copy)
+    try:
+        connection.execute(
+            "UPDATE session_v2 SET directory = ? WHERE directory LIKE ?",
+            (worktree, "%worktree-mt-sessions%"))
+        connection.commit()
+    finally:
+        connection.close()
+    return copy
+
+
+def payload_of(state_dir, evals=None, store=None):
     """`--dump-state`'s payload for one state dir, exactly as the CLI prints it.
 
     The same code path the CLI takes - `run_serve("--dump-state", ...)` in a
@@ -142,8 +177,14 @@ def payload_of(state_dir, evals=None):
     Nothing is folded: this is the document the revision is taken over, and the
     revision folds the roots itself. The test folds the copy only to compare it
     with the fixture (`fold_root`), never to compare it with the golden.
+
+    `store` points the read at another `opencode.db`: the fixture's own row names
+    the worktree the launcher marker ships in, and only an absolute copy of the
+    store can open it (see `rewritten_store`). The path is passed through
+    `HARNESS_OPENCODE_DB`, the one override the store resolution already has.
     """
-    with stamped_fixture():
+    environment = {"HARNESS_OPENCODE_DB": store} if store else None
+    with stamped_fixture(environment):
         out, code = run_serve("--dump-state", state_dir, "--evals",
                               evals or os.path.join(str(state_dir), "harness-evals.jsonl"),
                               "--now", NOW)
@@ -187,20 +228,28 @@ def unstamped_fixture():
 
 
 @contextlib.contextmanager
-def stamped_fixture():
+def stamped_fixture(environment=None):
     """The fixture with a real repository path on disk, put back afterwards.
 
     `load_orca_repos` resolves a repository only from an existing absolute path
     and a committed fixture may not carry one, so the file is stamped for the
     run and the exact bytes read are restored, even when it raises.
+
+    `environment` is merged into the child's environment (`payload_of` uses it to
+    point the store read at the rewritten copy and nothing else), and the parent
+    environment is put back afterwards so no later read inherits the override.
     """
     stamp_fixture.ensure_git()
     with open(ORCA_STATE, "rb") as handle:
         original = handle.read()
+    saved = dict(os.environ)
     try:
         stamp_fixture.stamp()
+        os.environ.update(environment or {})
         yield
     finally:
+        os.environ.clear()
+        os.environ.update(saved)
         with open(ORCA_STATE, "wb") as handle:
             handle.write(original)
 
@@ -209,9 +258,15 @@ def dump_state():
     """The `--dump-state` payload with this checkout's paths folded.
 
     Folded on the serialized text and only then parsed: the in-memory form does
-    not carry the JSON escaping the fold has to see.
+    not carry the JSON escaping the fold has to see. The read goes through a
+    rewritten copy of the store, so the fixture's join path is the real one (see
+    `store_for`); the copy is removed once the payload is in hand.
     """
-    return served(payload_of(STATE_DIR, EVALS))
+    store = store_for(str(FIXTURES))
+    try:
+        return served(payload_of(STATE_DIR, EVALS, store))
+    finally:
+        shutil.rmtree(os.path.dirname(store), ignore_errors=True)
 
 
 def run_serve(*args):
@@ -224,12 +279,11 @@ def run_serve(*args):
 
 def dumped_revision():
     """The `revision` field of one fresh `--dump-state` subprocess."""
-    with stamped_fixture():
-        out, code = run_serve("--dump-state", STATE_DIR, "--evals", EVALS,
-                              "--now", NOW)
-    if code != 0:
-        raise AssertionError("--dump-state exited %d: %s" % (code, out[-400:]))
-    return json.loads(folded(out.strip()))["revision"]
+    store = store_for(str(FIXTURES))
+    try:
+        return served(payload_of(STATE_DIR, EVALS, store))["revision"]
+    finally:
+        shutil.rmtree(os.path.dirname(store), ignore_errors=True)
 
 
 def selftest_run():
@@ -295,14 +349,30 @@ class StateParityTest(unittest.TestCase):
         prints a different number for the same data. The golden's number is the
         third to agree.
         """
-        here = payload_of(STATE_DIR, EVALS)
-        with tempfile.TemporaryDirectory() as tmp:
-            copy_dir = relocated_fixture(Path(tmp))
-            there = payload_of(copy_dir, EVALS)
+        here_store = store_for(str(FIXTURES))
+        try:
+            here = payload_of(STATE_DIR, EVALS, here_store)
+        finally:
+            shutil.rmtree(os.path.dirname(here_store), ignore_errors=True)
+        self.assertNotEqual(here.get("revision"), 0, "no revision was computed at all")
+        # The copy lives under a path the store reads as a project: the session
+        # facts name a repo through `PROJECT_MARKERS`, and a temp dir without one
+        # would move a real session into the catalog row instead of proving that
+        # the two payloads are one document.
+        with tempfile.TemporaryDirectory(prefix="relocated-") as tmp:
+            root = Path(tmp) / "orca" / "workspaces" / "harness-dashboard"
+            root.mkdir(parents=True)
+            copy_dir = relocated_fixture(root)
+            # The relocated fixture reads its own fixtures tree, so the store row
+            # it names must point under that copy, not at this checkout.
+            there_store = store_for(str(root / "tests" / "fixtures"))
+            try:
+                there = payload_of(copy_dir, EVALS, there_store)
+            finally:
+                shutil.rmtree(os.path.dirname(there_store), ignore_errors=True)
             self.assertNotEqual(os.path.normcase(str(STATE_DIR)),
                                 os.path.normcase(str(copy_dir)),
                                 "the copy landed in the same directory as the fixture")
-            self.assertNotEqual(here["revision"], 0, "no revision was computed at all")
             # The precondition of the comparison below: once the volatile fields
             # and the two directories are taken out, the payloads are one
             # document - so "same revision" cannot be an artefact of two
@@ -321,7 +391,103 @@ class StateParityTest(unittest.TestCase):
         empty = [spec for spec, count in replaced_counts(self.state).items() if not count]
         self.assertEqual(empty, [], "volatile paths replaced nothing: %s" % empty)
 
-    def test_selftest_matches_golden(self):
+    def test_the_agents_block_is_aggregated_from_the_dumped_sessions(self):
+        """tp-10a: the contract and the KPIs come through the real pipeline.
+
+        Not a hand-built dict: the block is read off `--dump-state`, so the facts
+        it aggregates are the ones `read_session_facts` produced from the fixture
+        store. Three things have to hold for the KPI path to be reachable at all:
+        the contract is found, at least one dispatch session joins strongly, and
+        its cells are computed (or say why not) rather than every one being an
+        empty sample.
+
+        Round three: `ttft` has two states, and the fixture is pinned on both.
+        OpenCode holds the stamp (`time.firstToken`) and no read captures it yet,
+        so its cell says `not-captured` - not "the runtime cannot"; a runtime
+        nobody publishes a capability for gets `not-runtime`. Sharing one word
+        for the two was the blocker this pins shut.
+        """
+        block = self.state["summary"]["agents"]
+        self.assertNotIn("agents-contract-missing", block["warnings"],
+                         "the fixture ships no contract, so the KPI path is untested")
+        self.assertGreaterEqual(len(block["agents"]), 1)
+        self.assertGreaterEqual(block["samples"]["counted"], 1,
+                                "no dispatch session was counted in the raw dump")
+        reviewer = next(row for row in block["agents"] if row["agent"] == "reviewer")
+        self.assertEqual(reviewer["dispatches"], 1)
+        cells = {cell["id"]: cell for cell in reviewer["kpis"]}
+        self.assertEqual(cells["turns"]["state"], "partial",
+                         "one session is under MIN_SAMPLE and must say so")
+        self.assertEqual(cells["turns"]["n"], 1)
+        self.assertEqual(cells["ttft"]["state"], "not-captured",
+                         "opencode holds time.firstToken; our missing read is not a runtime gap")
+        self.assertEqual(cells["ttft"]["word"], "not captured yet")
+        # One word per state, and the two are different words: a screen that
+        # printed "not in runtime" for our own missing read was the lie.
+        self.assertNotEqual(cells["ttft"]["state"], "not-in-runtime")
+
+    def test_a_task_the_journal_closes_without_merging_is_not_merged(self):
+        """`merged` is the ledger's fact, joined to the marker's task key.
+
+        The fixture's dispatched session names `demo-showcase/mt-sessions`, and
+        neither the ledger nor the journal names that task, so the fact carries
+        no outcome at all and is not merged - the rule for a task that was closed
+        without merging, and for one nobody recorded. It is a dispatch all the
+        same, and `agents/samples.cancelled` reports it, so the difference
+        between "merged" and "not merged" is visible rather than assumed.
+        """
+        block = self.state["summary"]["agents"]
+        reviewer = next(row for row in block["agents"] if row["agent"] == "reviewer")
+        self.assertEqual(reviewer["dispatches"], 1)
+        self.assertEqual(reviewer["merged"], 0,
+                         "a dispatch with no merge record is not a merge")
+        self.assertEqual(block["samples"]["cancelled"], 1,
+                         "a dispatch that did not merge must be visible, not silently merged")
+        # The reviewer declares turns and ttft, not a cost KPI, and its one
+        # dispatch's price is not on the row: on this pipeline the row's
+        # `totalRub` comes only from merged, priced dispatches, and this one is
+        # neither. What matters for the round-three rule is that the two figures
+        # are consistent - a sum with no unpriced left out, or no sum at all.
+        self.assertIn(reviewer["unpriced"], (0, 1))
+        if reviewer["totalRub"] is None:
+            self.assertEqual(reviewer["unpriced"], 0,
+                             "no sum, so no priced dispatch was left out of one")
+
+    def test_a_regenerated_store_equals_the_committed_one(self):
+        """Item 5: the refresher and the committed store agree, row for row.
+
+        This is the one test that keeps a regenerated fixture from drifting: the
+        script builds its store into a temporary file (`write`), and the rows are
+        compared with the tree's own (`rows_of`). The placeholder row is where
+        the two disagreed last time, and a message id derived from a row's index
+        is how the drift reached the store - so both are inside this comparison.
+        """
+        import sqlite3  # noqa: F401  (the script's own dependency, named where it is used)
+        sys.path.insert(0, FIXTURES)
+        import refresh_sessions
+        self.assertEqual(refresh_sessions.WORKTREE_PLACEHOLDER,
+                         "orca/workspaces/demo-showcase/worktree-mt-sessions",
+                         "the refresher's placeholder moved")
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh = refresh_sessions.write(os.path.join(tmp, STORE_FILE))
+            committed = os.path.join(STATE_DIR, STORE_FILE)
+            self.assertEqual(refresh_sessions.rows_of(fresh),
+                             refresh_sessions.rows_of(committed),
+                             "a regenerated store differs from the committed one")
+            self.assertEqual(refresh_sessions.same_as_committed(fresh), 0,
+                             "--check must pass on a store the script just wrote")
+            # The placeholder is the store's own fact, not only the script's: the
+            # row the gate rewrites is the one both sides agree on.
+            connection = sqlite3.connect(committed)
+            try:
+                stored = [row[0] for row in connection.execute(
+                    "select directory from session_v2 where directory LIKE ?",
+                    ("%worktree-mt-sessions%",))]
+            finally:
+                connection.close()
+        self.assertEqual(stored, [refresh_sessions.WORKTREE_PLACEHOLDER])
+
+    def test_the_selftest_matches_golden(self):
         text, code = selftest_run()
         expected = read_golden_selftest()
         self.assertEqual(fold_text(text).strip(), expected.split("# exit:")[0].strip())
