@@ -47,12 +47,18 @@ INCLUDE = "include"
 
 
 def etag_for(payload):
-    """The `ETag` of one payload: its own `revision`, quoted as an entity tag.
+    """The `ETag` of one payload: its own `revision`, quoted as a **weak** tag.
 
-    A strong tag (`"123"`) is right here: the revision hashes the exact document
-    the client was served, so two equal tags mean two identical payloads.
+    Weak (`W/"123"`) and not strong, because the revision is not a hash of the
+    exact bytes: it is a hash of the payload with the clock-derived and live-tail
+    fields masked (`views.volatile.HASH_MASKS`), so two equal tags say the two
+    answers agree on everything a client renders as state, not that the bodies
+    are identical. A strong tag would promise byte equality the mask deliberately
+    does not give, and a cache that trusted it could hand back a body the server
+    would no longer produce. The comparison is unaffected: `_offered_tags` strips
+    the marker before matching, so a client that sends back either form matches.
     """
-    return '"%s"' % payload.get("revision")
+    return 'W/"%s"' % payload.get("revision")
 
 
 def requested_sections(path):

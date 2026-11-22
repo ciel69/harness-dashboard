@@ -77,6 +77,17 @@ HASH_MASKS = (
     # different value a breath apart. The golden keeps the row's value on purpose
     # (the claim is the board's content), so this is hash-only like the rest.
     "ledger[].claim.minutesSinceStart",
+    # The whole `summary.logs` block: counts per error class and per scope over
+    # runtime log files that unrelated processes append to continuously. While an
+    # agent works, every request that lands between two appended lines prints new
+    # numbers for a block whose *content* did not move. Measured on the live
+    # board: two requests a second apart differed in 513 paths, every one of them
+    # under this block, so `If-None-Match` could never match and the `304` path
+    # was dead for exactly as long as the machine was busy. A live tail is not
+    # state: the panel reads it to watch the tail grow, and the revision names the
+    # state the page renders. Masking the block, not one counter at a time,
+    # because every number in it is a count over the same appends.
+    "summary.logs.*",
 )
 
 

@@ -171,8 +171,8 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(headers["content-type"].startswith("application/json"), headers)
         payload = json.loads(body)
         self.assertIn("revision", payload)
-        self.assertEqual(headers["etag"], '"%s"' % payload["revision"],
-                         "the ETag must be the payload's own revision")
+        self.assertEqual(headers["etag"], 'W/"%s"' % payload["revision"],
+                         "the ETag must be the payload's own revision, weakly tagged")
 
     # -- 3. the conditional request ----------------------------------------- #
 
@@ -316,6 +316,49 @@ class EtagIsContentTests(unittest.TestCase):
         self.assertEqual(sync["lastEventAt"], "2026-11-22T20:59:00Z")
         self.assertEqual(sync["tasks"], 379)
         self.assertTrue(HASH_MASKS, "the hash mask table is empty")
+
+    def test_a_growing_log_tail_never_moves_the_revision(self):
+        """realtime-4: `summary.logs` is a tail, not state.
+
+        On the live board two requests a second apart differed in 513 paths, all
+        of them under `summary.logs`: the block counts lines in runtime log files
+        that unrelated processes append to while an agent works. A revision that
+        read them never matched an `If-None-Match`, so the `304` path was dead for
+        as long as the machine was busy - which is exactly when the dashboard is
+        open. The block is masked; content beside it still moves the number.
+        """
+        from harness.app.payload import _hashed
+        from harness.app.service import revision_of
+
+        def payload(errors, classed, scoped):
+            return {
+                "revision": 0,
+                "generatedAt": "2026-11-22T21:00:00Z",
+                "summary": {
+                    "generatedAt": "2026-11-22T21:00:00Z",
+                    "logs": {
+                        "errors": errors,
+                        "classes": [{"name": "mcp", "count": classed}],
+                        "scopes": {"*": {"30d": {"count": scoped}}},
+                    },
+                },
+                "ledger": [{"key": "rt-4"}],
+            }
+
+        first = payload(55618, 55314, 5637)
+        tail = payload(55622, 55318, 5639)      # a second later: the tail grew
+        self.assertEqual(revision_of(_hashed(first), None),
+                         revision_of(_hashed(tail), None),
+                         "a growing log tail must not move the revision")
+        masked = _hashed(first)["summary"]["logs"]
+        self.assertEqual(masked["errors"], "<volatile>", "errors was not masked")
+        self.assertEqual(masked["classes"], "<volatile>", "classes was not masked")
+        # ...and the mask is not vacuous: real content beside it still moves it.
+        moved = payload(55622, 55318, 5639)
+        moved["ledger"] = [{"key": "rt-4"}, {"key": "rt-5"}]
+        self.assertNotEqual(revision_of(_hashed(first), None),
+                            revision_of(_hashed(moved), None),
+                            "a new row must still move the revision")
 
     def test_the_revision_holds_across_two_real_requests(self):
         """Two `GET /api/state` answers carry one `ETag`, so a 304 is reachable.
