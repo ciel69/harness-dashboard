@@ -137,7 +137,7 @@ _Tests: yes_
 
 ## Tasks
 
-- [ ] 1. Писатель: схема v2 и команды для спанов
+- [x] 1. Писатель: схема v2 и команды для спанов
   - Файлы: `scripts/harness-db.py` (или `harness/journal_writer.py` после W8),
     `tests/test_harness_db.py`, `tests/fixtures/spans/**`.
   - Миграция v1→v2 без потери данных: `sessions`, `spans`, `judgements`, `telemetry_meta`,
@@ -147,6 +147,21 @@ _Tests: yes_
     плодит строк; недоступная база даёт код 3 и запись в `harness-db-outbox.jsonl`; старые тесты
     `test_harness_db.py` зелёные без правок.
   - _Requirements: 2.1, 2.2, 7.4_
+  - **Исполнено 22.11.2026 (`tp-1`, merge `1b0af10`), глубокий гейт — `APPROVED`.**
+    Отдельного упоминания стоит сам гейт: Kiro исчерпал месячную квоту
+    (`MONTHLY_REQUEST_COUNT`) на первом же вызове, поэтому глубокий гейт ушёл на
+    `plusvibe/claude-sonnet-5.5`, а не на flash — глубокий гейт на flash измеренно не даёт
+    вердикта вовсе.
+  - **Доказательство conductor'а на копии живой базы** (живой файл не открывался на запись,
+    mtime не изменился): было v1, 7 таблиц, 10 795 строк, 14 колонок в `dispatches`;
+    после `init` — v2, 11 таблиц, те же 10 795 строк, ноль потерь по каждой таблице, плюс
+    три новые колонки; повторный `init` — ровно те же 10 795 строк. Upsert спана: две записи
+    `sp_test_1` дали одну строку со вторым значением.
+  - **Долг, найденный гейтом:** нет теста на частичную миграцию — файл, где в `dispatches`
+    есть одна или две из трёх новых колонок (сбой посреди `ALTER`). Код это переживает по
+    построению: проверка идёт по каждой колонке отдельно через `PRAGMA table_info`, — но
+    доказательства в тестах нет. Добавить, когда появится свободный слот; на поведение это
+    не влияет.
 
 - [ ] 2. Маркер диспатча в лаунчере
   - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git; снимок фрагмента в
@@ -158,7 +173,7 @@ _Tests: yes_
     запуске); при read-only worktree — предупреждение и продолжение.
   - _Requirements: 7.1, 7.2, 4.4_
 
-- [ ] 3. Сессии из существующих данных
+- [~] 3. Сессии из существующих данных
   - Файлы: `harness/sources/sessions.py`, `harness/views/sessions.py`,
     `tests/test_sessions_origin.py`.
   - `origin`, `repo`, `purpose`, `models[]`, `liveness` из `overhead` + журнала; деньги — по
@@ -168,7 +183,7 @@ _Tests: yes_
     `stale`; сессии с `parent_id` — `subagent`.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 2.4_
 
-- [ ] 4. Контракт адаптера, реестр и `envelope`
+- [~] 4. Контракт адаптера, реестр и `envelope`
   - Файлы: `harness/sources/runtimes/base.py`, `_stubs.py`, `tests/test_adapter_contract.py`.
   - `probe/sessions/spans/capability`, декоратор регистрации, `envelope`, заглушки claude и codex
     с `available: false`, фикстуры-образцы их транскриптов.
