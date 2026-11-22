@@ -1,9 +1,12 @@
 """The journal's schema, the table metadata the upsert reads, and the connection.
 
-`schema_version 1` is the contract the dashboard reads back through
+`schema_version 2` is the contract the dashboard reads back through
 `harness/sources/journal.py`: the tables, their columns and the indexes are
 exactly what `test_harness_db.py` asserts, because that test drives the real CLI
-and compares what landed in the file.
+and compares what landed in the file. Version 2 adds the trace tables of
+`.opencode/specs/telemetry-plane/design.md` (`sessions`, `spans`, `judgements`,
+`telemetry_meta`) and three `dispatches` columns; it adds nothing to the version 1
+tables beyond those columns, so a version 1 file keeps every row it had.
 
 `COLUMNS` and `CONFLICT_KEYS` are the writer's own view of the same tables: the
 upsert needs to know which columns a table owns and which of them identify a
@@ -14,9 +17,11 @@ import sqlite3
 
 from harness.journal_writer.paths import Unavailable, db_path_of
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
-SCHEMA_SQL = """
+# The version 1 DDL, unchanged: a file written before the trace tables still
+# opens, and `ensure_schema` upgrades it in place.
+SCHEMA_SQL_V1 = """
 CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL);
 
 CREATE TABLE IF NOT EXISTS tasks (
@@ -61,6 +66,69 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_at ON events(at);
 """
 
+# The version 2 trace tables, copied from `design.md` («Схема v2») and given the
+# `IF NOT EXISTS` the rest of the writer's DDL carries so a second `init` is a
+# no-op by construction rather than by luck.
+SCHEMA_SQL_V2 = """
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,                 -- runtime:session_id
+  runtime TEXT NOT NULL, session_id TEXT NOT NULL,
+  origin TEXT NOT NULL,                -- dispatch|interactive|automation|subagent|probe
+  dispatch_id TEXT, task_key TEXT, repo TEXT, spec TEXT,
+  agent TEXT, role TEXT,               -- role только у dispatch
+  models_json TEXT, provider TEXT, purpose TEXT, attribution_json TEXT,
+  started_at TEXT, ended_at TEXT, last_event_at TEXT,
+  turns INTEGER, tool_calls INTEGER, tool_errors INTEGER,
+  tokens_in INTEGER, tokens_out INTEGER, cache_read INTEGER,
+  cache_write INTEGER, reasoning_tokens INTEGER,
+  cost_rub REAL, cost_kind TEXT, credits REAL, credit_kind TEXT,
+  parent_session_id TEXT, join_kind TEXT, join_confidence REAL,
+  liveness TEXT, capability TEXT NOT NULL, attrs_json TEXT, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_origin_at ON sessions(origin, started_at);
+CREATE INDEX IF NOT EXISTS sessions_dispatch ON sessions(dispatch_id);
+CREATE INDEX IF NOT EXISTS sessions_live ON sessions(liveness, last_event_at);
+
+CREATE TABLE IF NOT EXISTS spans (
+  span_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+  dispatch_id TEXT, task_key TEXT, repo TEXT, spec TEXT,
+  runtime TEXT, agent TEXT, model TEXT, kind TEXT NOT NULL,     -- session|turn|tool|interaction
+  ordinal INTEGER, parent_span_id TEXT,
+  started_at TEXT, ended_at TEXT, duration_ms INTEGER,
+  status TEXT, error_class TEXT, finish_reason TEXT,
+  tokens_in INTEGER, tokens_out INTEGER, cache_read INTEGER,
+  cache_write INTEGER, reasoning_tokens INTEGER,
+  cost_rub REAL, credits REAL, ttft_ms INTEGER, ttft_kind TEXT,
+  tool_name TEXT, tool_call_id TEXT, tool_ok INTEGER,
+  source_path TEXT, source_offset INTEGER,
+  join_kind TEXT, join_confidence REAL, capability TEXT NOT NULL,
+  attrs_json TEXT, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS spans_session ON spans(session_id);
+CREATE INDEX IF NOT EXISTS spans_kind ON spans(kind);
+
+CREATE TABLE IF NOT EXISTS judgements (
+  id TEXT PRIMARY KEY, session_id TEXT, span_id TEXT,
+  judge_model TEXT, rubric TEXT, rubric_version TEXT,
+  score REAL, verdict TEXT, rationale TEXT,
+  cost_rub REAL, evidence_path TEXT, created_at TEXT, updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                                           updated_at TEXT NOT NULL);
+"""
+
+SCHEMA_SQL = SCHEMA_SQL_V1 + SCHEMA_SQL_V2
+
+# `dispatches` columns version 2 added. `ensure_schema` reads
+# `PRAGMA table_info` and runs one `ALTER TABLE` per column that is still
+# missing, because `CREATE TABLE IF NOT EXISTS` never widens a table that exists.
+DISPATCH_COLUMNS_V2 = {
+    "session_id": "TEXT",
+    "join_kind": "TEXT",
+    "capability": "TEXT",
+}
+
 # Columns each table owns, in schema order. `updated_at` is added automatically.
 COLUMNS = {
     "schema_meta": ["version"],
@@ -68,13 +136,32 @@ COLUMNS = {
               "parent", "status", "created_at", "closed_at", "merged_at", "merge_head",
               "last_commit_at", "last_commit_sha"],
     "dispatches": ["task_key", "role", "agent", "runtime", "model", "brief_path",
-                   "started_at", "finished_at", "exit_code", "status", "credits", "cost_rub"],
+                   "started_at", "finished_at", "exit_code", "status", "credits", "cost_rub",
+                   "session_id", "join_kind", "capability"],
     "gates": ["task_key", "kind", "model", "verdict", "started_at", "finished_at", "credits"],
     "spec_items": ["repo", "spec", "num", "marker"],
     "costs": ["repo", "spec", "task", "created_at", "runtime", "model", "cost_rub",
               "cost_work_rub", "cost_gate_routine_rub", "cost_gate_deep_rub", "credits",
               "tokens_in", "tokens_out", "cache_read", "currency", "parts_json"],
     "events": ["at", "kind", "task_key", "payload"],
+    "sessions": ["runtime", "session_id", "origin", "dispatch_id", "task_key", "repo",
+                 "spec", "agent", "role", "models_json", "provider", "purpose",
+                 "attribution_json", "started_at", "ended_at", "last_event_at", "turns",
+                 "tool_calls", "tool_errors", "tokens_in", "tokens_out", "cache_read",
+                 "cache_write", "reasoning_tokens", "cost_rub", "cost_kind", "credits",
+                 "credit_kind", "parent_session_id", "join_kind", "join_confidence",
+                 "liveness", "capability", "attrs_json"],
+    "spans": ["session_id", "dispatch_id", "task_key", "repo", "spec", "runtime", "agent",
+              "model", "kind", "ordinal", "parent_span_id", "started_at", "ended_at",
+              "duration_ms", "status", "error_class", "finish_reason", "tokens_in",
+              "tokens_out", "cache_read", "cache_write", "reasoning_tokens", "cost_rub",
+              "credits", "ttft_ms", "ttft_kind", "tool_name", "tool_call_id", "tool_ok",
+              "source_path", "source_offset", "join_kind", "join_confidence", "capability",
+              "attrs_json"],
+    "judgements": ["session_id", "span_id", "judge_model", "rubric", "rubric_version",
+                   "score", "verdict", "rationale", "cost_rub", "evidence_path",
+                   "created_at"],
+    "telemetry_meta": ["value"],
 }
 
 CONFLICT_KEYS = {
@@ -83,6 +170,10 @@ CONFLICT_KEYS = {
     "gates": ["id"],
     "spec_items": ["repo", "spec", "num"],
     "costs": ["key"],
+    "sessions": ["id"],
+    "spans": ["span_id"],
+    "judgements": ["id"],
+    "telemetry_meta": ["key"],
 }
 
 # The three reads `query --name` offers. They name the questions the hooks and
@@ -111,12 +202,40 @@ def connect(args, create=True):
         raise Unavailable("%s: %s" % (path, exc))
 
 
-def ensure_schema(conn):
-    conn.executescript(SCHEMA_SQL)
+def _add_missing_dispatch_columns(conn):
+    """`ALTER TABLE dispatches ADD COLUMN` for the columns a version 1 file lacks.
+
+    `PRAGMA table_info` is the only honest answer to "does this file have the
+    column": the DDL ran with `IF NOT EXISTS`, so an old `dispatches` survived it
+    untouched. One ALTER per missing column, so a file that already has all three
+    - a version 2 file - takes no write at all.
+    """
+    present = {row["name"] for row in conn.execute("PRAGMA table_info(dispatches)")}
+    for name, sql_type in DISPATCH_COLUMNS_V2.items():
+        if name not in present:
+            conn.execute("ALTER TABLE dispatches ADD COLUMN %s %s" % (name, sql_type))
+
+
+def _write_version(conn):
+    """`schema_meta` holds exactly one row: insert it, or move it to SCHEMA_VERSION."""
     row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
     if row is None:
         conn.execute("INSERT INTO schema_meta (version) VALUES (?)", (SCHEMA_VERSION,))
-        row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
+    elif int(row["version"]) != SCHEMA_VERSION:
+        conn.execute("UPDATE schema_meta SET version = ?", (SCHEMA_VERSION,))
+
+
+def ensure_schema(conn):
+    """Create or upgrade to `SCHEMA_VERSION` in place; never loses a row.
+
+    A version 1 file gets the four trace tables, the three `dispatches` columns
+    and the version bump; every existing row stays where it was, and a second run
+    finds nothing missing and writes nothing.
+    """
+    conn.executescript(SCHEMA_SQL)
+    _add_missing_dispatch_columns(conn)
+    _write_version(conn)
+    row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
     return row["version"]
 
 

@@ -29,6 +29,11 @@ FIXTURES = os.path.join(ROOT, "tests", "fixtures", "harness-db")
 OUTBOX = "harness-db-outbox.jsonl"
 STATE_ENV = "HARNESS_DB_STATE_DIR"
 
+# One test imports the DDL and the reader directly: the repository root is the
+# only place they live, and the runner starts in `tests/`, not in the root.
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
 # Every subprocess point the writer at a throwaway state directory, so a test can
 # never append to the real ~/.config/opencode/state/harness-db-outbox.jsonl.
 _SANDBOX = tempfile.mkdtemp(prefix="harness-db-sandbox-")
@@ -79,16 +84,19 @@ class DbTestCase(unittest.TestCase):
 class SchemaTests(DbTestCase):
     # Property 1
     def test_init_creates_every_table_and_is_idempotent(self):
+        # v1's seven tables, plus the four `telemetry-plane` added in v2: this test
+        # is the exact-set owner, so the four are named here rather than assumed.
         names = {row["name"] for row in sql(self.db, "SELECT name FROM sqlite_master "
                                                      "WHERE type = 'table' "
                                                      "AND name NOT LIKE 'sqlite_%'")}
         self.assertEqual(names, {"schema_meta", "tasks", "dispatches", "gates",
-                                 "spec_items", "costs", "events"})
+                                 "spec_items", "costs", "events",
+                                 "sessions", "spans", "judgements", "telemetry_meta"})
         indexes = {row["name"] for row in sql(self.db, "SELECT name FROM sqlite_master "
                                                        "WHERE type = 'index'")}
         self.assertTrue({"tasks_status", "dispatches_task", "gates_task", "events_at"}
                         <= indexes)
-        self.assertEqual(sql(self.db, "SELECT version FROM schema_meta")[0]["version"], 1)
+        self.assertEqual(sql(self.db, "SELECT version FROM schema_meta")[0]["version"], 2)
         _, payload, _ = self.cli("init")
         self.assertTrue(payload["ok"])
         self.assertEqual(sql(self.db, "SELECT COUNT(*) AS n FROM schema_meta")[0]["n"], 1)
@@ -499,9 +507,288 @@ class DryRunTests(DbTestCase):
         self.assertEqual(before, after)
 
 
+# ---------------------------------------------------------------------------
+# Schema v2 (`.opencode/specs/telemetry-plane/design.md`, «Схема v2»).
+#
+# The v1 tests above stay as they shipped; the one that names v1's exact table
+# set and its exact version is rewritten in place below, because a v2 `init`
+# legitimately creates four more tables - leaving it would only assert the
+# schema had not moved.
+# ---------------------------------------------------------------------------
+
+V2_TABLES = {"sessions", "spans", "judgements", "telemetry_meta"}
+V1_TABLES = {"schema_meta", "tasks", "dispatches", "gates", "spec_items", "costs", "events"}
+
+# The v1 file the migration test starts from, with rows in every table. A real v1
+# file is this shape exactly, so the copy is a v1 journal, not a guess at one.
+V1_ROWS = {
+    "tasks": "INSERT INTO tasks (key, repo, status, updated_at) "
+             "VALUES ('demo/t1', 'demo', 'active', '2026-11-01T00:00:00Z')",
+    "dispatches": "INSERT INTO dispatches (id, task_key, status, updated_at) "
+                  "VALUES ('d1', 'demo/t1', 'running', '2026-11-01T00:00:00Z')",
+    "gates": "INSERT INTO gates (id, task_key, kind, updated_at) "
+             "VALUES ('g1', 'demo/t1', 'routine', '2026-11-01T00:00:00Z')",
+    "spec_items": "INSERT INTO spec_items (repo, spec, num, marker, updated_at) "
+                  "VALUES ('demo', 'specs/demo/tasks.md', '1.1', 'x', '2026-11-01T00:00:00Z')",
+    "costs": "INSERT INTO costs (key, repo, updated_at) "
+             "VALUES ('demo/t1', 'demo', '2026-11-01T00:00:00Z')",
+    "events": "INSERT INTO events (at, kind) VALUES ('2026-11-01T00:00:00Z', 'task-created')",
+}
+
+
+def build_v1(path):
+    """Write a version 1 file at `path`: the shipped v1 DDL, one row per table, version 1."""
+    from harness.journal_writer.schema import SCHEMA_SQL_V1
+
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(SCHEMA_SQL_V1)
+        conn.execute("INSERT INTO schema_meta (version) VALUES (1)")
+        for statement in V1_ROWS.values():
+            conn.execute(statement)
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+def counts(db):
+    """`{table: row count}` for every table in the file - the migration's proof."""
+    names = [row["name"] for row in sql(db, "SELECT name FROM sqlite_master "
+                                            "WHERE type = 'table' "
+                                            "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    return {name: sql(db, "SELECT COUNT(*) AS n FROM %s" % name)[0]["n"] for name in names}
+
+
+def dump(db):
+    """Every row of every table, as JSON - "the bytes are the same" without a lock."""
+    return json.dumps({name: sql(db, "SELECT * FROM %s ORDER BY 1" % name) for name in counts(db)},
+                      sort_keys=True)
+
+
+class SchemaV2Tests(DbTestCase):
+    def test_init_creates_the_four_trace_tables_and_their_indexes(self):
+        names = {row["name"] for row in sql(self.db, "SELECT name FROM sqlite_master "
+                                                     "WHERE type = 'table' "
+                                                     "AND name NOT LIKE 'sqlite_%'")}
+        self.assertEqual(names, V1_TABLES | V2_TABLES)
+        indexes = {row["name"] for row in sql(self.db, "SELECT name FROM sqlite_master "
+                                                       "WHERE type = 'index'")}
+        self.assertTrue({"sessions_origin_at", "sessions_dispatch", "sessions_live",
+                         "spans_session", "spans_kind"} <= indexes, indexes)
+        self.assertEqual(sql(self.db, "SELECT version FROM schema_meta")[0]["version"], 2)
+
+    def test_dispatch_gains_the_three_trace_columns(self):
+        columns = {row["name"] for row in sql(self.db, "PRAGMA table_info(dispatches)")}
+        self.assertTrue({"session_id", "join_kind", "capability"} <= columns, columns)
+
+    def test_dispatch_carries_its_session_link(self):
+        self.cli("dispatch", "--id", "d1", "--task", "demo/t1", "--status", "running",
+                 "--session-id", "opencode:ses_1", "--join-kind", "session-id",
+                 "--capability", "direct")
+        # A later partial call must not blank the link the earlier one recorded.
+        self.cli("dispatch", "--id", "d1", "--task", "demo/t1", "--status", "exited")
+        row = sql(self.db, "SELECT * FROM dispatches")[0]
+        self.assertEqual((row["session_id"], row["join_kind"], row["capability"]),
+                         ("opencode:ses_1", "session-id", "direct"))
+
+
+class MigrationV1Tests(unittest.TestCase):
+    """`init` on an existing version 1 file: version 2, every row kept, a no-op twice."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="harness-db-migrate-")
+        self.db = build_v1(os.path.join(self.dir, "harness.db"))
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_first_init_upgrades_and_keeps_every_row(self):
+        before = counts(self.db)
+        _, payload, _ = run("--db", self.db, "init")
+        self.assertEqual(payload["key"], "2")
+        after = counts(self.db)
+        # every v1 table survives with exactly the rows it had, and the four new
+        # tables arrive empty
+        self.assertEqual({name: after[name] for name in before}, before)
+        self.assertEqual({name: after[name] for name in V2_TABLES},
+                         {name: 0 for name in V2_TABLES})
+        self.assertEqual(sql(self.db, "SELECT version FROM schema_meta")[0]["version"], 2)
+        columns = {row["name"] for row in sql(self.db, "PRAGMA table_info(dispatches)")}
+        self.assertTrue({"session_id", "join_kind", "capability"} <= columns, columns)
+
+    def test_a_second_init_changes_nothing(self):
+        run("--db", self.db, "init")
+        rows = dump(self.db)
+        _, payload, _ = run("--db", self.db, "init")
+        self.assertEqual(payload["key"], "2")
+        self.assertEqual(dump(self.db), rows, "the second init moved a row")
+        self.assertEqual(sql(self.db, "SELECT COUNT(*) AS n FROM schema_meta")[0]["n"], 1)
+
+    def test_the_upgraded_file_still_reads_through_the_dashboard(self):
+        run("--db", self.db, "init")
+        sys.path.insert(0, ROOT)
+        from harness.sources.journal import load_db_state
+
+        result = load_db_state(self.db)
+        self.assertIsNone(result.data["warning"])
+        self.assertEqual(result.data["info"]["schemaVersion"], 2)
+        self.assertEqual([task["key"] for task in result.data["tasks"]], ["demo/t1"])
+        self.assertEqual(result.data["sessions"], [])
+        self.assertEqual(result.data["spans"], [])
+
+
+class TraceCommandTests(DbTestCase):
+    """The four v2 commands: an upsert on their conflict key, readable by `query`."""
+
+    def test_the_same_span_twice_leaves_one_row_and_the_second_payload_wins(self):
+        base = ["span", "--span-id", "opencode:ses_1:tool:3", "--session-id",
+                "opencode:ses_1", "--kind", "tool", "--capability", "direct",
+                "--tool-name", "shell", "--status", "ok"]
+        self.cli(*base, "--duration-ms", "1200")
+        self.cli(*base, "--duration-ms", "1300")
+        # one row, and the duration is the second call's
+        rows = sql(self.db, "SELECT * FROM spans")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["span_id"], "opencode:ses_1:tool:3")
+        self.assertEqual(rows[0]["duration_ms"], 1300)
+
+    def test_span_idempotence_survives_a_differing_payload(self):
+        args = ["span", "--span-id", "opencode:ses_1:turn:1", "--session-id",
+                "opencode:ses_1", "--kind", "turn", "--capability", "direct"]
+        self.cli(*args, "--status", "ok", "--tokens-out", "10")
+        self.cli(*args, "--status", "error", "--error-class", "provider-5xx")
+        row = sql(self.db, "SELECT * FROM spans")[0]
+        self.assertEqual((row["status"], row["error_class"]), ("error", "provider-5xx"))
+        # a column the second call did not name keeps the first call's value
+        self.assertEqual(row["tokens_out"], 10)
+
+    def test_session_round_trips_through_query(self):
+        _, payload, _ = self.cli("session", "--runtime", "opencode", "--session-id",
+                                 "ses_e071", "--origin", "dispatch", "--capability", "direct",
+                                 "--dispatch-id", "d1", "--task-key", "demo/t1",
+                                 "--agent", "backend", "--role", "worker",
+                                 "--turns", "7", "--cost-rub", "36.4",
+                                 "--cost-kind", "measured", "--join-kind", "session-id",
+                                 "--join-confidence", "1.0", "--liveness", "stale")
+        self.assertEqual((payload["table"], payload["key"]), ("sessions", "opencode:ses_e071"))
+        rows = self.cli("query", "--sql", "SELECT * FROM sessions")[1]["rows"]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual((row["id"], row["runtime"], row["session_id"], row["origin"]),
+                         ("opencode:ses_e071", "opencode", "ses_e071", "dispatch"))
+        self.assertEqual((row["dispatch_id"], row["agent"], row["role"]),
+                         ("d1", "backend", "worker"))
+        self.assertEqual((row["turns"], row["cost_rub"], row["cost_kind"]),
+                         (7, 36.4, "measured"))
+        self.assertAlmostEqual(row["join_confidence"], 1.0)
+
+    def test_a_session_twice_is_one_row_and_keeps_what_the_second_call_omits(self):
+        args = ["session", "--runtime", "kiro", "--session-id", "s-9",
+                "--origin", "interactive", "--capability", "envelope"]
+        self.cli(*args, "--purpose", "review the diff", "--credits", "0.4")
+        self.cli(*args, "--liveness", "live")
+        rows = sql(self.db, "SELECT * FROM sessions")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["purpose"], rows[0]["credits"], rows[0]["liveness"]),
+                         ("review the diff", 0.4, "live"))
+
+    def test_span_round_trips_through_query(self):
+        self.cli("span", "--span-id", "kiro:s-9:interaction:1", "--session-id", "kiro:s-9",
+                 "--kind", "interaction", "--capability", "envelope", "--status", "timeout",
+                 "--ttft-kind", "estimated", "--tool-name", "permission",
+                 "--tool-call-id", "call-7", "--tool-ok", "0")
+        row = self.cli("query", "--sql", "SELECT * FROM spans")[1]["rows"][0]
+        self.assertEqual((row["span_id"], row["kind"], row["status"], row["ttft_kind"]),
+                         ("kiro:s-9:interaction:1", "interaction", "timeout", "estimated"))
+        self.assertEqual((row["tool_name"], row["tool_call_id"], row["tool_ok"]),
+                         ("permission", "call-7", 0))
+
+    def test_judgement_round_trips_through_query(self):
+        _, payload, _ = self.cli("judgement", "--id", "j-1", "--session-id", "opencode:ses_1",
+                                 "--judge-model", "claude-sonnet-5.5",
+                                 "--rubric", "agent-quality", "--rubric-version", "2026-11",
+                                 "--score", "0.75", "--verdict", "CHANGES REQUESTED",
+                                 "--cost-rub", "4.3", "--created-at", "2026-11-20T10:00:00Z")
+        self.assertEqual((payload["table"], payload["key"]), ("judgements", "j-1"))
+        row = self.cli("query", "--sql", "SELECT * FROM judgements")[1]["rows"][0]
+        self.assertEqual((row["session_id"], row["judge_model"], row["rubric_version"]),
+                         ("opencode:ses_1", "claude-sonnet-5.5", "2026-11"))
+        self.assertEqual((row["score"], row["verdict"], row["cost_rub"]),
+                         (0.75, "CHANGES REQUESTED", 4.3))
+
+    def test_a_judgement_twice_is_one_row_and_keeps_its_created_at(self):
+        args = ["judgement", "--id", "j-2", "--session-id", "opencode:ses_1",
+                "--verdict", "APPROVED"]
+        self.cli(*args, "--created-at", "2026-11-20T10:00:00Z")
+        self.cli(*args, "--score", "0.9")
+        rows = sql(self.db, "SELECT * FROM judgements")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["score"], rows[0]["created_at"]),
+                         (0.9, "2026-11-20T10:00:00Z"))
+
+    def test_telemetry_meta_round_trips_and_upserts_by_key(self):
+        self.cli("telemetry-meta", "--key", "opencode.turn.offset", "--value", "120")
+        _, payload, _ = self.cli("telemetry-meta", "--key", "opencode.turn.offset",
+                                 "--value", "240")
+        self.assertEqual((payload["table"], payload["key"]),
+                         ("telemetry_meta", "opencode.turn.offset"))
+        rows = self.cli("query", "--sql", "SELECT * FROM telemetry_meta")[1]["rows"]
+        self.assertEqual([(row["key"], row["value"]) for row in rows],
+                         [("opencode.turn.offset", "240")])
+
+    def test_a_dry_run_writes_no_trace_row(self):
+        _, payload, _ = self.cli("--dry-run", "span", "--span-id", "opencode:ses_1:turn:1",
+                                 "--session-id", "opencode:ses_1", "--kind", "turn",
+                                 "--capability", "direct")
+        self.assertTrue(payload["dryRun"])
+        self.assertEqual(payload["table"], "spans")
+        self.assertIn("kind", payload["columns"])
+        self.assertEqual(sql(self.db, "SELECT COUNT(*) AS n FROM spans")[0]["n"], 0)
+
+
+class TraceUnavailableTests(unittest.TestCase):
+    """Requirement 7.4: `span` on an unavailable database is `task`'s path exactly."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="harness-db-v2-outbox-")
+        self.state = os.path.join(self.dir, "state")
+        os.makedirs(self.state)
+        self.outbox = os.path.join(self.state, OUTBOX)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_span_exits_3_and_queues_one_line(self):
+        db = os.path.join(self.dir, "no-such-dir", "harness.db")
+        args = ["--db", db, "span", "--span-id", "opencode:ses_1:tool:1", "--session-id",
+                "opencode:ses_1", "--kind", "tool", "--capability", "direct"]
+        code, payload, stderr = run(*args, expect=None, state=self.state)
+        self.assertEqual(code, 3)
+        self.assertIsNone(payload)
+        self.assertNotIn("Traceback", stderr)
+        self.assertIn("db-write-failed", stderr)
+        self.assertFalse(os.path.exists(os.path.dirname(db)))
+        with open(self.outbox, encoding="utf-8") as handle:
+            lines = [json.loads(line) for line in handle.read().splitlines() if line]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["argv"], args)
+
+    def test_the_queued_span_drains_into_a_good_db(self):
+        good = os.path.join(self.state, "harness.db")
+        run("--db", good, "init", state=self.state)
+        lost = ["--db", os.path.join(self.dir, "no-such-dir", "harness.db"),
+                "span", "--span-id", "opencode:ses_1:tool:1", "--session-id",
+                "opencode:ses_1", "--kind", "tool", "--capability", "direct"]
+        run(*lost, expect=None, state=self.state)
+        run("--db", good, "telemetry-meta", "--key", "x", "--value", "1", state=self.state)
+        rows = sql(good, "SELECT span_id FROM spans")
+        self.assertEqual([row["span_id"] for row in rows], ["opencode:ses_1:tool:1"])
+        self.assertEqual(os.path.getsize(self.outbox), 0)
+
+
 def load_tests(loader, tests, pattern):
     return tests
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

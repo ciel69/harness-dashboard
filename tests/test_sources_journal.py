@@ -88,6 +88,35 @@ class JournalSourceTests(unittest.TestCase):
         self.assertEqual([p.code for p in result.problems], ["db-unreadable"])
         self.assertIn("db-unreadable: no such table", result.problems[0].render())
 
+    def test_version_one_journal_is_still_readable(self):
+        """A v1 file predates the trace tables: it has no trace rows, not a problem.
+
+        The fixture journal is a version 1 file, so this is the real backward
+        compatibility check: v2's `DB_SCHEMA_VERSION` must not reject it.
+        """
+        result = load_db_state(str(DB))
+        self.assertEqual(result.data["info"]["schemaVersion"], 1)
+        self.assertEqual(result.problems, [])
+        self.assertTrue(result.data["rows"], "the v1 fixture rendered no rows")
+        for table in ("sessions", "spans", "judgements"):
+            self.assertEqual(result.data[table], [], table)
+
+    def test_unknown_version_is_schema_unsupported(self):
+        """A journal from a newer writer than this one is one problem, not a guess."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "harness.db"
+            shutil.copyfile(DB, path)
+            conn = sqlite3.connect(str(path))
+            conn.execute("UPDATE schema_meta SET version = 99")
+            conn.commit()
+            conn.close()
+            result = load_db_state(str(path))
+        self.assertTrue(result.present)
+        self.assertEqual([p.code for p in result.problems], ["schema-unsupported"])
+        self.assertIn("version 99", result.problems[0].render())
+        self.assertEqual(result.data["rows"], [])
+        self.assertIn("schema-unsupported", result.data["warning"])
+
     def test_fingerprint_follows_the_events(self):
         """The fingerprint is `MAX(events.id)`: it moves on a new event only."""
         with tempfile.TemporaryDirectory() as tmp:
