@@ -120,9 +120,9 @@ def _minor(raw):
     """True for a value that is a number with a short unit: `38m`, `2.5h`, `900ms`.
 
     `12abc` and `abc` are not minor: the first may be a corrupted number and the
-    second is a word where a number belongs. A minor value is still malformed -
-    the claim is `4`, not `4-ish` - but it is a minor defect, and it never hides
-    a real key from `missing`.
+    second is a word where a number belongs. Both are malformed all the same -
+    the only difference is whether the entry says the value had a unit glued to
+    it - and a rejected key is never moved into `missing`.
     """
     if not re.match(r"^[0-9]", raw):
         return False
