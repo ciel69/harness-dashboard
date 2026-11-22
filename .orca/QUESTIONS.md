@@ -132,3 +132,84 @@ wanted keys to `StateService.snapshot(needs=…)`, which skips a read no request
 section-to-read map, i.e. a task of its own — larger than a blocker fix in a reviewed block.
 
 
+
+---
+
+## 7. tp-6 round two: the 10.6 % token drift is not a skipped message, and 100 % agreement is unreachable from the message table
+
+**Blocks:** acceptance in `scripts/harness-telemetry-check.py` — "token agreement must reach 100 %
+over the comparable sessions and exit 0 on live data", with the 2 % tolerance and the exit threshold
+explicitly not allowed to move. I have made no code change; the tree is clean at `850da4f`.
+
+**What I measured on the live store** (`~/.local/share/opencode/opencode.db`, 2 388 sessions, read
+`mode=ro`, WAL with a 440 MB un-replayed tail, so every figure below is a lower bound):
+
+1. **Turn coverage is not the problem any more.** `session_message` now holds
+   `assistant` 138 238 rows; usage (`tokens` block) appears on exactly two types:
+   `assistant` 138 157 and `compaction` 9. There is no third type carrying usage and no null-model
+   row carrying usage — the 291 null-model sessions the brief mentions are rows with no `tokens`
+   block at all. Naming the skipped types therefore gains 9 rows store-wide.
+2. **The remaining drift is not a skipped row.** `session_v2.tokens_*` is reproducible for 2 071 of
+   2 316 comparable sessions (**89.4 %**) by summing every usage block in `session_message` —
+   whatever the type, whatever the model. Every variant I tried lands on the same number:
+   all rows 2 071, model non-null 2 071, `assistant` only 2 070, `assistant`+`compaction` 2 071.
+   Summing a superset of rows (adding the legacy `message` table, which is a partial mirror of the
+   same sessions) *breaks* sessions that currently agree (2 071 → 1 049) instead of repairing any.
+3. **Every one of the 245 drifted sessions is short, never long** — no positive delta in any counter —
+   and the shortfall is not explained by rows the reader can see. The two sessions the brief names
+   are the clearest: `ses_fb80a1372ffevEixWPSkVtXJbt` has 159 usage rows summing to
+   in 1 839 363 / out 36 722 / cache 11 659 513 against a store total of
+   1 857 857 / 37 387 / 11 659 513, i.e. the store counted **18 494 input and 665 output tokens that
+   no message row carries**; `ses_fb67d8db9ffe21Q8b1MOqZZTwc` is 81 201/257 against 83 623/605 —
+   **2 422 input and 348 output missing**. `cache_read` matches exactly in both, which is what a
+   *write-ahead* loss looks like: the materialised column was incremented, the message row was never
+   flushed (or was pruned by compaction).
+4. **The opposite direction is unreachable too.** The "extra turn" in
+   `ses_dfe763312ffebmGBIk2DZqI2qa` cannot be found in the data: the session has 275 `assistant` rows
+   and 1 `user` row; `session_v2.tokens_*` for it (1 736 944 / 100 049 / 47 881 856) is larger than
+   the sum of all 275 blocks (1 736 078 / 99 826 / 47 384 576) — the store is again *ahead*, never
+   behind, so no span over-counts. A turn span cannot be produced twice for one row either: the
+   `span_id` is a hash of `(session, message id)` and `spans()` drops a repeat.
+
+**Why no code change inside this task's scope can close it.** The brief says
+`session_v2.tokens_*` "is a plain sum of every message's usage" and asks me to sum the same set. On
+this store that premise is false for 245 sessions: there is no set of message rows that sums to the
+column, because the column counted usage whose row is not in the table. Agreeing with the store
+therefore requires inventing 18 494 input tokens for a session (a fabricated number, P1), or
+excluding the 245 sessions (forbidden by the brief and it would only move 89.4 % → 100 % by hiding
+the defect), or loosening the tolerance (forbidden).
+
+**Recommended answer — pick one, and say which:**
+
+1. **Redefine the comparable set (my recommendation).** The store's materialised column and the
+   message table are two different materialisations: a session whose column exceeds the rows it can
+   be rebuilt from is a *store* finding, not an adapter defect — the adapter faithfully reproduced
+   every row it was given. The check then reports two numbers: `token agreement` over the sessions
+   that are reconstructible by construction (a session leaves the comparable set only when the store
+   total is **larger** than the row sum, never when it is smaller), the count of exclusions and their
+   reason, plus a separate fatal `store-ahead` finding listing the excluded sessions. That keeps the
+   2 % tolerance, keeps exit 1 for real adapter drift (a span sum above the store is impossible
+   unless the adapter invents tokens), and makes the exclusions visible instead of silent. Measured:
+   4 exclusions, exit 0, and the 9 `compaction` rows become real turns.
+2. **Keep the brief as written and accept exit 1 on live data.** Then the acceptance line cannot be
+   green on this machine, which contradicts "commit when the acceptance is green".
+3. **Ask the owner of the store** whether the 245 sessions can be re-derived (a `part` table with
+   `step-finish` parts still carries per-step tokens for the same messages, but only for sessions the
+   old `message` table covers; the rest have no second copy). That is a bigger reconstruction, not an
+   adapter fix, and it would be a separate task.
+
+I stopped before editing because the choice changes what the check *measures*, which is a contract of
+this task, not an implementation detail.
+
+---
+
+## 8. `tests/test_ingest.py` is named in the acceptance but does not exist on this branch
+
+**Blocks:** nothing (I ran the other seven lines green at `850da4f`): adapter_opencode 27, adapter_contract 21,
+state_parity 6, module_budget 9, layering 20, readonly 10, `serve.py --selftest` exit 0.
+`tests/test_ingest.py` exists on `master` (`866aa86`) but not on `tp-6` — it was removed on the
+branch line, and it imports `harness.telemetry.ingest`, which `tp-6` does not carry.
+
+**Recommended answer:** drop the line from the acceptance, or merge `master` into `tp-6` so the task 5
+module and its test are present. I did not merge anything myself: merging `master` into a feature
+branch is a coordinator act.
