@@ -10,11 +10,13 @@ that hands it `ccusage`.
 measurement of 22 Nov 2026):
 
 * **`token-drift` - fatal, exit 1.** The sum of a session's `turn` spans against
-  the sum of *that session's own usage rows*, computed by the same reader that
-  builds the spans. One turn span is one assistant message carrying that
-  message's `tokens` block, so the two sum to the same number by construction. It
-  fires only when the adapter drops or duplicates a row, and the fix is then in
-  the adapter.
+  the sum of *that session's own usage rows*, both built from **one** read of the
+  transcript. One turn span is one assistant message carrying that message's
+  `tokens` block, so the four counters (`input`, `output`, `cache_read`,
+  `reasoning`) are equal by construction and the comparison is an equality, not a
+  percentage. It fires when the adapter drops or duplicates a row, and the fix is
+  then in the adapter. This is the adapter's **internal consistency**, not a
+  verification of the store against anything.
 * **`store-token-gap` - printed, exit 0.** Where the store's materialised
   `session_v2.tokens_*` column disagrees with the sum of its own message rows, the
   session and the two figures are named. This is a finding about OpenCode's
@@ -29,10 +31,13 @@ and silent about the thing it can. Split, each half has one owner.
 
 Three smaller decisions:
 
-* **A tolerance of 2 %, not an exact equality.** The store is written while it is
-  read: a message row may land between the span read and the row-sum read. It
-  applies to `token-drift` over the row-sum, where an emerging row is visible as a
-  drift of at most one message.
+* **`token-drift` is an exact equality, per counter, with no tolerance.** The
+  caller reads the transcript **once** and builds both sides from that one read
+  (`transcript.read_transcript` -> `per_turn_counters` yields the rows in
+  `time_created` order, and the spans are built from the same list), so the two
+  sides cannot see two snapshots and an exact comparison cannot be tuned. The
+  only tolerance left in this module is `store-token-gap`'s, over a column the
+  adapter does not own.
 * **`rate-drift` never fails the check.** A rate difference is a finding. A check
   that went red on it would be switched off within a week, and then the fatal
   half would stop being read too (the task's own words).
@@ -66,9 +71,11 @@ COVERAGE_FLOOR_PCT = 95.0
 # are a rate finding, not two roundings of one tariff.
 RATE_SPREAD = 1.05
 
-# The relative difference a token-drift comparison forgives (see the docstring).
-# The original measurement's 2 % bar (`docs/telemetry-plane.md` 8.5) is the one
-# still applied; it is not moved to make a number green.
+# The relative difference a **store-token-gap** comparison forgives: the column
+# is OpenCode's own storage, not this module's, and two independent measurements
+# of the same store minutes apart disagreed by 743 sessions. It is the original
+# measurement's 2 % bar (`docs/telemetry-plane.md` 8.5) and is not moved to make
+# a number green. `token-drift` does not use it - see `spans_cover_rows`.
 TOLERANCE = TOKEN_AGREEMENT_TOLERANCE = 0.02
 
 # The four counters a turn sum reports, under the store's own per-message names.
@@ -173,7 +180,7 @@ def token_agreement(rows):
 
     `rows` is `[(session, verdict_or_None)]`, one per session tried. A `None`
     verdict is a session the store gives no comparable counter for and is not
-    counted either way - an agreement percentage must not be raised by a session
+    counted either way - a count of agreements must not be raised by a session
     that was never compared.
     """
     compared = [verdict for _session, verdict in rows if verdict is not None]
@@ -183,69 +190,54 @@ def token_agreement(rows):
     return 100.0 * agreed / len(compared), len(compared)
 
 
-def spans_cover_rows(span_total, row_total, one_turn=None):
-    """True when a span sum accounts for its rows, allowing for a write mid-read.
+def spans_cover_rows(span_total, row_total):
+    """True when a span sum equals its rows on one counter - an exact equality.
 
-    `drift_rows` reads the spans and the rows in two passes over a store OpenCode
-    is writing to, and the session doing the work writes a message per tool call.
-    A row that lands between the passes makes `row_total` larger than
-    `span_total`; that is growth, and the next run sees it.
+    Both totals are built from **one** read of the transcript (the caller reads
+    the rows once, builds the spans from those rows and sums the same rows), so
+    there is no second snapshot to forgive and no tolerance to tune: the two
+    numbers are equal or the adapter dropped / duplicated a row. The former
+    `max(2 % * row_total, one_turn)` allowance is gone, because it let a whole
+    heavy turn's `cache_read` excuse a lost `input` on every other counter.
 
-    Growth is bounded by what one write can add: the largest counter of a single
-    message in a session's rows, `one_turn` (default 0 for a caller with no such
-    figure). A span sum *above* its rows is a duplicated row and never growth,
-    and a shortfall past `max(TOLERANCE * row_total, one_turn)` is the adapter
-    having lost a row.
+    `None` on either side is "not comparable" and is False - the caller decides
+    whether a session with no counters is comparable at all. Zero on both sides
+    is a real agreement (`0 == 0`).
     """
     if span_total is None or row_total is None:
         return False
-    if row_total == 0:
-        return span_total == 0
-    if span_total > row_total:
-        return False
-    allowed = max(abs(row_total) * TOLERANCE, one_turn or 0)
-    return abs(row_total - span_total) <= allowed
-
-
-def largest_row(rows):
-    """The biggest single-message contribution, over the counters: what one write adds.
-
-    `rows` are the `(row, entry, counters)` a `row_token_sum` was taken over; the
-    answer is the largest counter any one row carries, which is the most a message
-    landing between two reads can add to the sum. A session with no counters gives
-    `0`.
-    """
-    biggest = 0
-    for _row, _entry, counters in rows:
-        for name in COUNTERS:
-            value = counters.get("cache_read") if name == "cached" else counters.get(name)
-            if isinstance(value, int) and not isinstance(value, bool) and value > biggest:
-                biggest = value
-    return biggest
+    return span_total == row_total
 
 
 def store_gaps(rows):
-    """`[(session, gap_by_counter)]` of the sessions whose column beats its rows.
+    """`[(session, ahead_by_counter, behind_by_counter)]` of the store's own column.
 
     `rows` is `[(session, span_sum, column_sum_or_None)]`: the span sum and the
-    materialised column sum for one session. Only a session where a counter of the
-    column is **beyond** the row sum (by more than `TOLERANCE`) is a gap - a
-    column below its rows is a store total that lagged a write, not the finding
-    this check names. A `None` column is not comparable and is skipped.
+    materialised column sum for one session - both the store's own rows, so this
+    is the one comparison where the store is judged against itself.
+
+    **Both directions are reported.** `ahead` is a counter where the column is
+    beyond its rows by more than `TOLERANCE` (a row the store counted and did not
+    keep); `behind` is a counter where the column is short of its rows (a total
+    that lagged a write, or rows the column never counted). A session is listed
+    when either direction has a counter; a `None` column is not comparable and a
+    `None` counter is skipped, never read as zero.
     """
     out = []
     for session, got, wanted in rows:
         if not wanted:
             continue
-        delta = {}
+        ahead, behind = {}, {}
         for name in COUNTERS:
             if wanted.get(name) is None:
                 continue
-            missing = (wanted[name] or 0) - (got.get(name) or 0)
-            if missing > 0 and not _within(got.get(name), wanted[name]):
-                delta[name] = missing
-        if delta:
-            out.append((session, delta))
+            difference = (wanted[name] or 0) - (got.get(name) or 0)
+            if difference > 0 and not _within(got.get(name), wanted[name]):
+                ahead[name] = difference
+            elif difference < 0 and not _within(got.get(name), wanted[name]):
+                behind[name] = -difference
+        if ahead or behind:
+            out.append((session, ahead, behind))
     return out
 
 

@@ -19,16 +19,19 @@ What is measured, and what is fatal:
    1, because the adapter and the store have stopped describing one session.
 2. **turn coverage** - sessions with at least one `turn` span (floor 95 %).
 3. **red `token-drift`** - the sum of a session's `turn` spans against the sum of
-   that session's own usage rows, both taken from the reader that builds the
-   spans. This is the adapter's own consistency and it must be 100 % by
-   construction; a session below it is a dropped or duplicated row and **exits
-   1**. The 2 % tolerance applies over the row sum.
-4. **`store-token-gap`** - where `session_v2.tokens_*` disagrees with the sum of
-   its own message rows, the session and both figures are named. Printed, **never
-   fatal**: the column is OpenCode's storage, not this adapter, and it is not a
-   reproducible oracle (two measurements of the same store minutes apart differed
-   by 743 sessions). A column below its rows is not reported; only one ahead is,
-   because that is a row the store counted and did not keep.
+   that session's own usage rows, **both built from one read of the transcript**
+   (`read_transcript` once, then `per_turn_counters` -> spans and rows). This is
+   the adapter's **internal consistency**, not a verification of the store
+   against anything, and it is an **exact equality per counter** (`input`,
+   `output`, `cache_read`, `reasoning`) because one read cannot see two
+   snapshots. Any inequality is a dropped or duplicated row and **exits 1**.
+4. **`store-token-gap`** - the one comparison where the store is judged against
+   itself: where `session_v2.tokens_*` disagrees with the sum of its own message
+   rows, both directions are printed as separate counts (the column **ahead** of
+   its rows - a row the store counted and did not keep - and **behind** them - a
+   total that lagged), with the sessions named. Never fatal: the column is
+   OpenCode's storage, not this adapter, and it is not a reproducible oracle
+   (two measurements of the same store minutes apart differed by 743 sessions).
 5. **rate drift** - the cost implied by the recorded tokens against the model
    tariff, compared with `ccusage` when it answers. Printed, **never fatal**.
 
@@ -62,21 +65,28 @@ ASSISTANT = "assistant"
 GAP_LIST = 20
 
 
-def _spans(instance, session_id):
-    """The adapter's spans for one session id, as a real `RawSession`."""
-    return instance.spans(RawSession(id=session_id, runtime=telemetry.RUNTIME,
-                                     origin="interactive", started_at=""))
+def _spans(instance, session_id, transcript=None):
+    """The adapter's spans for one session id, as a real `RawSession`.
 
-
-def _session_rows(instance, session_id):
-    """`(row, entry, counters)` of one session's usage rows, in append order.
-
-    The rows the spans are built from, read through the same transcript reader
-    and ordered by the same function, so `telemetry.row_token_sum` and
-    `telemetry.turn_sum` cannot disagree about what the store holds.
+    `transcript` is the one read to build them from. When it is given, the spans
+    are built from **that** read's rows, so the span side and the row side of
+    `token-drift` can never see two snapshots of the store; when it is not, the
+    adapter reads the store itself (the work half and coverage only count spans
+    and never compare them with rows, so they do not need the shared read).
     """
-    record = read_transcript(instance.store, instance.state_dir,
-                             session_id=session_id)["sessions"].get(session_id)
+    return instance.spans(RawSession(id=session_id, runtime=telemetry.RUNTIME,
+                                     origin="interactive", started_at=""),
+                          transcript=transcript)
+
+
+def _session_rows(transcript, session_id):
+    """`(row, entry, counters)` of one session's usage rows, from `transcript`.
+
+    The rows the spans are built from - `transcript.per_turn_counters` over the
+    same `messages` list the adapter turns into spans - so `telemetry.row_token_sum`
+    and `telemetry.turn_sum` cannot disagree about what the store holds.
+    """
+    record = (transcript.get("sessions") or {}).get(session_id)
     if record is None:
         return []
     return per_turn_counters([row for row in record["messages"] if row[2] == ASSISTANT])
@@ -93,7 +103,7 @@ def work_rows(instance, transcript, facts):
     rows = []
     for session_id in sorted(transcript.get("sessions") or {}):
         fact = facts.get(session_id) or {}
-        spans = _spans(instance, session_id)
+        spans = _spans(instance, session_id, transcript)
         turns, tools, _errors = telemetry.work_totals(spans)
         rows.append((session_id, telemetry.compare_work(spans, fact), turns, tools,
                      fact.get("turn_count") or 0, fact.get("tool_calls") or 0))
@@ -103,31 +113,25 @@ def work_rows(instance, transcript, facts):
 def drift_rows(instance, transcript):
     """`[(session, verdict)]` - the span sum against the session's own rows.
 
-    The one comparison the adapter owns: both sides read the same rows, so a
-    `TOKEN_DRIFT` here is the adapter having dropped or duplicated a message. A
-    session whose rows carry no counter at all is `None`: nothing to compare.
+    The one comparison the adapter owns: both sides come from the **one**
+    `transcript` read the caller already made - the spans from the same
+    `messages` list the row sum is taken over - so this is the adapter's
+    **internal consistency**, not a verification of the store against anything.
 
-    The span read and the row read are two reads of a store that is being written
-    while it is read - the session doing the work writes a message per tool call -
-    so growth is expected and only a shortfall is drift: a row (and so a turn)
-    that landed between the two reads makes the rows ahead of the spans. What is
-    never expected is the spans summing to **more** than the rows, which is a
-    duplicated row, or to less than the rows beyond what a message can add.
-
-    Growth is bounded rather than ignored: `telemetry.row_token_sum` is the row
-    side and `telemetry.grew` decides, so the rule is one function the
-    `StoreGapTests` and `ReconcileTests` both exercise.
+    The comparison is an **exact equality per counter** (`telemetry.spans_cover_rows`):
+    with one read there is no second snapshot for a write to land between, so
+    there is no tolerance, and a `TOKEN_DRIFT` here is the adapter having dropped
+    or duplicated a message. A session whose rows carry no counter at all is
+    `None`: nothing to compare.
     """
     rows = []
     for session_id in sorted(transcript.get("sessions") or {}):
-        got = telemetry.turn_sum(_spans(instance, session_id))
-        counters = _session_rows(instance, session_id)
-        wanted = telemetry.row_token_sum(counters)
+        got = telemetry.turn_sum(_spans(instance, session_id, transcript))
+        wanted = telemetry.row_token_sum(_session_rows(transcript, session_id))
         if not any(wanted[name] for name in telemetry.COUNTERS):
             rows.append((session_id, None))
             continue
-        one_turn = telemetry.largest_row(counters)
-        agrees = all(telemetry.spans_cover_rows(got[name], wanted[name], one_turn)
+        agrees = all(telemetry.spans_cover_rows(got[name], wanted[name])
                      for name in telemetry.COUNTERS)
         rows.append((session_id, telemetry.AGREE if agrees else telemetry.TOKEN_DRIFT))
     return rows
@@ -137,9 +141,10 @@ def gap_rows(instance, transcript):
     """`[(session, span_sum, column_sum_or_None)]` for `telemetry.store_gaps`.
 
     The column side is the store's own materialised total, carried on the session
-    row by `read_transcript`; the span sum is what the adapter read from the rows.
+    row by `read_transcript`; the span sum is what the adapter read from the rows,
+    from the same one read.
     """
-    return [(session_id, telemetry.turn_sum(_spans(instance, session_id)),
+    return [(session_id, telemetry.turn_sum(_spans(instance, session_id, transcript)),
              (record["session"] or {}).get("token_totals"))
             for session_id, record in sorted((transcript.get("sessions") or {}).items())]
 
@@ -155,27 +160,43 @@ def rate_report(instance, transcript, weights):
         weight = priced.get(session_id)
         if not isinstance(weight, (int, float)) or isinstance(weight, bool) or weight <= 0:
             continue
-        implied = sum(span.cost_rub or 0.0 for span in _spans(instance, session_id)
+        implied = sum(span.cost_rub or 0.0
+                      for span in _spans(instance, session_id, transcript)
                       if span.kind == "turn")
         pairs.append((session_id, implied, float(weight)))
     return telemetry.rate_verdict(pairs)
 
 
 def _print_gaps(store_gap):
-    """Name every session the store's column beats its own rows on."""
-    if not store_gap:
+    """Name the store's column disagreeing with its rows, in **both** directions.
+
+    `store_gap` is `telemetry.store_gaps`' `[(session, ahead, behind)]`. Both
+    directions get their own count and their own lines: a column *behind* its rows
+    is a lagging total or rows the column never counted, and hiding it was a
+    one-sided report.
+    """
+    ahead = [(session, delta) for session, delta, _behind in store_gap if delta]
+    behind = [(session, delta) for session, _ahead, delta in store_gap if delta]
+    if not ahead and not behind:
         print("store-token-gap: none (every column agrees with the sum of its own rows)")
         return
-    missing = sum(sum(delta.values()) for _session, delta in store_gap)
     print("store-token-gap: %d session(s) where session_v2 tokens_* exceeds the sum of "
-          "its own rows, %d tokens missing in total (a finding about the store, not "
-          "the adapter)" % (len(store_gap), missing))
-    for session_id, delta in store_gap[:GAP_LIST]:
-        print("  %s %s: column - rows = %s"
+          "its own rows (%d tokens missing in total), %d session(s) where it is below "
+          "them (%d tokens unaccounted) - a finding about the store, not the adapter"
+          % (len(ahead), sum(sum(delta.values()) for _session, delta in ahead),
+             len(behind), sum(sum(delta.values()) for _session, delta in behind)))
+    for session_id, delta in ahead[:GAP_LIST]:
+        print("  %s %s ahead: column exceeds rows by %s"
               % (telemetry.STORE_GAP, session_id,
-                 ", ".join("%s -%d" % (name, value) for name, value in delta.items())))
-    if len(store_gap) > GAP_LIST:
-        print("  ... and %d more" % (len(store_gap) - GAP_LIST))
+                 ", ".join("%s +%d" % (name, value) for name, value in delta.items())))
+    if len(ahead) > GAP_LIST:
+        print("  ... and %d more ahead" % (len(ahead) - GAP_LIST))
+    for session_id, delta in behind[:GAP_LIST]:
+        print("  %s %s behind: rows exceed column by %s"
+              % (telemetry.STORE_GAP, session_id,
+                 ", ".join("%s +%d" % (name, value) for name, value in delta.items())))
+    if len(behind) > GAP_LIST:
+        print("  ... and %d more behind" % (len(behind) - GAP_LIST))
 
 
 def main(argv=None):
@@ -222,13 +243,14 @@ def main(argv=None):
         print("turn coverage: no session in the store")
 
     drift = drift_rows(instance, transcript)
-    drift_pct, drift_compared = telemetry.token_agreement(drift)
-    if drift_compared:
-        print("token drift: %.1f %% of %d comparable sessions (turn spans against the "
-              "session's own usage rows, tolerance %.0f %%)"
-              % (drift_pct, drift_compared, telemetry.TOKEN_AGREEMENT_TOLERANCE * 100))
+    compared = [verdict for _sid, verdict in drift if verdict is not None]
+    if compared:
+        print("adapter internal consistency: %d of %d comparable sessions (turn spans "
+              "sum exactly to their own rows, per counter, from one read)"
+              % (compared.count(telemetry.AGREE), len(compared)))
     else:
-        print("token drift: no comparable session (no row carries a token block)")
+        print("adapter internal consistency: no comparable session (no row carries a "
+              "token block)")
     for session_id, verdict in drift:
         if verdict == telemetry.TOKEN_DRIFT:
             print("  %s %s: turn spans do not sum to the session's own rows"

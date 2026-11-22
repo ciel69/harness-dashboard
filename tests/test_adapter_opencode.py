@@ -17,9 +17,9 @@ Six properties the brief names, one test class each, plus the reconciliation:
 * a message with an error record surfaces `status: "error"` and its class.
 
 `ReconcileTests` is the `token-drift` half: `sources/telemetry.py` is arithmetic,
-so a drifted store is a deliberate fixture rather than a broken one.
-`StoreGapTests` is its sibling: the store's own column ahead of its own rows is a
-printed finding with exit 0, never a fatal `token-drift`.
+so a drifted store is a deliberate fixture rather than a broken one. `StoreGapTests`
+is its sibling: the store's own column disagreeing with its own rows - ahead or
+behind - is a printed finding with exit 0, never a fatal `token-drift`.
 
 Stdlib only, no network, no writes outside temp dirs.
 """
@@ -30,7 +30,6 @@ import contextlib
 import io
 import json
 import importlib.util
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -409,28 +408,21 @@ class ReconcileTests(unittest.TestCase):
         spec.loader.exec_module(check)
         # The store is honest, so the check passes ...
         self.assertEqual(check.main(["--store", str(self.store)]), 0)
-        # ... and a message row written between the spans' read and the facts'
-        # read is exactly the drift the check exists for: the store's turn count
-        # moves and the spans no longer describe it.
-        original = check.work_rows
+        # ... and a store fact the spans no longer reproduce (a turn the adapter
+        # cannot reach) is exactly the drift the check exists for: the session
+        # fact's `turn_count` moves and the spans do not describe it.
+        original = check._sessions_by_id
 
-        def late_row(instance, transcript, facts):
-            connection = sqlite3.connect(str(self.store))
-            try:
-                connection.execute(
-                    "INSERT INTO session_message (id, session_id, type, seq, time_created, "
-                    "data) VALUES ('late', 'ses_a', 'assistant', 99, 1794000009000, ?)",
-                    (json.dumps({"tokens": opencode_store.tokens(inn=1), "content": []}),))
-                connection.commit()
-            finally:
-                connection.close()
-            return original(instance, transcript, facts)
+        def extra_turn(store, state_dir):
+            facts = original(store, state_dir)
+            facts["ses_a"] = dict(facts["ses_a"], turn_count=facts["ses_a"]["turn_count"] + 1)
+            return facts
 
-        check.work_rows = late_row
+        check._sessions_by_id = extra_turn
         try:
             self.assertEqual(check.main(["--store", str(self.store)]), 1)
         finally:
-            check.work_rows = original
+            check._sessions_by_id = original
 
     def test_rate_drift_never_fails_the_check(self):
         """A rate finding is printed; `rate_verdict` has no failing exit path."""
@@ -469,12 +461,43 @@ class ReconcileTests(unittest.TestCase):
         original = check._spans
         self.assertEqual(check.main(["--store", str(self.store)]), 0)
 
-        def dropping(instance, session_id):
-            spans = original(instance, session_id)
+        def dropping(instance, session_id, transcript=None):
+            spans = original(instance, session_id, transcript)
             turns = [span for span in spans if span.kind == "turn"][1:]
             return turns + [span for span in spans if span.kind == "tool"]
 
         check._spans = dropping
+        try:
+            self.assertEqual(check.main(["--store", str(self.store)]), 1)
+        finally:
+            check._spans = original
+
+    def test_a_lost_input_under_a_heavy_cache_read_is_drift(self):
+        """A turn whose `input` vanished while another turn's `cache_read` is huge.
+
+        This is what the old `max(2 % * rows, largest_row)` tolerance let through:
+        the single largest counter in the session was a `cache_read` of 40 000, and
+        that number excused a *whole* `input` turn being lost on every counter. With
+        both sides built from one read the comparison is an exact equality, so the
+        lost `input` is a `token-drift` and the check exits 1.
+        """
+        tokens = [
+            opencode_store.tokens(inn=1, out=1, read=30000),
+            opencode_store.tokens(inn=20000, out=1, read=10000),
+            opencode_store.tokens(inn=2, out=1, read=40000),
+        ]
+        opencode_store.build(self.store, [session("ses_a", None, chat("m", tokens))])
+        check = check_module()
+        original = check._spans
+        self.assertEqual(check.main(["--store", str(self.store)]), 0)
+
+        def losing_input(instance, session_id, transcript=None):
+            spans = original(instance, session_id, transcript)
+            turn = [span for span in spans if span.kind == "turn"][1]
+            turn.tokens_in = 0
+            return spans
+
+        check._spans = losing_input
         try:
             self.assertEqual(check.main(["--store", str(self.store)]), 1)
         finally:
@@ -518,7 +541,7 @@ class StoreGapTests(unittest.TestCase):
         self.build(tokens_input=29030 + 1676 + 193 + 18494)
         transcript = read_transcript(str(self.store))
         self.assertEqual(telemetry.store_gaps(self.check.gap_rows(self.adapter(), transcript)),
-                         [("ses_a", {"input": 18494})])
+                         [("ses_a", {"input": 18494}, {})])
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             self.assertEqual(self.check.main(["--store", str(self.store)]), 0)
@@ -528,38 +551,63 @@ class StoreGapTests(unittest.TestCase):
         self.assertIn("18494 tokens missing", report)
         self.assertIn("telemetry-check: OK", report)
 
+    def test_a_column_behind_its_rows_is_printed_as_its_own_direction(self):
+        """A column short of its rows is reported too, in the `behind` direction.
+
+        This is the session the one-sided report hid: the column never counted
+        7 000 input tokens its own rows carry. It is a finding about the store,
+        so it is printed and the exit code stays 0, but it is counted separately
+        from the sessions where the column is ahead.
+        """
+        self.build(tokens_input=29030 + 1676 + 193 - 7000)
+        transcript = read_transcript(str(self.store))
+        self.assertEqual(telemetry.store_gaps(self.check.gap_rows(self.adapter(), transcript)),
+                         [("ses_a", {}, {"input": 7000})])
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(self.check.main(["--store", str(self.store)]), 0)
+        report = printed.getvalue()
+        self.assertIn("0 session(s) where session_v2 tokens_* exceeds", report)
+        self.assertIn("1 session(s) where it is below", report)
+        self.assertIn("ses_a behind: rows exceed column by input +7000", report)
+        self.assertIn("telemetry-check: OK", report)
+
     def test_the_gap_report_names_the_session_and_the_missing_tokens(self):
-        """`store_gaps` carries the session and the per-counter shortfall."""
+        """`store_gaps` carries the session and both per-counter directions."""
         gaps = telemetry.store_gaps([
             ("ses_a", {"input": 100, "output": 10, "cached": 0, "reasoning": 0},
              {"input": 160, "output": 10, "cached": 0, "reasoning": 0}),
             ("ses_b", {"input": 100, "output": 10, "cached": 0, "reasoning": 0},
              {"input": 100, "output": 10, "cached": 0, "reasoning": 0}),
+            ("ses_c", {"input": 160, "output": 10, "cached": 0, "reasoning": 0},
+             {"input": 100, "output": 10, "cached": 0, "reasoning": 0}),
         ])
-        self.assertEqual(gaps, [("ses_a", {"input": 60})])
+        self.assertEqual(gaps, [("ses_a", {"input": 60}, {}),
+                                ("ses_c", {}, {"input": 60})])
 
-    def test_a_column_behind_its_rows_is_not_a_gap(self):
-        """A column that has not caught up yet is a lagging write, not a finding."""
+    def test_a_column_matching_its_rows_is_not_a_gap(self):
+        """A column equal to its rows is no finding, in either direction."""
         self.assertEqual(telemetry.store_gaps([
             ("ses_a", {"input": 160, "output": 10, "cached": 0, "reasoning": 0},
-             {"input": 100, "output": 10, "cached": 0, "reasoning": 0})]), [])
+             {"input": 160, "output": 10, "cached": 0, "reasoning": 0})]), [])
 
 
 class GrowthTests(unittest.TestCase):
-    """A message written between the span read and the row read is not drift."""
+    """With one read there is no growth to forgive: the comparison is equality."""
 
-    def test_rows_ahead_of_spans_within_one_turn_is_growth(self):
-        """The store grew by one message while it was read: not drift."""
-        self.assertTrue(telemetry.spans_cover_rows(100, 140, one_turn=40))
+    def test_equal_sums_agree_and_any_shortfall_is_drift(self):
+        """`spans_cover_rows` is `==`, in both directions, with no tolerance."""
         self.assertTrue(telemetry.spans_cover_rows(100, 100))
+        self.assertTrue(telemetry.spans_cover_rows(0, 0))
+        # One token either way is drift: no 2 %, no one-turn allowance.
+        self.assertFalse(telemetry.spans_cover_rows(100, 140))
+        self.assertFalse(telemetry.spans_cover_rows(140, 100))
+        self.assertFalse(telemetry.spans_cover_rows(1000, 2000))
 
-    def test_spans_ahead_of_rows_is_drift(self):
-        """A span sum above its own rows is a duplicated row, never growth."""
-        self.assertFalse(telemetry.spans_cover_rows(140, 100, one_turn=40))
-
-    def test_a_shortfall_beyond_one_turn_is_drift(self):
-        """A gap wider than one write can explain is a lost row."""
-        self.assertFalse(telemetry.spans_cover_rows(1000, 2000, one_turn=40))
+    def test_a_missing_side_is_not_an_agreement(self):
+        """`None` is "not comparable", never a pass that would raise the percentage."""
+        self.assertFalse(telemetry.spans_cover_rows(None, 0))
+        self.assertFalse(telemetry.spans_cover_rows(0, None))
 
 
 class TranscriptReaderTests(StoreCase):

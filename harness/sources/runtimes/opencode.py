@@ -14,7 +14,6 @@ What it reads and where the shape comes from:
     sessions(since)  session_v2 + session_message, through `session_facts`,
                      never a second connection with SQL of its own
     spans(session)   one `turn` per assistant message, one `tool` per tool part
-
 Three decisions are made here rather than left to a caller:
 
 * **`capability` says `ttft: "none"` although the store has `firstToken`.** The
@@ -316,7 +315,7 @@ class OpenCodeAdapter:
         out.sort(key=lambda item: (item.started_at, item.id))
         return out
 
-    def spans(self, session: RawSession) -> list:
+    def spans(self, session: RawSession, transcript: Optional[dict] = None) -> list:
         """The turn and tool spans of one session, in the store's message order.
 
         `read_transcript` is given the session id, so it reads that session's
@@ -325,9 +324,18 @@ class OpenCodeAdapter:
         have gives `[]`, never an exception - a collector probing every adapter
         must not need to know which ones have data. A `span_id` seen twice in one
         session is kept once: the caller writes into `spans` upserting on it.
+
+        `transcript` is an **optional pre-read of the store** (`read_transcript`
+        output). A reconciliation that also sums the same session's rows passes
+        its one read here, so the spans and the row sum are built from the same
+        snapshot and can be compared exactly - no tolerance for a write landing
+        between two reads. The contract still calls `spans(session)` and a
+        missing `transcript` reads the store itself.
         """
-        record = read_transcript(self.store, self.state_dir,
-                                 session_id=session.id)["sessions"].get(session.id)
+        if transcript is None:
+            transcript = read_transcript(self.store, self.state_dir,
+                                         session_id=session.id)
+        record = (transcript.get("sessions") or {}).get(session.id)
         if record is None:
             return []
         joined = join_of(record["session"].get("directory"))
