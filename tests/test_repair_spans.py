@@ -8,10 +8,14 @@ tree is flat.
 
     py -3 tests/test_repair_spans.py
 
-Five cases on a throwaway `harness.db` built by the writer itself: the plan
+Twelve cases on a throwaway `harness.db` built by the writer itself: the plan
 moves only rows whose session exists, the join count goes 0 -> all, the tree
 nests, a second run moves nothing, and a row with no session record is left
-alone. Stdlib only, nothing outside a temp dir.
+alone. Round two added the cases the live file needs: a namespaced row is
+skipped, a raw id with a colon in its hash is not mangled, `parent_span_id` is
+rewritten only when its target moves, a raw duplicate of a namespaced row is
+deleted and counted, and a busy file refuses cleanly with every row intact.
+Stdlib only, nothing outside a temp dir.
 """
 
 from __future__ import annotations
@@ -119,7 +123,7 @@ class RepairTests(unittest.TestCase):
         again = self.repair.repair(path)
 
         self.assertEqual((again["before"], again["after"]), (1, 1))
-        self.assertEqual((again["moved"], again["left"]), (0, 1))
+        self.assertEqual((again["moved"], again["duplicates"], again["left"]), (0, 0, 1))
 
     def test_a_span_without_its_session_record_is_left_alone(self):
         """The repair never invents a session; such a row keeps its raw id."""
@@ -142,6 +146,100 @@ class RepairTests(unittest.TestCase):
         self.assertEqual((result["before"], result["after"]), (1, 1))
         self.assertEqual(result["moved"], 0)
 
+    def test_an_already_namespaced_row_with_a_stale_session_is_skipped(self):
+        """The docstring is true for `session_id` too: a namespaced span is skipped.
+
+        The adapter fix means a new span can arrive with a namespaced `span_id`
+        while its `session_id` is still raw (a live row written between the two
+        commits). Such a row must not be prefixed a second time: its `span_id`
+        is already the record form, so the join is what needs the fix, and the
+        row is a plain move that does not touch the id.
+        """
+        path = journal(self.tmp, spans=[
+            ("opencode:opencode:ses_a:turn:1111", "ses_a", None)])
+
+        result = self.repair.repair(path)
+
+        rows = self.spans(path)
+        self.assertEqual(list(rows), ["opencode:opencode:ses_a:turn:1111"])
+        self.assertEqual(rows["opencode:opencode:ses_a:turn:1111"][0], "opencode:ses_a")
+        self.assertEqual((result["moved"], result["skipped"], result["duplicates"]),
+                         (1, 1, 0))
+        self.assertEqual((result["before"], result["after"]), (0, 1))
+    def test_a_namespaced_row_with_a_namespaced_session_is_a_no_op(self):
+        """Both halves are record form: nothing moves, on the first run or the second."""
+        path = journal(self.tmp, spans=[
+            ("opencode:opencode:ses_a:turn:1111", "opencode:ses_a", None)])
+
+        result = self.repair.repair(path)
+        again = self.repair.repair(path)
+
+        self.assertEqual((result["moved"], result["duplicates"], result["left"]), (0, 0, 1))
+        self.assertEqual((again["moved"], again["duplicates"]), (0, 0))
+        self.assertIn("opencode:opencode:ses_a:turn:1111", self.spans(path))
+
+    def test_a_raw_id_with_a_colon_in_its_hash_is_not_mangled(self):
+        """The session segment is found by position, not by `in`: a tool's call id may echo it."""
+        path = journal(self.tmp, spans=[
+            ("opencode:ses_a:tool:call_ses_a_xyz", "ses_a",
+             "opencode:ses_a:turn:1111")],)
+
+        self.repair.repair(path)
+
+        self.assertIn("opencode:opencode:ses_a:tool:call_ses_a_xyz", self.spans(path))
+
+    def test_a_parent_is_rewritten_only_when_its_target_moves(self):
+        """A moved parent is renamed in the child; a parent outside the plan is kept."""
+        path = journal(self.tmp, sessions=("opencode:ses_a", "opencode:ses_b"), spans=[
+            ("opencode:ses_a:turn:1111", "ses_a", None),
+            ("opencode:ses_a:tool:2222", "ses_a", "opencode:ses_a:turn:1111"),
+            # The parent is a row that will not move (its session is absent).
+            ("opencode:ses_b:tool:4444", "ses_b", "opencode:ses_c:turn:5555")])
+
+        self.repair.repair(path)
+
+        rows = self.spans(path)
+        self.assertEqual(rows["opencode:opencode:ses_a:tool:2222"][1],
+                         "opencode:opencode:ses_a:turn:1111")
+        self.assertEqual(rows["opencode:opencode:ses_b:tool:4444"][1],
+                         "opencode:ses_c:turn:5555")
+
+    def test_a_raw_duplicate_of_a_namespaced_row_is_deleted_and_counted(self):
+        """The raw twin goes, the namespaced row stays, and the report says so."""
+        path = journal(self.tmp, spans=[
+            ("opencode:opencode:ses_a:turn:1111", "opencode:ses_a", None),
+            ("opencode:ses_a:turn:1111", "ses_a", None)])
+
+        result = self.repair.repair(path)
+
+        rows = self.spans(path)
+        self.assertEqual(list(rows), ["opencode:opencode:ses_a:turn:1111"])
+        self.assertEqual(rows["opencode:opencode:ses_a:turn:1111"][0], "opencode:ses_a")
+        self.assertEqual((result["moved"], result["duplicates"]), (0, 1))
+        self.assertEqual((result["after"], result["before_total"]), (1, 2))
+        self.assertEqual(result["left"], 1)
+
+    def test_a_busy_database_is_a_clean_refusal_without_a_write(self):
+        """The timer holds the write lock: exit 4, not a row changed, not a spin."""
+        path = journal(self.tmp, spans=[("opencode:ses_a:turn:1111", "ses_a", None)])
+        blocker = sqlite3.connect(path, timeout=0.2, isolation_level=None)
+        # `BEGIN IMMEDIATE` from the timer side takes the write lock, the same
+        # lock the repair asks for. `busy_timeout` is cut to 100 ms so the test
+        # does not wait the production five seconds.
+        self.repair.BUSY_TIMEOUT_MS = 100
+        try:
+            blocker.execute("BEGIN IMMEDIATE")
+            blocker.execute("INSERT INTO telemetry_meta (key, value, updated_at)"
+                            " VALUES ('timer', 'held', '2026-11-22T00:00:00Z')")
+            self.assertEqual(self.repair.main(["--db", path]), 4)
+        finally:
+            blocker.execute("ROLLBACK")
+            blocker.close()
+
+        rows = self.spans(path)
+        self.assertEqual(rows["opencode:ses_a:turn:1111"][0], "ses_a")
+        self.assertNotIn("opencode:opencode:ses_a:turn:1111", rows)
+
     def test_a_missing_db_exits_three_and_dry_run_writes_nothing(self):
         """The CLI contract: 2 without `--db`, 3 without a file, a dry run is read-only."""
         self.assertEqual(self.repair.main([]), 2)
@@ -149,7 +247,6 @@ class RepairTests(unittest.TestCase):
         path = journal(self.tmp, spans=[("opencode:ses_a:turn:1111", "ses_a", None)])
         self.assertEqual(self.repair.main(["--db", path, "--dry-run"]), 0)
         self.assertEqual(self.spans(path)["opencode:ses_a:turn:1111"][0], "ses_a")
-
 
 
 if __name__ == "__main__":
