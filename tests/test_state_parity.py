@@ -400,6 +400,12 @@ class StateParityTest(unittest.TestCase):
         the contract is found, at least one dispatch session joins strongly, and
         its cells are computed (or say why not) rather than every one being an
         empty sample.
+
+        Round three: `ttft` has two states, and the fixture is pinned on both.
+        OpenCode holds the stamp (`time.firstToken`) and no read captures it yet,
+        so its cell says `not-captured` - not "the runtime cannot"; a runtime
+        nobody publishes a capability for gets `not-runtime`. Sharing one word
+        for the two was the blocker this pins shut.
         """
         block = self.state["summary"]["agents"]
         self.assertNotIn("agents-contract-missing", block["warnings"],
@@ -413,10 +419,75 @@ class StateParityTest(unittest.TestCase):
         self.assertEqual(cells["turns"]["state"], "partial",
                          "one session is under MIN_SAMPLE and must say so")
         self.assertEqual(cells["turns"]["n"], 1)
-        self.assertEqual(cells["ttft"]["state"], "not-in-runtime",
-                         "opencode publishes no TTFT, so the cell names that")
+        self.assertEqual(cells["ttft"]["state"], "not-captured",
+                         "opencode holds time.firstToken; our missing read is not a runtime gap")
+        self.assertEqual(cells["ttft"]["word"], "not captured yet")
+        # One word per state, and the two are different words: a screen that
+        # printed "not in runtime" for our own missing read was the lie.
+        self.assertNotEqual(cells["ttft"]["state"], "not-in-runtime")
 
-    def test_selftest_matches_golden(self):
+    def test_a_task_the_journal_closes_without_merging_is_not_merged(self):
+        """`merged` is the ledger's fact, joined to the marker's task key.
+
+        The fixture's dispatched session names `demo-showcase/mt-sessions`, and
+        neither the ledger nor the journal names that task, so the fact carries
+        no outcome at all and is not merged - the rule for a task that was closed
+        without merging, and for one nobody recorded. It is a dispatch all the
+        same, and `agents/samples.cancelled` reports it, so the difference
+        between "merged" and "not merged" is visible rather than assumed.
+        """
+        block = self.state["summary"]["agents"]
+        reviewer = next(row for row in block["agents"] if row["agent"] == "reviewer")
+        self.assertEqual(reviewer["dispatches"], 1)
+        self.assertEqual(reviewer["merged"], 0,
+                         "a dispatch with no merge record is not a merge")
+        self.assertEqual(block["samples"]["cancelled"], 1,
+                         "a dispatch that did not merge must be visible, not silently merged")
+        # The reviewer declares turns and ttft, not a cost KPI, and its one
+        # dispatch's price is not on the row: on this pipeline the row's
+        # `totalRub` comes only from merged, priced dispatches, and this one is
+        # neither. What matters for the round-three rule is that the two figures
+        # are consistent - a sum with no unpriced left out, or no sum at all.
+        self.assertIn(reviewer["unpriced"], (0, 1))
+        if reviewer["totalRub"] is None:
+            self.assertEqual(reviewer["unpriced"], 0,
+                             "no sum, so no priced dispatch was left out of one")
+
+    def test_a_regenerated_store_equals_the_committed_one(self):
+        """Item 5: the refresher and the committed store agree, row for row.
+
+        This is the one test that keeps a regenerated fixture from drifting: the
+        script builds its store into a temporary file (`write`), and the rows are
+        compared with the tree's own (`rows_of`). The placeholder row is where
+        the two disagreed last time, and a message id derived from a row's index
+        is how the drift reached the store - so both are inside this comparison.
+        """
+        import sqlite3  # noqa: F401  (the script's own dependency, named where it is used)
+        sys.path.insert(0, FIXTURES)
+        import refresh_sessions
+        self.assertEqual(refresh_sessions.WORKTREE_PLACEHOLDER,
+                         "orca/workspaces/demo-showcase/worktree-mt-sessions",
+                         "the refresher's placeholder moved")
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh = refresh_sessions.write(os.path.join(tmp, STORE_FILE))
+            committed = os.path.join(STATE_DIR, STORE_FILE)
+            self.assertEqual(refresh_sessions.rows_of(fresh),
+                             refresh_sessions.rows_of(committed),
+                             "a regenerated store differs from the committed one")
+            self.assertEqual(refresh_sessions.same_as_committed(fresh), 0,
+                             "--check must pass on a store the script just wrote")
+            # The placeholder is the store's own fact, not only the script's: the
+            # row the gate rewrites is the one both sides agree on.
+            connection = sqlite3.connect(committed)
+            try:
+                stored = [row[0] for row in connection.execute(
+                    "select directory from session_v2 where directory LIKE ?",
+                    ("%worktree-mt-sessions%",))]
+            finally:
+                connection.close()
+        self.assertEqual(stored, [refresh_sessions.WORKTREE_PLACEHOLDER])
+
+    def test_the_selftest_matches_golden(self):
         text, code = selftest_run()
         expected = read_golden_selftest()
         self.assertEqual(fold_text(text).strip(), expected.split("# exit:")[0].strip())

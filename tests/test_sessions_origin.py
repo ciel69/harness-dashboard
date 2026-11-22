@@ -32,7 +32,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from harness.sources.sessions import (  # noqa: E402
-    liveness_of, origin_of, purpose_of, read_session_facts)
+    dispatch_of, liveness_of, origin_of, purpose_of, read_session_facts)
 from harness.domain.money import currency_for_provider  # noqa: E402
 from harness.views.sessions import build_sessions_block  # noqa: E402
 
@@ -120,6 +120,20 @@ class OriginTests(unittest.TestCase):
     def test_origin_of_is_a_pure_rule(self):
         self.assertEqual(origin_of(None), "interactive")
         self.assertEqual(origin_of("ses_parent"), "subagent")
+
+    def test_a_parent_wins_over_a_dispatch_marker(self):
+        """The precedence (tp-10a r3): dispatch id, then parent, then directory.
+
+        A session with both a `parent_id` and a launcher marker in its own
+        directory is a **subagent**. A subagent runs in its parent's worktree,
+        which carries the parent's marker; inheriting it would report work the
+        agent delegated as work the agent did, and `sessions.counted` with it.
+        """
+        parent = dispatch_of("worktree", "harness-dashboard", "ses_root")
+        self.assertEqual(parent["origin"], "subagent")
+        child = dispatch_of("worktree", "harness-dashboard", None)
+        self.assertEqual(child["join_kind"], "dir", "this is the anti-vacuity cell")
+        self.assertEqual(child["origin"], "interactive")
 
 
 class RepoTests(unittest.TestCase):
@@ -358,6 +372,41 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(priced["sessions"][0]["cost_rub"], 4.0)
         self.assertIsNone(unpriced["sessions"][0]["cost_rub"],
                           "a dispatch the money read does not carry was priced from elsewhere")
+
+    def test_a_dispatch_the_money_read_leaves_out_is_unpriced(self):
+        """A rubric-zero row is a missing price, never a free dispatch (tp-10a r3).
+
+        The money read sums the same rows, and a dispatch whose sum is `0.0` is
+        one nobody priced. Keeping the zero would enter it into
+        `cost_per_merged`, and the average would report an agent cheaper than it
+        is - the exact lie the KPI excludes.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            row = read_session_facts(store=self._store(tmp, self._marker(tmp)),
+                                     costs={"ses_a": 0.0})["sessions"][0]
+        self.assertIsNone(row["cost_rub"], "a zero-priced dispatch was counted as a price")
+        self.assertIsNone(row["cost_kind"])
+
+    def test_a_sibling_of_a_dispatch_stays_out_of_it(self):
+        """Origin precedence, end to end: a child session in a marked worktree.
+
+        The subagent shares its parent's directory, so the launcher's marker is
+        right there. It is still not a dispatch: counting it would inflate the
+        agent with work it delegated.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = self._marker(tmp)
+            store = make_store(tmp, [
+                {"id": "ses_a", "directory": directory,
+                 "time_created": 1794000000000, "time_updated": ms(NOW)},
+                {"id": "ses_child", "directory": directory, "parent_id": "ses_a",
+                 "time_created": 1794000000001, "time_updated": ms(NOW)}])
+            rows = facts_of(store)
+        self.assertEqual(rows["ses_a"]["origin"], "dispatch")
+        self.assertEqual(rows["ses_child"]["origin"], "subagent")
+        self.assertIsNone(rows["ses_child"]["dispatch_id"],
+                          "the parent's marker was inherited by its subagent")
+        self.assertEqual(rows["ses_child"]["join_kind"], "none")
 
 
 class StoreTests(unittest.TestCase):

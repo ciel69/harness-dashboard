@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 11473739367250808909,
+  "revision": 5187611904284581103,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6033,7 +6033,7 @@
             "opencode": {
               "tokens": "direct",
               "tools": "direct",
-              "ttft": "none",
+              "ttft": "captured",
               "turns": "direct"
             }
           },
@@ -6060,7 +6060,8 @@
               "state": "partial",
               "target": 40,
               "unit": "RUB",
-              "value": null
+              "value": null,
+              "word": "partial sample"
             },
             {
               "direction": "lower",
@@ -6071,7 +6072,8 @@
               "state": "partial",
               "target": 0.02,
               "unit": "ratio",
-              "value": null
+              "value": null,
+              "word": "partial sample"
             },
             {
               "direction": "lower",
@@ -6082,7 +6084,8 @@
               "state": "partial",
               "target": 60,
               "unit": "turns",
-              "value": null
+              "value": null,
+              "word": "partial sample"
             },
             {
               "direction": "lower",
@@ -6091,10 +6094,11 @@
               "n": 0,
               "reason": "ttft_p90 is not measured here",
               "runtimes": [],
-              "state": "not-in-runtime",
+              "state": "not-runtime",
               "target": 8000,
               "unit": "ms",
-              "value": null
+              "value": null,
+              "word": "not in runtime"
             }
           ],
           "merged": 0,
@@ -6105,7 +6109,8 @@
           ],
           "sessions": 0,
           "totalRub": null,
-          "turns": null
+          "turns": null,
+          "unpriced": 0
         },
         {
           "agent": "reviewer",
@@ -6113,7 +6118,7 @@
             "opencode": {
               "tokens": "direct",
               "tools": "direct",
-              "ttft": "none",
+              "ttft": "captured",
               "turns": "direct"
             }
           },
@@ -6140,21 +6145,23 @@
               "state": "partial",
               "target": null,
               "unit": "turns",
-              "value": null
+              "value": null,
+              "word": "partial sample"
             },
             {
               "direction": "lower",
               "id": "ttft",
               "limit": null,
               "n": 0,
-              "reason": "ttft_p90: no runtime here records it",
+              "reason": "ttft_p90: opencode holds it, no read captures it yet",
               "runtimes": [
                 "opencode"
               ],
-              "state": "not-in-runtime",
+              "state": "not-captured",
               "target": null,
               "unit": "ms",
-              "value": null
+              "value": null,
+              "word": "not captured yet"
             }
           ],
           "merged": 0,
@@ -6164,7 +6171,8 @@
           ],
           "sessions": 1,
           "totalRub": null,
-          "turns": 2
+          "turns": 2,
+          "unpriced": 0
         }
       ],
       "count": 2,
@@ -6196,6 +6204,7 @@
         "turns": 8
       },
       "samples": {
+        "cancelled": 1,
         "counted": 1,
         "excluded": 0,
         "minSample": 5,

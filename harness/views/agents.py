@@ -36,8 +36,9 @@ from __future__ import annotations
 
 from harness.util.numbers import percentile, round1, round2, round4
 from harness.views.agents_vocab import (
-    ESTIMATED, MIN_SAMPLE, NOT_IN_RUNTIME, OK, OWNER, PARTIAL, STRONG_JOIN,
-    STRONG_JOIN_KINDS, capability_of, estimated_only, supported)
+    ESTIMATED, MIN_SAMPLE, NOT_CAPTURED, NOT_IN_RUNTIME, OK, OWNER, PARTIAL,
+    STATE_WORDS, STRONG_JOIN, STRONG_JOIN_KINDS, UNPRICED, capability_of,
+    estimated_only, supported, uncaptured_only)
 
 # The `totalRub` key the journal row carries once `ledger.py` has normalised it,
 # and the session fact's own `cost_rub` (money-rules: `cost_rub` + `cost_kind`).
@@ -125,27 +126,58 @@ def _capability_note(runtimes):
     return {name: capability_of(name) for name in runtimes}
 
 
-def _cell_not_in_runtime(reason, runtimes):
-    """The one shape every "the runtime cannot answer this" cell has."""
-    return {"state": NOT_IN_RUNTIME, "value": None, "n": 0,
-            "reason": reason, "runtimes": list(runtimes)}
+def _cell_absent(state, reason, runtimes=None):
+    """The one shape every "no number, and why" gap cell has: either gap."""
+    cell = {"state": state, "value": None, "n": 0, "reason": reason,
+            "word": STATE_WORDS[state]}
+    if runtimes is not None:
+        cell["runtimes"] = list(runtimes)
+    return cell
 
 
 def _cell_partial(n, reason):
     """The one shape every "too few sessions" cell has."""
-    return {"state": PARTIAL, "value": None, "n": n, "reason": reason}
+    return {"state": PARTIAL, "value": None, "n": n, "reason": reason,
+            "word": STATE_WORDS[PARTIAL]}
 
 
 def _cell(value, n, unit=None, state=OK):
     """A measured cell: the number, its sample, and the unit the contract names."""
-    cell = {"state": state, "value": value, "n": n}
+    cell = {"state": state, "value": value, "n": n, "word": STATE_WORDS[state]}
     if unit:
         cell["unit"] = unit
     return cell
 
 
+def _cost_sample(rows):
+    """`(prices, unpriced)` over `rows` - two samples, never one.
+
+    A dispatch whose price the money read does not carry is not a dispatch that
+    cost nothing: adding it to the sum as a `0.0` and counting it in `n` shrinks
+    the average and reports an agent cheaper than it is (`telemetry-plane` P1:
+    a metric with no source is `null`, never `0`). So
+    the sum runs over the priced dispatches only, `n` is how many those were,
+    and the unpriced ones are returned beside them to be printed next to the
+    figure - a count a reader can see, not a silent shortening of the sample.
+
+    Called with two samples, because they answer two questions: the KPI's
+    average is over the **merged** dispatches (`cost_per_dispatch` is per merged
+    task), while the row's coverage count is over **every** dispatch - a
+    dispatch still in flight has its price, and "0 unpriced" beside five
+    dispatches that carried no price would be the same lie the other way round.
+    """
+    prices, unpriced = [], 0
+    for row in rows:
+        cost = _cost(row)
+        if cost is None:
+            unpriced += 1
+        else:
+            prices.append(cost)
+    return prices, unpriced
+
+
 def _aggregate(kpi, sessions, merged, runtimes=()):
-    """One KPI of one agent: `(value, n)` or a state cell, never a guess.
+    """One KPI of one agent: `(value, n, unpriced)` or a state cell, never a guess.
 
     `runtimes` decides one thing only: whether a number computed on this run is
     an estimate. Kiro publishes its TTFT as `estimated` (no event carries a time
@@ -157,12 +189,9 @@ def _aggregate(kpi, sessions, merged, runtimes=()):
     agg = str(kpi.get("agg") or "mean").strip().lower()
     unit = kpi.get("unit")
     state = ESTIMATED if estimated_only(runtimes, metric) else OK
-    values = []
+    unpriced, values = 0, []
     if metric == "cost_per_dispatch":
-        for row in merged:
-            cost = _cost(row)
-            if cost is not None:
-                values.append(cost)
+        values, unpriced = _cost_sample(merged)
     elif metric == "turns_per_dispatch":
         values = [turns for turns in (_turns(row) for row in sessions) if turns is not None]
         agg = "p90"
@@ -170,21 +199,31 @@ def _aggregate(kpi, sessions, merged, runtimes=()):
         pairs = [pair for pair in (_tool_errors(row) for row in sessions) if pair]
         calls = sum(calls for _errors, calls in pairs)
         if not calls:
-            return _cell_partial(0, "no tool spans recorded"), 0
+            return _cell_partial(0, "no tool spans recorded"), 0, 0
         return _cell(round4(sum(errors for errors, _calls in pairs) / float(calls)),
-                     len(pairs), unit), len(pairs)
+                     len(pairs), unit), len(pairs), 0
     else:
         # A metric this block cannot compute yet (the judge's score, a claimed
-        # block) is named rather than printed as a zero.
-        return _cell_not_in_runtime("%s is not measured here" % (metric or "?"),
-                                    kpi.get("runtimes") or ()), 0
+        # block) is named rather than printed as a zero - and by whose gap it
+        # is: a runtime that holds the stamp with no read yet is `not-captured`
+        # (ours), one that has none is `not-runtime`. An `estimated` capability
+        # counts as held: kiro approximates its TTFT from stamps it does have.
+        if uncaptured_only(runtimes, metric) or estimated_only(runtimes, metric):
+            return _cell_absent(NOT_CAPTURED, "%s: %s holds it, no read captures it yet"
+                                % (metric, "/".join(runtimes) or "the runtime"),
+                                runtimes), 0, 0
+        return _cell_absent(NOT_IN_RUNTIME, "%s is not measured here" % (metric or "?"),
+                            kpi.get("runtimes") or ()), 0, 0
     n = len(values)
-    # Nothing at all is "no session carries it" - not the same answer as "too few
-    # of them", and both are said out loud (P1: `partial`, never 0).
+    # Nothing priced in a sample that has dispatches is `unpriced`, not `partial`:
+    # an average over zero prices is arithmetic over nothing.
     if not n:
-        return _cell_partial(0, "no session carries %s" % metric), 0
+        if unpriced:
+            return _cell_absent(UNPRICED, "%d merged dispatch(es), none priced" % unpriced,
+                                runtimes), 0, unpriced
+        return _cell_partial(0, "no session carries %s" % metric), 0, 0
     if n < MIN_SAMPLE:
-        return _cell_partial(n, "%d sessions, %d needed" % (n, MIN_SAMPLE)), n
+        return _cell_partial(n, "%d sessions, %d needed" % (n, MIN_SAMPLE)), n, unpriced
     if agg == "p90":
         value = percentile(values, 0.9)
     elif agg == "p50":
@@ -194,39 +233,40 @@ def _aggregate(kpi, sessions, merged, runtimes=()):
     else:
         value = sum(values) / n
     return _cell(round1(value) if metric == "cost_per_dispatch" else round2(value),
-                 n, unit, state), n
+                 n, unit, state), n, unpriced
 
 
 def _kpi_rows(agent, sessions, merged):
     """Every KPI the contract declares for one agent, in the owner's order.
 
     `configured` and `computed` drive the row's own "KPI частичный: 3 из 4"
-    (requirement 5.2): a KPI whose runtime cannot answer it counts as
-    configured and not computed, so the owner sees how much of the contract the
-    runtimes can actually deliver.
+    (requirement 5.2): a KPI the screen cannot show - its runtime cannot answer
+    it, our read has not captured it, the sample is too small or none of it is
+    priced - counts as configured and not computed. The cell's own state says
+    which of those it was, so the label is about coverage and the state about
+    the cause.
     """
     runtimes = agent.get("runtimes") or []
     kpis, configured, computed = [], 0, 0
     for kpi in agent.get("kpis") or []:
         metric = kpi.get("metric")
         configured += 1
-        if not supported(runtimes, metric):
-            cell = _cell_not_in_runtime("%s: no runtime here records it" % metric,
-                                        runtimes)
-            kpis.append(dict({"id": kpi.get("id") or metric,
-                              "target": kpi.get("target"),
-                              "limit": kpi.get("limit"),
-                              "unit": kpi.get("unit"),
-                              "direction": kpi.get("direction")}, **cell))
-            continue
-        cell, _n = _aggregate(kpi, sessions, merged, runtimes)
-        if cell["state"] not in (PARTIAL, NOT_IN_RUNTIME):
+        head = {"id": kpi.get("id") or metric, "target": kpi.get("target"),
+                "limit": kpi.get("limit"), "unit": kpi.get("unit"),
+                "direction": kpi.get("direction")}
+        if uncaptured_only(runtimes, metric):
+            cell = _cell_absent(NOT_CAPTURED, "%s: %s holds it, no read captures it yet"
+                                % (metric, "/".join(runtimes)), runtimes)
+        elif not supported(runtimes, metric):
+            cell = _cell_absent(NOT_IN_RUNTIME, "%s: no runtime here records it" % metric,
+                                runtimes)
+        else:
+            cell, _n, unpriced = _aggregate(kpi, sessions, merged, runtimes)
+            if unpriced:
+                cell = dict(cell, unpriced=unpriced)
+        if cell["state"] not in (PARTIAL, NOT_IN_RUNTIME, NOT_CAPTURED, UNPRICED):
             computed += 1
-        kpis.append(dict({"id": kpi.get("id") or metric,
-                          "target": kpi.get("target"),
-                          "limit": kpi.get("limit"),
-                          "unit": kpi.get("unit"),
-                          "direction": kpi.get("direction")}, **cell))
+        kpis.append(dict(head, **cell))
     return kpis, configured, computed, runtimes
 
 
@@ -252,7 +292,8 @@ def _agent_row(agent, rows):
     sessions = _of_agent(rows, name)
     merged = [row for row in sessions if row.get("outcome") == "merged"]
     kpis, configured, computed, runtimes = _kpi_rows(agent, sessions, merged)
-    priced = [cost for cost in (_cost(row) for row in merged) if cost is not None]
+    prices, _ = _cost_sample(merged)
+    _, unpriced = _cost_sample(sessions)
     turns = [turns for turns in (_turns(row) for row in sessions) if turns is not None]
     return {
         "agent": name,
@@ -260,9 +301,16 @@ def _agent_row(agent, rows):
         "runtimes": runtimes,
         "report": agent.get("report", True),
         "sessions": len(sessions),
+        # `merged` is the journal's own outcome, never a second rule: a dispatch
+        # counts here exactly when the ledger says `merged` (a task closed
+        # without merging is `closed`, and does not count).
         "merged": len(merged),
         "dispatches": len(sessions),
-        "totalRub": round4(sum(priced)) if priced else None,
+        # `totalRub` and `unpriced` travel together and answer two questions: the
+        # sum is over merged, priced dispatches (the KPI's own sample), the count
+        # is how many of the agent's dispatches carry no price at all.
+        "totalRub": round4(sum(prices)) if prices else None,
+        "unpriced": unpriced,
         "turns": sum(turns) if turns else None,
         "kpis": kpis,
         "kpiPartial": {"computed": computed, "configured": configured,
@@ -327,11 +375,13 @@ def build_agents_block(agents, session_facts, window=None):
         "owner": _owner_row(rows),
         "count": len(agents_out),
         "samples": {"sessions": len(rows), "counted": counted, "excluded": excluded,
+                    "cancelled": sum(row["dispatches"] - row["merged"]
+                                     for row in agents_out),
                     "minSample": MIN_SAMPLE, "strongJoin": STRONG_JOIN},
         "window": {"from": since, "to": until},
         "warnings": warnings + list((session_facts or {}).get("warnings") or []),
     }
 
 
-__all__ = ["MIN_SAMPLE", "NOT_IN_RUNTIME", "OWNER", "PARTIAL", "STRONG_JOIN",
-           "build_agents_block"]
+__all__ = ["MIN_SAMPLE", "NOT_CAPTURED", "NOT_IN_RUNTIME", "OWNER", "PARTIAL",
+           "STRONG_JOIN", "UNPRICED", "build_agents_block"]

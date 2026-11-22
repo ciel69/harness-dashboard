@@ -134,9 +134,12 @@ def origin_of(parent_id):
 
     This is the answer when no launcher marker owns the session: `parent_id`
     makes it a `subagent`, otherwise it is `interactive`. The dispatch branch is
-    `dispatch_of`'s - a marker in the session's own directory raises the origin
-    to `dispatch` before this function is consulted. `automation` and `probe` are
-    in the vocabulary for the adapters and the dispatch join, not guessed here.
+    `dispatch_of`'s - and since tp-10a round three the parent is read **before**
+    the marker's directory: a subagent shares its parent's working directory, so
+    inheriting the marker there would count work the agent delegated as work it
+    did. A session with both a `parent_id` and a marker is therefore a
+    `subagent`. `automation` and `probe` are in the vocabulary for the adapters
+    and the dispatch join, not guessed here.
     """
     return "subagent" if parent_id else "interactive"
 
@@ -194,6 +197,8 @@ MARKER = os.path.join(".harness", "dispatch.json")
 # The ladder's names this module can answer alone (sections 3.2/3.3): the
 # launcher's marker is a fact (`session-id`, 1.0); a directory in a repository
 # without one is `dir` (0.5), and a directory outside every repository is `none`.
+# A `subagent` joins nothing here even inside a marked worktree: its dispatch is
+# its parent's, and that is not a fact this read holds.
 JOIN_SESSION_ID = "session-id"
 JOIN_DIR = "dir"
 JOIN_NONE = "none"
@@ -231,15 +236,24 @@ def read_marker(directory):
 def dispatch_of(directory, repo, parent_id):
     """`{origin, agent, dispatch_id, task_key, join_kind, join_confidence}`.
 
-    Requirement 1.2's dispatch branch, read from the launcher's marker: a session
-    in a marked directory is a `dispatch` with the marker's id, task key and
-    agent, joined at `session-id`/1.0. Without a marker the fact takes
-    `origin_of`'s answer (a `parent_id` makes it a `subagent`, else
-    `interactive`), and the join is the store's own directory match - `dir` when
-    the directory names a repo, `none` otherwise. `origin` is decided by the
-    marker only: a subagent of a dispatch stays a `subagent`, because the owner's
-    ladder joins a session to a dispatch by its own directory, not its parent.
+    The precedence (tp-10a round three): `parent_id` first, the marker second,
+    the directory last.
+
+    * a `parent_id` makes the session a `subagent`, whatever its directory says:
+      a subagent runs in its parent's worktree, which carries the launcher's
+      marker, and inheriting it would count delegated work as the agent's own.
+      `dispatch_id` stays None and the join is `none` - the dispatch it belongs
+      to is its parent's, and reaching through the parent is not this read;
+    * without a parent, a marker in the session's own directory is a `dispatch`
+      with the marker's id, task key and agent, joined at `session-id`/1.0;
+    * otherwise `origin_of` answers (`interactive`), and the join is the store's
+      own directory match - `dir` when the directory names a repo, `none` when
+      it does not.
     """
+    if parent_id:
+        return {"origin": "subagent", "agent": None, "dispatch_id": None,
+                "task_key": None, "join_kind": JOIN_NONE,
+                "join_confidence": JOIN_CONFIDENCE[JOIN_NONE]}
     marker = read_marker(directory)
     if marker is not None:
         return {"origin": "dispatch", "agent": _text(marker.get("agent")),
@@ -312,7 +326,10 @@ def priced_only(rows, costs):
     the money read: `{session: cost}` is the sum of the same message rows, so
     one session cannot be priced twice or from a second formula. A dispatch fact
     the money read does not carry keeps `cost_rub = None` - unpriced, never a
-    zero (`money-rules`, P1).
+    zero (`telemetry-plane` P1: a metric with no source is `null`, never `0`).
+    The same holds for a row the money read carries at `0.0`: a rubric price of
+    nothing is a missing price, not a free dispatch, and keeping it would drag
+    `cost_per_merged` down to a number nobody paid.
     """
     out = []
     for row in rows:
@@ -320,7 +337,10 @@ def priced_only(rows, costs):
             out.append(row)
             continue
         cost = (costs or {}).get(row.get("session_id"))
-        out.append(dict(row, cost_rub=cost, cost_kind="measured" if cost is not None else None))
+        if not cost:
+            out.append(dict(row, cost_rub=None, cost_kind=None))
+            continue
+        out.append(dict(row, cost_rub=cost, cost_kind="measured"))
     return out
 
 

@@ -34,8 +34,8 @@ if str(ROOT) not in sys.path:
 
 from harness.sources.agents_contract import AGENTS_FILE, load_agents  # noqa: E402
 from harness.sources.cache import SourceCache  # noqa: E402
-from harness.views.agents import MIN_SAMPLE, NOT_IN_RUNTIME, OWNER, PARTIAL, \
-    build_agents_block  # noqa: E402
+from harness.views.agents import MIN_SAMPLE, NOT_CAPTURED, NOT_IN_RUNTIME, OWNER, \
+    PARTIAL, UNPRICED, build_agents_block  # noqa: E402
 
 # The window every fact falls in unless a case says otherwise.
 WINDOW = {"from": "2026-11-01", "to": "2026-11-30"}
@@ -171,16 +171,23 @@ class CapabilityTests(unittest.TestCase):
         self.assertIsNone(cell["value"], "a missing capability produced a value")
         self.assertNotEqual(cell["value"], 0, "a missing capability was printed as 0")
 
-    def test_a_declared_runtime_with_an_estimate_is_not_a_capability_gap(self):
-        # Kiro publishes TTFT as `estimated` rather than `none`, so the runtime
-        # *can* answer; but this block reads no spans yet, so the cell names the
-        # missing measurement instead of a zero - and the row still counts it.
+    def test_a_declared_runtime_with_an_estimate_is_not_a_runtime_gap(self):
+        """Round three: "the runtime cannot" and "we did not build it" split.
+
+        Kiro publishes TTFT as `estimated` and opencode holds `time.firstToken`,
+        so both *can* answer - what is missing is the read that turns either
+        into spans. The cell says `not-captured` (our gap, its own word) and
+        never `not-runtime`, and it is not a sample defect either.
+        """
         kiro_only = dict(BACKEND, kpis=[BACKEND["kpis"][3]], runtimes=["kiro"])
         cell = kpi(agent_row(block(enough(), agents=(kiro_only,))), "ttft")
+        self.assertEqual(cell["state"], NOT_CAPTURED,
+                         "an estimated capability was reported as a runtime gap")
+        self.assertNotEqual(cell["state"], NOT_IN_RUNTIME)
         self.assertNotEqual(cell["state"], PARTIAL,
-                            "an estimated capability was treated as a sample defect")
+                            "a missing read was treated as a sample defect")
         self.assertNotEqual(cell["value"], 0, "a missing measurement was printed as 0")
-        self.assertIn("not measured here", str(cell.get("reason")), cell)
+        self.assertEqual(cell["word"], "not captured yet")
 
     def test_the_row_says_how_much_of_the_contract_the_runtimes_deliver(self):
         row = agent_row(block(enough(), agents=(HERMES,)), name="hermes")
@@ -338,6 +345,57 @@ class FigureTests(unittest.TestCase):
         # 40 RUB per merged task over five merged dispatches.
         self.assertAlmostEqual(kpi(row, "cost_per_merged")["value"], 40.0, places=2)
 
+    def test_an_unpriced_dispatch_leaves_the_average_and_is_counted(self):
+        """`sum/merged` over the priced dispatches only (tp-10a r3).
+
+        An unpriced dispatch is not a free one: counting it as `0.0` would drag
+        the average from 40 to 20 and report the agent at half its cost. It is
+        out of the sum **and** out of `n`, and its count is printed beside the
+        figure so the shortened sample is visible.
+        """
+        priced = [fact("s%02d" % index, cost=40.0) for index in range(MIN_SAMPLE)]
+        unpriced = [fact("u%02d" % index, cost=None) for index in range(3)]
+        row = agent_row(block(priced + unpriced))
+        cell = kpi(row, "cost_per_merged")
+        self.assertEqual(cell["state"], "ok")
+        self.assertAlmostEqual(cell["value"], 40.0, places=2,
+                               msg="an unpriced dispatch entered the average")
+        self.assertEqual(cell["n"], MIN_SAMPLE)
+        self.assertEqual(cell["unpriced"], 3, "the unpriced count is not beside the KPI")
+        self.assertEqual(row["unpriced"], 3)
+        self.assertEqual(row["merged"], MIN_SAMPLE + 3, "the unpriced are still dispatches")
+
+    def test_the_row_reports_coverage_over_every_dispatch_not_only_merged(self):
+        """A dispatch that has not merged yet still carries (or lacks) its price.
+
+        Live reading (22 Nov): five dispatches, none merged and none priced. The
+        KPI's own sample is merged dispatches (here zero), but a row that printed
+        `unpriced: 0` while all five carried no price would hide the coverage
+        gap the count exists to show.
+        """
+        facts = [fact("s%02d" % index, cost=None, outcome=None) for index in range(3)]
+        row = agent_row(block(facts))
+        self.assertEqual(row["merged"], 0)
+        self.assertEqual(row["dispatches"], 3)
+        self.assertEqual(row["unpriced"], 3)
+        self.assertIsNone(row["totalRub"])
+
+    def test_a_sample_with_no_price_at_all_is_unpriced_and_not_partial(self):
+        """Too few priced is `partial`; none priced is `unpriced`, with the count.
+
+        The count is `n` on the row and in the cell's reason: a cell that
+        printed `n: 2` would claim an average over two prices it does not have.
+        """
+        facts = [fact("u%02d" % index, cost=None) for index in range(2)]
+        row = agent_row(block(facts))
+        cell = kpi(row, "cost_per_merged")
+        self.assertEqual(cell["state"], "unpriced")
+        self.assertIsNone(cell["value"])
+        self.assertEqual(cell["n"], 0)
+        self.assertIn("2 merged dispatch(es), none priced", cell["reason"])
+        self.assertEqual(row["unpriced"], 2)
+        self.assertEqual(cell["word"], "unpriced")
+
     def test_turns_per_dispatch_is_the_p90_of_counted_sessions(self):
         facts = [fact("s%02d" % index, turns=10 + index) for index in range(MIN_SAMPLE)]
         row = agent_row(block(facts))
@@ -351,6 +409,51 @@ class FigureTests(unittest.TestCase):
         cell = kpi(agent_row(block(facts)), "tool_error")
         self.assertEqual(cell["state"], PARTIAL)
         self.assertEqual(cell["n"], 0, "a metric with no spans claimed a sample")
+
+
+class StateWordTests(unittest.TestCase):
+    """The screen-side contract (tp-10a r3): one word per state, never shared."""
+
+    def test_the_runtimes_gap_and_our_gap_are_two_states_with_two_words(self):
+        """`not-in-runtime` and `not-captured` must not share a word.
+
+        OpenCode holds `time.firstToken`, so its TTFT is *our* missing read
+        (`not-captured`). A runtime nobody publishes a capability for is the
+        runtime's gap (`not-runtime`). One word for both made a KPI we have not
+        built yet read as a capability the runtime lacks.
+        """
+        opencode_only = dict(BACKEND, runtimes=["opencode"])
+        backend = agent_row(block(enough(), agents=(opencode_only,)), name="backend")
+        self.assertEqual(kpi(backend, "ttft")["state"], NOT_CAPTURED)
+        self.assertEqual(kpi(backend, "ttft")["word"], "not captured yet")
+        only_hermes = agent_row(block(enough(), agents=(HERMES,)), name="hermes")
+        cell = kpi(only_hermes, "turns")
+        self.assertEqual(cell["state"], NOT_IN_RUNTIME)
+        self.assertEqual(cell["word"], "not in runtime")
+        self.assertNotEqual(kpi(backend, "ttft")["word"], cell["word"],
+                            "two states on one screen print one word")
+        # Neither of them is a number, and neither is a sample defect.
+        for other in (kpi(backend, "ttft"), cell):
+            self.assertIsNone(other["value"])
+            self.assertNotEqual(other["state"], PARTIAL)
+
+    def test_kiro_alone_estimates_its_ttft_rather_than_missing_it(self):
+        """Kiro publishes TTFT as an estimate, so its gap is `not-captured` too.
+
+        It is not `not-runtime`: the runtime approximates the stamp. And it is
+        not `estimated` as a state: there is no number yet to label.
+        """
+        kiro_only = dict(BACKEND, kpis=[BACKEND["kpis"][3]], runtimes=["kiro"])
+        cell = kpi(agent_row(block(enough(), agents=(kiro_only,))), "ttft")
+        self.assertEqual(cell["state"], NOT_CAPTURED)
+        self.assertIsNone(cell["value"])
+
+    def test_every_cell_carries_its_word(self):
+        """The screen prints `word`, so a state without one cannot reach it."""
+        row = agent_row(block(enough(MIN_SAMPLE - 1)))
+        for cell in row["kpis"]:
+            self.assertIn("word", cell, cell)
+            self.assertTrue(cell["word"], cell)
 
 
 if __name__ == "__main__":
