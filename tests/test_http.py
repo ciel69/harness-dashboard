@@ -261,6 +261,62 @@ class EtagIsContentTests(unittest.TestCase):
         self.assertEqual(first, second,
                          "the revision moved although the fixture did not")
 
+    def test_clock_derived_fields_never_move_the_revision(self):
+        """realtime-4: the sync block and the drill-down age are in the payload,
+        not in the revision.
+
+        On a live server the journal lag, the stall state, the running-dispatch
+        count and each session's liveness age are recomputed from the request
+        clock, so three requests a minute apart printed three revisions and
+        `If-None-Match` could never match. The fixture cannot show it (it has no
+        `time_updated` to age and no dispatch past its budget), so the fields are
+        built here: the same document with those clock values changed must hash
+        to one number, while a real content change beside them must move it.
+        """
+        from harness.app.payload import _hashed
+        from harness.app.service import revision_of
+        from harness.views.volatile import HASH_MASKS
+
+        def payload(stall, age, tasks):
+            return {
+                "revision": 0,
+                "generatedAt": "2026-11-22T21:00:00Z",
+                "summary": {
+                    "generatedAt": "2026-11-22T21:00:00Z",
+                    "sync": {"lagSeconds": 12.5, "stallMinutes": stall,
+                             "runningDispatches": 2, "runningKeys": ["rt-4"],
+                             "stalledKeys": ["rt-4"], "state": "stale",
+                             "lastEventAt": "2026-11-22T20:59:00Z", "tasks": tasks},
+                    "sessions": {"detail": {"items": [
+                        {"id": "opencode:a", "liveness_age_minutes": age}]}},
+                },
+                "ledger": [{"key": "rt-4", "claim": {"minutesSinceStart": 41.2}}],
+            }
+
+        early = payload(48, 0.31, 379)
+        late = payload(61, 3.6, 379)          # a minute later: the clocks moved,
+        moved = payload(61, 3.6, 380)         # a row arrived: the content moved
+        self.assertNotEqual(revision_of(_hashed(early), None),
+                            revision_of(_hashed(moved), None),
+                            "a changed row must move the revision")
+        self.assertEqual(revision_of(_hashed(early), None),
+                         revision_of(_hashed(late), None),
+                         "a clock-only change must not move the revision")
+        # The mask is not vacuous: the fields it names are really in the
+        # document, so a payload that dropped one would be a payload it misses.
+        masked = _hashed(payload(48, 0.31, 379))
+        sync = masked["summary"]["sync"]
+        for name in ("lagSeconds", "stallMinutes", "runningDispatches",
+                     "runningKeys", "stalledKeys", "state"):
+            self.assertEqual(sync[name], "<volatile>", "%s was not masked" % name)
+        self.assertEqual(masked["summary"]["sessions"]["detail"]["items"][0]
+                         ["liveness_age_minutes"], "<volatile>")
+        self.assertEqual(masked["ledger"][0]["claim"]["minutesSinceStart"], "<volatile>")
+        # ...and the block's content beside those clocks is still in the hash.
+        self.assertEqual(sync["lastEventAt"], "2026-11-22T20:59:00Z")
+        self.assertEqual(sync["tasks"], 379)
+        self.assertTrue(HASH_MASKS, "the hash mask table is empty")
+
     def test_the_revision_holds_across_two_real_requests(self):
         """Two `GET /api/state` answers carry one `ETag`, so a 304 is reachable.
 

@@ -1,11 +1,16 @@
 """`views/volatile.py` - the paths a payload may carry but a golden may not.
 
-One definition, three readers: `tests/test_state_parity.py` masks these paths
-before it compares a dump with its golden, and the carrier's `build_state` masks
-them before it hashes the payload into `revision`. A second copy of the list
-would let the two disagree - a field the golden masks but the hash reads would
-make a revision depend on the clock or on a file's mtime again, which is the
-defect this module exists to prevent.
+One definition behind every reader: `tests/test_state_parity.py` masks these
+paths before it compares a dump with its golden, and `build_state` masks them
+before it hashes the payload into `revision`. A second copy of the list would let
+the two disagree - a field the golden masks but the hash reads would make a
+revision depend on the clock or on a file's mtime again, which is the defect this
+module exists to prevent.
+
+There are two lists because the **hash** masks more than the golden may: a field
+the golden pins (it is frozen by `--now`) can still be derived from the wall
+clock on a live server, and `HASH_MASKS` names those. `mask_for_hash` is the one
+function that applies both, in that order.
 
 `VOLATILE` maps a JSON path to the reason that field must never reach the
 golden. Two wildcards: `*` replaces every value of the object it names (the keys
@@ -20,7 +25,7 @@ fields that stay - `summary.generatedAt` among them - are the payload's own
 content, and a rebuild under a different clock is a different payload.
 
 Read-only by construction: this module opens no file and holds no state beyond
-the two tables. It imports `copy` from the standard library and nothing from the
+the three tables. It imports `copy` from the standard library and nothing from the
 package, so it sits in `views/` without reaching for `harness.sources`
 (requirement 2.7).
 """
@@ -42,6 +47,37 @@ VOLATILE = {
 
 # The one string every masked path becomes.
 PLACEHOLDER = "<volatile>"
+
+# Paths the **revision** masks that the golden keeps. A field is here when it is
+# derived from the request clock rather than from the data: `now` minus a stamp
+# in the payload, or a state that flips when `now` crosses a threshold. The
+# golden pins such a field (`--now` is frozen, so a dump reproduces it), which is
+# why `VOLATILE` cannot carry it - masking it would move the golden. The hash
+# cannot keep it: two requests over unchanged files a minute apart would print
+# two revisions, `If-None-Match` could never match, and the `304` path would be
+# dead code (realtime-4).
+#
+# * `summary.sync.*` - the block's liveness is "now minus the journal's last
+#   write" and "now past the dispatch budget": `lagSeconds`, `stallMinutes`,
+#   `runningDispatches`/`runningKeys`, `stalledKeys` and the `state` they set all
+#   move on the clock alone. The block's *content* (`lastEventAt`, `tasks`,
+#   `openTasks`, `dispatches`, the schema version) stays in the hash.
+# * `summary.sessions.detail.items[].liveness_age_minutes` - "now minus the
+#   session's own `time_updated`": the drill-down prints it, and it moves every
+#   request without a byte of the store changing.
+HASH_MASKS = (
+    "summary.sync.lagSeconds",
+    "summary.sync.stallMinutes",
+    "summary.sync.stalledKeys",
+    "summary.sync.runningDispatches",
+    "summary.sync.runningKeys",
+    "summary.sync.state",
+    "summary.sessions.detail.items[].liveness_age_minutes",
+    # "now minus the dispatch start": every running task of the journal carries a
+    # different value a breath apart. The golden keeps the row's value on purpose
+    # (the claim is the board's content), so this is hash-only like the rest.
+    "ledger[].claim.minutesSinceStart",
+)
 
 
 def parse_path(spec):
@@ -102,6 +138,19 @@ def normalize(state):
     for spec in VOLATILE:
         replace_path(copy_state, parse_path(spec))
     return copy_state
+
+
+def mask_for_hash(state):
+    """`state` masked for the revision: `VOLATILE` and `HASH_MASKS`, deep-copied.
+
+    One function so the hash's mask is written once and read by the caller that
+    computes `revision`; `VOLATILE` is applied first (the golden's own list),
+    then the hash-only fields, so a path that appears in both is masked once.
+    """
+    masked = normalize(state)
+    for spec in HASH_MASKS:
+        replace_path(masked, parse_path(spec))
+    return masked
 
 
 def replaced_counts(state):

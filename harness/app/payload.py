@@ -194,13 +194,13 @@ def _hashed(payload):
     * `summary.generatedAt` - the request's own clock on the summary's dict. The
       golden pins it (it is set from `--now`); the top-level twin is masked by
       the shared list already.
-    * `summary.sync.lagSeconds` - "now minus the journal's last write". The golden
-      holds it (`--now` is frozen, so the dump reproduces `0.0`), but over HTTP
-      the clock is real and the same fixture disagrees with itself a tenth of a
-      second later, so the hash - not the parity gate - is where it goes.
-    * `ledger[].claim.minutesSinceStart` - "now minus the dispatch start", so two
-      requests a breath apart disagree on it for every running task of the
-      journal. A revision that carried it could never be compared again.
+    * every hash-only clock field `views.volatile.HASH_MASKS` names - the journal
+      lag and stall state, the session drill-down's liveness age and the claim's
+      `minutesSinceStart`. Each is "now minus a stamp in the payload" or a state
+      the clock flips, so two requests over unchanged files a minute apart would
+      print two revisions and no client could ever be answered 304
+      (realtime-4). The golden keeps these values (`--now` is frozen), which is
+      why they live beside `VOLATILE` and not in it.
     * `revision` itself - the number this function's caller is about to compute.
       It is not content: leaving it in would make the hash depend on its own
       previous value, so two builds of one unchanged fixture would print two
@@ -211,19 +211,14 @@ def _hashed(payload):
     Everything that *is* content keeps its exact value: a changed row, a new
     violation or a moved money figure still prints a new number.
     """
-    masked = volatile.normalize(payload)
+    masked = volatile.mask_for_hash(payload)
     masked.pop("revision", None)
+    # `summary.generatedAt` is the request clock on the summary's dict. The
+    # golden pins it (it is set from `--now`), so it stays out of `VOLATILE` and
+    # is masked here, beside the hash-only fields `mask_for_hash` already took.
     summary = masked.get("summary")
-    if isinstance(summary, dict) and "generatedAt" in summary:
-        summary["generatedAt"] = volatile.PLACEHOLDER
     if isinstance(summary, dict):
-        sync = summary.get("sync")
-        if isinstance(sync, dict) and "lagSeconds" in sync:
-            sync["lagSeconds"] = volatile.PLACEHOLDER
-    for row in masked.get("ledger") or ():
-        claim = row.get("claim") if isinstance(row, dict) else None
-        if isinstance(claim, dict) and "minutesSinceStart" in claim:
-            claim["minutesSinceStart"] = volatile.PLACEHOLDER
+        summary["generatedAt"] = volatile.PLACEHOLDER
     return masked
 
 
