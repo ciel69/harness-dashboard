@@ -12,19 +12,50 @@ transcript adapter answers:
 * `probe()` -> `available: False` with a non-empty `reason`, so the Agents screen
   says "not in the runtime" and names the adapter that is missing (8.3);
 * `sessions()` and `spans()` -> `[]`, without raising: a collector that probes
-  every registered adapter must not need to know which ones are stubs.
+  every registered adapter must not need to know which ones are stubs;
+* `records(directory)` -> the raw records `reader.load_records` reads from that
+  directory, so the sample transcripts in `tests/fixtures/transcripts/` are
+  already something the harness parses today and a parser later only has to
+  interpret them. A missing directory is `[]`, the same normal "not here" the
+  other methods answer.
 
-Neither stub invents a metric and neither reads a file (P1, P5).
+Neither stub invents a metric and neither parses a transcript (P1, P5): the
+reader opens files read-only, and nothing here interprets a record.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from .base import Probe, RawSession, adapter
+from .reader import load_records
+
+
+class _TranscriptStub:
+    """The two shared answers of a transcript stub; subclasses name themselves."""
+
+    name = ""
+    reason = ""
+
+    def probe(self) -> Probe:
+        """No transcript adapter yet, so the runtime is not traceable here."""
+        return Probe(available=False, reason=self.reason)
+
+    def sessions(self, since: Optional[str] = None) -> list:
+        """Nothing is read until `probe()` says the data is available."""
+        return []
+
+    def spans(self, session: RawSession) -> list:
+        """No transcript parser yet: a session yields no spans, not a guess."""
+        return []
+
+    def records(self, directory) -> list:
+        """The raw records under `directory`; a missing one is `[]`, never a raise."""
+        return load_records(Path(directory))
 
 
 @adapter
-class ClaudeAdapter:
+class ClaudeAdapter(_TranscriptStub):
     """Placeholder for `~/.claude/projects/**/*.jsonl` (433 transcripts, 1.86 GB).
 
     The format is measured and documented (section 1.2: `assistant.message.usage`
@@ -33,26 +64,12 @@ class ClaudeAdapter:
     """
 
     name = "claude"
+    reason = "claude transcript adapter not implemented (P2, deferred)"
     capability = {"ttft": "estimated", "tokens": "direct", "tools": "direct"}
-
-    def probe(self) -> Probe:
-        """No transcript adapter yet, so the runtime is not traceable here."""
-        return Probe(
-            available=False,
-            reason="claude transcript adapter not implemented (P2, deferred)",
-        )
-
-    def sessions(self, since: Optional[str] = None) -> list:
-        """Nothing is read until `probe()` says the data is available."""
-        return []
-
-    def spans(self, session: RawSession) -> list:
-        """No transcript parser yet: a session yields no spans, not a guess."""
-        return []
 
 
 @adapter
-class CodexAdapter:
+class CodexAdapter(_TranscriptStub):
     """Placeholder for `~/.codex/sessions/**/rollout-*.jsonl.zst` (1.78 GB).
 
     The one runtime with a ready TTFT field (section 4: `task_complete`
@@ -61,19 +78,5 @@ class CodexAdapter:
     """
 
     name = "codex"
+    reason = "codex transcript adapter not implemented (P2, deferred)"
     capability = {"ttft": "direct", "tokens": "direct", "tools": "direct"}
-
-    def probe(self) -> Probe:
-        """No transcript adapter yet, so the runtime is not traceable here."""
-        return Probe(
-            available=False,
-            reason="codex transcript adapter not implemented (P2, deferred)",
-        )
-
-    def sessions(self, since: Optional[str] = None) -> list:
-        """Nothing is read until `probe()` says the data is available."""
-        return []
-
-    def spans(self, session: RawSession) -> list:
-        """No transcript parser yet: a session yields no spans, not a guess."""
-        return []

@@ -20,12 +20,20 @@ Four properties, one test class each:
 A fifth property pins what a duplicate `name` does, so "last registration wins"
 is a decided rule rather than an accident a future reader has to rediscover.
 
+`TranscriptSampleTests` is the transcript half of the stub: `reader.load_records`
+and `records()` on both stubs read the committed samples in
+``tests/fixtures/transcripts/`` - the record count is what the files hold, a
+missing directory is `[]` rather than an exception, and a truncated tail becomes
+an `_error` record instead of a silent drop. `RegistryGetTests` pins the `.get`
+path: an absent name is `None`, not a `KeyError`.
+
 Stdlib only, no network, no writes outside temp dirs.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import sys
 import tempfile
 import unittest
@@ -43,8 +51,16 @@ from harness.sources.runtimes import (  # noqa: E402
     Span,
     adapter,
     envelope,
+    load_records,
 )
 from harness.sources.runtimes.base import CAPABILITY_ENVELOPE  # noqa: E402
+
+TRANSCRIPTS = ROOT / "tests" / "fixtures" / "transcripts"
+
+# What the committed samples hold, counted from the files themselves. Truncated
+# on purpose (a handful of records per file, not a whole session), so the count
+# is what a parser will meet on the day the adapter is written.
+SAMPLE_COUNTS = {"claude": 20, "codex": 22}
 
 # Names the core must not know: a runtime is data to it, never a code path.
 CONCRETE_RUNTIMES = frozenset({"opencode", "kiro", "claude", "codex"})
@@ -119,6 +135,11 @@ class RegistryTests(unittest.TestCase):
             self.assertIsInstance(instance, Adapter, name)
             self.assertEqual(instance.name, name)
             self.assertIsInstance(instance.capability, dict)
+
+    def test_registry_get_of_a_missing_name_is_none(self):
+        """`.get` on an unregistered name is `None`, never a `KeyError`."""
+        self.assertIsNone(REGISTRY.get("no-such-runtime"))
+        self.assertIsNone(REGISTRY.get(""))
 
 
 class StubTests(unittest.TestCase):
@@ -246,6 +267,73 @@ class DuplicateNameTests(unittest.TestCase):
         finally:
             REGISTRY.clear()
             REGISTRY.update(original)
+
+
+class TranscriptSampleTests(unittest.TestCase):
+    """Requirement 2b: the stubs read their samples; a missing root is `[]`."""
+
+    def test_loader_reads_every_sample_record(self):
+        """`load_records` returns what the two sample files hold, in order."""
+        for runtime, count in SAMPLE_COUNTS.items():
+            records = load_records(TRANSCRIPTS / runtime)
+            self.assertEqual(len(records), count, runtime)
+            self.assertTrue(all(isinstance(record, dict) for record in records))
+            self.assertFalse([r for r in records if "_error" in r], runtime)
+
+    def test_loader_shape_is_the_real_tool_shape(self):
+        """A sample carries the fields an adapter reads, not a fabricated blob."""
+        claude = load_records(TRANSCRIPTS / "claude")
+        assistant = [r for r in claude if r.get("type") == "assistant"]
+        self.assertTrue(assistant, "no assistant record in the claude sample")
+        self.assertIn("model", assistant[0]["message"])
+        self.assertIn("usage", assistant[0]["message"])
+        self.assertIn("cache_read_input_tokens",
+                      assistant[0]["message"]["usage"])
+        tool_use = [block for r in assistant
+                    for block in r["message"]["content"]
+                    if block.get("type") == "tool_use"]
+        self.assertTrue(tool_use, "no tool call in the claude sample")
+        tool_result = [block for r in claude if r.get("type") == "user"
+                       for block in r["message"]["content"]
+                       if isinstance(block, dict)
+                       and block.get("type") == "tool_result"]
+        self.assertTrue(tool_result, "no tool result in the claude sample")
+
+        codex = load_records(TRANSCRIPTS / "codex")
+        payloads = [r.get("payload", {}) for r in codex if r.get("type") == "response_item"]
+        self.assertTrue([p for p in payloads if p.get("type") == "custom_tool_call"])
+        self.assertTrue([p for p in payloads if p.get("type") == "custom_tool_call_output"])
+        token_counts = [r["payload"] for r in codex if r.get("type") == "event_msg"
+                        and r.get("payload", {}).get("type") == "token_count"]
+        self.assertTrue(token_counts, "no token counter in the codex sample")
+        self.assertIn("input_tokens",
+                      token_counts[0]["info"]["last_token_usage"])
+
+    def test_stub_records_reads_its_own_sample(self):
+        """Each stub's `records()` is the loader over its own fixture directory."""
+        for runtime, count in SAMPLE_COUNTS.items():
+            records = REGISTRY[runtime].records(TRANSCRIPTS / runtime)
+            self.assertEqual(len(records), count, runtime)
+
+    def test_missing_directory_is_empty_not_an_error(self):
+        """An unavailable runtime is `[]` from the loader and from the stub."""
+        missing = TRANSCRIPTS / "no-such-runtime"
+        self.assertEqual(load_records(missing), [])
+        self.assertEqual(load_records(str(missing)), [])
+        for name in ("claude", "codex"):
+            self.assertEqual(REGISTRY[name].records(missing), [], name)
+
+    def test_truncated_tail_is_reported_not_dropped(self):
+        """A half-written last line becomes an `_error` at its own line number."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "session.jsonl").write_text(
+                '{"type": "user"}\n{"type": "assis\n', encoding="utf-8")
+            records = load_records(root)
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0], {"type": "user"})
+        self.assertIn("_error", records[1])
+        self.assertEqual(records[1]["_line"], 2)
 
 
 if __name__ == "__main__":

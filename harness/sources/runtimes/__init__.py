@@ -12,7 +12,11 @@
 * `records.py` - the two records an adapter hands back (`RawSession`, `Span`).
 * `base.py`   - the `Adapter` protocol, `Probe`, the `REGISTRY`, the `adapter`
   decorator and `envelope()`.
-* `_stubs.py` - `claude` and `codex`: registered, `available: False`, no spans.
+* `reader.py` - the raw-record half of a transcript adapter: a directory of
+  JSONL files comes back as a record list, and a missing one as `[]`.
+* `_stubs.py` - `claude` and `codex`: registered, `available: False`, no spans,
+  and a `records()` that reads their fixture-shaped transcripts through
+  `reader.py`.
 
 `envelope()` is the floor of the capability matrix (section 4.1): any runtime it
 is handed becomes a session record with `capability: "envelope"` and no spans,
@@ -28,6 +32,7 @@ without an edit. `base.py` is the one module the layer table names for
 from __future__ import annotations
 
 from .base import REGISTRY, Adapter, Probe, RawSession, Span, adapter, envelope
+from .reader import load_records
 
 # Imported for its side effect only: the two stubs register themselves through
 # the `adapter` decorator at import time, so `REGISTRY` is populated by the one
@@ -35,4 +40,7 @@ from .base import REGISTRY, Adapter, Probe, RawSession, Span, adapter, envelope
 # new file plus one line here, with nothing else to edit.
 from . import _stubs  # noqa: E402  (side effect: registers `claude` and `codex`)
 
-__all__ = ["Adapter", "Probe", "RawSession", "Span", "REGISTRY", "adapter", "envelope"]
+__all__ = [
+    "Adapter", "Probe", "RawSession", "Span", "REGISTRY", "adapter", "envelope",
+    "load_records",
+]

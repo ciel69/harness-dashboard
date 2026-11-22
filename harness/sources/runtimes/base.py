@@ -47,8 +47,6 @@ from typing import Optional, Protocol, runtime_checkable
 
 from .records import (
     CAPABILITY_ENVELOPE,
-    CAPABILITY_HOOK,
-    CAPABILITY_TRANSCRIPT,
     RawSession,
     Span,
 )
@@ -107,7 +105,7 @@ class Adapter(Protocol):
 # One live instance per `name`, populated by the `adapter` decorator. Import
 # order decides which instance a duplicate name leaves behind; the test file
 # pins that as a decision.
-REGISTRY: dict = {}
+REGISTRY: dict[str, Adapter] = {}
 
 
 def adapter(cls):
