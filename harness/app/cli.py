@@ -43,8 +43,9 @@ from harness import selftest as selftest_package
 # The read-only banner's version, spelled once for the package.
 VERSION = "1.0.0"
 # The runner one serving process owns: the CLI's own `EvalJobs`, handed to the
-# context, so `POST /api/eval-run` runs something the process actually made
-# rather than a module-level singleton the carrier happened to create.
+# context while runs are allowed, so `POST /api/eval-run` runs something the
+# process actually made rather than a module-level singleton the carrier
+# happened to create. `server_context` re-attaches it to that context's bus.
 EVAL_JOBS = EvalJobs()
 
 # The bind addresses that mean "this machine only".
@@ -112,7 +113,17 @@ def server_context(paths, host, allow_run, now=None, evals=None):
     so two requests cannot disagree about either. The realtime stack is built
     here too, one watcher and one bus for the process: `GET /api/events` streams
     from them, and a second watcher anywhere would be a second revision.
+
+    The bus is per context, so the runner must be too: when no runner is handed
+    in a **fresh** `EvalJobs` is built for this context, never a shared one, and
+    a runner that *is* handed in (the CLI's singleton) is re-attached to this
+    bus with `EvalJobs.attach` - always, so a second context in one process
+    cannot leave it publishing into the first server's stream.
     """
+    bus = Bus(clock=lambda: dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
+    if evals is None:
+        evals = EvalJobs()
+    evals.attach(bus.publish)
     return web.context_for(
         paths,
         revision_roots=_revision_roots(paths["state_dir"]),
@@ -124,7 +135,7 @@ def server_context(paths, host, allow_run, now=None, evals=None):
         started_at=dt.datetime.now(dt.timezone.utc),
         now=now,
         watcher=Watcher(paths["db"], watched(paths["state_dir"])),
-        bus=Bus(clock=lambda: dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")),
+        bus=bus,
     )
 
 
@@ -195,8 +206,11 @@ def main(argv=None):
     # The run button is offered only where it can be honoured: not with
     # `--no-run`, and never to a caller that is not this machine.
     allow_run = (not args.no_run) and args.host in LOOPBACK
+    # `--no-run` closes runs for this binding, so the singleton is handed in
+    # only while they can happen: a closed server that swapped it for a fresh
+    # runner would leave `cancel_all` in the `finally` with nothing to stop.
     ctx = server_context(paths, args.host, allow_run,
-                         evals=EVAL_JOBS)
+                         evals=EVAL_JOBS if allow_run else None)
     try:
         server = web.make_server(args.host, args.port, ctx)
     except OSError as exc:

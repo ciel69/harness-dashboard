@@ -1,11 +1,11 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Owner test for the one process runner (W4c).
 
     py -3 tests/test_jobs.py
 
 `harness/app/jobs.py` holds `EvalJobs`, `kill_tree` and `eval_argv` - the only
 place in the package allowed to import `subprocess` (`tests/test_layering.py`).
-Four behaviours, one owner test each:
+Five behaviours, one owner test each:
 
 1. a job started with a short-lived command reaches `done` and carries its exit
    code and seconds;
@@ -16,7 +16,11 @@ Four behaviours, one owner test each:
    is spawned - proved by attempting the POST over a socket against a real
    runner and watching its job table stay empty, never by reading the flag;
 4. `eval_argv` builds today's argv for each allowed mode (`control`, `live`,
-   `check`, `compare`) and rejects an unknown one.
+   `check`, `compare`) and rejects an unknown one;
+5. `cli.server_context` gives each context its own runner and bus, so a job
+   from a second context never reaches the first server's stream - and
+   `EvalJobs.attach` overwrites a binding rather than skipping it, and `None`
+   detaches.
 
 The real `EvalJobs` is used where a thread is the subject, and the commands it
 spawns are python one-liners chosen by this test, so nothing here calls the
@@ -46,6 +50,7 @@ if ROOT not in sys.path:
 
 from harness.app import jobs  # noqa: E402
 from harness.app import server as web  # noqa: E402
+from harness.app.realtime.bus import CLOSED  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402  (the fixture's path map)
 
 # A command that ends at once with a code this test chose. It is python itself,
@@ -171,6 +176,68 @@ def _read_pid(path):
     except OSError:
         return None
     return int(text) if text.isdigit() else None
+
+
+class RunnerPerServerTests(unittest.TestCase):
+    """5. Two contexts in one process never share a publisher.
+
+    `cli.server_context` builds a bus per context, so it must give each context
+    its own runner too: a job started through the second context's runner
+    publishes only into the second context's bus, never into the first server's
+    stream - which is exactly what a shared module-level `EvalJobs` would do.
+    """
+
+    def test_second_context_publishes_only_into_its_own_bus(self):
+        from harness.app import cli
+
+        paths = resolve_paths(STATE_DIR, EVALS)
+        first = cli.server_context(paths, "127.0.0.1", True)
+        second = cli.server_context(paths, "127.0.0.1", True)
+        self.assertIsNot(first.evals, second.evals,
+                         "each context must own its own runner, not a shared one")
+        first_reader = first.bus.subscribe()
+        second_reader = second.bus.subscribe()
+        second_seen = []
+
+        def watch():
+            while True:
+                message = second_reader.get_next(timeout=1)
+                if message is None or message is CLOSED:
+                    return
+                if isinstance(message, dict) and message.get("type") == "job":
+                    second_seen.append(message["payload"]["state"])
+                    if message["payload"]["state"] == "finished":
+                        return
+
+        poller = threading.Thread(target=watch, daemon=True)
+        poller.start()
+        try:
+            record = second.evals.start([sys.executable, "-c", "import sys; sys.exit(0)"],
+                                        30, {"mode": "control", "task": ""})
+            done = wait_for(lambda: (lambda job: job if job and job["state"] == "done"
+                                     else None)(second.evals.get(record["id"])))
+            self.assertIsNotNone(done, "the job started by the second context never finished")
+            self.assertTrue(wait_for(lambda: second_seen[-1:] == ["finished"], timeout=20),
+                            "the second bus never saw its own job's frames: %r" % second_seen)
+            self.assertEqual(second_seen[:2], ["started", "finished"])
+            self.assertEqual(first_reader.messages(), [],
+                             "a job from the second context reached the first bus")
+        finally:
+            poller.join(timeout=5)
+            first.bus.close()
+            second.bus.close()
+
+    def test_attach_overwrites_a_previous_publisher_and_detaches(self):
+        """`attach` owns the binding: it replaces, never silently keeps, and `None` clears."""
+        old, new = [], []
+        runner = jobs.EvalJobs(publish=old.append)
+        runner.attach(new.append)
+        runner._publish_job("job1", "started")
+        self.assertEqual(old, [], "attach must overwrite the previous binding")
+        self.assertEqual([m["payload"]["id"] for m in new], ["job1"])
+        runner.attach(None)
+        runner._publish_job("job2", "finished")
+        self.assertEqual(len(new), 1, "a detached runner publishes nowhere")
 
 
 class AllowRunRefusalTests(unittest.TestCase):

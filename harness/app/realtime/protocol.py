@@ -8,6 +8,8 @@ rendered block (design A9/A10, `docs/backend-architecture.md` section 4.2):
                 journal is readable - the `journal` half of requirement 2.3.
     invalidate  something changed: the revision it changed to, and which
                 sections answer differently now.
+    job         a run started, finished or was cancelled: which one, and its
+                outcome. Not a state-file change, so it never moves a revision.
     ping        liveness: an idle connection must not be dropped by a proxy.
     reload      a subscriber fell too far behind: read everything again.
 
@@ -78,13 +80,22 @@ MAX_BYTES = 4096
 
 HELLO = "hello"
 INVALIDATE = "invalidate"
+JOB = "job"
 PING = "ping"
 RELOAD = "reload"
 
-# Every type this module assembles. `job` (realtime task 7) is a fifth one and
-# is deliberately not here: until jobs publish, a type with no producer would be
-# a promise this module cannot keep.
-ENVELOPE_TYPES = (HELLO, INVALIDATE, PING, RELOAD)
+# Every type this module assembles. `job` (realtime task 7) is the fifth: a
+# run's lifecycle reaches a client here, before the panel that draws it exists,
+# so the client half has a fixed target to build against.
+ENVELOPE_TYPES = (HELLO, INVALIDATE, JOB, PING, RELOAD)
+
+# The three states a job event reports. `started` has no outcome yet, so its
+# `exitCode` and `ok` are `None`; `finished` carries the real ones; `cancelled`
+# is a stop the human asked for, which is never a success.
+JOB_STARTED = "started"
+JOB_FINISHED = "finished"
+JOB_CANCELLED = "cancelled"
+JOB_STATES = (JOB_STARTED, JOB_FINISHED, JOB_CANCELLED)
 
 # Why a subscriber was told to read everything again. `behind` is the bus's
 # overflow (requirement 4.2 - or a break, which is the same instruction), and
@@ -168,6 +179,30 @@ def invalidate_envelope(revision, sections, at):
                         payload={"sections": names})
     except EnvelopeTooLarge:
         return reload_envelope(revision, OVERSIZE, at)
+
+
+def job_envelope(revision, job_id, state, at, exit_code=None, ok=None):
+    """`job`: one run started, finished or was cancelled.
+
+    `state` is one of `JOB_STATES`. `started` speaks before the run has an
+    outcome, so `exitCode` and `ok` are `None` there; `finished` carries the
+    process's own code and whether it counted as success; `cancelled` is the
+    human stopping it, and a stopped run is never `ok`.
+
+    `revision` is the watcher revision the sender was at, or `0` with none: a
+    job event is not a state-file change and never moves a revision, it only
+    lets a client tell which snapshot the outcome follows.
+    """
+    if state not in JOB_STATES:
+        raise ValueError("unknown job state: %r (known: %s)"
+                         % (state, ", ".join(JOB_STATES)))
+    payload = {
+        "id": str(job_id),
+        "state": state,
+        "exitCode": None if exit_code is None else int(exit_code),
+        "ok": None if ok is None else bool(ok),
+    }
+    return envelope(JOB, revision=revision, at=at, payload=payload)
 
 
 def ping_envelope(revision, at):
