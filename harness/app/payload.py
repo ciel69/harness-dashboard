@@ -178,8 +178,9 @@ def assemble(snapshot, paths, ctx, state_dir):
         "warnings": snapshot.problems,
     }
     # Taken last, over the payload as the client receives it: the mask keeps a
-    # mtime out of the number, the roots keep the checkout out of it.
-    del payload["revision"]
+    # mtime out of the number, the roots keep the checkout out of it. The
+    # placeholder is in the dict the hash reads and is stripped by `_hashed` -
+    # the number never takes part in the hash that produced it.
     payload["revision"] = revision_of(_hashed(payload), ctx.revision_roots or (state_dir,))
     return payload
 
@@ -200,11 +201,18 @@ def _hashed(payload):
     * `ledger[].claim.minutesSinceStart` - "now minus the dispatch start", so two
       requests a breath apart disagree on it for every running task of the
       journal. A revision that carried it could never be compared again.
+    * `revision` itself - the number this function's caller is about to compute.
+      It is not content: leaving it in would make the hash depend on its own
+      previous value, so two builds of one unchanged fixture would print two
+      numbers forever and no client could ever be answered 304. The field is
+      dropped, not masked, because a masked `"<volatile>"` would still be a key
+      the hash reads; there is nothing to preserve about it.
 
     Everything that *is* content keeps its exact value: a changed row, a new
     violation or a moved money figure still prints a new number.
     """
     masked = volatile.normalize(payload)
+    masked.pop("revision", None)
     summary = masked.get("summary")
     if isinstance(summary, dict) and "generatedAt" in summary:
         summary["generatedAt"] = volatile.PLACEHOLDER

@@ -15,6 +15,17 @@ short-circuit.
 resolved before the build so an unknown one costs a 400 that names it, not a
 whole build.
 
+`?include=a,b` is the way a page asks for a `lazy` section on a request that
+already names its sections: `?sections=summary.spend&include=overhead` is "the
+spend block, and the overhead block too". It is a second word for the same
+selection, not a second selection: the two lists are joined in the order given
+(`sections` first, then its `include`), a word in both is a duplicate the
+selection refuses - the same rule `?sections=ledger,ledger` gets - and a lazy
+section named either way is present. A request with only `include=` is a
+selection of exactly those sections; a request with neither carries everything
+the full build has, minus the lazy sections (requirement 3.2: a lazy section is
+absent unless it is asked for).
+
 Read-only by construction: the payload is assembled from reads and nothing here
 writes.
 """
@@ -23,10 +34,16 @@ from __future__ import annotations
 from urllib.parse import parse_qs, urlparse
 
 from harness.app import payload as payload_builder
-from harness.views.sections import _requested
+from harness.views.sections import SECTION_REGISTRY, _requested
+
+SUMMARY_PREFIX = "summary."
 
 # The header a conditional request carries.
 IF_NONE_MATCH = "If-None-Match"
+
+# The two query words a selection is spelled with.
+SECTIONS = "sections"
+INCLUDE = "include"
 
 
 def etag_for(payload):
@@ -42,6 +59,66 @@ def requested_sections(path):
     """The `?sections=` value of one request path, or `None` when absent."""
     query = parse_qs(urlparse(path).query)
     return (query.get("sections") or [None])[0]
+
+
+def requested_include(path):
+    """The `?include=` value of one request path, or `None` when absent."""
+    query = parse_qs(urlparse(path).query)
+    return (query.get("include") or [None])[0]
+
+
+def selection(path):
+    """The one selection string a request makes, or `None` (nothing named).
+
+    `sections` and `include` are two words for one list: they are joined in the
+    order given, so a caller can name the blocks it renders with `sections` and
+    the expensive one it wants on top with `include`. A word in both is a
+    duplicate, which the selection refuses with the word it names - refusing is
+    right, because sending one section twice says the caller's request is
+    ambiguous, not that the answer is bigger.
+    """
+    parts = [value for value in (requested_sections(path), requested_include(path))
+             if value is not None]
+    if not parts:
+        return None
+    return ",".join(parts)
+
+
+def lazy_keys():
+    """The registry keys marked `lazy`: absent from a full request unless asked.
+
+    Read from `SECTION_REGISTRY`, never a copy of it, so a section the registry
+    starts marking lazy is withheld by the next request without a second list.
+    """
+    return frozenset(key for key, spec in SECTION_REGISTRY.items() if spec.lazy)
+
+
+def without_lazy(payload):
+    """The whole payload minus its `lazy` sections: the start-up answer.
+
+    Requirement 3.2: a lazy section is absent from `/api/state` unless it was
+    asked for. The block is dropped, not emptied, and a `summary.<block>` that is
+    lazy is dropped from the `summary` dict it sits in. `revision` is untouched:
+    it was taken over the whole build, so the tag of the start-up answer is the
+    tag of the state it was cut from and a later `?include=overhead` compares
+    against the same number.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    summary = out.get("summary")
+    for key in lazy_keys():
+        if key.startswith(SUMMARY_PREFIX):
+            block = key.split(".", 1)[1]
+            if isinstance(summary, dict) and block in summary:
+                # The summary on the answer is a shallow copy of the build's, so
+                # dropping a block here cannot edit the memoised document.
+                if summary is out.get("summary"):
+                    summary = out["summary"] = dict(summary)
+                summary.pop(block, None)
+            continue
+        out.pop(key, None)
+    return out
 
 
 def _offered_tags(request):
@@ -67,16 +144,23 @@ def _offered_tags(request):
 
 def handle(request, ctx, path):
     """Answer `GET /api/state` for one request."""
-    sections = requested_sections(path)
+    sections = selection(path)
     try:
-        # Resolve the names before building: a wrong `?sections=` is a 400 that
-        # quotes the word and the sections that exist, not a wasted build.
+        # Resolve the names before building: a wrong `?sections=` or `?include=`
+        # is a 400 that quotes the word and the sections that exist, not a
+        # wasted build.
         _requested(sections)
     except ValueError as exc:
         request.send_json(400, {"error": str(exc), "kind": "sections"})
         return
 
-    payload = payload_builder.build_payload(ctx, sections)
+    if sections is None:
+        # No name at all: the start-up answer, which a lazy section does not ride
+        # in (requirement 3.2). The build is the full one either way, so the
+        # revision of this answer is the revision of the state it was cut from.
+        payload = without_lazy(payload_builder.build_payload(ctx))
+    else:
+        payload = payload_builder.build_payload(ctx, sections)
     etag = etag_for(payload)
     if str(payload.get("revision")) in _offered_tags(request):
         request.send_not_modified(etag)

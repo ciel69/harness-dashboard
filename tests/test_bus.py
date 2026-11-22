@@ -456,7 +456,13 @@ class SectionsTests(unittest.TestCase):
         self.assertNotIn("overhead", reached)
         self.assertNotIn("summary.overhead", reached)
         # Nothing that reads only someone else's source is dragged in with it.
-        self.assertNotIn("summary.agents", reached)
+        # `summary.sessions` reads the store and the session facts, never the
+        # ledger; `evals` reads its own JSONL. (`summary.agents`,
+        # `summary.specsOnDisk` and `summary.sync` *do* read the ledger - they
+        # are cut to the window its rows define - so they are expected rather
+        # than excluded, and `tests/test_sections.py` proves that by touching
+        # the file.)
+        self.assertNotIn("summary.sessions", reached)
         self.assertNotIn("evals", reached)
 
     def test_a_nested_source_label_is_matched_by_its_parent(self):

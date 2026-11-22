@@ -16,9 +16,13 @@ no second implementation to drift. Three behaviours, and no fourth:
   A request without `?sections=` is today's payload, byte for byte; the golden
   of `tests/test_state_parity.py` must not move.
 * **A selection** -> exactly the named sections, in the order they were asked
-  for, plus `generatedAt` - the one key the page needs to know what it is
-  looking at, always sent. Requesting a block of `summary` gives that block on
-  the whole `summary` dict, and `summary.generatedAt` is a block of its own.
+  for, plus `revision` - requirement 3.3 names `revision` as the key every
+  narrowed answer carries, and it is the one a client needs to decide whether
+  it already holds this answer (`ETag`/`If-None-Match`, 3.4). `generatedAt`
+  travels with `revision`: it is the stamp of the answer, not a section, and a
+  page that renders a block still needs to know which snapshot it is looking
+  at. Requesting a block of `summary` gives that block on the whole `summary`
+  dict, and `summary.generatedAt` is a block of its own.
 * **An unknown, empty or duplicate name** -> `ValueError` naming the word, so
   the request fails loudly instead of rendering a board that quietly lost a
   panel. A duplicate would silently render one key twice, so it is refused too.
@@ -26,9 +30,12 @@ no second implementation to drift. Three behaviours, and no fourth:
   the answer instead of the registry.
 
 A section key **is a payload key**: selection returns a subset of the payload
-and never renames a key. The task rows are `ledger`; `tasks` is a screen name
-from the design document and is not a section, which is why `?sections=tasks`
-is refused rather than translated.
+and never renames a key - except for the one alias the spec names explicitly.
+Requirement 3.3 spells a request `?sections=tasks,summary.spend`, so `tasks` is
+an accepted name for the task rows: it resolves to `ledger` (`RENAMES`), and the
+answer still carries the key `ledger`, because a section key is a payload key.
+`tests/test_sections.py` pins both halves: `?sections=tasks` answers
+`{revision, generatedAt, ledger}` and nothing else.
 
 `lazy` says "omitted unless asked for", and it is decided by cost, not by taste.
 In this wave it is a claim about the **response**, not about the read: the
@@ -51,9 +58,9 @@ The three expensive sections, and why each one is `lazy`:
 
 `revision` is the identity of the state a payload was cut from: `build_payload`
 (`harness/app/payload.py`, W4b) takes it as a content hash over the payload it
-serves and the registry names it here as a top-level section so the completeness
-test sees the two lists equal. Narrowing the reads is still W4b's work; this
-wave only declares the key.
+serves, the registry names it as a top-level section so the completeness test
+sees the two lists equal, and `select_sections` always sends it (requirement
+3.3) together with `generatedAt`.
 
 Read-only by construction: nothing here opens a file. `full` arrives already
 built, and the selection only drops keys and copies dicts.
@@ -73,9 +80,15 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 
-# The one key a selection always carries: the page has to know what snapshot it
-# is rendering before it can answer a question about one block of it.
+# The keys a selection always carries. `revision` is requirement 3.3's own
+# spelling ("only these sections plus `revision`"); it comes first because it is
+# the identity of the answer and the value an `If-None-Match` is sent back as.
+# `generatedAt` is the stamp the page reads to know which snapshot a block came
+# from, and it is kept for the same reason it has always been sent: a narrow
+# request is for a panel, and a panel renders its own time.
+REVISION = "revision"
 ALWAYS = "generatedAt"
+STAMPS = (REVISION, ALWAYS)
 
 
 @dataclass(frozen=True)
@@ -115,8 +128,11 @@ _TOP_LEVEL = (
 # The blocks of `summary` the client renders separately. The order is the one
 # `views/summary.py` assembles them in, so a reader can compare the two lists.
 _SUMMARY = (
-    # One row per agent off the owner's contract and the session facts (task 10).
-    SectionSpec("agents", ("agents", "sessionFacts"), "cheap", False),
+    # One row per agent off the owner's contract and the session facts (task 10),
+    # cut to `build_frame`'s window - which counts the rows of the ledger and the
+    # journal. Without them the block is a different block: its window is empty
+    # and every agent's counts read zero.
+    SectionSpec("agents", ("agents", "sessionFacts", "ledger", "journal"), "cheap", False),
     SectionSpec("activity", ("ledger", "journal", "overhead", "spend"), "expensive", True),
     SectionSpec("build", ("build-root",), "cheap", True),
     SectionSpec("cost", ("ledger", "journal", "overhead", "pricing"), "cheap", False),
@@ -137,7 +153,7 @@ _SUMMARY = (
     SectionSpec("projects", ("ledger", "journal", "overhead", "pricing"), "cheap", False),
     SectionSpec("proposals", ("proposals",), "cheap", False),
     SectionSpec("specs", ("ledger", "journal", "pricing"), "expensive", True),
-    SectionSpec("specsOnDisk", ("repos", "specs", "journal"), "cheap", False),
+    SectionSpec("specsOnDisk", ("repos", "specs", "journal", "ledger"), "cheap", False),
     # One row per session off the store's `sessionFacts` read: the origin and
     # liveness counts, beside the money the same store was spent through
     # (telemetry-plane 1). Cheap: the costs are counters over rows already read.
@@ -147,7 +163,11 @@ _SUMMARY = (
     # The OpenCode store's own money per project, beside `money` (money-truth 2.1):
     # a second reader of the same spend, never a substitute for the bill.
     SectionSpec("spendByProject", ("sessions", "pricing", "ledger"), "cheap", False),
-    SectionSpec("sync", ("journal", "dispatches"), "cheap", False),
+    # The journal's health and lag, cut to the ledger window. `ledger` is here
+    # because the block compares the journal's last write with the window the
+    # ledger rows define: a new ledger row moves the block, and a registry that
+    # did not say so would leave a live panel stale.
+    SectionSpec("sync", ("journal", "dispatches", "ledger"), "cheap", False),
     SectionSpec("tokens", ("ledger", "journal"), "cheap", False),
     SectionSpec("violations", ("ledger", "journal", "rules"), "cheap", False),
     SectionSpec("warnings", ("ledger", "rules", "reviews", "evals", "overhead",
@@ -184,14 +204,24 @@ ALIASES = {spec.key: "summary." + spec.key
            for key, spec in SECTION_REGISTRY.items()
            if key.startswith("summary.")}
 
+# The one name that is not a payload key: the spec's own exemplar request is
+# `?sections=tasks,summary.spend` (requirement 3.3), and `tasks` is the screen
+# the rows are drawn on. Refusing it would refuse a request the spec makes by
+# name, so the name is accepted and answers the section it means - `ledger`.
+# The answer keeps the payload key, because `summary.spend` and `ledger` in one
+# response must be nameable by the same spelling the client sends back with
+# `If-None-Match`. No other screen name is a section.
+RENAMES = {"tasks": "ledger"}
+
 
 def resolve(names):
     """The canonical registry key a requested name stands for.
 
     `ledger,summary.activity` style names come off a URL or a command line, so
     they are trimmed here and matched exactly: a top-level key keeps its
-    spelling, `summary.<block>` names a block, and a bare block name is the
-    shortcut for the same block.
+    spelling, `summary.<block>` names a block, a bare block name is the shortcut
+    for the same block, and `tasks` (the spec's own word for the rows) is the
+    one name that is answered by another key.
 
     An unknown name is refused with the list of what does exist: the caller
     gets the answer from the message instead of reading the registry.
@@ -203,6 +233,8 @@ def resolve(names):
         return name
     if name in ALIASES:
         return ALIASES[name]
+    if name in RENAMES:
+        return RENAMES[name]
     raise ValueError("unknown section: %s (%s)" % (name, known_sections()))
 
 
@@ -211,9 +243,11 @@ def known_sections():
 
     Built from `SECTION_REGISTRY`, so a section added to the table is named by
     the next refusal without a second list to keep in step. Block shortcuts are
-    included because `?sections=activity` is a name that works.
+    included because `?sections=activity` is a name that works, and so is the
+    accepted `tasks`, because a caller refused for another word should see the
+    one they were thinking of.
     """
-    return ", ".join(sorted(set(SECTION_REGISTRY) | set(ALIASES)))
+    return ", ".join(sorted(set(SECTION_REGISTRY) | set(ALIASES) | set(RENAMES)))
 
 
 def split_sections(value):
@@ -251,10 +285,16 @@ def _requested(value):
 def select_sections(full, requested=None):
     """The payload for `requested`, or `full` itself when nothing was asked.
 
-    `requested` is a `?sections=` string or a sequence of names. `generatedAt`
-    is always present - it is the stamp of the payload, not a section a caller
-    could usefully omit. A `summary.<block>` name returns that block on the
-    whole `summary` dict, and the dict keeps `generatedAt` for the same reason.
+    `requested` is a `?sections=` string or a sequence of names. `revision` and
+    `generatedAt` are always present - they identify the answer and its stamp,
+    not sections a caller could usefully omit (requirement 3.3 spells
+    `revision` out). A `summary.<block>` name returns that block on the whole
+    `summary` dict, and the dict keeps `generatedAt` for the same reason.
+
+    A section is present only when it was asked for: a name left out is absent,
+    not `null` and not an empty object, because an empty block would say "this
+    exists and has nothing in it" where the truth is "this answer does not
+    carry it".
     """
     if requested is not None and not isinstance(requested, str):
         requested = ",".join(str(name) for name in requested)
@@ -263,10 +303,11 @@ def select_sections(full, requested=None):
         return full
     selected = copy.deepcopy(full)
     out = {}
-    # The stamp comes first and is never taken from the copy twice: a top-level
+    # The stamps come first and are never taken from the copy twice: a top-level
     # `generatedAt` and a `summary.generatedAt` are the same instant, and the
     # page reads it from whichever one it finds.
-    for key in [ALWAYS] + [key for key in keys if key != ALWAYS]:
+    stamps = [key for key in STAMPS if key not in keys]
+    for key in stamps + keys:
         if key.startswith("summary."):
             block = key.split(".", 1)[1]
             summary = out.get("summary")
