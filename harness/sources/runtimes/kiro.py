@@ -42,6 +42,10 @@ budget. Four decisions are made here:
 * **A malformed line is reported, not fatal.** A truncated tail is a real property
   of a live stream: one unparseable line becomes a problem that ``problems()``
   names, and the rest of the session still parses.
+* **A span's ``session_id`` is the *record* id, not the directory's own id.** A
+  span joins to ``sessions.id`` = ``runtime:session_id``; under the bare id it
+  joins to nothing. ``_base`` namespaces it where the span is built, so a session
+  not yet ingested already carries the id its later write will have.
 
 The stream carries no token counters (design: Kiro's token column reads "—"), so
 every token field stays ``None`` and ``capability["tokens"]`` is ``"none"``.
@@ -100,20 +104,37 @@ def _digest(*parts) -> str:
     return hashlib.sha1(text_value.encode("utf-8")).hexdigest()[:20]
 
 
-def span_id(session_id, kind_name, *identity_parts) -> str:
-    """The stable id of one span: `<runtime>:<session>:<kind>:<hash>` (section 3.1).
+def _form(span_id):
+    """The **record** form of a span id: the `session` half namespaced (`runtime:`).
 
-    Kiro has no ordinal, so the identity is the event's own id (a `turnId`, a
-    `toolCallId`) hashed - a re-ingest of one stream upserts to the same id and
-    cannot duplicate a span.
+    A `Span.session_id` joins to `sessions.id`, which is `runtime:session_id`,
+    while a `RawSession` here carries the directory's own id. The span id is
+    stored text that already begins with the runtime, so the record form repeats
+    that one segment - `kiro:kiro:sess_x:turn:<hash>` - and rewriting rows
+    already written is a prefix substitution. Idempotent: never doubled twice.
+    """
+    prefix = NAME + ":"
+    return span_id if span_id.startswith(prefix + prefix) else prefix + span_id
+
+
+def span_id(session_id, kind_name, *identity_parts) -> str:
+    """The stable raw id of one span: `<runtime>:<session>:<kind>:<hash>` (section 3.1).
+
+    No ordinal exists, so the identity is the event's own id (a `turnId`, a
+    `toolCallId`) hashed: a re-ingest of one stream upserts to the same id and
+    cannot duplicate a span. `_base` converts the result to record form.
     """
     return "%s:%s:%s:%s" % (NAME, session_id, kind_name, _digest(*identity_parts))
 
 
 def _base(session, joined, span_id_value, kind_name, parent=None):
-    """The `Span` fields every span of one session shares."""
+    """The `Span` fields every span of one session shares, in record form.
+
+    `span_id_value` may be raw or already formed (`_turn_spans` hands in
+    `parent_span_id`s); `_form` is idempotent, so both are right.
+    """
     return dict(
-        span_id=span_id_value, session_id=session.id, kind=kind_name,
+        span_id=_form(span_id_value), session_id=_form(session.id), kind=kind_name,
         capability=CAPABILITY_TRANSCRIPT, parent_span_id=parent,
         origin=session.origin, dispatch_id=session.dispatch_id,
         task_key=session.task_key, repo=session.repo, runtime=NAME,
@@ -357,7 +378,7 @@ class KiroAdapter:
             key = _turn_key(body)
             if not key:
                 continue
-            identity = span_id(session.id, TURN, key)
+            identity = _form(span_id(session.id, TURN, key))
             # A tool or interaction names its turn by `turnId` or by `executionId`;
             # both ids point at the one turn span.
             for alias in (text(body.get("turnId")), text(body.get("executionId"))):

@@ -382,7 +382,7 @@ class SpanWriteTests(unittest.TestCase):
 
             def write_spans(self, conn, span, problems):
                 self.attempts += 1
-                if span.get("session_id") == "ses_a":
+                if span.get("session_id") == "opencode:ses_a":
                     problems.append("span-unwritable: rejected by the test")
                     return 0
                 return ingest_target.write_spans(conn, span, problems)
