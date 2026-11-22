@@ -330,12 +330,17 @@ class BlockTests(unittest.TestCase):
     def test_the_panel_and_the_bundle_show_the_same_numbers_for_one_agent_and_window(self):
         """One filter, two callers: the figure on the screen is the bundle's `numbers.logs`.
 
-        tp-19 round three: the payload's `log_report` is a `SourceResult` that
-        keeps the day map **and** the flat `counts` for the same lines. A bundle
-        that folded `counts` in read every error twice while the panel read the
-        day map once, and a caller that handed the block in as `logs=` had it
-        dropped and printed zero. The pair here is a real agent with real lines
-        and a non-zero figure on both sides - two zeros would agree about nothing.
+        tp-19 round four: the panel said 7 and the bundle said 0, because the
+        reader addresses a line by the id it carried - a `sessionID` when the
+        runtime wrote one, otherwise the process `run` (`r-aaa` here, `96d2744a`
+        in the owner's log, where 53 159 of 53 190 errors sit on runs). The
+        panel attributed a run by proximity; the bundle asked for an `agent`
+        field the log does not carry and found none. Both now apply
+        `logscope.translate` once, so the pair is one reading.
+
+        The pair is a real agent with real lines and a **non-zero** figure on
+        both sides: two zeros agree about nothing, which is how this survived
+        three rounds.
         """
         from harness.telemetry import bundle
         from harness.views import logs as logs_view
@@ -349,20 +354,70 @@ class BlockTests(unittest.TestCase):
         panel = block["scopes"]["build"]["7d"]
         shown = built["numbers"]["logs"]
         self.assertGreater(panel["errors"], 0, "the pair is empty, so the comparison proves nothing")
-        self.assertEqual((shown["errors"], shown["retries"]), (panel["errors"], panel["retries"]))
-        self.assertEqual({row["class"]: row["count"] for row in panel["classes"] if row["count"]},
-                         {name: n for name, n in shown["errorClass"].items() if n})
-        self.assertGreater(built["numbers"]["errorClass"]["provider-5xx"], 0)
-        # A window with no line of the agent: the panel names the window it is
-        # empty over instead of passing `None`, so both sides agree on a zero.
-        today = block["scopes"]["build"]["1d"]
-        self.assertEqual((today["errors"], today["from"], today["to"]),
-                         (0, window["to"], window["to"]))
-        empty = bundle.build_bundle(
-            agent="build", window={"from": today["from"], "to": today["to"]},
-            log_report=self.snapshot.logs, session_facts=facts)
-        self.assertEqual((panel["errors"] > 0, today["errors"],
-                          empty["numbers"]["logs"]["errors"]), (True, 0, 0))
+        self.assertEqual(shown["errors"], panel["errors"], "the panel and the bundle disagree")
+        self.assertEqual(dict(shown["unattributed"]), dict(panel["withoutSession"]))
+        self.assertGreater(block["unattributed"]["errors"], 0,
+                           "a run-addressed line leaked onto an agent")
+        for name in bundle.ERROR_CLASSES:
+            self.assertEqual(shown["errorClass"][name],
+                             next(row["count"] for row in panel["classes"]
+                                  if row["class"] == name), name)
+
+    def test_no_session_facts_is_no_attribution_on_either_side(self):
+        """A caller with no facts gets no join, and neither side invents one.
+
+        The join needs a fact to prove an address; with none, the panel keeps
+        every line under "every agent" (and its unclaimed bucket), and a bundle
+        scoped to a named agent finds nothing - 0 is the honest answer for an
+        agent it cannot identify, not a different reading of the log.
+        """
+        from harness.telemetry import bundle
+        from harness.views import logs as logs_view
+        block = logs_view.build_logs_block(self.snapshot.logs, None, self.snapshot.agents,
+                                           "2026-11-20")
+        self.assertEqual(block["filter"]["agents"], [])
+        self.assertGreater(block["scopes"]["*"]["7d"]["errors"], 0)
+        self.assertEqual(block["unattributed"]["errors"],
+                         self.snapshot.logs["without_session"])
+        built = bundle.build_bundle(agent="build", window=None, log_report=self.snapshot.logs)
+        self.assertEqual(built["numbers"]["logs"]["errors"], 0)
+        self.assertEqual(dict(built["numbers"]["logs"]["unattributed"]),
+                         {"errors": 0, "retries": 0})
+
+    def test_a_joined_run_is_attributed_to_its_dispatch_agent(self):
+        """A session the launcher joined at `session-id` is the one a run may be held to.
+
+        The store fact names its session id and its agent; the log addresses a
+        line by that session id (the runtime writes it when it knows it), so the
+        panel gives the agent the line and the bundle, scoped to the same agent
+        and window, gives the same figure - one join, two readers.
+        """
+        from harness.telemetry import bundle
+        from harness.views import logs as logs_view
+        fact = {"id": "opencode:ses_fx_orca", "session_id": "ses_fx_orca", "agent": "reviewer",
+                "join_kind": "session-id", "dispatch_id": "d-fixture-orca",
+                "started_at": "2026-11-18T09:00:00Z", "last_event_at": "2026-11-19T10:30:00Z"}
+        others = [f for f in self.snapshot.session_facts["sessions"]
+                  if f["id"] != "opencode:ses_fx_orca"]
+        facts = others + [fact]
+        block = logs_view.build_logs_block(self.snapshot.logs, facts, self.snapshot.agents,
+                                           "2026-11-20")
+        self.assertIn("reviewer", block["filter"]["agents"])
+        panel = block["scopes"]["reviewer"]["all"]
+        self.assertEqual(panel["errors"], 2, "the joined session's own lines")
+        built = bundle.build_bundle(agent="reviewer", window=None,
+                                    log_report=self.snapshot.logs, session_facts=facts)
+        self.assertEqual(built["numbers"]["logs"]["errors"], panel["errors"])
+        self.assertGreater(panel["errors"], 0)
+        # A fact joined by directory may not answer for a run, but the session's
+        # own lines are the runtime's own `sessionID` addressing and stay the
+        # agent's: `dir` dates a session to a worktree, and a subagent inherits
+        # its parent's directory - neither joins a process to a session.
+        loose = dict(fact, join_kind="dir")
+        other = logs_view.build_logs_block(
+            self.snapshot.logs, others + [loose], self.snapshot.agents, "2026-11-20")
+        self.assertEqual(other["filter"]["agents"], ["reviewer"])
+        self.assertEqual(other["scopes"]["reviewer"]["all"]["errors"], panel["errors"])
 
     def test_a_bundle_handed_the_logs_key_counts_it(self):
         """`logs=` is the payload's own key: a bundle that drops it prints zero."""

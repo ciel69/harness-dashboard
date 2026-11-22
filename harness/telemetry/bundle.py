@@ -285,7 +285,8 @@ def _numbers(scoped, spans, logs):
         "retries": retries,
         # The log alone, scoped as the screen scopes it (the figure the two must share).
         "logs": {"errors": logs["errors"], "retries": logs["retries"],
-                 "errorClass": logs["errorClass"]},
+                 "errorClass": logs["errorClass"],
+                 "unattributed": dict(logs["unattributed"])},
         "tokens": {key: totals[key] for key in
                    ("tokens_in", "tokens_out", "cache_read", "reasoning_tokens")},
         "time": {"durationMs": totals["duration_ms"], "ttftMs": totals["ttft_ms"]},
