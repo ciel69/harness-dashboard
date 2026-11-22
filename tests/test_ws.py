@@ -450,6 +450,33 @@ class FrameTests(unittest.TestCase):
         sender.join(timeout=5)
         self.assertEqual(answer, (ws.TEXT, b"one two three"))
 
+    # -- 22. a timeout past the first header byte is a disconnect ----------- #
+
+    def test_a_timeout_after_the_first_header_byte_is_a_disconnect(self):
+        """One header byte, then silence: the frame has begun, so it is not idle.
+
+        `_read_exact(started=False)` answers idle by raising `_Timeout`; reading
+        the second header byte without `started` therefore reported "nothing to
+        read" for a client that died mid-header, and `_Timeout` is not a
+        `ConnectionError`, so `_Reader` died without dropping its subscriber.
+        """
+        self.client_end.sendall(bytes((0x80 | ws.TEXT,)))
+        started = time.monotonic()
+        with self.assertRaises(ConnectionError):
+            self.connection.recv(idle_timeout=5.0, message_deadline=0.3)
+        self.assertLess(time.monotonic() - started, 3.0)
+
+    def test_a_control_frame_then_silence_is_idle_not_a_disconnect(self):
+        """A ping is a whole message; the wait for the next one may simply expire.
+
+        The opposite error: after answering a control frame the connection is
+        between messages, so an expiring idle wait is `None`. Turning every
+        timeout into a disconnect would kill a client that only pings.
+        """
+        self.send(ws.PING, b"")
+        answer = self.connection.recv(idle_timeout=0.2, message_deadline=5.0)
+        self.assertIsNone(answer, "an idle wait after a control frame is not an error")
+
     # -- 21. the deadline holds *inside* a frame ---------------------------- #
 
     def test_a_large_frame_dribbled_past_the_deadline_is_refused(self):

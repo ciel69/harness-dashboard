@@ -19,15 +19,14 @@ under-4 KB an envelope is (`design.md`, "the protocol") and exist only so a
 client cannot choose this server's memory. Control frames keep the RFC's 125-byte
 ceiling.
 
-**Two waits, two meanings.** `recv(idle_timeout=..., message_deadline=...)` is
-the caller's two answers: `idle_timeout` bounds the wait for the *first* byte of
-a message, and expiring there is idle (`None`, the next tick) - a quiet stream is
-the normal state of a live one. `message_deadline` bounds a message **once its
-first byte has arrived**, across every fragment and byte; expiring inside it is
-a `ConnectionError` - a client that started and stopped is broken, not idle.
-Either may be `None`. After the first byte every timeout, reset, abort and EOF
-is a `ConnectionError`, and the budget is re-read before each socket read, so a
-1 MiB payload dribbled in byte by byte still ends at the deadline.
+**Two waits, two meanings.** `recv(idle_timeout=..., message_deadline=...)` is the
+caller's two answers: `idle_timeout` bounds the wait for the *first* byte of a
+message, and expiring there is idle (`None`, the next tick) - a quiet stream is the
+normal state of a live one. `message_deadline` bounds a message **once its first
+byte has arrived**, across every fragment and byte; expiring inside it is a
+`ConnectionError` - a client that started and stopped is broken, not idle. Either
+may be `None`. The budget is re-read before each socket read, so a 1 MiB payload
+dribbled in byte by byte still ends at the deadline.
 
 **The envelope is not built here.** `protocol.py` assembles the dict and
 `sse.py` frames it for a stream; this module turns the *same* dict into a
@@ -266,13 +265,16 @@ class Connection:
         """
         deadline = _Deadline(message_deadline)
         try:
-            # Only the first byte is an idle wait: once it is here, the frame
-            # belongs to a message and `deadline` bounds everything after it.
-            head = (self._read_exact(1, _Deadline(idle_timeout))
-                    + self._read_exact(1, deadline))
+            # Only the first byte is an idle wait; after it `deadline` bounds.
+            head = self._read_exact(1, _Deadline(idle_timeout))
         except _Timeout:
             return None
-        return self._message(*self._frame_from(head, deadline), deadline=deadline)
+        try:
+            head += self._read_exact(1, deadline, True)
+            return self._message(*self._frame_from(head, deadline), deadline=deadline)
+        except _Timeout as exc:
+            # Nothing below may answer "idle" once a message has begun.
+            raise ConnectionError("timeout inside a message") from exc
 
     def _message(self, fin, opcode, payload, deadline=None):
         """One whole message from a first frame: fragments joined, control answered."""
@@ -326,9 +328,8 @@ class Connection:
             return None
         if opcode == PONG:
             return None                          # a reply to a ping nobody sent
-        # CLOSE: echo the code once, then end. The echo is written under the send
-        # lock a concurrent `close()` takes too, so it cannot land after the
-        # socket was shut down and be lost.
+        # CLOSE: echo the code once under the send lock, so a concurrent close()
+        # cannot land after the socket shut down and be lost.
         code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else NORMAL
         with self._send_lock:
             if not self.closed:
@@ -349,11 +350,12 @@ class Connection:
         mask key or the payload - and a reset, abort or EOF anywhere - is a
         `ConnectionError`. `deadline` bounds the frame, re-applied per read.
         """
-        head = self._read_exact(2, deadline, started)
-        if head is None:
+        try:
+            head = self._read_exact(2, deadline, started)
+        except _Timeout:
+            # `_read_exact` raises its idle answer; this turns it back to `None`.
             return None
         return self._frame_from(head, deadline)
-
     def _frame_from(self, head, deadline):
         """The rest of one frame from its two header bytes (the deadline applies)."""
         first, second = head[0], head[1]
