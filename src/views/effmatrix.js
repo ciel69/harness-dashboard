@@ -14,6 +14,7 @@
 import { state, $ } from '../state.js';
 import { DASH, esc, num, int, money, moneyExact, shortDateTime } from '../format.js';
 import { t } from '../i18n.js';
+import { sessionLink } from './session.js';
 import { chip, versionBadge } from '../dom.js';
 
 /* A finite number or null: a missing figure must never read as zero. */
@@ -180,7 +181,7 @@ export function sessionsHtml(block) {
     <td>${esc(t(`effm.kind.${row.kind}`))}</td><td>${esc(row.origin || DASH)}</td>
     <td>${row.outcome ? chip(row.outcome === 'merged' ? 'green' : 'neutral', row.outcome) : dash()}</td>
     <td class="num">${finite(row.rub) === null ? DASH : esc(moneyExact(row.rub))}</td>
-    <td class="mono">${esc(row.title || row.id || DASH)}</td></tr>`).join('');
+    <td class="mono">${row.id ? `<a href="${esc(sessionLink(row.id))}">${esc(row.title || row.id)}</a>` : esc(row.title || DASH)}</td></tr>`).join('');
   const shown = (cell.sessions || []).length;
   const count = t('effm.sessionsCount', { n: int(cell.sessionsTotal) })
     + (shown < cell.sessionsTotal ? ` \u00b7 ${t('effm.sessionsShown', { shown: int(shown), n: int(cell.sessionsTotal) })}` : '');

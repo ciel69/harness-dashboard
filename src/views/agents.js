@@ -17,6 +17,7 @@ import { DASH, esc, num, int, money } from '../format.js';
 import { t } from '../i18n.js';
 import { chip } from '../dom.js';
 import { renderEffMatrix } from './effmatrix.js';
+import { agentSessionLinks } from './session.js';
 
 /* A dictionary word with a fallback: an id the dictionary does not know yet
    prints as itself, never as a raw `agents.*` key. */
@@ -116,7 +117,7 @@ function groupTable(cls, agents) {
     const runtimes = (agent.runtimes || []).join(' \u00b7 ');
     return `<tr>
       <td class="agent-name"><div class="mono strong">${esc(agent.agent)}</div>
-        ${runtimes ? `<div class="agent-note">${esc(runtimes)}</div>` : ''}</td>
+        ${runtimes ? `<div class="agent-note">${esc(runtimes)}</div>` : ''}${agentSessionLinks(agent.agent)}</td>
       <td>${chip('neutral', word(`agents.class.${agent.class}`, String(agent.class || DASH)))}</td>
       <td class="agent-cell"><div class="agent-value">${esc(int(agent.sessions))}</div></td>
       ${excludedCell(agent.excluded)}

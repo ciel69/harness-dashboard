@@ -27,7 +27,7 @@ export function initialLang() {
   return browser.indexOf('ru') === 0 ? 'ru' : 'en';
 }
 
-export const VIEWS = ['overview', 'tasks', 'money', 'agents', 'projects', 'rules', 'evals', 'review'];
+export const VIEWS = ['overview', 'tasks', 'money', 'agents', 'projects', 'rules', 'evals', 'review', 'session'];
 
 export const state = {
   data: null,
@@ -42,6 +42,7 @@ export const state = {
   sort: { key: 'createdAtParsed', dir: -1 },
   selected: null,
   pendingTask: null,
+  sessionId: null,
   loading: false,
 };
 

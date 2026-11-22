@@ -11,6 +11,7 @@ import { factorValue, medianOf, dayTipHtml, tipCard, priceTipCard, chartBand, op
 import { renderSpendChart } from './charts/spend.js';
 import { renderHeatmap } from './views/heatmap.js';
 import { renderAgents } from './views/agents.js';
+import { renderSession, sessionIdFromHash } from './views/session.js';
 import { initEffMatrix } from './views/effmatrix.js';
 import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
 
@@ -222,7 +223,8 @@ function init() {
   syncCostGrain();
   $('generated').textContent = t('app.loading');
 
-  const initial = (location.hash || '').replace('#', '');
+  state.sessionId = sessionIdFromHash(location.hash);
+  const initial = state.sessionId ? 'session' : (location.hash || '').replace('#', '');
   const [initialView, ...rest] = initial.split('/');
   if (initialView === 'tasks' && rest.length) {
     state.pendingTask = decodeURIComponent(rest.join('/'));
@@ -239,6 +241,8 @@ function init() {
      the view instead of silently doing nothing. `#projects/<repo>` opens that
      project's page. */
   window.addEventListener('hashchange', () => {
+    const sid = sessionIdFromHash(location.hash);
+    if (sid) { state.sessionId = sid; setView('session', false); return; }
     const raw = (location.hash || '').replace('#', '');
     const [view, ...parts] = raw.split('/');
     if (!VIEWS.includes(view)) return;
@@ -333,6 +337,7 @@ const VIEW_RENDERERS = {
   tasks: renderTasks,
   money: renderMoney,
   agents: renderAgents,
+  session: renderSession,
   projects: renderProjects,
   rules: renderRules,
   evals: renderEvals,

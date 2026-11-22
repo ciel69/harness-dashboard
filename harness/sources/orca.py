@@ -77,6 +77,10 @@ def load_dispatches(cache, path):
                 continue
             stamp = parse_ts(item.get("startedAt"))
             dispatches.append({
+                # The session drill-down joins a session's `dispatch_id` to the
+                # claim the launcher recorded (telemetry-plane 15).
+                "id": item.get("id"),
+                "claim": item.get("claim") if isinstance(item.get("claim"), dict) else None,
                 "repo": record.get("repo") or "",
                 "task": record.get("task") or "",
                 "role": item.get("role") or "",
