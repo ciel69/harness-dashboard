@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 32970502782077505,
+  "revision": 13473490691621063372,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -7387,11 +7387,11 @@
             ],
             "dominant": null,
             "errors": 0,
-            "from": null,
+            "from": "2026-11-20",
             "retries": 0,
             "sessions": [],
             "sessionsTotal": 0,
-            "to": null,
+            "to": "2026-11-20",
             "withoutSession": {
               "errors": 0,
               "retries": 0
@@ -7721,11 +7721,11 @@
             ],
             "dominant": null,
             "errors": 0,
-            "from": null,
+            "from": "2026-11-20",
             "retries": 0,
             "sessions": [],
             "sessionsTotal": 0,
-            "to": null,
+            "to": "2026-11-20",
             "withoutSession": {
               "errors": 0,
               "retries": 0

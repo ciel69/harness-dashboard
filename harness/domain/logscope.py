@@ -33,6 +33,13 @@ from harness.util.timeutil import UNDATED_DAY
 # `domain` cannot import `sources`, and the test that pins both keeps them equal).
 WITHOUT_SESSION = "without-session"
 
+# The class name of an error the report counted but never classified (`sources/logclass`).
+ERROR_CLASS_UNKNOWN = "unknown"
+
+# The day a report without a day map is placed on: a hand-written report is the
+# whole log, so it falls inside the whole-log window and inside every dated one.
+DATED_DAY = "0000-00-00"
+
 
 def native_id(fact_id):
     """`ses_x` of `opencode:ses_x`: the id as the runtime's own log writes it."""
@@ -88,14 +95,18 @@ def scope(report, addresses=None, since=None, until=None):
     apart in `withoutSession` so the two never add up twice. `from`/`to` are the
     first and last dated day that has a count in scope. An absent or empty
     report is the same shape with zeros, never an exception.
+
+    One pass, one shape: an unscoped read is this same read with no filter, so a
+    report counted whole and the same report counted by scope cannot differ by a
+    factor of two (`day_index` explains the double count that made them).
     """
     report = report or {}
     out = {"errors": 0, "retries": 0, "counts": {}, "sessions": {},
            "withoutSession": {"errors": 0, "retries": 0}, "from": None, "to": None}
-    if "days" not in report:
-        return out if (addresses is not None or since or until) else _totals(report, out)
+    if not isinstance(report, dict):
+        return out
     seen = []
-    for day, by_address in (report.get("days") or {}).items():
+    for day, by_address in (day_index(report) or {}).items():
         if not _in_window(day, since, until):
             continue
         for address, bucket in by_address.items():
@@ -111,9 +122,9 @@ def scope(report, addresses=None, since=None, until=None):
                 slot = out["sessions"].setdefault(address, {})
                 for name, count in bucket.items():
                     slot[name] = slot.get(name, 0) + count
-            if day != UNDATED_DAY:
+            if day != UNDATED_DAY and total:
                 seen.append(day)
-    for day, by_address in (report.get("retry_days") or {}).items():
+    for day, by_address in (retry_index(report) or {}).items():
         if not _in_window(day, since, until):
             continue
         for address, count in by_address.items():
@@ -127,17 +138,64 @@ def scope(report, addresses=None, since=None, until=None):
     return out
 
 
-def _totals(report, out):
-    """An unscoped read of a report that has no day map: its own totals, as counted."""
-    out["errors"] = int(report.get("errors") or 0)
+def day_index(report):
+    """`{day: {address: {class: n}}}` of a report, from whatever shape it has.
+
+    `sources/logs.read_log` keeps the day map **and** the flat `counts`/`sessions`
+    maps for the same lines, so reading both would count every error twice (tp-19
+    round three: a bundle folding `counts` into a day-scoped report printed two
+    where the panel printed one). The day map is the one shape the scoped and the
+    unscoped read share, so when the report has one it is the source of truth; a
+    report without one (hand-written) is re-shaped from its flat maps into a
+    single `DATED_DAY` bucket, which is the whole log and every window.
+    """
+    days = report.get("days")
+    if isinstance(days, dict):
+        return days
+    counts = report.get("counts") or {}
+    sessions = report.get("sessions") or {}
+    if not isinstance(counts, dict) or not isinstance(sessions, dict):
+        return {}
+    addresses = sum(int(n or 0) for n in counts.values() if not isinstance(n, bool))
+    carried = sum(int(n or 0) for bucket in sessions.values()
+                  if isinstance(bucket, dict) for n in bucket.values()
+                  if not isinstance(n, bool))
+    # The address map wins when it says at least what the totals do: the totals
+    # of a report that never kept an address are the lines nobody claims.
+    flat, rest = (dict(sessions), {}) if sessions and carried >= addresses \
+        else ({}, dict(counts))
+    rest = {name: int(n or 0) for name, n in rest.items() if n}
+    without = int(report.get("without_session") or 0)
+    bucket = {address: {str(name): int(n or 0) for name, n in values.items() if n}
+              for address, values in flat.items() if isinstance(values, dict)}
+    if rest or without:
+        bucket[WITHOUT_SESSION] = dict(bucket.get(WITHOUT_SESSION) or {})
+        for name, n in rest.items():
+            bucket[WITHOUT_SESSION][name] = bucket[WITHOUT_SESSION].get(name, 0) + n
+        if without and not rest:
+            bucket[WITHOUT_SESSION][ERROR_CLASS_UNKNOWN] = \
+                bucket[WITHOUT_SESSION].get(ERROR_CLASS_UNKNOWN, 0) + without
+    return {DATED_DAY: bucket} if bucket else {}
+
+
+def retry_index(report):
+    """`{day: {address: n}}` of the retries, from the day map or the flat count."""
+    days = report.get("retry_days")
+    if isinstance(days, dict):
+        return days
     retries = report.get("retries")
-    out["retries"] = int(sum(retries.values()) if isinstance(retries, dict) else retries or 0)
-    out["counts"] = {name: int(n) for name, n in (report.get("counts") or {}).items() if n}
-    out["sessions"] = {address: dict(bucket) for address, bucket in
-                       (report.get("sessions") or {}).items() if address != WITHOUT_SESSION}
-    out["withoutSession"] = {"errors": int(report.get("without_session") or 0),
-                             "retries": int(report.get("retries_without_session") or 0)}
-    return out
+    if isinstance(retries, dict):
+        return {DATED_DAY: {str(address): int(n or 0) for address, n in retries.items() if n}} \
+            if retries else {}
+    flat = {DATED_DAY: {WITHOUT_SESSION: int(retries)}} if retries else {}
+    extra = int(report.get("retries_without_session") or 0)
+    if extra and not flat:
+        flat = {DATED_DAY: {}}
+    if extra:
+        row = flat[DATED_DAY]
+        row[WITHOUT_SESSION] = row.get(WITHOUT_SESSION, 0) + extra
+    return flat
 
 
-__all__ = ["WITHOUT_SESSION", "addresses_of", "days_of", "native_id", "scope", "session_index"]
+__all__ = ["DATED_DAY", "WITHOUT_SESSION", "addresses_of", "day_index", "days_of",
+           "native_id", "retry_index", "scope", "session_index"]

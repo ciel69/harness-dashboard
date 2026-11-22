@@ -41,12 +41,12 @@ import json
 import math
 import os
 
+from harness.telemetry import bundle_logs
 from harness.telemetry.bundle_evidence import (
     RETRY_LEVELS,
     build_evidence,
     span_retry_levels,
 )
-from harness.telemetry.bundle_logs import log_numbers
 
 # Requirement 10.2: the five parts, in the order the bundle lists them.
 PARTS = ("scope", "numbers", "evidence", "inventory", "history")
@@ -68,7 +68,7 @@ ERROR_CLASSES = (
 
 def build_bundle(agent=None, window=None, repos=None, spec=None, session_facts=None,
                  spans=None, log_report=None, history=None, inventory_files=None,
-                 budget=BUDGET_TOKENS):
+                 budget=BUDGET_TOKENS, **inputs):
     """Assemble the five-part bundle from the local data handed in.
 
     Every input is optional, so an empty window produces a valid bundle with
@@ -83,20 +83,26 @@ def build_bundle(agent=None, window=None, repos=None, spec=None, session_facts=N
       `cost_rub`, `cost_kind`, `tokens_*`, ...); only the in-window rows are used;
     * `spans` - journal `spans`-shaped rows (`session_id`, `kind`, `status`,
       `error_class`, `tool_name`, `tool_ok`, `duration_ms`, `tokens_*`);
-    * `log_report` - the merged `sources/logs.collect` result, or its `data`; its
-      counts are scoped to `agent` and `window` as the logs panel scopes them
-      (`bundle_logs`), so the panel and `numbers.logs` agree for one pair;
+    * `log_report` - the merged `sources/logs.collect` result, or its `data`, or
+      an already-built `summary.logs` block; its counts are the
+      `domain/logscope.scope` reading of `agent` and `window` that the logs panel
+      draws (`bundle_logs`), so the panel and `numbers.logs` are one figure for
+      one pair. A caller that read the payload may also hand the same report in
+      as `logs=` (tp-19: the key was ignored, and the bundle printed zero beside
+      the panel's seven);
     * `history` - the rule registry rows (`harness-rules.jsonl`);
     * `inventory_files` - an iterable of `(label, path, base)` triples or
       `(label, path)` pairs; `base` makes the stored path relative.
 
     Returns `{scope, numbers, evidence, inventory, history, meta}`.
     """
-    scoped = _in_window(session_facts or [], window)
+    report = bundle_logs.report_from({"log_report": log_report, **inputs})
+    facts = session_facts or []
+    scoped = _in_window(facts, window)
     bundle = {
         "scope": _scope(agent, window, repos, spec, scoped, spans or []),
-        "numbers": _numbers(scoped, spans or [], log_numbers(
-            log_report, ERROR_CLASSES, agent, window, session_facts)),
+        "numbers": _numbers(scoped, spans or [], bundle_logs.log_numbers(
+            report, ERROR_CLASSES, agent, window, facts)),
         "evidence": build_evidence(agent, scoped, spans or []),
         "inventory": _inventory(inventory_files or []),
         "history": _history(history or []),

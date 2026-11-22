@@ -116,6 +116,12 @@ def build_logs_block(report, session_facts=None, contract=None, day=None):
     the log names is offered),
     `contract` the declared agents and `day` the payload's own `YYYY-MM-DD`, the
     anchor the relative windows count back from.
+
+    A scope that found no line of its agent in its window is reported **as its
+    window**: `from`/`to` are the window's bounds, not `None`. A consumer reads
+    those two fields as "the scope this figure is about" (the analyst bundle
+    does), so leaving them empty made an empty day read as the whole log and
+    printed the log's count beside the panel's zero (tp-19 round three).
     """
     report = report or {}
     index = logscope.session_index(session_detail.shipped(session_facts or []))
@@ -127,7 +133,8 @@ def build_logs_block(report, session_facts=None, contract=None, day=None):
     scopes = {}
     for key in [ALL_AGENTS] + agents:
         owned = None if key == ALL_AGENTS else logscope.addresses_of(session_facts, key)
-        scopes[key] = {win["id"]: scope_block(report, index, owned, win["from"], win["to"])
+        scopes[key] = {win["id"]: _emptied(scope_block(report, index, owned, win["from"],
+                                                       win["to"]), win)
                        for win in windows}
     block = scope_block(report, index)
     block.update({
@@ -138,6 +145,14 @@ def build_logs_block(report, session_facts=None, contract=None, day=None):
         "scopes": scopes,
     })
     return block
+
+
+def _emptied(scope, window):
+    """A scope with no line says which window it is empty over, not `None`."""
+    if scope["from"] or scope["to"] or not window.get("from"):
+        return scope
+    scope["from"], scope["to"] = window["from"], window["to"]
+    return scope
 
 
 def build_panels(snapshot, now):

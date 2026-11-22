@@ -328,21 +328,54 @@ class BlockTests(unittest.TestCase):
         self.assertEqual(block["scopes"]["*"]["7d"]["errors"], block["errors"])
 
     def test_the_panel_and_the_bundle_show_the_same_numbers_for_one_agent_and_window(self):
-        """One filter, two callers: the figure on the screen is the bundle's `numbers.logs`."""
+        """One filter, two callers: the figure on the screen is the bundle's `numbers.logs`.
+
+        tp-19 round three: the payload's `log_report` is a `SourceResult` that
+        keeps the day map **and** the flat `counts` for the same lines. A bundle
+        that folded `counts` in read every error twice while the panel read the
+        day map once, and a caller that handed the block in as `logs=` had it
+        dropped and printed zero. The pair here is a real agent with real lines
+        and a non-zero figure on both sides - two zeros would agree about nothing.
+        """
         from harness.telemetry import bundle
         from harness.views import logs as logs_view
-        block = logs_view.build_logs_block(self.snapshot.logs, self.reviewer_facts(),
-                                           self.snapshot.agents, "2026-11-20")
+        facts = [dict(fact, agent="build") for fact in self.snapshot.session_facts["sessions"]]
+        block = logs_view.build_logs_block(self.snapshot.logs, facts, self.snapshot.agents,
+                                           "2026-11-20")
         window = next(win for win in block["filter"]["windows"] if win["id"] == "7d")
         built = bundle.build_bundle(
-            agent="reviewer", window={"start": window["from"], "end": window["to"]},
-            log_report=self.snapshot.logs, session_facts=self.reviewer_facts())
-        panel = block["scopes"]["reviewer"]["7d"]
+            agent="build", window={"start": window["from"], "end": window["to"]},
+            log_report=self.snapshot.logs, session_facts=facts)
+        panel = block["scopes"]["build"]["7d"]
         shown = built["numbers"]["logs"]
+        self.assertGreater(panel["errors"], 0, "the pair is empty, so the comparison proves nothing")
         self.assertEqual((shown["errors"], shown["retries"]), (panel["errors"], panel["retries"]))
         self.assertEqual({row["class"]: row["count"] for row in panel["classes"] if row["count"]},
                          {name: n for name, n in shown["errorClass"].items() if n})
-        self.assertGreater(shown["errors"], 0, "the pair is empty, so the comparison proves nothing")
+        self.assertGreater(built["numbers"]["errorClass"]["provider-5xx"], 0)
+        # A window with no line of the agent: the panel names the window it is
+        # empty over instead of passing `None`, so both sides agree on a zero.
+        today = block["scopes"]["build"]["1d"]
+        self.assertEqual((today["errors"], today["from"], today["to"]),
+                         (0, window["to"], window["to"]))
+        empty = bundle.build_bundle(
+            agent="build", window={"from": today["from"], "to": today["to"]},
+            log_report=self.snapshot.logs, session_facts=facts)
+        self.assertEqual((panel["errors"] > 0, today["errors"],
+                          empty["numbers"]["logs"]["errors"]), (True, 0, 0))
+
+    def test_a_bundle_handed_the_logs_key_counts_it(self):
+        """`logs=` is the payload's own key: a bundle that drops it prints zero."""
+        from harness.telemetry import bundle
+        loaded = bundle.build_bundle(
+            agent="not-in-the-fixture", window=None, session_facts=self.snapshot.session_facts["sessions"],
+            **{"logs": self.snapshot.logs})
+        self.assertEqual(loaded["numbers"]["logs"]["errors"], 0, "an agent with no session owns no line")
+        named = [dict(fact, agent="build") for fact in self.snapshot.session_facts["sessions"]]
+        built = bundle.build_bundle(agent="build", window=None, session_facts=named,
+                                    **{"logs": self.snapshot.logs})
+        self.assertGreater(built["numbers"]["logs"]["errors"], 0,
+                           "the `logs` key was ignored and the bundle printed zero")
 
     def test_logs_block_of_an_absent_log_is_an_empty_state(self):
         """No log is `present: False` with seven zero rows and no dominant class."""
