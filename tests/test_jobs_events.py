@@ -4,7 +4,7 @@
     py -3 tests/test_jobs_events.py
 
 `harness/app/jobs.py` gained a publisher: `start` says `started`, the end of a
-run says `finished`, `cancel` says `cancelled`. The wire shape is
+run says `finished`, `cancel` asks for `cancelled`. The wire shape is
 `protocol.job_envelope`, and it is pinned here exactly as the client half will
 read it. One owner test per behaviour:
 
@@ -14,12 +14,15 @@ read it. One owner test per behaviour:
 2. the run publishes exactly one `finished` carrying the process's own exit code
    and the `ok` that belongs to it, both ways round - and a full cycle publishes
    one too, not two;
-3. `cancel` publishes `cancelled`, and an unknown, already-finished or
-   already-cancelled job publishes nothing; a cancelled job's frames are exactly
-   `started` then `cancelled`, with no `finished` behind them;
+3. `_run` owns the terminal frame: a cancel that arrives when the run is already
+   done says `finished` on both the frame and `get()` (window A), a cancel before
+   the process exists kills the tree at the spawn and says `started` then
+   `cancelled` once each (window B), a repeated cancel still kills the tree, and
+   a cancel on a live job draws exactly `started` then `cancelled`;
 4. a publisher that raises does not stop the run: it still finishes and `get()`
    still answers;
-5. the envelope and its payload have exactly the keys the contract names.
+5. the envelope and its payload have exactly the keys the contract names, and
+   `get()` carries no `terminal` bookkeeping key.
 
 The commands the jobs spawn are python one-liners chosen here, so nothing calls
 the lab script and nothing touches the harness. Stdlib only.
@@ -30,6 +33,7 @@ import atexit
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -65,13 +69,24 @@ class Slow:
     @classmethod
     def get(cls):
         if cls.argv is None:
-            handle = tempfile.NamedTemporaryFile(
-                "w", suffix=".py", delete=False, encoding="utf-8")
-            handle.write(SLOW_SOURCE)
-            handle.close()
-            atexit.register(lambda: os.path.exists(handle.name) and os.remove(handle.name))
-            cls.argv = [sys.executable, handle.name]
+            # A directory of its own, not a bare file: the killed worker is a
+            # different interpreter, and it can still read what the writer wrote.
+            tmp = tempfile.mkdtemp(prefix="jobs-slow-")
+            name = os.path.join(tmp, "slow.py")
+            with open(name, "w", encoding="utf-8") as handle:
+                handle.write(SLOW_SOURCE)
+            atexit.register(_cleanup, tmp, name)
+            cls.argv = [sys.executable, name]
         return cls.argv
+
+
+def _cleanup(tmp, name):
+    """Remove the slow command and its directory; a missing file is fine."""
+    for path in (name, tmp):
+        try:
+            os.remove(path) if path is name else os.rmdir(path)
+        except OSError:
+            pass
 
 
 class _FakeProcess:
@@ -79,8 +94,8 @@ class _FakeProcess:
 
     The full-cycle test builds one through `mock.patch.object(jobs.subprocess,
     "Popen", ...)`: the cycle runs the lab script twice, and that test is about
-    the frames it publishes, not about spawning. `kill_tree` is never reached
-    (`poll()` says the process is already gone), so no real pid is touched.
+    the frames it publishes, not about spawning. `pid` is 0, so when a kill does
+    reach `kill_tree` it is a no-op and no real process is touched.
     """
 
     returncode = 0
@@ -94,6 +109,38 @@ class _FakeProcess:
 
     def poll(self):
         return 0
+
+
+class _GatedProcess:
+    """A stub `Popen` that lets a test stand inside window A by handshake.
+
+    * `parked` - `communicate` sets it and then waits for `returning`, so once
+      it is set `_run` sits right after `communicate()` and has not decided yet;
+    * `exiting` - set by the test to say "the process has exited"; `poll()`
+      answers `returncode` from then on instead of None;
+    * `returning` - the test sets it to let `_run` read the result.
+
+    `pid` is `0` (or a value the test plants), so a cancel issued while the gate
+    is shut finds "alive" and reaches `kill_tree`, which the test patches to
+    record instead of taskkill. No real process is touched.
+    """
+
+    def __init__(self, exit_code=1, pid=0, exited=False):
+        self.parked = threading.Event()
+        self.exiting = threading.Event()
+        self.returning = threading.Event()
+        self.returncode = exit_code
+        self.pid = pid
+        if exited:
+            self.exiting.set()
+
+    def communicate(self, timeout=None):
+        self.parked.set()
+        self.returning.wait(30)
+        return "", ""
+
+    def poll(self):
+        return self.returncode if self.exiting.is_set() else None
 
 
 def wait_for(predicate, timeout=30.0, step=0.05):
@@ -211,7 +258,13 @@ class FinishedTests(unittest.TestCase):
 
 
 class CancelledTests(unittest.TestCase):
-    """3. `cancel` says `cancelled` only when a process was actually signalled."""
+    """3. `_run` owns the terminal frame; a cancel only asks and kills.
+
+    The frame is decided after the process is read, so it can never disagree
+    with `get()`. The three faces of the old blocker each get their test: window
+    A (`test_window_a...`), window B (`test_window_b...`) and the regression
+    (`test_a_repeat_cancel_still_kills`).
+    """
 
     def test_cancel_of_a_running_job_publishes_cancelled(self):
         recorder = Recorder()
@@ -219,13 +272,13 @@ class CancelledTests(unittest.TestCase):
         record = runner.start(Slow.get(), 300, {"mode": "control", "task": ""})
         self.assertIsNotNone(wait_for(lambda: (runner.get(record["id"]) or {}).get("pid")))
         runner.cancel(record["id"])
+        self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
         cancelled = [m for m in recorder.envelopes
                      if m["payload"]["state"] == "cancelled"]
         self.assertEqual(len(cancelled), 1)
         self.assertEqual(cancelled[0]["payload"]["id"], record["id"])
         self.assertIsNone(cancelled[0]["payload"]["exitCode"])
         self.assertIs(cancelled[0]["payload"]["ok"], False)
-        self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
 
     def test_cancelled_job_yields_started_then_cancelled_and_no_finished(self):
         """The killed run reaches the end of `_run` too; it must not say finished."""
@@ -239,37 +292,105 @@ class CancelledTests(unittest.TestCase):
         self.assertEqual(recorder.states(), ["started", "cancelled"],
                          "a cancelled job draws started then cancelled, never finished")
 
-    def test_a_repeat_cancel_adds_nothing(self):
-        recorder = Recorder()
-        runner = jobs.EvalJobs(publish=recorder)
-        record = runner.start(Slow.get(), 300, {"mode": "control", "task": ""})
-        self.assertIsNotNone(wait_for(lambda: (runner.get(record["id"]) or {}).get("pid")))
-        runner.cancel(record["id"])
-        # Read the state right away, before the killed run can announce anything
-        # of its own: a second cancel must add no frame on top of `cancelled`.
-        self.assertEqual(recorder.states(), ["started", "cancelled"])
-        runner.cancel(record["id"])
-        self.assertEqual(recorder.states(), ["started", "cancelled"],
-                         "a second cancel on a cancelled job publishes nothing")
+    def test_window_a_exit_before_the_read_is_a_finish(self):
+        """Window A, the blocking one: a cancel after the exit, before the read.
 
-    def test_cancel_racing_a_finish_keeps_the_finish(self):
-        """The first terminal frame wins - here the finish, and a late cancel is a no-op.
-
-        A `cancel()` that arrives after the run announced `finished` publishes
-        nothing: the run is over, and the client never draws `cancelled` after
-        `finished` for one job. The other direction is the docstring's rule too,
-        and it is pinned by `test_cancelled_job_yields_started_then_cancelled...`:
-        a cancel that gets there first owns `cancelled`, and the finish computes
-        a record but announces nothing.
+        The process has exited with 0 but `_run` has not read it yet: the gate
+        keeps `communicate` from returning while the exit code is already 0. The
+        test issues `cancel()` in that gap. The frame must be `finished` with
+        code 0 and `get()` must agree - the stream and the polling route answer
+        the same thing about one job. The exit is `returncode = 0` and `poll()`
+        reports it, so this is a status read, not a sleep race.
         """
+        process = _GatedProcess(exit_code=0, pid=4321)
+        killed = []
         recorder = Recorder()
         runner = jobs.EvalJobs(publish=recorder)
-        record = runner.start(FAST_OK, 30, {"mode": "control", "task": ""})
-        self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
-        self.assertEqual(recorder.states(), ["started", "finished"])
-        runner.cancel(record["id"])
+        with mock.patch.object(jobs.subprocess, "Popen", lambda *a, **k: process), \
+                mock.patch.object(jobs, "kill_tree", lambda pid: killed.append(pid)):
+            record = runner.start(FAST_OK, 30, {"mode": "control", "task": ""})
+            self.assertTrue(process.parked.wait(10), "the run never reached the read")
+            self.assertEqual(runner.get(record["id"])["state"], "running")
+            process.exiting.set()                # the process exited, cleanly, code 0
+            runner.cancel(record["id"])          # lands after the exit, before the claim
+            process.returning.set()              # now `_run` reads the status
+            self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
+        self.assertEqual(killed, [], "a cancel after the exit found nothing to kill")
+        job = runner.get(record["id"])
         self.assertEqual(recorder.states(), ["started", "finished"],
-                         "the finish owns the terminal frame; a late cancel is a no-op")
+                         "a cancel after a clean exit does not override the finish")
+        frame = [m for m in recorder.envelopes
+                 if m["payload"]["state"] == "finished"][0]["payload"]
+        self.assertEqual(frame["exitCode"], 0)
+        self.assertIs(frame["ok"], True)
+        self.assertEqual(job["code"], 0, "get() agrees with the frame")
+        self.assertIs(job["ok"], True)
+        self.assertIs(job["cancelled"], False)
+
+    def test_window_b_cancel_before_spawn_kills_the_new_tree(self):
+        """Window B: a cancel that finds no process kills the tree at the spawn.
+
+        The gate holds `_run` before `Popen`, so a cancel issued the moment
+        `start` returns lands with no process yet: it leaves `cancelRequested`
+        set and kills nothing (window B, exactly). When the gate opens, `_run`
+        spawns the command, reads the flag right after and kills the tree it just
+        made - the job closes at once instead of running to its timeout, and the
+        frames are `started` then `cancelled`, once each.
+        """
+        gate = threading.Event()   # shut: every spawn is held until the test opens it
+        spawned = []
+        killed = []
+        spawn = jobs.subprocess.Popen
+
+        def held(*args, **kwargs):
+            gate.wait(30)
+            process = spawn(*args, **kwargs)
+            spawned.append(process.pid)
+            return process
+
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        with mock.patch.object(jobs.subprocess, "Popen", held), \
+                mock.patch.object(jobs, "kill_tree", lambda pid: killed.append(pid)):
+            record = runner.start(FAST_OK, 300, {"mode": "control", "task": ""})
+            self.assertIsNone(runner.get(record["id"]).get("process"),
+                              "the cancel must land pre-spawn")
+            runner.cancel(record["id"])
+            gate.set()
+            self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
+        self.assertEqual(recorder.states(), ["started", "cancelled"],
+                         "a pre-spawn cancel draws started then cancelled, once each")
+        self.assertEqual(len(spawned), 1, "the run spawned exactly once")
+        self.assertEqual(killed, spawned, "the spawn's tree is what the run killed")
+        self.assertLess(runner.get(record["id"])["seconds"], 60,
+                        "the job closed at once, not on its own timeout")
+
+    def test_a_repeat_cancel_still_kills(self):
+        """The regression: the early return must not be on the terminal frame.
+
+        A second `cancel()` on a job whose first cancel did not stop the process
+        used to return early and kill nothing. Now each call reaches `kill_tree`
+        while the record is live, so a process the first kill missed can still be
+        stopped by the next. The run is parked in `communicate` with a live-looking
+        pid; the frame is decided once by `_run` after the read.
+        """
+        killed = []
+        # The process stays "alive" (poll() is None) so both cancels find a tree
+        # to kill; `_run` is parked in `communicate` and only reads after it.
+        process = _GatedProcess(exit_code=1, pid=777)
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        with mock.patch.object(jobs.subprocess, "Popen", lambda *a, **k: process), \
+                mock.patch.object(jobs, "kill_tree", lambda pid: killed.append(pid)):
+            record = runner.start(FAST_OK, 30, {"mode": "control", "task": ""})
+            self.assertTrue(process.parked.wait(10), "the run never reached the read")
+            runner.cancel(record["id"])
+            runner.cancel(record["id"])
+            self.assertEqual(killed, [777, 777], "both cancels reached kill_tree")
+            process.returning.set()
+            self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
+        self.assertEqual(recorder.states(), ["started", "cancelled"],
+                         "the second cancel adds no frame on top of the first end")
 
     def test_cancel_of_an_unknown_job_publishes_nothing(self):
         recorder = Recorder()
@@ -325,6 +446,18 @@ class WireTests(unittest.TestCase):
         self.assertEqual(message["payload"], {"id": "abc123", "state": "finished",
                                               "exitCode": 1, "ok": False})
         self.assertTrue(protocol.is_valid(message), "a job frame passes the read check")
+
+    def test_get_has_no_terminal_bookkeeping_key(self):
+        """The frame flag lives outside the record, so the polling JSON has none.
+
+        A finished job's `get()` carries the outcome and nothing a client could
+        mistake for the stream's own bookkeeping: `terminal` is not a record key.
+        """
+        runner = jobs.EvalJobs()
+        record = runner.start(FAST_OK, 30, {"mode": "control", "task": ""})
+        self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
+        self.assertNotIn("terminal", runner.get(record["id"]),
+                         "the terminal flag must not leak into the polling payload")
 
     def test_started_carries_no_outcome(self):
         message = protocol.job_envelope(0, "abc123", protocol.JOB_STARTED,

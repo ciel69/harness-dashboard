@@ -18,10 +18,7 @@ Layering: `subprocess` is allowed in exactly this file and in `sources/external/
 handler. `harness/app/handlers/eval_runs.py` keeps the HTTP face and the two
 refusals (403 when runs are closed, 503 when no runner is attached); the
 `--no-run` and non-loopback guards are the CLI's, and they are what keeps the
-dashboard read-only by default.
-
-Nothing here writes to disk: a job spawns the eval script, and whatever that
-script writes is what it wrote before the move.
+dashboard read-only by default. Nothing here writes to disk.
 """
 from __future__ import annotations
 
@@ -45,7 +42,7 @@ FIXTURE_REPO = "harness-lab-fixture"
 
 
 def kill_tree(pid):
-    """Kill a process and everything it started.
+    """Kill a process and everything it started (taskkill /T).
 
     subprocess.kill() only reaps the direct child: run_eval.ps1 starts python,
     and -Live starts a worker, so a timeout or a cancel used to leave those
@@ -69,9 +66,12 @@ class EvalJobs:
     serving process; `None` in a test or a bare runner). Every event is an
     addition to `get()`'s answer, never a replacement: a client that reconnects
     after the finish still reads the result from the polling route. A publish
-    that raises is swallowed - a broken stream is not a failed eval. A job
-    announces exactly one terminal frame, `finished` or `cancelled`, whichever
-    comes first; every later attempt to announce the end is a no-op.
+    that raises is swallowed - a broken stream is not a failed eval.
+
+    Who decides the terminal frame: `_run`, and nobody else - it is the one
+    thread that reads the process status, the only place that knows whether a
+    run ended on its own or was killed. `cancel()` only records and kills, so
+    the frame and `get()` come from the same read and cannot disagree.
     """
 
     MAX_JOBS = 20
@@ -79,6 +79,7 @@ class EvalJobs:
     def __init__(self, publish=None):
         self._lock = threading.Lock()
         self._jobs = {}
+        self._terminal = {}
         self._publish = publish
 
     def attach(self, publish):
@@ -99,10 +100,8 @@ class EvalJobs:
         The envelope is built here so the protocol stays the only shape owner,
         and the call is inside `try/except Exception`: a bus that is gone, a
         subscriber that raised while a frame was assembled - none of it is a
-        reason for a run to fail or hang (a broken stream is not a failed eval).
-
-        `revision` is `0`: a job frame is not a state change, so there is no
-        watcher revision to carry, and the publisher's innards are not guessed at.
+        reason for a run to fail or hang. `revision` is `0`: a job frame is not a
+        state change, so there is no watcher revision to carry.
         """
         publisher = self._publish
         if publisher is None:
@@ -118,25 +117,22 @@ class EvalJobs:
     def start(self, argv, timeout, meta):
         job_id = uuid.uuid4().hex[:12]
         record = {
-            "id": job_id,
-            "state": "running",
-            "argv": argv[3:],
-            "mode": meta.get("mode"),
-            "task": meta.get("task") or None,
+            "id": job_id, "state": "running", "argv": argv[3:],
+            "mode": meta.get("mode"), "task": meta.get("task") or None,
             "writes": meta.get("writes", False),
             "startedAt": time.strftime("%H:%M:%S"),
-            "code": None,
-            "seconds": None,
-            "output": "",
+            "code": None, "seconds": None, "output": "",
         }
         with self._lock:
             self._jobs[job_id] = record
+            self._terminal.pop(job_id, None)
             while len(self._jobs) > self.MAX_JOBS:
                 oldest = next(iter(self._jobs))
                 self._jobs.pop(oldest, None)
+                self._terminal.pop(oldest, None)
         # `started` goes out after the record exists (the id is pollable) and
-        # before the thread does, so a run that exits instantly can never reach
-        # `finished` first: the order the client draws is always started, end.
+        # before the thread does, so a run that exits instantly cannot beat it:
+        # the order the client draws is always started, end.
         self._publish_job(job_id, protocol.JOB_STARTED)
         thread = threading.Thread(
             target=self._run, args=(job_id, argv, timeout, meta.get("task") or None), daemon=True)
@@ -144,27 +140,24 @@ class EvalJobs:
         return record
 
     def cancel(self, job_id):
-        """Stop the whole tree of a running job. Returns the job or None.
+        """Ask a running job to stop the whole of its tree. Returns the job or None.
 
-        `cancelled` is claimed before the kill is signalled, so it is the frame
-        the client draws for a cancel the human asked for even though the killed
-        run then reaches the end of `_run` and computes a finish of its own: the
-        first terminal frame wins, and that first frame is `cancelled`. The
-        finish's own announcement is therefore a no-op, and a repeat `cancel()`
-        on a job that already announced its end publishes nothing.
+        Two things and no more: mark `cancelRequested` on the record (under the
+        lock) and kill the tree if there is one. It publishes **nothing** -
+        `_run` owns the frame and decides `cancelled` only after reading the
+        process. That closes both windows a cancel used to speak into: one after
+        a clean exit no longer overrides `finished`, one before `Popen` no longer
+        announces an end to a run still ahead. A repeat `cancel()` still kills:
+        the early return is on a missing record only, not on the frame.
         """
         with self._lock:
             record = self._jobs.get(job_id)
             if record is None:
                 return None
-            if record.get("terminal"):
-                return dict(record)
             process = record.get("process")
             record["cancelRequested"] = True
-            record["terminal"] = protocol.JOB_CANCELLED
-        self._publish_job(job_id, protocol.JOB_CANCELLED,
-                          exit_code=None, ok=False)
-        if process is not None and process.poll() is None:
+            live = process is not None and process.poll() is None
+        if live:
             kill_tree(process.pid)
         with self._lock:
             return dict(self._jobs.get(job_id) or {})
@@ -172,16 +165,14 @@ class EvalJobs:
     def _claim_terminal(self, job_id, state, exit_code=None, ok=None):
         """Publish one terminal frame, the first for this job, and no other.
 
-        The guard is one flag the job record owns, set under `_lock`, so a
-        cancel racing a finish and a repeated cancel all agree on the winner:
-        whichever gets here first announces the end and marks the record, every
-        later call is a no-op and publishes nothing.
+        Only `_run` calls this, so nothing races for the frame; the guard stays
+        because the contract is one frame per job. The flag lives in `_terminal`
+        so `get()` never returns it.
         """
         with self._lock:
-            record = self._jobs.get(job_id)
-            if record is None or record.get("terminal"):
+            if job_id not in self._jobs or job_id in self._terminal:
                 return False
-            record["terminal"] = state
+            self._terminal[job_id] = state
         self._publish_job(job_id, state, exit_code=exit_code, ok=ok)
         return True
 
@@ -193,8 +184,13 @@ class EvalJobs:
                 kill_tree(process.pid)
 
     def _run(self, job_id, argv, timeout, task=None):
-        """Live, then wait for the worker, then judge and record: the human pressed
-        one button, so the job owns the whole cycle."""
+        """Live, then wait for the worker, then judge and record: the human
+        pressed one button, so the job owns the whole cycle.
+
+        It owns the terminal frame too: after `communicate()` it reads the
+        process once and decides from that read, so the frame and `get()` cannot
+        disagree; a cancel that arrived before the spawn is acted on here.
+        """
         if task:
             return self._run_full_cycle(job_id, argv, timeout, task)
         started = time.time()
@@ -209,6 +205,11 @@ class EvalJobs:
             if record is not None:
                 record["process"] = process
                 record["pid"] = process.pid
+            # Cancel-before-spawn: `cancelRequested` was set with no process to
+            # kill; the tree now exists and this is the only place that sees it.
+            killed_at_spawn = bool((record or {}).get("cancelRequested"))
+        if killed_at_spawn:
+            kill_tree(process.pid)
 
         timed_out = False
         try:
@@ -225,8 +226,14 @@ class EvalJobs:
             output = "%s: %s" % (type(exc).__name__, exc)
 
         with self._lock:
-            cancelled = bool((self._jobs.get(job_id) or {}).get("cancelRequested"))
+            record = self._jobs.get(job_id) or {}
+            requested = bool(record.get("cancelRequested"))
         code = process.returncode
+        # The one read that decides: a cancel plus a tree killed (a timeout, a
+        # non-zero end, or the kill at spawn) is `cancelled`; anything else is a
+        # finish with the real code - including a cancel that arrived after a
+        # clean exit, which is a success and must say so on both routes.
+        cancelled = requested and (timed_out or code != 0 or killed_at_spawn)
         if timed_out:
             tail = "\n\ntimed out after %d s; the process tree was stopped" % timeout
         elif cancelled:
@@ -234,21 +241,12 @@ class EvalJobs:
         else:
             tail = ""
         update = {
-            "state": "done",
-            "ok": (not timed_out) and (not cancelled) and code == 0,
-            "code": code,
-            "cancelled": cancelled or timed_out,
-            "output": (output[-8000:] + tail).strip(),
+            "state": "done", "ok": (not timed_out) and (not cancelled) and code == 0,
+            "code": code, "cancelled": cancelled or timed_out, "pid": None,
+            "output": (output[-8000:] + tail).strip(), "process": None,
             "seconds": round(time.time() - started, 1),
-            "pid": None,
-            "process": None,
         }
-        with self._lock:
-            record = self._jobs.get(job_id)
-            if record is not None:
-                record.update(update)
-        self._claim_terminal(job_id, protocol.JOB_FINISHED,
-                             exit_code=code, ok=update["ok"])
+        self._settle(job_id, update, cancelled, code)
 
     def _run_full_cycle(self, job_id, argv, timeout, task):
         started = time.time()
@@ -268,6 +266,9 @@ class EvalJobs:
                 if record is not None:
                     record["process"] = proc
                     record["pid"] = proc.pid
+                killed_at_spawn = bool((record or {}).get("cancelRequested"))
+            if killed_at_spawn:
+                kill_tree(proc.pid)
             try:
                 out = proc.communicate(timeout=limit)[0] or ""
             except subprocess.TimeoutExpired:
@@ -276,9 +277,8 @@ class EvalJobs:
             emit(out)
             return proc.returncode
 
-        live = ["powershell", "-NoProfile", "-File", EVAL_SCRIPT, "-Live", "-Task", task]
-        run(live, timeout, "Live")
-
+        run(["powershell", "-NoProfile", "-File", EVAL_SCRIPT, "-Live", "-Task", task],
+            timeout, "Live")
         deadline = time.time() + timeout
         while time.time() < deadline:
             with self._lock:
@@ -300,19 +300,29 @@ class EvalJobs:
         code = run(check, 900, "CheckResult")
 
         with self._lock:
+            cancelled = bool((self._jobs.get(job_id) or {}).get("cancelRequested"))
+        self._settle(job_id, {
+            "state": "done", "ok": (not cancelled) and code == 0, "code": code,
+            "output": "\n".join(chunks)[-8000:], "process": None, "pid": None,
+            "seconds": round(time.time() - started, 1),
+        }, cancelled, code)
+
+    def _settle(self, job_id, update, cancelled, code):
+        """Write the finished record, then announce its one frame.
+
+        The record is written first so a poller that sees `done` can already
+        read the outcome the frame carries, and the frame comes from the same
+        read that built `update`: `cancelled` or `finished`, never both.
+        """
+        with self._lock:
             record = self._jobs.get(job_id)
             if record is not None:
-                record.update({
-                    "state": "done",
-                    "ok": code == 0,
-                    "code": code,
-                    "output": "\n".join(chunks)[-8000:],
-                    "seconds": round(time.time() - started, 1),
-                    "process": None,
-                    "pid": None,
-                })
-        self._claim_terminal(job_id, protocol.JOB_FINISHED,
-                             exit_code=code, ok=code == 0)
+                record.update(update)
+        if cancelled:
+            return self._claim_terminal(job_id, protocol.JOB_CANCELLED,
+                                        exit_code=None, ok=False)
+        return self._claim_terminal(job_id, protocol.JOB_FINISHED,
+                                    exit_code=code, ok=update["ok"])
 
     def get(self, job_id):
         with self._lock:
@@ -341,10 +351,10 @@ def worker_done(task):
 
     Only the dispatch record is consulted, and only its terminal states count.
     The Orchestration inbox would be the precise signal, but `orca orchestration
-    check` consumes the messages it prints, so a dashboard that polls it would
-    steal the human's own inbox. Until there is a non-destructive hook, a task
-    that never flips shows as "not done" and the cycle falls through to judging
-    on its timeout (see .orca/QUESTIONS.md, question 5).
+    check` consumes what it prints, so a polling dashboard would steal the
+    human's own inbox. Until there is a non-destructive hook, a task that never
+    flips shows as "not done" and the cycle judges on its timeout (see
+    .orca/QUESTIONS.md, question 5).
     """
     try:
         with open(ORCA_STATE, "r", encoding="utf-8-sig") as handle:
