@@ -80,7 +80,7 @@ WebSocket вторым.
 
 ## Tasks
 
-- [ ] 1. R1: watcher и revision
+- [x] 1. R1: watcher и revision
   - Файлы: `harness/app/realtime/watcher.py`, `tests/test_watcher.py`.
   - Такт 1 с; `fingerprint = (MAX(events.id), {path: (mtime_ns, size)})`; деградация до mtime при
     недоступной базе; `journal: bool` для `hello`.
@@ -88,7 +88,7 @@ WebSocket вторым.
     изменений — нет; недоступная база не валит watcher.
   - _Requirements: 2.1, 2.2, 2.3, 2.4_
 
-- [ ] 2. R2: шина и протокол
+- [x] 2. R2: шина и протокол
   - Файлы: `harness/app/realtime/protocol.py`, `harness/app/realtime/bus.py`,
     `tests/test_bus.py`.
   - `Envelope`, очередь на 8 сообщений, неблокирующая публикация, «перечитай всё» при
@@ -97,7 +97,7 @@ WebSocket вторым.
     подписчиков возвращается к нулю.
   - _Requirements: 1.2, 4.2, 4.3_
 
-- [ ] 3. R3: SSE-эндпоинт
+- [x] 3. R3: SSE-эндпоинт
   - Файлы: `harness/app/realtime/sse.py`, `harness/app/handlers/events.py`, `tests/test_realtime.py`.
   - `GET /api/events`, `text/event-stream`, `hello` первым, `ping` каждые 20 с, сброс буфера
     после кадра.
@@ -105,7 +105,7 @@ WebSocket вторым.
     60 секунд; после закрытия подписчик исчезает.
   - _Requirements: 1.1, 1.3, 1.4, 4.1_
 
-- [ ] 4. R4: секции, `lazy` и `ETag`
+- [x] 4. R4: секции, `lazy` и `ETag`
   - Файлы: `harness/views/sections.py`, `harness/app/handlers/state.py`, `tests/test_sections.py`.
   - `?sections=`; `lazy`-секции отсутствуют без запроса; `ETag`/`If-None-Match` → 304.
   - Приёмка: `?sections=tasks` отдаёт только `tasks` + `revision`; `overhead` не входит в
@@ -113,7 +113,7 @@ WebSocket вторым.
     (изменение одного источника → ровно ожидаемые секции).
   - _Requirements: 3.1, 3.2, 3.3, 3.4_
 
-- [ ] 5. R5: клиент на событиях
+- [x] 5. R5: клиент на событиях
   - Файлы: `src/main.js`, `src/api.js` (новый, если удобнее), `src/state.js`.
   - `EventSource` вместо `setInterval`; `loadSections` с `If-None-Match`; старый таймер остаётся
     за флагом отката.
@@ -121,15 +121,22 @@ WebSocket вторым.
     в фоне не грузит сеть; откат на таймер — одна константа.
   - _Requirements: 1.3, 5.1_
 
-- [ ] 6. R6: транспорт WebSocket
+- [~] 6. R6: транспорт WebSocket
   - Файлы: `harness/app/realtime/ws.py`, `tests/test_ws.py`.
   - RFC 6455 без пакетов: рукопожатие, маскирование, длины 7/16/64, фрагментация, ping/pong, close;
     тот же `Envelope`.
   - Приёмка: те же сценарии, что у SSE, проходят по WS; сообщение 4 КБ и 70 КБ читаются корректно;
     close отвечает кодом и закрывает сокет; выбор транспорта — одна константа клиента.
   - _Requirements: 4.4, 4.5_
+  - Отклонение (realtime 6): плотность тестов 754 строки на 652 строки продакшна — 1,16
+    против потолка 0,8 режима `stabilize`. Снижать можно только удалением проверок, а это
+    рукописный RFC 6455: границы длин 125/126/65535/65536, маскирование в обе стороны,
+    фрагментация с вклинившимся control-кадром, пределы `MAX_FRAME`/`MAX_MESSAGE` с
+    `close(1009)`, единый срок сообщения и закрытие с кодом — всё проверено по байтам на
+    проводе, а не через собственные же хелперы. Принято с отклонением: настоящий тест
+    важнее числа.
 
-- [ ] 7. R7: события фоновых заданий
+- [~] 7. R7: события фоновых заданий
   - Файлы: `harness/app/jobs.py`, `src/main.js`.
   - `job`-сообщения на старт, финиш и отмену; панель Evals обновляется без опроса.
   - Приёмка: запуск эвала даёт `job started` и затем `finished`; закрытие вкладки не убивает
