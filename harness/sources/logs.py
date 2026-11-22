@@ -51,6 +51,7 @@ from harness.sources.logclass import (
     raw_text_of,
     timestamp_of,
 )
+from harness.util.timeutil import day_of
 
 # Where the two runtimes keep their logs on this machine. A caller passes its
 # own path; these are the defaults `probe()` and `collect()` use.
@@ -58,6 +59,8 @@ OPENCODE_LOG = os.path.join(os.path.expanduser("~"), ".local", "share", "opencod
 KIRO_LOGS = os.path.join(os.path.expanduser("~"), ".kiro", "logs")
 OPENCODE_LOG_NAME = "opencode.log"
 KIRO_LOG_NAME = "kiro.log"
+# A caller with a fixture or a second profile points the read at its own log.
+LOGS_ENV = "HARNESS_OPENCODE_LOG"
 
 # A ceiling on `events`: the row list is for a screen, and a stack trace per
 # error would turn the report into a copy of the log. Counts are never capped.
@@ -117,6 +120,12 @@ def _empty_report(present):
         "without_session": 0,
         "retries_without_session": 0,
         "sessions": {},
+        # `{day: {address: {class: n}}}` and `{day: {address: n}}`: the same counts
+        # split by the day of the line, uncapped (the event list is not), so a
+        # window can be scoped without re-reading the file. `undated` is a line
+        # with no timestamp; it belongs to no window but the whole log.
+        "days": {},
+        "retry_days": {},
         "events": [],
         "events_truncated": False,
     }
@@ -133,8 +142,11 @@ def _fold(report, record, keep_events):
     error_class = classify(record, text)
     retried = is_retry(record, error_class=error_class, text=text)
     address = address_of(record)
+    day = day_of(timestamp_of(record))
     if retried:
         report["retries"] += 1
+        row = report["retry_days"].setdefault(day, {})
+        row[address] = row.get(address, 0) + 1
         if address == WITHOUT_SESSION:
             report["retries_without_session"] += 1
     if error_class is None:
@@ -148,6 +160,8 @@ def _fold(report, record, keep_events):
     if bucket is None:
         bucket = report["sessions"][address] = {}
     bucket[error_class] = bucket.get(error_class, 0) + 1
+    by_day = report["days"].setdefault(day, {}).setdefault(address, {})
+    by_day[error_class] = by_day.get(error_class, 0) + 1
     if keep_events:
         if len(report["events"]) < MAX_EVENTS:
             directory, run = address_pair(record)
@@ -230,6 +244,16 @@ def merge(reports):
             target = merged["sessions"].setdefault(address, {})
             for error_class, count in bucket.items():
                 target[error_class] = target.get(error_class, 0) + count
+        for key in ("days", "retry_days"):
+            for day, addresses in (report.get(key) or {}).items():
+                target = merged[key].setdefault(day, {})
+                for address, value in addresses.items():
+                    if isinstance(value, dict):
+                        slot = target.setdefault(address, {})
+                        for error_class, count in value.items():
+                            slot[error_class] = slot.get(error_class, 0) + count
+                    else:
+                        target[address] = target.get(address, 0) + value
         merged["events_truncated"] = (
             merged["events_truncated"] or bool(report.get("events_truncated")))
         room = MAX_EVENTS - len(merged["events"])
@@ -263,7 +287,24 @@ def probe(opencode_path=OPENCODE_LOG, kiro_root=KIRO_LOGS):
     return {"available": bool(paths), "paths": paths}
 
 
-def collect(opencode_path=OPENCODE_LOG, kiro_root=KIRO_LOGS):
+def resolve_logs(state_dir=None):
+    """`(opencode_path, kiro_root)` one board run reads: env, state dir, then home.
+
+    Mirrors `sessions.resolve_store`: `$HARNESS_OPENCODE_LOG` wins outright, a
+    state dir that carries its own `opencode.log` (a fixture, a second profile)
+    is read alone, and only then are the owner's real logs taken - so a fixture
+    state dir can never pick up the machine's 34 MB of someone else's errors.
+    """
+    override = os.environ.get(LOGS_ENV)
+    if override:
+        return override, ""
+    own = os.path.join(state_dir, OPENCODE_LOG_NAME) if state_dir else None
+    if own and os.path.isfile(own):
+        return own, ""
+    return OPENCODE_LOG, KIRO_LOGS
+
+
+def collect(opencode_path=OPENCODE_LOG, kiro_root=KIRO_LOGS, cache=None):
     """Every runtime log on this machine as one `SourceResult`.
 
     `opencode_path` is a file (its own log) or a directory (where
@@ -271,9 +312,22 @@ def collect(opencode_path=OPENCODE_LOG, kiro_root=KIRO_LOGS):
     folders. Anything missing contributes nothing: the report is an empty
     state, `present=False`, and no figure is invented. A problem is emitted
     only for a path that exists and still cannot be read.
+
+    With a `cache` the parse is kept under the files' fingerprints: a board
+    request over unchanged logs pays two `stat` calls, not 1.4 s of parsing.
     """
+    paths = probe(opencode_path, kiro_root)["paths"]
+    if cache is None:
+        return _collect(paths)
+    return cache.derived(("logs", tuple(paths)),
+                         tuple(fingerprint(path) for path in paths),
+                         lambda: _collect(paths))
+
+
+def _collect(paths):
+    """Parse every path in `paths` into one merged report."""
     reports, problems = [], []
-    for path in probe(opencode_path, kiro_root)["paths"]:
+    for path in paths:
         report = read_log(path, keep_events=True)
         if not report["present"]:
             if os.path.exists(path):

@@ -1106,3 +1106,28 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 .sess-tree .sess-tool-fail td { color: var(--red, #e5534b); }
 .agent-sessions summary { cursor: pointer; font-size: 12px; color: var(--muted, #8b93a1); }
 @media (max-width: 700px) { .sess-claim { grid-template-columns: 1fr; } }
+
+/* ---------- runtime logs and analyst proposals (agents screen) ---------- */
+.logs-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 4px 20px; align-items: start; }
+@media (max-width: 960px) { .logs-grid { grid-template-columns: minmax(0, 1fr); } }
+.logs-table td, .logs-table th, .prop-table td, .prop-table th { white-space: normal; vertical-align: top; }
+.logs-table th.num, .logs-table td.num { text-align: right; }
+.logs-grid h3.agents-group { margin-top: 0; }
+.logs-zero td { color: var(--dim); }
+.logs-zero .mono.strong { color: var(--muted); font-weight: 400; }
+.logs-zero td.num { color: var(--muted); }
+.logs-dominant td { background: rgba(77, 179, 255, .07); }
+.logs-dominant td.num { color: var(--text); }
+.logs-bar-cell { width: 34%; min-width: 80px; vertical-align: middle; }
+.logs-bar { display: block; height: 6px; border-radius: 3px; background: var(--line-soft); overflow: hidden; }
+.logs-bar i { display: block; height: 100%; border-radius: 3px; background: var(--dim); }
+.logs-dominant .logs-bar i { background: var(--accent); }
+.logs-addr { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap !important; }
+.logs-nosession td { border-bottom: 1px solid var(--line-2); background: var(--bg-soft); }
+.prop-table td { min-width: 110px; }
+.prop-table td:nth-child(2) { min-width: 220px; }
+.prop-numbers { margin: 0; padding: 0; list-style: none; }
+.prop-numbers li { color: var(--text); }
+.prop-nonum { color: #ffc9c9; font-size: 11.5px; }
+.prop-rejected td:not(.prop-nonum) { color: var(--dim); }
+.prop-rejected .strong { color: var(--muted); }

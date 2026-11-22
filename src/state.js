@@ -43,6 +43,8 @@ export const state = {
   selected: null,
   pendingTask: null,
   sessionId: null,
+  logsAgent: '*',
+  logsWindow: 'all',
   loading: false,
 };
 

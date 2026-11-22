@@ -49,6 +49,20 @@ LATER = dt.datetime(2026, 11, 21, 12, 0, tzinfo=dt.timezone.utc)
 CLOCK_DEPENDENT = ("generated_at", "journal", "problem_lists")
 
 
+def setUpModule():
+    """A snapshot over an empty temp dir must not read the machine's own 34 MB log.
+
+    `resolve_logs` falls back to the owner's real logs when the state dir has no
+    `opencode.log`; pointing the override at the fixture's keeps every build here
+    fast and machine-independent.
+    """
+    os.environ["HARNESS_OPENCODE_LOG"] = str(STATE_DIR / "opencode.log")
+
+
+def tearDownModule():
+    os.environ.pop("HARNESS_OPENCODE_LOG", None)
+
+
 def paths_for(state_dir):
     """The path map `resolve_paths` produces, spelled out for a fixture dir."""
     state_dir = str(state_dir)
@@ -80,7 +94,7 @@ class SnapshotBuilderTests(unittest.TestCase):
                          ["ledger", "rules", "reviews", "evals", "overhead",
                           "dispatches", "repos", "specs", "pricing", "account",
                           "orcaKeys", "journal", "sessions", "sessionFacts",
-                          "ccusage", "agents", "logs"])
+                          "ccusage", "agents", "logs", "proposals"])
         # The CLI answered (`None` is a live run, and an absent tool is a state,
         # not an error): either way it is a plain dict and no warning.
         self.assertEqual(set(snapshot.ccusage), {"costs", "ids", "available"})

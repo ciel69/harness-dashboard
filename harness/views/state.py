@@ -33,8 +33,8 @@ from harness.domain.credits import pricing_day
 from harness.domain.money import currency_for_provider as _currency_for_provider
 from harness.domain.violations import outcome_of, row_violations
 from harness.sources import account as account_source, agents_contract as agents_source, \
-    evals as evals_source, ledger as ledger_source, logs as logs_source, \
-    orca as orca_source, overhead as overhead_source, pricing as pricing_source, \
+    evals as evals_source, ledger as ledger_source, logs as logs_source, orca as orca_source, \
+    overhead as overhead_source, pricing as pricing_source, proposals as proposals_source, \
     reviews as reviews_source, rules as rules_source, sessions as sessions_source, \
     specs_on_disk as specs_source
 from harness.sources.account import ACCOUNT_FILE
@@ -52,6 +52,7 @@ from harness.views.outcomes import with_outcomes
 # join key of a spec - is re-exported here by name rather than imported there.
 from harness.sources.journal import DB_SCHEMA_VERSION
 from harness.sources.ledger import OUTCOMES
+from harness.sources.logclass import ERROR_CLASSES, ERROR_CLASS_UNKNOWN, WITHOUT_SESSION
 from harness.sources.overhead import OVERHEAD_BY_DESIGN, OVERHEAD_HOT_RUB
 from harness.sources.pricing import PRICING_INVALID
 from harness.sources.specs_on_disk import SPEC_STALE_DAYS, _spec_key
@@ -75,16 +76,13 @@ def stamp_text(moment):
 # sequence flattens the collected lists, so a read added elsewhere cannot move a
 # string `/api/state` already carried.
 #
-# `sessionFacts`, `agents` and `logs` are telemetry-plane reads and render no
-# problem today (an absent store, contract or log is a block's own warning, or an
-# empty report), but they are named here so their strings, should they ever
-# produce one - a collector that raises is one - land in the payload's `warnings`
-# instead of disappearing. `logs` is last because it is read last and the carrier
-# never ordered it; a new telemetry string therefore sorts after the carrier's
-# known sequence rather than moving one it already printed.
+# `sessionFacts` and `agents` are telemetry-plane reads and render no problem
+# today (an absent store or contract is a block's own warning), but they are
+# named here so their strings, should they ever produce one, land in the
+# payload's `warnings` instead of disappearing.
 PROBLEM_ORDER = ("ledger", "rules", "reviews", "evals", "overhead", "dispatches",
                  "pricing", "repos", "specs", "account", "journal",
-                 "sessionFacts", "agents", "logs")
+                 "sessionFacts", "agents", "logs", "proposals")
 
 
 def _flatten(problem_lists):
@@ -148,11 +146,11 @@ class Snapshot:
     # takes it off the snapshot rather than opening the file itself
     # (telemetry-plane 5.3).
     agents: list[dict] | None = None
-    # Every runtime log on this machine, merged (`sources/logs.collect`'s report),
-    # read once under the `logs` label because `retry` is the one v2 friction whose
-    # source is the log (`efficiency_rubric.retry_count`) - handed to the block off
-    # the snapshot so a live run measures it instead of always reading `None`.
+    # The runtime logs' merged report (`sources/logs.collect`: counts per
+    # `error_class`, the per-address map) and the analyst's proposals
+    # (`sources/proposals`), each under its own label (telemetry-plane 19).
     logs: dict | None = None
+    proposals: list[dict] | None = None
 
 
 class SnapshotBuilder:
@@ -243,12 +241,14 @@ class SnapshotBuilder:
         # names it, never an error (telemetry-plane 5.3).
         agents = self._read("agents", agents_source.load_agents(
             cache, os.path.join(state_dir, agents_source.AGENTS_FILE)))
-        # The runtime logs are a read like the rest: `retry` reads them (5.6.1),
-        # and a missing log is an empty report, never a warning of its own. The
-        # call is guarded at this seam, the way every other read here degrades:
-        # `collect()` is handed an already computed result to `_read`, so a
-        # raising collector would escape the build instead of naming a problem.
-        logs = self._read("logs", self._collect_logs())
+        # The runtime logs and the analyst's proposals: both optional, both an
+        # empty state when absent. The log parse is kept in the cache under the
+        # files' fingerprints, so a request over unchanged logs does not re-read 34 MB.
+        # The call is guarded at this seam, the way every other read here degrades:
+        # the collector's result is handed to `_read`, which guards nothing of its own,
+        # so a raising collector would escape the build instead of naming a problem.
+        logs = self._read("logs", self._collect_logs(state_dir, cache))
+        proposals = self._read("proposals", proposals_source.load_proposals(cache, state_dir))
         # Flattened once, at the end, in `PROBLEM_ORDER`: the read order decides
         # when a string is rendered, never where it lands in `warnings`.
         self.problems = _flatten(self.problem_lists)
@@ -272,6 +272,7 @@ class SnapshotBuilder:
             ccusage=weights,
             agents=agents,
             logs=logs,
+            proposals=proposals,
         )
 
     def _pricing_problems(self):
@@ -281,18 +282,17 @@ class SnapshotBuilder:
                 return entry["problems"]
         return []
 
-    def _collect_logs(self):
-        """`logs_source.collect()`, degraded to an empty report when it raises.
+    def _collect_logs(self, state_dir, cache):
+        """`logs_source.collect(...)`, degraded to an empty report when it raises.
 
         Every other read in `build` degrades to an empty state plus a problem;
         this seam is the one whose call sat outside `_read`, so a collector that
         raised escaped the snapshot instead of naming itself. A failure answers
-        the empty report (`retries=0`, `present=False`) with one `logs-unreadable`
-        problem naming the exception, and the build carries on - the same
-        degradation the other sources get.
+        the empty report with one problem naming the exception, and the build
+        carries on - the same degradation the other sources get.
         """
         try:
-            return logs_source.collect()
+            return logs_source.collect(*logs_source.resolve_logs(state_dir), cache=cache)
         except Exception as error:  # a broken read is a problem, never a crash
             return SourceResult(data=logs_source._empty_report(present=False),
                                 problems=[logs_source.logs_problem(
