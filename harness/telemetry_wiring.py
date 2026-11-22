@@ -1,0 +1,33 @@
+"""The two halves one ingest pass is wired from, and the pass the producer calls.
+
+`harness/telemetry/ingest.py` is the runtime-agnostic core, and
+`tests/test_layering.py` keeps it off `journal_writer` (which writes the journal)
+and off `sources.sessions` (which reads the store). The wiring has to live one
+layer up: this module is directly under `harness/`, which the layer table treats
+as `app`, and `app` may reach both - and may reach `telemetry`, so the direction
+that matters is legal.
+
+Two callers use it: `scripts/harness-ingest.py` (one JSON line for the timer) and
+anything app-level that wants the pass in-process. Both get the same shipped
+pair, so there is one wiring and not two.
+"""
+from __future__ import annotations
+
+
+def shipped():
+    """`(journal, reader, registry)` - the writer half, the store half, the adapters."""
+    import harness.journal_writer.ingest_target as journal
+    import harness.sources.runtimes as runtimes
+    import harness.sources.sessions as sessions
+    return journal, sessions, runtimes.REGISTRY
+
+
+def run(db_path, store=None, state_dir=None, since=None):
+    """One wired ingest pass, never raising; the summary dict, as `ingest` returns it."""
+    from harness.telemetry.ingest import ingest
+    journal, reader, registry = shipped()
+    return ingest(db_path, store=store, state_dir=state_dir, since=since,
+                  journal=journal, reader=reader, registry=registry)
+
+
+__all__ = ["run", "shipped"]
