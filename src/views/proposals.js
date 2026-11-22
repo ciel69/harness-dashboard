@@ -25,10 +25,27 @@ function numbersCell(item) {
   return `<td>${lines ? `<ul class="prop-numbers">${lines}</ul>` : `<span class="dim">${esc(DASH)}</span>`}</td>`;
 }
 
+/* The days the numbers were measured over, as a dated label; a proposal that
+   names none says so - the window is never taken from the file's date. */
+function windowLabel(item) {
+  const win = item.window;
+  const tip = esc(t('props.windowTip'));
+  if (!win) return `<span class="dim" title="${tip}">${esc(t('props.noWindow'))}</span>`;
+  const text = win.from === win.to ? t('props.windowOne', { from: win.from }) : t('props.window', { from: win.from, to: win.to });
+  return `<span class="prop-window mono" title="${tip}">${esc(text)}</span>`;
+}
+
+/* `proposed` until the review accepts it; then `active`, with the day it was accepted. */
+function acceptance(item) {
+  if (item.status !== 'active') return '';
+  const text = item.acceptedAt ? t('props.accepted', { date: item.acceptedAt }) : t('props.acceptedUnknown');
+  return `<div class="agent-note mono">${esc(text)}</div>`;
+}
+
 function statusCell(item) {
   const label = t(`props.status.${item.status}`);
   const tip = item.status === 'rejected' ? t('props.rejectedTip') : t(`props.statusTip.${item.status}`);
-  return `<td>${chip(STATUS_CHIP[item.status] || 'neutral', label, tip)}</td>`;
+  return `<td>${chip(STATUS_CHIP[item.status] || 'neutral', label, tip)}${acceptance(item)}</td>`;
 }
 
 function row(item) {
@@ -40,7 +57,7 @@ function row(item) {
     ${numbersCell(item)}
     <td><div class="mono">${text(item.file)}</div><div class="agent-note">${text(item.change)}</div></td>
     <td>${text(item.effect)}</td>
-    <td>${text(item.measure)}</td>
+    <td>${text(item.measure)}<div class="agent-note">${windowLabel(item)}</div></td>
   </tr>`;
 }
 

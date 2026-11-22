@@ -107,10 +107,15 @@ def base_spans():
     return spans
 
 
+def scoped_report(counts, retries, address="s1", day="2026-11-21"):
+    """A report with the day map `sources/logs` keeps: the counts of one session on one day."""
+    return {"counts": counts, "retries": retries, "present": True,
+            "days": {day: {address: dict(counts)}}, "retry_days": {day: {address: retries}}}
+
+
 def base_logs():
     """A `logs` report the way `sources/logs.collect` returns it."""
-    return {"data": {"counts": {"provider-5xx": 2, "mcp": 1}, "retries": 4},
-            "present": True}
+    return {"data": scoped_report({"provider-5xx": 2, "mcp": 1}, 4), "present": True}
 
 
 def build(**overrides):
@@ -224,14 +229,14 @@ class LogReportShapeTests(unittest.TestCase):
     def test_source_result_is_unwrapped(self):
         """A `logs.collect` `SourceResult` is read, not silently skipped."""
         from harness.sources.base import SourceResult
-        result = SourceResult(data={"counts": {"mcp": 7}, "retries": 3}, present=True)
+        result = SourceResult(data=scoped_report({"mcp": 7}, 3), present=True)
         data = build(log_report=result, spans=[])
         self.assertEqual(data["numbers"]["errorClass"]["mcp"], 7)
         self.assertEqual(data["numbers"]["retries"]["provider"], 3)
 
     def test_bare_report_dict_is_read(self):
         """The bare report dict works too, so a caller need not wrap it."""
-        data = build(log_report={"counts": {"timeout": 2}, "retries": 1}, spans=[])
+        data = build(log_report=scoped_report({"timeout": 2}, 1), spans=[])
         self.assertEqual(data["numbers"]["errorClass"]["timeout"], 2)
 
 

@@ -7,3 +7,7 @@ timestamp=2026-11-18T09:04:14.500Z level=ERROR run=r-bbb message="refused" http.
 timestamp=2026-11-19T10:05:15.600Z level=ERROR message="TimeoutError: timed out" error="TimeoutError: Operation timed out after '10s'"
 timestamp=2026-11-19T10:06:16.700Z level=ERROR message="Failed to fetch models.dev" cause="Fail(TimeoutError)"
 timestamp=2026-11-19T10:07:17.800Z level=ERROR directory="E:\\my-projects\\harness-dashboard" message="mcp connect failed" error="ECONNREFUSED: Unable"
+timestamp=2026-11-18T09:10:00.000Z level=ERROR sessionID=ses_fx_orca message="upstream failed" http.status=503
+timestamp=2026-11-19T10:20:00.000Z level=ERROR sessionID=ses_fx_orca message="request failure" error="TimeoutError: Operation timed out after '10s'"
+timestamp=2026-11-19T10:21:00.000Z level=WARN sessionID=ses_fx_orca message="retrying provider request"
+timestamp=2026-11-19T10:30:00.000Z level=WARN sessionID=ses_fx_nodir message="mcp connect failed" error="ECONNREFUSED: Unable"

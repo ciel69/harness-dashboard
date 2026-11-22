@@ -35,3 +35,13 @@ def iso_week_start(moment):
     """The Monday of the ISO week `moment` falls in, as a `date`."""
     day = moment.date() if isinstance(moment, dt.datetime) else moment
     return day - dt.timedelta(days=day.weekday())
+
+
+# The day key of a record that carries no timestamp: it belongs to the whole log and
+# to no dated window (domain/logscope.py reads it, sources/logs.py writes it).
+UNDATED_DAY = "undated"
+
+
+def day_of(stamp):
+    """The YYYY-MM-DD of an ISO stamp, or UNDATED_DAY when there is none."""
+    return str(stamp or "")[:10] or UNDATED_DAY

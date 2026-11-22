@@ -41,7 +41,7 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual(len(bad), 1)
         self.assertEqual((bad[0]["status"], bad[0]["rejected"]), ("rejected", "no-numbers"))
         block = proposals_view.build_proposals_block(rows)
-        self.assertEqual(block["counts"], {"proposed": 1, "active": 0, "rejected": 1})
+        self.assertEqual(block["counts"], {"proposed": 1, "active": 1, "rejected": 1})
         self.assertEqual(block["numberless"], 1)
 
     def test_an_identifier_is_not_a_figure_and_a_declared_status_cannot_override(self):
@@ -56,6 +56,23 @@ class ProposalTests(unittest.TestCase):
                 (SECTION % ("no figure", "it is slow")) + "Status: active\n", encoding="utf-8")
             self.assertEqual(load(tmp).data[0]["status"], "rejected")
 
+    def test_a_proposal_carries_its_window_and_advances_to_active_with_the_acceptance_date(self):
+        by_status = {p["status"]: p for p in load(FIXTURE).data}
+        self.assertEqual(by_status["proposed"]["window"], {"from": "2026-11-04", "to": "2026-11-18"})
+        self.assertIsNone(by_status["proposed"]["acceptedAt"], "a proposal not accepted has no date")
+        self.assertIsNone(by_status["rejected"]["window"], "a window is never guessed from the file's date")
+        self.assertEqual((by_status["active"]["acceptedAt"], by_status["active"]["window"]["to"]),
+                         ("2026-11-18", "2026-11-17"))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / proposals.PROPOSALS_DIR
+            folder.mkdir()
+            body = (SECTION % ("34% slower", "34% of 12 sessions")) + "Window: 2026-11-20\n"
+            (folder / "2026-11-21-a.md").write_text(body + "Accepted: 2026-11-21\n", encoding="utf-8")
+            (folder / "2026-11-20-a.md").write_text(body + "Status: active\n", encoding="utf-8")
+            rows = {p["date"]: p for p in load(tmp).data}
+        self.assertEqual((rows["2026-11-21"]["status"], rows["2026-11-21"]["acceptedAt"]), ("active", "2026-11-21"))
+        self.assertEqual((rows["2026-11-20"]["status"], rows["2026-11-20"]["acceptedAt"]), ("active", None))
+        self.assertEqual(rows["2026-11-20"]["window"], {"from": "2026-11-20", "to": "2026-11-20"})
     def test_the_older_ledger_file_is_read_and_an_absent_one_is_an_empty_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             empty = load(tmp)

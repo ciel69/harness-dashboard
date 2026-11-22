@@ -51,6 +51,7 @@ from harness.sources.logclass import (
     raw_text_of,
     timestamp_of,
 )
+from harness.util.timeutil import day_of
 
 # Where the two runtimes keep their logs on this machine. A caller passes its
 # own path; these are the defaults `probe()` and `collect()` use.
@@ -119,6 +120,12 @@ def _empty_report(present):
         "without_session": 0,
         "retries_without_session": 0,
         "sessions": {},
+        # `{day: {address: {class: n}}}` and `{day: {address: n}}`: the same counts
+        # split by the day of the line, uncapped (the event list is not), so a
+        # window can be scoped without re-reading the file. `undated` is a line
+        # with no timestamp; it belongs to no window but the whole log.
+        "days": {},
+        "retry_days": {},
         "events": [],
         "events_truncated": False,
     }
@@ -135,8 +142,11 @@ def _fold(report, record, keep_events):
     error_class = classify(record, text)
     retried = is_retry(record, error_class=error_class, text=text)
     address = address_of(record)
+    day = day_of(timestamp_of(record))
     if retried:
         report["retries"] += 1
+        row = report["retry_days"].setdefault(day, {})
+        row[address] = row.get(address, 0) + 1
         if address == WITHOUT_SESSION:
             report["retries_without_session"] += 1
     if error_class is None:
@@ -150,6 +160,8 @@ def _fold(report, record, keep_events):
     if bucket is None:
         bucket = report["sessions"][address] = {}
     bucket[error_class] = bucket.get(error_class, 0) + 1
+    by_day = report["days"].setdefault(day, {}).setdefault(address, {})
+    by_day[error_class] = by_day.get(error_class, 0) + 1
     if keep_events:
         if len(report["events"]) < MAX_EVENTS:
             directory, run = address_pair(record)
@@ -232,6 +244,16 @@ def merge(reports):
             target = merged["sessions"].setdefault(address, {})
             for error_class, count in bucket.items():
                 target[error_class] = target.get(error_class, 0) + count
+        for key in ("days", "retry_days"):
+            for day, addresses in (report.get(key) or {}).items():
+                target = merged[key].setdefault(day, {})
+                for address, value in addresses.items():
+                    if isinstance(value, dict):
+                        slot = target.setdefault(address, {})
+                        for error_class, count in value.items():
+                            slot[error_class] = slot.get(error_class, 0) + count
+                    else:
+                        target[address] = target.get(address, 0) + value
         merged["events_truncated"] = (
             merged["events_truncated"] or bool(report.get("events_truncated")))
         room = MAX_EVENTS - len(merged["events"])

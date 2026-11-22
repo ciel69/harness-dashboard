@@ -107,13 +107,17 @@ def from_snapshot(snapshot):
     return build_detail(facts, spans, snapshot.dispatches or [])
 
 
+def shipped(facts, cap=ITEM_CAP):
+    """The newest `cap` session facts: the ones whose drill-down the payload carries."""
+    return sorted(facts, key=lambda f: str(f.get("started_at") or ""), reverse=True)[:cap]
+
+
 def build_detail(facts, spans, dispatches, cap=ITEM_CAP):
     """`{items, total, cap}`: the newest `cap` sessions with their trees and claims."""
     by_session = {}
     for span in spans or ():
         by_session.setdefault(span.get("session_id"), []).append(span)
     by_dispatch = {row["id"]: row for row in dispatches or () if row.get("id")}
-    newest = sorted(facts, key=lambda f: str(f.get("started_at") or ""), reverse=True)[:cap]
     return {"items": [_item(f, by_session.get(f.get("id"), []),
-                            by_dispatch.get(f.get("dispatch_id"))) for f in newest],
+                            by_dispatch.get(f.get("dispatch_id"))) for f in shipped(facts, cap)],
             "total": len(facts), "cap": cap}

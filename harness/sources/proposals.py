@@ -21,7 +21,20 @@ alias is the same field:
     Change: add the file list to the brief
     Effect: tool_error_rate below 5% on the same window
     Measure: harness-ledger.ps1 -Check on the next 20 sessions
+    Window: 2026-11-04 .. 2026-11-18
     Status: proposed
+
+**Window and acceptance.** `Window:` is the two days the numbers were measured over
+(`2026-11-04 .. 2026-11-18`, or one day) and becomes `window: {from, to}`; a proposal
+that names none has `window: None` and the screen says so - a window is never
+guessed from the file's date. A proposal is `proposed` until it is accepted, and
+`harness-review.ps1` does **not** write that today (it reads the rules registry and
+prints a report; no proposal is touched). So the field is a decision made here:
+`Accepted: <YYYY-MM-DD>` is the day of acceptance, and the script that accepts a
+proposal appends that one line and may set `Status: active`. A proposal with an
+`Accepted:` day is `active` and the payload carries it as `acceptedAt`; one that
+declares `Status: active` with no day stays `active` with `acceptedAt: None` (the
+screen says the date was not recorded) - nothing is demoted for a missing date.
 
 `Evidence` is `Numbers`, `Proposal` is `Change`, `Probe` is `Measure`: those are
 the words the older `harness-proposals.md` (written by `harness-ledger.ps1
@@ -55,10 +68,12 @@ LABELS = {
     "observation": "observation", "numbers": "numbers", "evidence": "numbers",
     "cause": "cause", "file": "file", "files": "file", "change": "change",
     "proposal": "change", "effect": "effect", "measure": "measure",
-    "probe": "measure", "status": "status",
+    "probe": "measure", "status": "status", "window": "window",
+    "accepted": "accepted", "activated": "accepted",
 }
 _LABEL = re.compile(r"^\s*[*_]*([A-Za-z]+)[*_]*\s*:\s*[*_]*\s*(.*)$")
 _FIGURE = re.compile(r"(?<![\w.,-])\d+(?:[.,]\d+)?")
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _DATE_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})-(.+)\.md$")
 
 
@@ -90,6 +105,12 @@ def parse_sections(text):
     return sections
 
 
+def parse_window(text):
+    """`{"from", "to"}` of the days a `Window:` line names, or None when it names none."""
+    days = _DAY.findall(text or "")
+    return {"from": days[0], "to": days[-1]} if days else None
+
+
 def _proposal(section, name, index):
     """One proposal row from a parsed section; the rejection is decided here."""
     fields = section["fields"]
@@ -99,6 +120,9 @@ def _proposal(section, name, index):
     proven = has_figure(observation) or any(has_figure(line) for line in numbers)
     declared = (one("status") or "proposed").lower()
     status = "rejected" if not proven else (declared if declared in STATUSES else "proposed")
+    accepted = _DAY.search(one("accepted") or "")
+    if accepted and status == "proposed":
+        status = "active"
     stamp = _DATE_NAME.match(name)
     return {
         "id": "%s#%d" % (name, index), "source": name,
@@ -107,7 +131,9 @@ def _proposal(section, name, index):
         "title": section["heading"], "observation": observation, "numbers": numbers,
         "cause": one("cause"), "file": one("file"), "change": one("change"),
         "effect": one("effect"), "measure": one("measure"),
-        "status": status, "hasNumbers": proven,
+        "window": parse_window(one("window")),
+        "status": status, "acceptedAt": accepted.group(0) if accepted and status == "active" else None,
+        "hasNumbers": proven,
         "rejected": None if proven else REJECTED_NO_NUMBERS,
     }
 
@@ -151,4 +177,4 @@ def load_proposals(cache, state_dir):
 
 
 __all__ = ["PROPOSALS_DIR", "PROPOSALS_LEGACY_FILE", "REJECTED_NO_NUMBERS", "has_figure",
-           "load_proposals", "parse_sections"]
+           "load_proposals", "parse_sections", "parse_window"]

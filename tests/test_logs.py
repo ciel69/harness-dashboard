@@ -202,6 +202,18 @@ class AddressTests(unittest.TestCase):
         self.assertEqual(report["without_session"], 0)
         self.assertEqual(report["sessions"]["abcd1234"], {"timeout": 1})
 
+    def test_a_session_id_outranks_the_run_and_the_day_map_keeps_every_line(self):
+        """`sessionID` is the address a panel row can open; the day map is not capped like `events`."""
+        from harness.util.timeutil import UNDATED_DAY
+        line = logfmt_line("TimeoutError: timed out", level="ERROR", run="proc1", sessionID="ses_a")
+        self.assertEqual(logs.address_of(logs.parse_line(line)), "ses_a")
+        undated = logfmt_line("TimeoutError: x", level="ERROR", run=None).replace(
+            "timestamp=2026-11-22T06:34:37.375Z ", "")
+        report = report_from([line, line.replace("2026-11-22", "2026-11-21"), undated])
+        self.assertEqual(report["days"]["2026-11-22"]["ses_a"], {"timeout": 1})
+        self.assertEqual(report["days"]["2026-11-21"]["ses_a"], {"timeout": 1})
+        self.assertEqual(report["days"][UNDATED_DAY][logs.WITHOUT_SESSION], {"timeout": 1})
+
     def test_directory_alone_is_an_address(self):
         """A directory with no run still names where the line happened."""
         line = logfmt_line("TimeoutError: timed out", level="ERROR",

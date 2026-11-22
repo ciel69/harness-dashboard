@@ -291,17 +291,58 @@ class BlockTests(unittest.TestCase):
         self.assertNotIn("no-counter:plusvibe", summary["money"]["warnings"])
 
     def test_logs_block_keeps_a_zero_as_a_row_and_the_unsessioned_apart(self):
-        """`provider-5xx: 0` is a row beside `mcp: 4`; "without a session" is its own."""
+        """`unknown: 0` is a row beside `mcp: 5`; "without a session" is its own."""
         from harness.views import logs as logs_view
         block = logs_view.build_logs_block(self.snapshot.logs)
         by_class = {row["class"]: row["count"] for row in block["classes"]}
-        self.assertEqual(by_class["provider-5xx"], 0, "the zero row vanished")
-        self.assertEqual(by_class["mcp"], 4, "the 502 inside an MCP line is not a provider error")
+        self.assertEqual(by_class["unknown"], 0, "the zero row vanished")
+        self.assertEqual(by_class["provider-5xx"], 1, "the 502 inside an MCP line is not a provider error")
+        self.assertEqual(by_class["mcp"], 5)
         self.assertEqual(len(block["classes"]), 7, "every class is a row, `unknown` included")
         self.assertEqual(block["dominant"], "mcp")
         self.assertEqual(block["withoutSession"]["errors"], 2)
         self.assertNotIn("without-session", [row["session"] for row in block["sessions"]])
         self.assertEqual(sum(row["count"] for row in block["classes"]), block["errors"])
+
+    def reviewer_facts(self):
+        """The fixture's sessions with `ses_fx_orca` owned by `reviewer` (the dispatch join needs a stamped fixture)."""
+        return [dict(fact, agent="reviewer") if fact["id"].endswith("ses_fx_orca") else fact
+                for fact in self.snapshot.session_facts["sessions"]]
+
+    def test_the_logs_panel_serves_each_agent_and_window_and_links_only_real_sessions(self):
+        """The block carries one scope per (agent, window); a row links to a session or stays text."""
+        from harness.views import logs as logs_view
+        block = logs_view.build_logs_block(self.snapshot.logs, self.reviewer_facts(),
+                                           self.snapshot.agents, "2026-11-20")
+        self.assertIn("reviewer", block["filter"]["agents"])
+        everyone, reviewer = block["scopes"]["*"]["all"], block["scopes"]["reviewer"]["all"]
+        self.assertEqual(everyone["errors"], block["errors"], "the top level is the unfiltered scope")
+        self.assertEqual((reviewer["errors"], reviewer["dominant"]), (2, "provider-5xx"))
+        self.assertEqual([row["session"] for row in reviewer["sessions"]], ["ses_fx_orca"])
+        self.assertEqual(reviewer["sessions"][0]["sessionId"], "opencode:ses_fx_orca")
+        by_session = {row["session"]: row["sessionId"] for row in everyone["sessions"]}
+        self.assertIsNone(by_session["r-aaa"], "a run id is not a session: it stays plain text")
+        self.assertEqual(reviewer["withoutSession"], {"errors": 0, "retries": 0})
+        # The window: the last day alone holds none of the fixture's lines.
+        self.assertEqual(block["scopes"]["*"]["1d"]["errors"], 0)
+        self.assertEqual(block["scopes"]["*"]["7d"]["errors"], block["errors"])
+
+    def test_the_panel_and_the_bundle_show_the_same_numbers_for_one_agent_and_window(self):
+        """One filter, two callers: the figure on the screen is the bundle's `numbers.logs`."""
+        from harness.telemetry import bundle
+        from harness.views import logs as logs_view
+        block = logs_view.build_logs_block(self.snapshot.logs, self.reviewer_facts(),
+                                           self.snapshot.agents, "2026-11-20")
+        window = next(win for win in block["filter"]["windows"] if win["id"] == "7d")
+        built = bundle.build_bundle(
+            agent="reviewer", window={"start": window["from"], "end": window["to"]},
+            log_report=self.snapshot.logs, session_facts=self.reviewer_facts())
+        panel = block["scopes"]["reviewer"]["7d"]
+        shown = built["numbers"]["logs"]
+        self.assertEqual((shown["errors"], shown["retries"]), (panel["errors"], panel["retries"]))
+        self.assertEqual({row["class"]: row["count"] for row in panel["classes"] if row["count"]},
+                         {name: n for name, n in shown["errorClass"].items() if n})
+        self.assertGreater(shown["errors"], 0, "the pair is empty, so the comparison proves nothing")
 
     def test_logs_block_of_an_absent_log_is_an_empty_state(self):
         """No log is `present: False` with seven zero rows and no dominant class."""

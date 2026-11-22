@@ -106,9 +106,11 @@ RETRY_MARKERS = ("retrying", "retry", "isretry")
 
 # The keys an address is looked for in, in order. `directory` and `run` are the
 # two the spec names; `sessionID`/`conversationId` are what the runtimes
-# actually carry, and a line with one of them is no longer unaddressed.
+# actually carry, and a line with one of them is no longer unaddressed. A session
+# id outranks `run` (an OpenCode process id, not a session): a line that names
+# its session must land on that session, so the panel can open it.
 DIRECTORY_KEYS = ("directory", "workspaceDirectory", "cwd")
-RUN_KEYS = ("run", "sessionID", "conversationId", "rootConversationId")
+RUN_KEYS = ("sessionID", "conversationId", "rootConversationId", "run")
 
 # Keys whose value is prose worth matching on (`message`, `error`, `errors[]`),
 # as opposed to an address or a counter.

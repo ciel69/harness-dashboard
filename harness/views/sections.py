@@ -131,7 +131,7 @@ _SUMMARY = (
     SectionSpec(ALWAYS, ("clock",), "cheap", False),
     SectionSpec("limits", ("policy",), "cheap", False),
     # Counts per error_class off the runtime logs, and the analyst's proposals (task 19).
-    SectionSpec("logs", ("logs",), "cheap", False),
+    SectionSpec("logs", ("logs", "sessionFacts", "agents"), "cheap", False),
     SectionSpec("money", ("ledger", "overhead", "pricing", "account"), "cheap", False),
     SectionSpec("overhead", ("overhead",), "expensive", True),
     SectionSpec("projects", ("ledger", "journal", "overhead", "pricing"), "cheap", False),

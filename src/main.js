@@ -11,6 +11,7 @@ import { factorValue, medianOf, dayTipHtml, tipCard, priceTipCard, chartBand, op
 import { renderSpendChart } from './charts/spend.js';
 import { renderHeatmap } from './views/heatmap.js';
 import { renderAgents } from './views/agents.js';
+import { bindLogs } from './views/logs.js';
 import { renderSession, sessionIdFromHash } from './views/session.js';
 import { initEffMatrix } from './views/effmatrix.js';
 import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
@@ -60,6 +61,7 @@ function init() {
     if (button) setLang(button.dataset.lang);
   });
 
+  bindLogs();
   $('chart-grain').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-grain]');
     if (!button) return;
