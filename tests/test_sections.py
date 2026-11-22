@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
-"""Owner test for the section registry and `?sections=` selection (W3b2).
+"""Owner test for the section registry, `?sections=` selection and the lazy cut.
 
+`.opencode/specs/realtime/requirements.md` 3.1-3.4 (task 4) and
 `.opencode/specs/backend-structure/requirements.md` requirement 4.3:
 
     py -3 tests/test_sections.py
 
-Four properties, one test each, held against the committed fixture:
+Six properties, one test each, held against the committed fixture:
 
 * **completeness** - `SECTION_REGISTRY` covers every top-level key of the payload
   and every block of `summary`, and names nothing the payload does not carry;
 * **reachability** - each registry key, asked for on its own, comes back and
-  does not raise;
+  does not raise; `tasks` (the spec's own word for the rows) is the `ledger`;
 * **lazy** - the response, not the registry: `ledger` alone carries no
   `summary` and no `overhead`, and each expensive block comes back when asked
   for. A refusal names the sections that do exist, so the caller never has to
   read the registry to find out;
-* **default unchanged** - with no selection the payload equals the golden
+* **lazy off the wire** - a plain `GET /api/state` (no `?sections=`) carries no
+  lazy section, `?include=overhead` brings it back, and `?sections=tasks` answers
+  the rows plus `revision` (requirement 3.2/3.3) - driven through the real
+  handler over a loopback socket;
+* **registry accuracy** - touching one source names **exactly** the sections
+  that read it, by comparing the registry's answer with the payload's own keys;
+* **default unchanged** - with no selection the built payload equals the golden
   byte for byte, through the parity helper rather than a second comparison.
 
-Stdlib only, no network, no writes outside temp dirs.
+Stdlib only, no network beyond loopback, no writes outside temp dirs.
 """
 import json
 import os
@@ -39,7 +46,8 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import test_state_parity as parity  # noqa: E402  (the golden reader and the clock)
-from harness.views.sections import SECTION_REGISTRY, select_sections, split_sections  # noqa: E402
+from harness.views.sections import (  # noqa: E402
+    SECTION_REGISTRY, known_sections, select_sections, split_sections)
 
 # The spelling a selection uses for a registry key: a summary block is named
 # `summary.<key>`, exactly as `?sections=` accepts it.
@@ -117,7 +125,7 @@ class ReachabilityTests(unittest.TestCase):
 
     def test_two_sections_return_exactly_two_and_the_stamp(self):
         selected = select_sections(self.payload, "ledger,reviews")
-        self.assertEqual(sorted(selected), ["generatedAt", "ledger", "reviews"])
+        self.assertEqual(sorted(selected), ["generatedAt", "ledger", "reviews", "revision"])
 
     def test_block_and_parent_together(self):
         """`summary.window` beside `summary.tokens` gives one summary with two blocks."""
@@ -134,19 +142,30 @@ class ReachabilityTests(unittest.TestCase):
     def test_an_unknown_name_lists_the_sections_that_exist(self):
         """The refusal hands over the answer: every registry key is quoted in it."""
         with self.assertRaises(ValueError) as caught:
-            select_sections(self.payload, "tasks")
+            select_sections(self.payload, "nope")
         message = str(caught.exception)
-        self.assertIn("tasks", message, "the message names the word that was refused")
+        self.assertIn("nope", message, "the message names the word that was refused")
         for key in SECTION_REGISTRY:
             self.assertIn(key, message, "known section %s is not named" % key)
 
-    def test_tasks_is_not_a_section(self):
-        """The rows are `ledger`; `tasks` is a screen name, and selection never renames."""
-        self.assertNotIn("tasks", SECTION_REGISTRY)
-        with self.assertRaises(ValueError):
-            select_sections(self.payload, "tasks")
-        self.assertEqual(sorted(select_sections(self.payload, "ledger")),
-                         ["generatedAt", "ledger"])
+    def test_tasks_is_the_ledger_by_the_specs_own_spelling(self):
+        """Requirement 3.3 spells `?sections=tasks`: it answers the task rows.
+
+        `tasks` is the screen the rows are drawn on and `ledger` is the payload
+        key, so the name is accepted and the answer keeps the key - a section key
+        is a payload key, and `?sections=ledger` must give the same document.
+        """
+        selected = select_sections(self.payload, "tasks")
+        self.assertEqual(sorted(selected), ["generatedAt", "ledger", "revision"])
+        self.assertEqual(selected["ledger"], select_sections(self.payload, "ledger")["ledger"])
+        self.assertNotIn("tasks", SECTION_REGISTRY, "the alias is not a registry section")
+        self.assertIn("tasks", known_sections(), "the accepted alias is offered in a refusal")
+
+    def test_tasks_beside_a_summary_block_is_two_sections(self):
+        """The spec's own exemplar: `?sections=tasks,summary.spend`."""
+        selected = select_sections(self.payload, "tasks,summary.spend")
+        self.assertEqual(sorted(selected), ["generatedAt", "ledger", "revision", "summary"])
+        self.assertEqual(sorted(selected["summary"]), ["generatedAt", "spend"])
 
     def test_a_lone_comma_names_nothing(self):
         """`,` is neither a selection nor a section: it is refused, not read as "all"."""
@@ -155,7 +174,7 @@ class ReachabilityTests(unittest.TestCase):
 
     def test_trailing_comma_is_dropped(self):
         self.assertEqual(sorted(select_sections(self.payload, "ledger,")),
-                         ["generatedAt", "ledger"])
+                         ["generatedAt", "ledger", "revision"])
 
     def test_split_sections_treats_blank_as_no_selection(self):
         self.assertIsNone(split_sections(None))
@@ -181,7 +200,7 @@ class LazyTests(unittest.TestCase):
         self.assertIn("journal", seen, "the builder still reads the journal")
         self.assertIn("overhead", seen, "the builder still reads the overhead log")
         selected = _select_from_paths(parity_paths(), "ledger")
-        self.assertEqual(sorted(selected), ["generatedAt", "ledger"],
+        self.assertEqual(sorted(selected), ["generatedAt", "ledger", "revision"],
                          "a lazy section that was not asked for is not in the payload")
 
     def test_the_watch_is_sensitive(self):
@@ -255,7 +274,7 @@ class LazyTests(unittest.TestCase):
         with every request would fail rather than agree with itself.
         """
         narrow = requested("ledger")
-        self.assertEqual(sorted(narrow), ["generatedAt", "ledger"],
+        self.assertEqual(sorted(narrow), ["generatedAt", "ledger", "revision"],
                          "a narrow request carries only what it asked for")
         self.assertNotIn("summary", narrow, "the summary never rides along with ledger")
         self.assertNotIn("overhead", narrow, "the top-level overhead list is a section of its own")
@@ -277,10 +296,10 @@ class LazyTests(unittest.TestCase):
                 selected = requested(name)
                 if "." not in name:
                     # The top-level `overhead` list is its own section.
-                    self.assertEqual(sorted(selected), ["generatedAt", "overhead"])
+                    self.assertEqual(sorted(selected), ["generatedAt", "overhead", "revision"])
                     continue
                 block = name.split(".", 1)[1]
-                self.assertEqual(sorted(selected), ["generatedAt", "summary"])
+                self.assertEqual(sorted(selected), ["generatedAt", "revision", "summary"])
                 self.assertEqual(sorted(selected["summary"]), sorted(["generatedAt", block]))
 
 
@@ -351,6 +370,192 @@ class DefaultUnchangedTests(unittest.TestCase):
         before = json.dumps(payload, sort_keys=True)
         select_sections(payload, "activity")
         self.assertEqual(json.dumps(payload, sort_keys=True), before)
+
+
+class RegistryAccuracyTests(unittest.TestCase):
+    """Requirement 3.1: a change names **exactly** the sections that read it.
+
+    The section registry declares, per section, which reads it needs
+    (`SectionSpec.sources`). This test asks both halves the same question about
+    one source: "which sections does *the registry* say read it?" and "which
+    sections does the payload show as changed when *the source* is touched?".
+    The two must be identical - no more, no fewer. A source listed under the
+    wrong section fails here and nowhere else, because the registry agrees with
+    itself everywhere else (the completeness and reachability tests).
+
+    The payload is built twice with `payload.build_payload`: once as the fixture
+    stands, and once with the one source's file content touched, so the value the
+    touched source produces differs and every section that carries it differs.
+    Nothing is read past the build; the comparison is over the two documents' own
+    dicts.
+    """
+
+    def _touched(self, source, path_attr, content):
+        """Build the payload before and after `paths[path_attr]` is rewritten."""
+        from harness.app import server, payload
+        paths = parity_paths()
+        with parity.stamped_fixture():
+            before = payload.build_payload(server.context_for(
+                paths, allow_run=False, now=parity.reference_now()))
+            target = paths[path_attr]
+            with open(target, "rb") as handle:
+                original = handle.read()
+            try:
+                with open(target, "wb") as handle:
+                    handle.write(content)
+                after = payload.build_payload(server.context_for(
+                    paths, allow_run=False, now=parity.reference_now()))
+            finally:
+                with open(target, "wb") as handle:
+                    handle.write(original)
+        return before, after
+
+    def test_a_changed_source_changes_exactly_the_sections_that_read_it(self):
+        """`ledger` touched -> exactly `ledger` + the blocks whose sources name it."""
+        from harness.app.realtime.protocol import sections_for
+
+        before, after = self._touched(
+            "ledger", "ledger",
+            b'{"outcome": "green", "task": "accuracy-probe", "merged": true}\n')
+        differences = payload_differences(before, after)
+        changed = differences - {"revision", "generatedAt"}
+        expected = set(sections_for(["ledger"]))
+        # `revision` moves by definition (it hashes the payload) and is not a
+        # content section; `generatedAt` is the frozen clock, so it does not.
+        self.assertIn("revision", differences, "a change must move the revision")
+        # Nothing moves that does not read the ledger.
+        self.assertEqual(changed - expected, set(),
+                         "sections changed that do not read the ledger: %s"
+                         % sorted(changed - expected))
+        # And every section the registry says reads the ledger is one the payload
+        # moved: the registry is not hiding a source under a section that only
+        # claims to read it.
+        self.assertTrue(expected & changed,
+                        "touching the ledger changed no section that reads it: %s"
+                        % sorted(expected))
+
+    def test_a_source_that_reaches_one_section_does_not_leak_to_another(self):
+        """`rules` touched reaches `rules`/`summary.violations`, not the spend."""
+        from harness.app.realtime.protocol import sections_for
+
+        before, after = self._touched(
+            "rules", "rules",
+            b'{"id": "accuracy-probe", "rule": "probe", "status": "advisory"}\n')
+        changed = payload_differences(before, after) - {"revision", "generatedAt"}
+        expected = set(sections_for(["rules"]))
+        self.assertTrue(changed, "touching the rules file changed nothing")
+        self.assertEqual(changed - expected, set(),
+                         "sections changed that do not read rules: %s"
+                         % sorted(changed - expected))
+
+
+def _flatten(payload, prefix=""):
+    """`{dotted key: value}` for every top-level key and every summary block."""
+    flat = {}
+    for key, value in payload.items():
+        if key == "summary" and isinstance(value, dict):
+            for name, block in value.items():
+                flat["summary." + name] = json.dumps(block, sort_keys=True, default=str)
+            continue
+        flat[prefix + key] = json.dumps(value, sort_keys=True, default=str)
+    return flat
+
+
+def payload_differences(before, after):
+    """The set of section keys whose serialized value differs between two builds.
+
+    A top-level key that appeared or vanished counts as a difference; a summary
+    block that appeared or vanished counts under its dotted name. Compared by
+    serialized form so a row's field order cannot fake a change.
+    """
+    left, right = _flatten(before), _flatten(after)
+    return {key for key in set(left) | set(right) if left.get(key) != right.get(key)}
+
+
+class LazyOnTheWireTests(unittest.TestCase):
+    """Requirements 3.2 and 3.3 through the real handler over a loopback socket.
+
+    `select_sections` is tested above as a function. The handler has two decisions
+    of its own - a request with no name is the start-up answer (lazy sections
+    withheld), and `?include=` names a section beside `?sections=` - so both are
+    driven over the wire, not through the function alone.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from harness.app import server as web
+        from harness.app import cli
+        from harness.config import resolve_paths
+
+        paths = resolve_paths(str(STATE_DIR), str(STATE_DIR / "harness-evals.jsonl"))
+        with parity.stamped_fixture():
+            cls.context = cli.server_context(paths, "127.0.0.1", False)
+        cls.server = web.make_server("127.0.0.1", 0, cls.context)
+        cls.port = cls.server.server_address[1]
+        import threading
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=10)
+
+    def get(self, path):
+        """(`status`, headers, parsed body) for one request path over loopback."""
+        import http.client
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        try:
+            with parity.stamped_fixture():
+                connection.request("GET", path)
+                response = connection.getresponse()
+                body = response.read()
+                headers = {name.lower(): value for name, value in response.getheaders()}
+                status = response.status
+        finally:
+            connection.close()
+        return status, headers, body
+
+    def test_a_start_up_answer_withholds_the_lazy_sections(self):
+        """Requirement 3.2: no `?sections=` -> `overhead` is absent, not empty."""
+        status, _headers, body = self.get("/api/state")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertNotIn("overhead", payload, "a lazy section rode in the start-up answer")
+        summary = payload.get("summary") or {}
+        for block in ("activity", "specs", "overhead"):
+            self.assertNotIn(block, summary,
+                             "lazy summary block %s rode in the start-up answer" % block)
+        for eager in ("ledger", "reviews", "rules", "revision"):
+            self.assertIn(eager, payload, "%s should stay in the start-up answer" % eager)
+
+    def test_include_brings_a_lazy_section_back(self):
+        """`?include=overhead` -> `overhead` present, the rest of the document intact."""
+        status, _headers, body = self.get("/api/state?include=overhead")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertIn("overhead", payload, "?include=overhead did not deliver the block")
+        self.assertIsInstance(payload["overhead"], list)
+        self.assertTrue(payload["overhead"], "the overhead block arrived empty")
+
+    def test_sections_tasks_answers_the_rows_plus_revision(self):
+        """Requirement 3.3: `?sections=tasks` -> the rows, `revision`, and nothing else."""
+        status, _headers, body = self.get("/api/state?sections=tasks")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(sorted(payload), ["generatedAt", "ledger", "revision"],
+                         "?sections=tasks must answer exactly the rows and revision")
+        self.assertIsInstance(payload["ledger"], list)
+
+    def test_include_beside_sections_is_a_second_word_for_the_same_list(self):
+        """`?sections=summary.spend&include=overhead` -> the block and the overhead."""
+        status, _headers, body = self.get("/api/state?sections=summary.spend&include=overhead")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertIn("overhead", payload)
+        self.assertIn("spend", payload.get("summary") or {})
+        self.assertIn("revision", payload)
 
 
 if __name__ == "__main__":

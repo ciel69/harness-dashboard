@@ -28,6 +28,7 @@ Stdlib only, no network beyond loopback, no writes outside temp dirs.
 """
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -171,8 +172,8 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(headers["content-type"].startswith("application/json"), headers)
         payload = json.loads(body)
         self.assertIn("revision", payload)
-        self.assertEqual(headers["etag"], '"%s"' % payload["revision"],
-                         "the ETag must be the payload's own revision")
+        self.assertEqual(headers["etag"], 'W/"%s"' % payload["revision"],
+                         "the ETag must be the payload's own revision, weakly tagged")
 
     # -- 3. the conditional request ----------------------------------------- #
 
@@ -193,6 +194,67 @@ class HttpTests(unittest.TestCase):
             status, _headers, body = self.get("/api/state", {"If-None-Match": '"0"'})
             self.assertEqual(status, 200, "a different tag must ask for the payload")
             self.assertTrue(body, "the 200 carries the payload again")
+
+    def test_a_narrowed_masked_answer_offers_no_validator(self):
+        """An answer carrying a hash-masked value cannot be validated at all.
+
+        `views.volatile.HASH_MASKS` names values that move without the data
+        moving. A panel that asks for such a block by name is asking to watch it,
+        so a 304 would freeze exactly what it came for. A block with nothing
+        masked in it keeps its weak tag and its 304.
+        """
+        from harness.views import volatile
+
+        for path in ("?sections=summary.logs", "?sections=logs",
+                     "?sections=summary", "?sections=summary.sync",
+                     "?sections=ledger", "?sections=tasks"):
+            with parity.stamped_fixture():
+                status, headers, _body = self.get("/api/state" + path)
+            self.assertEqual(status, 200, path)
+            self.assertIsNone(headers.get("etag"),
+                              "%s must not offer a validator" % path)
+        with parity.stamped_fixture():
+            status, still, _body = self.get("/api/state?sections=rules")
+            self.assertEqual(status, 200)
+            tag = still.get("etag")
+            self.assertTrue(tag, "a section with nothing masked keeps its validator")
+            status, _headers, body = self.get("/api/state?sections=rules",
+                                              {"If-None-Match": tag})
+            self.assertEqual(status, 304, "and still answers 304")
+
+    def test_present_agrees_with_replace_path(self):
+        """`present` asks `_replace`'s question without writing: same answers.
+
+        The one declared difference is an empty block under a `*` spec: `_replace`
+        replaces values, so it replaces nothing there, while `present` says the
+        block exists - which is what the handler needs (an empty tail today is a
+        tail that grows tomorrow).
+        """
+        from harness.views import volatile
+
+        state = {
+            "summary": {"logs": {"errors": 3, "classes": [{"count": 1}]},
+                        "sync": {"lagSeconds": 1.5, "tasks": 9},
+                        "sessions": {"detail": {"items": [{"liveness_age_minutes": 2}]}},
+                        "empty": {"logs": {}}},
+            "ledger": [{"key": "a", "claim": {"minutesSinceStart": 3}},
+                       {"key": "b"}],
+        }
+        specs = list(volatile.VOLATILE) + list(volatile.HASH_MASKS)
+        for spec in specs:
+            steps = volatile.parse_path(spec)
+            replaced = volatile.replace_path(copy.deepcopy(state), steps)
+            self.assertEqual(volatile.present(state, spec), replaced > 0,
+                             "present and replace_path disagree about %s" % spec)
+        # the declared difference, and the grammar branches behind it
+        self.assertTrue(volatile.present({"summary": {"empty": {"logs": {}}}},
+                                         "summary.empty.logs.*"))
+        self.assertFalse(volatile.present({"summary": {"empty": {}}},
+                                          "summary.empty.logs.*"))
+        self.assertFalse(volatile.present({"summary": {}}, "summary.empty.logs.x"))
+        self.assertTrue(volatile.present(
+            {"summary": {"sessions": {"detail": {"items": [{"a": 1}, {"b": 2}]}}}},
+            "summary.sessions.detail.items[].b"))
 
     # -- 4. health ---------------------------------------------------------- #
 
@@ -260,6 +322,105 @@ class EtagIsContentTests(unittest.TestCase):
         self.assertNotEqual(first, 0, "no revision was computed at all")
         self.assertEqual(first, second,
                          "the revision moved although the fixture did not")
+
+    def test_clock_derived_fields_never_move_the_revision(self):
+        """realtime-4: the sync block and the drill-down age are in the payload,
+        not in the revision.
+
+        On a live server the journal lag, the stall state, the running-dispatch
+        count and each session's liveness age are recomputed from the request
+        clock, so three requests a minute apart printed three revisions and
+        `If-None-Match` could never match. The fixture cannot show it (it has no
+        `time_updated` to age and no dispatch past its budget), so the fields are
+        built here: the same document with those clock values changed must hash
+        to one number, while a real content change beside them must move it.
+        """
+        from harness.app.payload import _hashed
+        from harness.app.service import revision_of
+        from harness.views.volatile import HASH_MASKS
+
+        def payload(stall, age, tasks):
+            return {
+                "revision": 0,
+                "generatedAt": "2026-11-22T21:00:00Z",
+                "summary": {
+                    "generatedAt": "2026-11-22T21:00:00Z",
+                    "sync": {"lagSeconds": 12.5, "stallMinutes": stall,
+                             "runningDispatches": 2, "runningKeys": ["rt-4"],
+                             "stalledKeys": ["rt-4"], "state": "stale",
+                             "lastEventAt": "2026-11-22T20:59:00Z", "tasks": tasks},
+                    "sessions": {"detail": {"items": [
+                        {"id": "opencode:a", "liveness_age_minutes": age}]}},
+                },
+                "ledger": [{"key": "rt-4", "claim": {"minutesSinceStart": 41.2}}],
+            }
+
+        early = payload(48, 0.31, 379)
+        late = payload(61, 3.6, 379)          # a minute later: the clocks moved,
+        moved = payload(61, 3.6, 380)         # a row arrived: the content moved
+        self.assertNotEqual(revision_of(_hashed(early), None),
+                            revision_of(_hashed(moved), None),
+                            "a changed row must move the revision")
+        self.assertEqual(revision_of(_hashed(early), None),
+                         revision_of(_hashed(late), None),
+                         "a clock-only change must not move the revision")
+        # The mask is not vacuous: the fields it names are really in the
+        # document, so a payload that dropped one would be a payload it misses.
+        masked = _hashed(payload(48, 0.31, 379))
+        sync = masked["summary"]["sync"]
+        for name in ("lagSeconds", "stallMinutes", "runningDispatches",
+                     "runningKeys", "stalledKeys", "state"):
+            self.assertEqual(sync[name], "<volatile>", "%s was not masked" % name)
+        self.assertEqual(masked["summary"]["sessions"]["detail"]["items"][0]
+                         ["liveness_age_minutes"], "<volatile>")
+        self.assertEqual(masked["ledger"][0]["claim"]["minutesSinceStart"], "<volatile>")
+        # ...and the block's content beside those clocks is still in the hash.
+        self.assertEqual(sync["lastEventAt"], "2026-11-22T20:59:00Z")
+        self.assertEqual(sync["tasks"], 379)
+        self.assertTrue(HASH_MASKS, "the hash mask table is empty")
+
+    def test_a_growing_log_tail_never_moves_the_revision(self):
+        """realtime-4: `summary.logs` is a tail, not state.
+
+        On the live board two requests a second apart differed in 513 paths, all
+        of them under `summary.logs`: the block counts lines in runtime log files
+        that unrelated processes append to while an agent works. A revision that
+        read them never matched an `If-None-Match`, so the `304` path was dead for
+        as long as the machine was busy - which is exactly when the dashboard is
+        open. The block is masked; content beside it still moves the number.
+        """
+        from harness.app.payload import _hashed
+        from harness.app.service import revision_of
+
+        def payload(errors, classed, scoped):
+            return {
+                "revision": 0,
+                "generatedAt": "2026-11-22T21:00:00Z",
+                "summary": {
+                    "generatedAt": "2026-11-22T21:00:00Z",
+                    "logs": {
+                        "errors": errors,
+                        "classes": [{"name": "mcp", "count": classed}],
+                        "scopes": {"*": {"30d": {"count": scoped}}},
+                    },
+                },
+                "ledger": [{"key": "rt-4"}],
+            }
+
+        first = payload(55618, 55314, 5637)
+        tail = payload(55622, 55318, 5639)      # a second later: the tail grew
+        self.assertEqual(revision_of(_hashed(first), None),
+                         revision_of(_hashed(tail), None),
+                         "a growing log tail must not move the revision")
+        masked = _hashed(first)["summary"]["logs"]
+        self.assertEqual(masked["errors"], "<volatile>", "errors was not masked")
+        self.assertEqual(masked["classes"], "<volatile>", "classes was not masked")
+        # ...and the mask is not vacuous: real content beside it still moves it.
+        moved = payload(55622, 55318, 5639)
+        moved["ledger"] = [{"key": "rt-4"}, {"key": "rt-5"}]
+        self.assertNotEqual(revision_of(_hashed(first), None),
+                            revision_of(_hashed(moved), None),
+                            "a new row must still move the revision")
 
     def test_the_revision_holds_across_two_real_requests(self):
         """Two `GET /api/state` answers carry one `ETag`, so a 304 is reachable.
