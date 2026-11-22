@@ -33,9 +33,10 @@ from harness.domain.credits import pricing_day
 from harness.domain.money import currency_for_provider as _currency_for_provider
 from harness.domain.violations import outcome_of, row_violations
 from harness.sources import account as account_source, agents_contract as agents_source, \
-    evals as evals_source, ledger as ledger_source, orca as orca_source, \
-    overhead as overhead_source, pricing as pricing_source, reviews as reviews_source, \
-    rules as rules_source, sessions as sessions_source, specs_on_disk as specs_source
+    evals as evals_source, ledger as ledger_source, logs as logs_source, orca as orca_source, \
+    overhead as overhead_source, pricing as pricing_source, proposals as proposals_source, \
+    reviews as reviews_source, rules as rules_source, sessions as sessions_source, \
+    specs_on_disk as specs_source
 from harness.sources.account import ACCOUNT_FILE
 from harness.sources.cache import DataError, SourceCache
 from harness.sources.external import ccusage as ccusage_source
@@ -50,6 +51,7 @@ from harness.views.outcomes import with_outcomes
 # join key of a spec - is re-exported here by name rather than imported there.
 from harness.sources.journal import DB_SCHEMA_VERSION
 from harness.sources.ledger import OUTCOMES
+from harness.sources.logclass import ERROR_CLASSES, ERROR_CLASS_UNKNOWN, WITHOUT_SESSION
 from harness.sources.overhead import OVERHEAD_BY_DESIGN, OVERHEAD_HOT_RUB
 from harness.sources.pricing import PRICING_INVALID
 from harness.sources.specs_on_disk import SPEC_STALE_DAYS, _spec_key
@@ -79,7 +81,7 @@ def stamp_text(moment):
 # payload's `warnings` instead of disappearing.
 PROBLEM_ORDER = ("ledger", "rules", "reviews", "evals", "overhead", "dispatches",
                  "pricing", "repos", "specs", "account", "journal",
-                 "sessionFacts", "agents")
+                 "sessionFacts", "agents", "logs", "proposals")
 
 
 def _flatten(problem_lists):
@@ -143,6 +145,11 @@ class Snapshot:
     # takes it off the snapshot rather than opening the file itself
     # (telemetry-plane 5.3).
     agents: list[dict] | None = None
+    # The runtime logs' merged report (`sources/logs.collect`: counts per
+    # `error_class`, the per-address map) and the analyst's proposals
+    # (`sources/proposals`), each under its own label (telemetry-plane 19).
+    logs: dict | None = None
+    proposals: list[dict] | None = None
 
 
 class SnapshotBuilder:
@@ -233,6 +240,12 @@ class SnapshotBuilder:
         # names it, never an error (telemetry-plane 5.3).
         agents = self._read("agents", agents_source.load_agents(
             cache, os.path.join(state_dir, agents_source.AGENTS_FILE)))
+        # The runtime logs and the analyst's proposals: both optional, both an
+        # empty state when absent. The log parse is kept in the cache under the
+        # files' fingerprints, so a request over unchanged logs does not re-read 34 MB.
+        logs = self._read("logs", logs_source.collect(
+            *logs_source.resolve_logs(state_dir), cache=cache))
+        proposals = self._read("proposals", proposals_source.load_proposals(cache, state_dir))
         # Flattened once, at the end, in `PROBLEM_ORDER`: the read order decides
         # when a string is rendered, never where it lands in `warnings`.
         self.problems = _flatten(self.problem_lists)
@@ -255,6 +268,8 @@ class SnapshotBuilder:
             session_facts=session_facts,
             ccusage=weights,
             agents=agents,
+            logs=logs,
+            proposals=proposals,
         )
 
     def _pricing_problems(self):

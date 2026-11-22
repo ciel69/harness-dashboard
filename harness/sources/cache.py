@@ -76,6 +76,17 @@ class SourceCache:
             self._entries[path] = (signature, value)
         return value
 
+    def derived(self, key, signature, build):
+        """`build()` kept under `key` while `signature` stays equal (a parsed log)."""
+        with self._lock:
+            hit = self._entries.get(("derived", key))
+            if hit and hit[0] == signature:
+                return hit[1]
+        value = build()
+        with self._lock:
+            self._entries[("derived", key)] = (signature, value)
+        return value
+
     def read_text(self, path):
         signature = self._signature(path)
         if signature is None:

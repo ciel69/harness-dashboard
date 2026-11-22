@@ -290,6 +290,27 @@ class BlockTests(unittest.TestCase):
         self.assertAlmostEqual(plusvibe[0]["counter"], 412.6)
         self.assertNotIn("no-counter:plusvibe", summary["money"]["warnings"])
 
+    def test_logs_block_keeps_a_zero_as_a_row_and_the_unsessioned_apart(self):
+        """`provider-5xx: 0` is a row beside `mcp: 4`; "without a session" is its own."""
+        from harness.views import logs as logs_view
+        block = logs_view.build_logs_block(self.snapshot.logs)
+        by_class = {row["class"]: row["count"] for row in block["classes"]}
+        self.assertEqual(by_class["provider-5xx"], 0, "the zero row vanished")
+        self.assertEqual(by_class["mcp"], 4, "the 502 inside an MCP line is not a provider error")
+        self.assertEqual(len(block["classes"]), 7, "every class is a row, `unknown` included")
+        self.assertEqual(block["dominant"], "mcp")
+        self.assertEqual(block["withoutSession"]["errors"], 2)
+        self.assertNotIn("without-session", [row["session"] for row in block["sessions"]])
+        self.assertEqual(sum(row["count"] for row in block["classes"]), block["errors"])
+
+    def test_logs_block_of_an_absent_log_is_an_empty_state(self):
+        """No log is `present: False` with seven zero rows and no dominant class."""
+        from harness.views import logs as logs_view
+        block = logs_view.build_logs_block(None)
+        self.assertFalse(block["present"])
+        self.assertEqual([row["count"] for row in block["classes"]], [0] * 7)
+        self.assertIsNone(block["dominant"])
+
     def test_a_block_built_twice_is_equal(self):
         """A block is a pure function of the `Snapshot`: two calls, one result."""
         first = spend_view.build_credits_block(self.snapshot, self.rows)

@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 13261832215177874173,
+  "revision": 10608008761213685434,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -7272,6 +7272,84 @@
       "fixSharePct": 10.0,
       "workMinutes": 30.0
     },
+    "logs": {
+      "classes": [
+        {
+          "class": "provider-5xx",
+          "count": 0,
+          "share": 0.0
+        },
+        {
+          "class": "usage-limit",
+          "count": 1,
+          "share": 12.5
+        },
+        {
+          "class": "timeout",
+          "count": 1,
+          "share": 12.5
+        },
+        {
+          "class": "transport",
+          "count": 1,
+          "share": 12.5
+        },
+        {
+          "class": "mcp",
+          "count": 4,
+          "share": 50.0
+        },
+        {
+          "class": "catalog",
+          "count": 1,
+          "share": 12.5
+        },
+        {
+          "class": "unknown",
+          "count": 0,
+          "share": 0.0
+        }
+      ],
+      "dominant": "mcp",
+      "errors": 8,
+      "from": "2026-11-18",
+      "lines": 9,
+      "malformed": 0,
+      "present": true,
+      "retries": 0,
+      "sessions": [
+        {
+          "counts": {
+            "mcp": 2,
+            "transport": 1
+          },
+          "session": "r-aaa",
+          "total": 3
+        },
+        {
+          "counts": {
+            "mcp": 1,
+            "usage-limit": 1
+          },
+          "session": "r-bbb",
+          "total": 2
+        },
+        {
+          "counts": {
+            "mcp": 1
+          },
+          "session": "<FIXTURE>",
+          "total": 1
+        }
+      ],
+      "sessionsTotal": 3,
+      "spanComplete": true,
+      "to": "2026-11-19",
+      "withoutSession": {
+        "errors": 2,
+        "retries": 0
+      }
+    },
     "money": {
       "confirmedRub": 862.475,
       "estimatedRub": null,
@@ -7457,6 +7535,53 @@
         "workRub": null
       }
     ],
+    "proposals": {
+      "counts": {
+        "active": 0,
+        "proposed": 1,
+        "rejected": 1
+      },
+      "items": [
+        {
+          "agent": "analyst",
+          "cause": "the gate brief does not name the files",
+          "change": "add the list of changed files to the gate brief",
+          "date": "2026-11-18",
+          "effect": "tool_error_rate below 5% on the same window",
+          "file": "agents/reviewer.md",
+          "hasNumbers": true,
+          "id": "2026-11-18-analyst.md#1",
+          "measure": "harness-ledger.ps1 -Check on the next 20 sessions",
+          "numbers": [
+            "34% of 12 sessions",
+            "tool_error_rate p90 8.5% against the 5% limit"
+          ],
+          "observation": "34% of 12 reviewer sessions have tool_error_rate above 5%",
+          "rejected": null,
+          "source": "2026-11-18-analyst.md",
+          "status": "proposed",
+          "title": "reviewer greps outside the diff"
+        },
+        {
+          "agent": "analyst",
+          "cause": "unknown",
+          "change": "tell it to hurry",
+          "date": "2026-11-18",
+          "effect": "faster",
+          "file": "agents/backend.md",
+          "hasNumbers": false,
+          "id": "2026-11-18-analyst.md#2",
+          "measure": null,
+          "numbers": [],
+          "observation": "the backend agent feels slow lately",
+          "rejected": "no-numbers",
+          "source": "2026-11-18-analyst.md",
+          "status": "rejected",
+          "title": "the backend agent should be faster"
+        }
+      ],
+      "numberless": 1
+    },
     "sessions": {
       "byOrigin": {
         "automation": 0,

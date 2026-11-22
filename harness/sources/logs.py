@@ -58,6 +58,8 @@ OPENCODE_LOG = os.path.join(os.path.expanduser("~"), ".local", "share", "opencod
 KIRO_LOGS = os.path.join(os.path.expanduser("~"), ".kiro", "logs")
 OPENCODE_LOG_NAME = "opencode.log"
 KIRO_LOG_NAME = "kiro.log"
+# A caller with a fixture or a second profile points the read at its own log.
+LOGS_ENV = "HARNESS_OPENCODE_LOG"
 
 # A ceiling on `events`: the row list is for a screen, and a stack trace per
 # error would turn the report into a copy of the log. Counts are never capped.
@@ -263,7 +265,24 @@ def probe(opencode_path=OPENCODE_LOG, kiro_root=KIRO_LOGS):
     return {"available": bool(paths), "paths": paths}
 
 
-def collect(opencode_path=OPENCODE_LOG, kiro_root=KIRO_LOGS):
+def resolve_logs(state_dir=None):
+    """`(opencode_path, kiro_root)` one board run reads: env, state dir, then home.
+
+    Mirrors `sessions.resolve_store`: `$HARNESS_OPENCODE_LOG` wins outright, a
+    state dir that carries its own `opencode.log` (a fixture, a second profile)
+    is read alone, and only then are the owner's real logs taken - so a fixture
+    state dir can never pick up the machine's 34 MB of someone else's errors.
+    """
+    override = os.environ.get(LOGS_ENV)
+    if override:
+        return override, ""
+    own = os.path.join(state_dir, OPENCODE_LOG_NAME) if state_dir else None
+    if own and os.path.isfile(own):
+        return own, ""
+    return OPENCODE_LOG, KIRO_LOGS
+
+
+def collect(opencode_path=OPENCODE_LOG, kiro_root=KIRO_LOGS, cache=None):
     """Every runtime log on this machine as one `SourceResult`.
 
     `opencode_path` is a file (its own log) or a directory (where
@@ -271,9 +290,22 @@ def collect(opencode_path=OPENCODE_LOG, kiro_root=KIRO_LOGS):
     folders. Anything missing contributes nothing: the report is an empty
     state, `present=False`, and no figure is invented. A problem is emitted
     only for a path that exists and still cannot be read.
+
+    With a `cache` the parse is kept under the files' fingerprints: a board
+    request over unchanged logs pays two `stat` calls, not 1.4 s of parsing.
     """
+    paths = probe(opencode_path, kiro_root)["paths"]
+    if cache is None:
+        return _collect(paths)
+    return cache.derived(("logs", tuple(paths)),
+                         tuple(fingerprint(path) for path in paths),
+                         lambda: _collect(paths))
+
+
+def _collect(paths):
+    """Parse every path in `paths` into one merged report."""
     reports, problems = [], []
-    for path in probe(opencode_path, kiro_root)["paths"]:
+    for path in paths:
         report = read_log(path, keep_events=True)
         if not report["present"]:
             if os.path.exists(path):

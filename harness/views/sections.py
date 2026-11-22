@@ -105,7 +105,8 @@ _TOP_LEVEL = (
     SectionSpec("sources", ("paths",), "cheap", False),
     SectionSpec("summary", ("ledger", "rules", "reviews", "evals", "overhead",
                             "dispatches", "repos", "specs", "pricing", "account",
-                            "journal", "sessionFacts", "agents"), "cheap", False),
+                            "journal", "sessionFacts", "agents", "logs", "proposals"),
+                "cheap", False),
     SectionSpec("warnings", ("ledger", "rules", "reviews", "evals", "overhead",
                              "dispatches", "pricing", "repos", "specs", "account",
                              "journal"), "cheap", False),
@@ -129,9 +130,12 @@ _SUMMARY = (
     SectionSpec("freshness", ("ledger", "orca"), "cheap", True),
     SectionSpec(ALWAYS, ("clock",), "cheap", False),
     SectionSpec("limits", ("policy",), "cheap", False),
+    # Counts per error_class off the runtime logs, and the analyst's proposals (task 19).
+    SectionSpec("logs", ("logs",), "cheap", False),
     SectionSpec("money", ("ledger", "overhead", "pricing", "account"), "cheap", False),
     SectionSpec("overhead", ("overhead",), "expensive", True),
     SectionSpec("projects", ("ledger", "journal", "overhead", "pricing"), "cheap", False),
+    SectionSpec("proposals", ("proposals",), "cheap", False),
     SectionSpec("specs", ("ledger", "journal", "pricing"), "expensive", True),
     SectionSpec("specsOnDisk", ("repos", "specs", "journal"), "cheap", False),
     # One row per session off the store's `sessionFacts` read: the origin and
