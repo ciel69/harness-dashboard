@@ -161,7 +161,7 @@ def ping_of(state, stamp=None):
 
 
 def hold(stream, subscriber, watch, first, stamp=None, clock=None,
-         ping_every=PING_SECONDS, poll=POLL_SECONDS, stop=None):
+         ping_every=PING_SECONDS, poll=POLL_SECONDS, stop=None, writer=None):
     """Serve one connection until it ends; `True` unless `stop()` ended it.
 
     `stream` is the response's binary writer, `subscriber` this connection's bus
@@ -176,10 +176,16 @@ def hold(stream, subscriber, watch, first, stamp=None, clock=None,
     remembered by revision and scope list, so the next poll does not repeat it.
 
     `stop()` is the caller's own deadline; `None` means the connection decides.
-    Cleanup is not this function's: call `finish(bus, subscriber)` in a `finally`.
+    `writer(stream, message)` is the one seam a second transport needs: `None`
+    is `write` (SSE), and a WebSocket passes a function that turns the same
+    envelope dict into an RFC 6455 text frame (`ws_writer` in
+    `handlers/events.py`). Nothing else in this loop knows the transport, so one
+    loop serves both and they cannot drift apart. Cleanup is not this function's:
+    call `finish(bus, subscriber)` in a `finally`.
     """
+    sending = writer or write
     clock = clock or dt.datetime.now
-    if not write(stream, first):
+    if not sending(stream, first):
         return True
     announced = set()
     last_ping = clock()
@@ -192,7 +198,7 @@ def hold(stream, subscriber, watch, first, stamp=None, clock=None,
         if message is CLOSED:
             return True                       # closed: `close()` wrote the sentinel
         if message is not None:
-            if not write(stream, message):
+            if not sending(stream, message):
                 return True
             continue
         # Idle: read one tick. A change the publisher never published (no other
@@ -203,10 +209,10 @@ def hold(stream, subscriber, watch, first, stamp=None, clock=None,
         change = change_of(state, stamp)
         if change is not None and _key(change) not in announced:
             announced.add(_key(change))
-            if not write(stream, change):
+            if not sending(stream, change):
                 return True
         if _due(last_ping, clock(), ping_every):
-            if not write(stream, ping_of(state, stamp)):
+            if not sending(stream, ping_of(state, stamp)):
                 return True
             last_ping = clock()
 
