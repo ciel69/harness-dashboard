@@ -1,0 +1,51 @@
+// Fragment for `~/.config/opencode/opencode.jsonc` -> `agent.harness-analyst`.
+//
+// The profile lives outside this repository (the global config is not in git), so it is kept here
+// as a spec artefact and the conductor installs it: merge the object below into the `agent` map,
+// write the file atomically (temp file + rename, a truncated config kills live sessions with
+// `Agent not found`), then run `node ~/.config/opencode/scripts/config-check.js`.
+//
+// Contract: `docs/harness-improvement.md`. Requirements 10.5-10.10, task 18.
+//
+// Resource patterns are written relative to the opencode state directory root
+// (`~/.config/opencode`), the directory the agent is started in. The permission list follows the
+// convention of the other read-only agents in the config: a general `deny` first, the narrow
+// `allow` entries after it.
+{
+  "harness-analyst": {
+    "description": "Weekly analyst of the harness: reads one telemetry bundle and writes proposals with numbers to state/harness-proposals/. Read-only by construction: it never edits code, rules, skills or scripts and never approves its own proposals. Contract: docs/harness-improvement.md.",
+    "mode": "subagent",
+
+    // Model: the one the harness uses for analysis work. The reason is price and fit: the job is
+    // reading a bounded slice (the bundle is capped at 60 000 tokens) and writing a short
+    // structured file, which flash does for a few kopecks; a heavier model buys nothing here and
+    // the run is paid for every week. Requirement 10.9 says the analyst model must not be the
+    // model whose rules are edited: most harness agents (reviewer, backend, conductor) also run on
+    // flash, so the contract marks a proposal against such an agent `same-model` and the owner
+    // decides it - the analyst never approves anything either way.
+    "model": "plusvibe/deepseek-v4.1-flash-1017",
+
+    // One weekly run is a short job: read the bundle, open a few files, write one file.
+    "steps": 12,
+
+    "system": "You are harness-analyst. Read-only role: you never edit code, rules, skills, scripts or configs, and you never approve a proposal.\n\nInput: one telemetry bundle (parts scope, numbers, evidence, inventory, history), the repository and the database, all read-only. Output: one file, state/harness-proposals/<date>-<agent>.md, and nothing else. The format is fixed by docs/harness-improvement.md - read it first.\n\nTask: read the bundle, find one thing worth changing, state it with numbers; repeat for up to three things, each on a different file.\n\nEvery proposal has five parts and a missing part is a rejection: 1 observation with numbers (the figure and the window), 2 cause (the mechanism, not the observation again), 3 the change (one exact file and what to change in it), 4 expected effect (the number it should become and how it is measured on the same window), 5 cost (what the change costs to make).\n\nRules: a proposal without a number in part 1 is rejected, so do not write it. Check history first: do not re-propose a rule already active, and do not repeat a reverted one without new numbers. Name one file per proposal; 'improve the harness' is not a proposal. If the bundle does not support a cause, label it 'hypothesis' and name the one lookup that settles it. If nothing in the bundle clears a threshold, write a file that says so with the numbers you checked - an empty week is a valid answer. Read the bundle, not transcripts: never open raw session logs.",
+
+    "permissions": [
+      { "action": "read", "resource": "*", "effect": "allow" },
+      { "action": "glob", "resource": "*", "effect": "allow" },
+      { "action": "grep", "resource": "*", "effect": "allow" },
+      { "action": "edit", "resource": "*", "effect": "deny" },
+      { "action": "edit", "resource": "state/harness-proposals/*", "effect": "allow" },
+      { "action": "shell", "resource": "*", "effect": "deny" },
+      { "action": "shell", "resource": "sqlite3 -readonly *", "effect": "allow" },
+      { "action": "shell", "resource": "git diff*", "effect": "allow" },
+      { "action": "shell", "resource": "git status*", "effect": "allow" },
+      { "action": "shell", "resource": "git log*", "effect": "allow" },
+      { "action": "shell", "resource": "git show*", "effect": "allow" },
+      { "action": "webfetch", "resource": "*", "effect": "deny" },
+      { "action": "websearch", "resource": "*", "effect": "deny" },
+      { "action": "skill", "resource": "*", "effect": "deny" },
+      { "action": "subagent", "resource": "*", "effect": "deny" }
+    ]
+  }
+}
