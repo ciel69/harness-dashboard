@@ -188,13 +188,24 @@ def _field_of(session: object, key: str):
     An adapter may hand `envelope()` a `RawSession` that defaults the field, a
     bare object with only an id, or a mapping - the three shapes a caller can
     plausibly have - and each yields the field or `None`, never `AttributeError`.
+
+    A foreign object may fail in its own way while being read: a `get()` that
+    raises `KeyError`, an `__getattr__` that raises something odd. Whatever an
+    `Exception` it raises, the answer is `None`; only `BaseException` (a
+    `KeyboardInterrupt`, a `SystemExit`) is allowed through.
     """
     if isinstance(session, dict):
-        return session.get(key)
+        try:
+            return session.get(key)
+        except Exception:
+            return None
     getter = getattr(session, "get", None)
     if callable(getter) and not hasattr(session, key):
         try:
             return getter(key)
-        except TypeError:
+        except Exception:
             return None
-    return getattr(session, key, None)
+    try:
+        return getattr(session, key, None)
+    except Exception:
+        return None

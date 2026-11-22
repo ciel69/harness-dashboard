@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -65,6 +66,14 @@ SAMPLE_COUNTS = {"claude": 20, "codex": 22}
 # Names the core must not know: a runtime is data to it, never a code path.
 CONCRETE_RUNTIMES = frozenset({"opencode", "kiro", "claude", "codex"})
 
+# Split a string into word tokens so a reference is a whole name, not a
+# substring: `"kiro-cli"` is the CLI binary, not the runtime `kiro`, and a path
+# containing `opencode` as part of a longer token is not a reference either. A
+# token is a run of alphanumerics and inner hyphens (`kiro-cli`, `opencode2`),
+# so splitting on the hyphen would wrongly make `kiro-cli` name `kiro`; the
+# split is on whitespace, punctuation other than `-`, and path separators.
+_TOKEN_SPLIT = re.compile(r"[\s/\\.,;:()\[\]{}\"'=]+")
+
 # The files that must stay runtime-agnostic. `harness/telemetry/` does not exist
 # yet (task 4 precedes it), so a missing directory is an empty scan, not a fail.
 AGNOSTIC_DIRS = (ROOT / "harness" / "telemetry",)
@@ -79,6 +88,10 @@ def _runtime_names(tree: ast.AST) -> list[tuple[str, int]]:
     comparison, or a dict key `"kiro"` is. A docstring is skipped because it is
     the module's own prose describing the runtimes this module must not special
     case; every other `ast.Constant(str)` is a value the code acts on.
+
+    A bare runtime name is matched as a whole alphanumeric token, never a
+    substring of a longer one: `"kiro-cli"` is one token, the CLI binary, not
+    the runtime `kiro`, and `"opencode2"` is likewise not `opencode`.
     """
     docstrings = set()
     for node in ast.walk(tree):
@@ -95,8 +108,9 @@ def _runtime_names(tree: ast.AST) -> list[tuple[str, int]]:
             continue
         if id(node) in docstrings:
             continue
+        tokens = set(_TOKEN_SPLIT.split(node.value.lower()))
         for runtime in CONCRETE_RUNTIMES:
-            if runtime in node.value.lower():
+            if runtime in tokens:
                 found.append((runtime, node.lineno))
     return found
 
@@ -209,6 +223,21 @@ class EnvelopeTests(unittest.TestCase):
         self.assertEqual(record["runtime"], "other")
         self.assertEqual(record["capability"], "envelope")
 
+    def test_a_get_that_raises_keyerror_yields_none_not_an_exception(self):
+        """A dict-like whose `get` raises `KeyError` is the case the docstring survives."""
+        class Forgetful:
+            id = "ses_forgetful"
+
+            def get(self, key):
+                raise KeyError(key)
+
+        record = envelope(Forgetful())
+        self.assertEqual(record["id"], "ses_forgetful")
+        self.assertEqual(record["capability"], "envelope")
+        self.assertIsNone(record["model"])
+        self.assertIsNone(record["cost_rub"])
+        self.assertEqual(record["spans"], [])
+
 
 class RuntimeAgnosticTests(unittest.TestCase):
     """Requirement 4: the core names no concrete runtime; the AST proof can fail."""
@@ -237,6 +266,23 @@ class RuntimeAgnosticTests(unittest.TestCase):
                 "# kiro is handled by its own module\n"
                 "def load():\n    return read('anything')\n", encoding="utf-8")
             self.assertEqual(scan_runtime_names([clean]), [])
+
+    def test_cli_binary_does_not_count_but_the_bare_name_does(self):
+        """`"kiro-cli"` is one token, not the runtime `kiro`; `"kiro"` is a reference.
+
+        The CLI binary name and an unrelated longer token (`opencode2`) are not
+        references to the runtime, while the bare name is.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            module = Path(tmp) / "mod.py"
+            module.write_text(
+                "KIRO_CLI = 'kiro-cli'\n"
+                "OTHER = 'opencode2'\n"
+                "def load():\n    return read('kiro')\n", encoding="utf-8")
+            found = scan_runtime_names([module])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("names 'kiro'", found[0])
+        self.assertIn("mod.py:4", found[0])
 
 
 class DuplicateNameTests(unittest.TestCase):
