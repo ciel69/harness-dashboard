@@ -96,17 +96,39 @@ def write_facts(conn, facts, problems):
 
 
 def write_spans(conn, fact, problems):
-    """The spans a session contributes; the envelope floor has none, by contract.
+    """The spans one record contributes, through `cmd_span`; the count written.
 
-    Today every fact comes from the envelope path (`capability: "envelope"`), and
-    the design's floor is explicit: an envelope session has no spans, and no
-    metric is invented for it (P1). The registry's two adapters (`claude`,
-    `codex`) are unavailable stubs, so a registry round-trip would write zero
-    rows either way - and a pass that writes nothing must not pretend it read
-    something. The adapter task (task 6) owns the first real span and grows this
-    function, not this pass.
+    Two shapes reach here, and both upsert on `span_id`, so a repeated write
+    rewrites one row:
+
+    * a **session fact** (`telemetry/ingest.py`) carries an `id` and its
+      transcript spans under `spans`; an envelope fact has none, by contract
+      (P1: an envelope session has no spans, and no metric is invented for it).
+    * a **live span** (`telemetry/live.py`) is itself the record: `span_id`,
+      `session_id`, `kind`, `status`, `duration_ms`, the tool fields and `attrs`
+      - the live layer's lines, which the plugin wrote.
+
+    A live span is recognised by carrying its own `span_id` and no `id`; a
+    session record never does, because its key is `runtime:session_id`.
     """
-    return 0
+    if fact.get("span_id") and not fact.get("id"):
+        return _write_one(conn, fact, problems)
+    written = 0
+    for span in fact.get("spans") or []:
+        written += _write_one(conn, span, fact, problems)
+    return written
+
+
+def _write_one(conn, span, fact=None, problems=None):
+    """One span row through `cmd_span`; a bad row is a problem, never a raise."""
+    problems = problems if problems is not None else []
+    try:
+        commands.cmd_span(conn, _SpanArgs(span, fact))
+        return 1
+    except Exception as exc:  # noqa: BLE001 - one bad row never stops the pass
+        problems.append("span-unwritable: %s: %s"
+                        % (span.get("span_id"), "%s: %s" % (type(exc).__name__, exc)))
+        return 0
 
 
 def _json(value):
@@ -168,4 +190,56 @@ class _SessionArgs:
         self.attrs_json = _json(fact.get("attrs"))
 
 
-__all__ = ["close", "connect", "read_cursor", "write_cursor", "write_facts"]
+class _SpanArgs:
+    """`cmd_span`'s `args`, filled from one span dict, or from a fact's span.
+
+    A live span names its own session; a transcript span (`Span` record) comes
+    from an adapter and its session is the fact. Both give the same attribute
+    names, so one class serves them: `session_id` is explicit first, the fact's
+    own `id` second.
+    """
+
+    def __init__(self, span, fact=None):
+        fact = fact or {}
+        self.dry_run = False
+        self.span_id = span.get("span_id")
+        self.session_id = (span.get("session_id") or fact.get("id")
+                           or span.get("session"))
+        self.dispatch_id = span.get("dispatch_id") or fact.get("dispatch_id")
+        self.task_key = span.get("task_key") or fact.get("task_key")
+        self.repo = span.get("repo") or fact.get("repo")
+        self.spec = span.get("spec") or fact.get("spec")
+        self.runtime = span.get("runtime") or fact.get("runtime")
+        self.agent = span.get("agent") or fact.get("agent")
+        self.model = span.get("model") or fact.get("model")
+        self.kind = span.get("kind")
+        self.ordinal = span.get("ordinal")
+        self.parent_span_id = span.get("parent_span_id")
+        self.started_at = span.get("started_at")
+        self.ended_at = span.get("ended_at")
+        self.duration_ms = span.get("duration_ms")
+        self.status = span.get("status")
+        self.error_class = span.get("error_class")
+        self.finish_reason = span.get("finish_reason")
+        self.tokens_in = span.get("tokens_in")
+        self.tokens_out = span.get("tokens_out")
+        self.cache_read = span.get("tokens_cache_read", span.get("cache_read"))
+        self.cache_write = span.get("tokens_cache_write", span.get("cache_write"))
+        self.reasoning_tokens = span.get("tokens_reasoning", span.get("reasoning_tokens"))
+        self.cost_rub = span.get("cost_rub")
+        self.credits = span.get("credits")
+        self.ttft_ms = span.get("ttft_ms")
+        self.ttft_kind = span.get("ttft_kind")
+        self.tool_name = span.get("tool_name")
+        self.tool_call_id = span.get("tool_call_id")
+        self.tool_ok = span.get("tool_ok")
+        self.source_path = span.get("source_path")
+        self.source_offset = span.get("source_offset")
+        self.join_kind = span.get("join_kind")
+        self.join_confidence = span.get("join_confidence")
+        self.capability = span.get("capability") or "envelope"
+        self.attrs_json = _json(span.get("attrs"))
+
+
+__all__ = ["close", "connect", "read_cursor", "write_cursor", "write_facts",
+           "write_spans"]

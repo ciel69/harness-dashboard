@@ -30,4 +30,16 @@ def run(db_path, store=None, state_dir=None, since=None):
                   journal=journal, reader=reader, registry=registry)
 
 
-__all__ = ["run", "shipped"]
+def run_live(db_path, state_dir=None, since=None):
+    """One wired live pass: the plugin spool -> spans, never raising.
+
+    The live reader (`telemetry/live.py`) takes only the journal half, because
+    the spool is a file it opens itself; this is the one place the shipped
+    writer meets it, exactly as `run` does for the transcript pass.
+    """
+    from harness.telemetry.live import ingest_spans
+    journal, _reader, _registry = shipped()
+    return ingest_spans(db_path, state_dir=state_dir, journal=journal, since=since)
+
+
+__all__ = ["run", "run_live", "shipped"]
