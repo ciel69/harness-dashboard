@@ -14,18 +14,24 @@ pair, so there is one wiring and not two.
 from __future__ import annotations
 
 
-def shipped():
-    """`(journal, reader, registry)` - the writer half, the store half, the adapters."""
+def shipped(store=None, state_dir=None):
+    """`(journal, reader, registry)` - the writer half, the store half, the adapters.
+
+    The registry is bound to the same store the reader will read: a pass over a
+    copy (or a fixture) asks the adapters for the spans of the sessions it just
+    read there, never the spans of the live store's. `store=None` leaves the
+    adapters to resolve their own store, exactly as the reader does.
+    """
     import harness.journal_writer.ingest_target as journal
     import harness.sources.runtimes as runtimes
     import harness.sources.sessions as sessions
-    return journal, sessions, runtimes.REGISTRY
+    return journal, sessions, runtimes.REGISTRY.bind(store=store, state_dir=state_dir)
 
 
 def run(db_path, store=None, state_dir=None, since=None):
     """One wired ingest pass, never raising; the summary dict, as `ingest` returns it."""
     from harness.telemetry.ingest import ingest
-    journal, reader, registry = shipped()
+    journal, reader, registry = shipped(store=store, state_dir=state_dir)
     return ingest(db_path, store=store, state_dir=state_dir, since=since,
                   journal=journal, reader=reader, registry=registry)
 

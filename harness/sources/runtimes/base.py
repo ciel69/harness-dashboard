@@ -104,8 +104,85 @@ class Adapter(Protocol):
 
 # One live instance per `name`, populated by the `adapter` decorator. Import
 # order decides which instance a duplicate name leaves behind; the test file
-# pins that as a decision.
+# pins that as a decision. It is a `_Registry` (see below), so it also answers
+# the two helpers the ingest pass asks: `bind(store, state_dir)` and
+# `raw_session(fact)`.
 REGISTRY: dict[str, Adapter] = {}
+
+
+def raw_session(name, fact):
+    """The `RawSession` record of the adapter registered under `name`, from a fact.
+
+    `telemetry/ingest.py` may not import this package, so the record class is
+    reached through here: the pass hands its own fact (`id`,
+    `runtime:session_id`, `runtime`, `origin`, `started_at`, `capability` plus
+    the placement fields) and gets the `RawSession` the adapter's `spans()`
+    expects - the identity split out of the fact's composite key, because an
+    adapter reads `session.id` and knows nothing about `runtime:`. None when the
+    fact is not a mapping; a runtime with no adapter still gets a record, because
+    the record is the contract's, not one adapter's.
+
+    A field the record does not accept is dropped rather than raised: an
+    adapter contract that grows a field the record has not learned yet must not
+    turn one session into a lost tick.
+    """
+    if not isinstance(fact, dict):
+        return None
+    values = {field: fact.get(field) for field in _RAW_FIELDS if fact.get(field) is not None}
+    values["id"] = fact.get("session_id") or _session_half(fact.get("id"))
+    values.setdefault("origin", "interactive")
+    values.setdefault("capability", CAPABILITY_ENVELOPE)
+    accepted = set(RawSession.__dataclass_fields__)
+    return RawSession(**{key: value for key, value in values.items() if key in accepted})
+
+
+def _session_half(key):
+    """The session id inside the fact's `runtime:session_id` composite key."""
+    return key.partition(":")[2] or None if isinstance(key, str) else None
+
+
+# The optional `RawSession` fields a fact may carry under the same name.
+_RAW_FIELDS = (
+    "id", "runtime", "origin", "started_at", "capability", "ended_at", "agent",
+    "role", "model", "models", "repo", "task_key", "spec", "dispatch_id",
+    "parent_id", "status", "liveness", "tokens_in", "tokens_out",
+    "tokens_cache_read", "tokens_cache_write", "tokens_reasoning", "cost_rub",
+    "cost_kind", "credits", "credit_kind", "join_kind", "join_confidence",
+    "source_path", "source_offset", "attrs",
+)
+
+
+class _Registry(dict):
+    """The adapter registry: `REGISTRY[name]` plus the two helpers a pass asks.
+
+    A `dict`, so existing callers still index it by runtime name, iterate it and
+    copy it; `bind` and `raw_session` are attributes, never keys, so its shape is
+    unchanged. `bind(store, state_dir)` returns a copy whose store-reading
+    adapters point at that store; `raw_session(fact)` is the record the ingest
+    hands back a session as.
+    """
+
+    def bind(self, store=None, state_dir=None):
+        """A copy of this registry with its store-reading adapters pointed at `store`."""
+        bound = {}
+        for name, instance in self.items():
+            rebuild = getattr(instance, "rebuilt", None)
+            if callable(rebuild) and store:
+                try:
+                    bound[name] = rebuild(store, state_dir)
+                    continue
+                except Exception:  # noqa: BLE001 - a rebind that throws keeps the original
+                    pass
+            bound[name] = instance
+        return _Registry(bound)
+
+    def raw_session(self, fact):
+        """The record for a fact, through the adapter that covers its runtime."""
+        name = fact.get("runtime") if isinstance(fact, dict) else None
+        return raw_session(name, fact) if name else None
+
+
+REGISTRY = _Registry(REGISTRY)
 
 
 def adapter(cls):

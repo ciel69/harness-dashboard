@@ -264,6 +264,16 @@ class KiroAdapter:
         """
         self.root = root
 
+    def rebuilt(self, store=None, state_dir=None):
+        """A sibling adapter pointed at another sessions root, for a fixture or a copy.
+
+        `store` is not this adapter's channel (its raw data is a directory tree),
+        so it is ignored: a caller that rebinds for a store copy still asks the
+        runtime whose data is on disk. `state_dir` is not the Kiro root either;
+        `root` remains the one override.
+        """
+        return type(self)(root=self.root)
+
     def _root(self):
         """The sessions root: the override, else `~/.kiro/sessions`."""
         if self.root:

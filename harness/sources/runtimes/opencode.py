@@ -294,6 +294,16 @@ class OpenCodeAdapter:
         self.store = store
         self.state_dir = state_dir
 
+    def rebuilt(self, store=None, state_dir=None):
+        """A sibling adapter pointed at another store, for a pass that reads a copy.
+
+        The ingest reads its facts from one store and then asks the same runtime
+        for spans: a bound copy keeps the two reads on one file, so a fixture or
+        a database copy never mixes its spans with the live store's. Nothing is
+        read here.
+        """
+        return type(self)(store=store, state_dir=state_dir)
+
     def probe(self) -> Probe:
         """The store file is there, with its size and mtime as the version."""
         path = resolve_store(self.store, self.state_dir)
