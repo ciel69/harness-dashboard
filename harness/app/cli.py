@@ -112,7 +112,14 @@ def server_context(paths, host, allow_run, now=None, evals=None):
     so two requests cannot disagree about either. The realtime stack is built
     here too, one watcher and one bus for the process: `GET /api/events` streams
     from them, and a second watcher anywhere would be a second revision.
+
+    A runner handed in without a publisher is taught to publish on that one bus,
+    so a run's `started`/`finished`/`cancelled` reach every open stream without
+    a second bus being created for it.
     """
+    bus = Bus(clock=lambda: dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
+    if evals is not None and getattr(evals, "_publish", None) is None:
+        evals._publish = bus.publish
     return web.context_for(
         paths,
         revision_roots=_revision_roots(paths["state_dir"]),
@@ -124,7 +131,7 @@ def server_context(paths, host, allow_run, now=None, evals=None):
         started_at=dt.datetime.now(dt.timezone.utc),
         now=now,
         watcher=Watcher(paths["db"], watched(paths["state_dir"])),
-        bus=Bus(clock=lambda: dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")),
+        bus=bus,
     )
 
 

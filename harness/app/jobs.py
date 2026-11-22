@@ -25,6 +25,7 @@ script writes is what it wrote before the move.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -32,6 +33,8 @@ import subprocess
 import threading
 import time
 import uuid
+
+from harness.app.realtime import protocol
 
 # The lab script every allowed mode runs. The path is the absolute one the
 # carrier has always used; `cwd` for every spawn is its directory.
@@ -60,13 +63,54 @@ def kill_tree(pid):
 class EvalJobs:
     """Runs live in a thread and are polled by id: a ten minute -Live must not
     depend on one HTTP connection staying open, and a dropped connection must
-    not lose the result."""
+    not lose the result.
+
+    `publish` is how a run reaches the realtime stream (`bus.publish`, in a
+    serving process; `None` in a test or a bare runner). Every event is an
+    addition to `get()`'s answer, never a replacement: a client that reconnects
+    after the finish still reads the result from the polling route. A publish
+    that raises is swallowed - a broken stream is not a failed eval.
+    """
 
     MAX_JOBS = 20
 
-    def __init__(self):
+    def __init__(self, publish=None):
         self._lock = threading.Lock()
         self._jobs = {}
+        self._publish = publish
+
+    def _revision(self):
+        """The current watcher revision, read through the publisher when it has one.
+
+        A bound `publish` (a bus's method) carries its bus; the bus is not the
+        watcher, so this stays `0` unless the publisher names a `revision`.
+        A job event never moves it, so a missing one is `0`, not an error.
+        """
+        source = getattr(self._publish, "__self__", None)
+        value = getattr(source, "revision", None)
+        try:
+            return int(value) if value is not None else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def _publish_job(self, job_id, state, exit_code=None, ok=None):
+        """Send one `job` envelope; nothing a publisher does can reach the job.
+
+        The envelope is built here so the protocol stays the only shape owner,
+        and the call is inside `try/except Exception`: a bus that is gone, a
+        subscriber that raised while a frame was assembled - none of it is a
+        reason for a run to fail or hang.
+        """
+        if self._publish is None:
+            return
+        at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        at = at[:-6] + "Z" if at.endswith("+00:00") else at
+        try:
+            self._publish(protocol.job_envelope(
+                self._revision(), job_id, state, at,
+                exit_code=exit_code, ok=ok))
+        except Exception:  # noqa: BLE001 - a broken stream is not a failed eval
+            pass
 
     def start(self, argv, timeout, meta):
         job_id = uuid.uuid4().hex[:12]
@@ -90,10 +134,12 @@ class EvalJobs:
         thread = threading.Thread(
             target=self._run, args=(job_id, argv, timeout, meta.get("task") or None), daemon=True)
         thread.start()
+        self._publish_job(job_id, protocol.JOB_STARTED)
         return record
 
     def cancel(self, job_id):
         """Stop the whole tree of a running job. Returns the job or None."""
+        signalled = False
         with self._lock:
             record = self._jobs.get(job_id)
             if record is None:
@@ -102,6 +148,10 @@ class EvalJobs:
             record["cancelRequested"] = True
         if process is not None and process.poll() is None:
             kill_tree(process.pid)
+            signalled = True
+        if signalled:
+            self._publish_job(job_id, protocol.JOB_CANCELLED,
+                              exit_code=None, ok=False)
         with self._lock:
             return dict(self._jobs.get(job_id) or {})
 
@@ -167,6 +217,8 @@ class EvalJobs:
             record = self._jobs.get(job_id)
             if record is not None:
                 record.update(update)
+        self._publish_job(job_id, protocol.JOB_FINISHED,
+                          exit_code=code, ok=update["ok"])
 
     def _run_full_cycle(self, job_id, argv, timeout, task):
         started = time.time()
@@ -229,6 +281,10 @@ class EvalJobs:
                     "process": None,
                     "pid": None,
                 })
+        self._publish_job(job_id, protocol.JOB_FINISHED,
+                          exit_code=code, ok=code == 0)
+        self._publish_job(job_id, protocol.JOB_FINISHED,
+                          exit_code=code, ok=code == 0)
 
     def get(self, job_id):
         with self._lock:

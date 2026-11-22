@@ -365,10 +365,12 @@ class EnvelopeTests(unittest.TestCase):
                          {"journal": False})
 
     def test_each_type_assembles_and_validates(self):
-        """Four types, four payloads, all of them valid frames."""
+        """Five types, five payloads, all of them valid frames."""
         messages = {
             protocol.HELLO: protocol.hello_envelope(1, True, AT),
             protocol.INVALIDATE: invalidate(2, ["ledger", "summary.spend"]),
+            protocol.JOB: protocol.job_envelope(2, "abc123", protocol.JOB_FINISHED, AT,
+                                                exit_code=0, ok=True),
             protocol.PING: protocol.ping_envelope(3, AT),
             protocol.RELOAD: protocol.reload_envelope(4, protocol.BEHIND, AT),
         }
