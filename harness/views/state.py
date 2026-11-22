@@ -38,6 +38,7 @@ from harness.sources import account as account_source, agents_contract as agents
     reviews as reviews_source, rules as rules_source, sessions as sessions_source, \
     specs_on_disk as specs_source
 from harness.sources.account import ACCOUNT_FILE
+from harness.sources.base import SourceResult
 from harness.sources.cache import DataError, SourceCache
 from harness.sources.external import ccusage as ccusage_source
 from harness.sources.journal import DB_FILE, load_db_state
@@ -74,13 +75,16 @@ def stamp_text(moment):
 # sequence flattens the collected lists, so a read added elsewhere cannot move a
 # string `/api/state` already carried.
 #
-# `sessionFacts` and `agents` are telemetry-plane reads and render no problem
-# today (an absent store or contract is a block's own warning), but they are
-# named here so their strings, should they ever produce one, land in the
-# payload's `warnings` instead of disappearing.
+# `sessionFacts`, `agents` and `logs` are telemetry-plane reads and render no
+# problem today (an absent store, contract or log is a block's own warning, or an
+# empty report), but they are named here so their strings, should they ever
+# produce one - a collector that raises is one - land in the payload's `warnings`
+# instead of disappearing. `logs` is last because it is read last and the carrier
+# never ordered it; a new telemetry string therefore sorts after the carrier's
+# known sequence rather than moving one it already printed.
 PROBLEM_ORDER = ("ledger", "rules", "reviews", "evals", "overhead", "dispatches",
                  "pricing", "repos", "specs", "account", "journal",
-                 "sessionFacts", "agents")
+                 "sessionFacts", "agents", "logs")
 
 
 def _flatten(problem_lists):
@@ -240,8 +244,11 @@ class SnapshotBuilder:
         agents = self._read("agents", agents_source.load_agents(
             cache, os.path.join(state_dir, agents_source.AGENTS_FILE)))
         # The runtime logs are a read like the rest: `retry` reads them (5.6.1),
-        # and a missing log is an empty report, never a warning of its own.
-        logs = self._read("logs", logs_source.collect())
+        # and a missing log is an empty report, never a warning of its own. The
+        # call is guarded at this seam, the way every other read here degrades:
+        # `collect()` is handed an already computed result to `_read`, so a
+        # raising collector would escape the build instead of naming a problem.
+        logs = self._read("logs", self._collect_logs())
         # Flattened once, at the end, in `PROBLEM_ORDER`: the read order decides
         # when a string is rendered, never where it lands in `warnings`.
         self.problems = _flatten(self.problem_lists)
@@ -273,6 +280,24 @@ class SnapshotBuilder:
             if entry["name"] == "pricing":
                 return entry["problems"]
         return []
+
+    def _collect_logs(self):
+        """`logs_source.collect()`, degraded to an empty report when it raises.
+
+        Every other read in `build` degrades to an empty state plus a problem;
+        this seam is the one whose call sat outside `_read`, so a collector that
+        raised escaped the snapshot instead of naming itself. A failure answers
+        the empty report (`retries=0`, `present=False`) with one `logs-unreadable`
+        problem naming the exception, and the build carries on - the same
+        degradation the other sources get.
+        """
+        try:
+            return logs_source.collect()
+        except Exception as error:  # a broken read is a problem, never a crash
+            return SourceResult(data=logs_source._empty_report(present=False),
+                                problems=[logs_source.logs_problem(
+                                    "logs unreadable: %s" % error)],
+                                present=False)
 
     # -- the clock ---------------------------------------------------------- #
 
