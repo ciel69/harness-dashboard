@@ -553,7 +553,7 @@
       "revert": []
     }
   ],
-  "revision": 16848200929018577836,
+  "revision": 2908878673290324541,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6017,6 +6017,51 @@
         "maxSpendRub": 316.0417,
         "to": "2026-11-20",
         "totalActions": 9
+      }
+    },
+    "agents": {
+      "agents": [],
+      "count": 0,
+      "owner": {
+        "agent": "owner",
+        "capability": {},
+        "class": "owner",
+        "dispatches": null,
+        "excluded": {
+          "interactive": 0,
+          "no-dispatch": 0,
+          "total": 0,
+          "weak-join": 0
+        },
+        "kpiPartial": {
+          "computed": 0,
+          "configured": 0,
+          "label": null
+        },
+        "kpis": [],
+        "merged": null,
+        "report": false,
+        "rubKind": "estimate",
+        "runtimes": [
+          "opencode"
+        ],
+        "sessions": 6,
+        "totalRub": null,
+        "turns": 9
+      },
+      "samples": {
+        "counted": 0,
+        "excluded": 0,
+        "minSample": 5,
+        "sessions": 6,
+        "strongJoin": 0.9
+      },
+      "warnings": [
+        "agents-contract-missing"
+      ],
+      "window": {
+        "from": "2026-11-05",
+        "to": "2026-11-19"
       }
     },
     "build": {

@@ -1,11 +1,11 @@
 """`views/summary.py` - the `summary` dict of `/api/state`, assembled from blocks.
 
 Where the carrier had one 372-line `build_summary`, this module has the
-assembling function. `build_summary(snapshot, ...)` takes a `Snapshot` and the
-few values the caller owns and hands every block to the builder of its own
-module; `build_frame` keeps the payload's own frame - the window, `counts`,
-`workP90`, `fixShare`, `violations`, `weeks`, `days`, `tokens`, `evals`, `limits`
-and `warnings` - as they describe the presentation, not a subject.
+assembling function: it takes a `Snapshot` and the few values the caller owns
+and hands every block to its own module's builder; `build_frame` keeps the
+payload's own frame - the window, `counts`, `workP90`, `fixShare`, `violations`,
+`weeks`, `days`, `tokens`, `evals`, `limits`, `warnings` - as they describe the
+presentation, not a subject.
 
 The assignment is:
 
@@ -21,11 +21,10 @@ The assignment is:
     build       -> views/status.build_status_block
     freshness   -> views/freshness.build_freshness_block
     money.warnings -> views/reconcile.warnings (the four codes)
+    agents      -> views/agents.build_agents_block (`snapshot.agents`, task 10)
 
 Nothing is renamed, reordered within a block or recomputed: the numbers are the
-carrier's, and `tests/test_state_parity.py` holds the golden byte for byte. The
-frame's `warnings` is the frame's own; the reconcile codes join `money.warnings`,
-beside `no-counter`, `fx-missing` and `currency-unknown`.
+carrier's, and `tests/test_state_parity.py` holds the golden byte for byte.
 """
 from __future__ import annotations
 
@@ -39,11 +38,10 @@ from harness.util.numbers import percentile, round2, round4
 # the helpers the activity side already owns; nothing is copied a second time.
 from harness.views.activity_buckets import add_bucket_cost, add_bucket_tokens, \
     bucket_efficiency, token_block
-from harness.views import activity as activity_view, money as money_view, \
+from harness.views import activity as activity_view, agents as agents_view, money as money_view, \
     overhead as overhead_view, projects as projects_view, specs as specs_view, \
-    project_spend as spend_project_view, reconcile as reconcile_view, \
-    sessions as sessions_view, spend as spend_view, spend_days as spend_days_view, \
-    status as status_view, sync as sync_view
+    project_spend as spend_project_view, reconcile as reconcile_view, sessions as sessions_view, \
+    spend as spend_view, spend_days as spend_days_view, status as status_view, sync as sync_view
 from harness.views.freshness import build_freshness_block
 
 # Limits are the ones the repo policy states, so the status chips and the
@@ -133,6 +131,8 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
             rows=rows),
         "tokens": state["tokens"],
         "sessions": sessions_view.build_sessions_block(snapshot.session_facts),
+        "agents": agents_view.build_agents_block(snapshot.agents, snapshot.session_facts,
+                                                 state["window"]),  # per agent, + owner
         # Per project off the snapshot; `account` and `ccusage` are its reads (2.3).
         "spendByProject": spend_project_view.build_block(
             session_rows, money.get("confirmedRub"),

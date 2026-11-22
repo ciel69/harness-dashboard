@@ -73,6 +73,8 @@ def build_summary(rows, rules, reviews, evals, overhead, warnings,
         # The weight answer the CLI gives once, read here rather than in a view
         # (money-truth 2.3); absent on this machine, so it is the empty state.
         ccusage=ccusage_source.read(),
+        # A check declares no agents: the block is the empty state task 10 defines.
+        agents=[],
     )
     overhead_block = overhead if isinstance(overhead, dict) \
         else build_overhead([], [], [])

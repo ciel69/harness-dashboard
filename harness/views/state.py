@@ -31,10 +31,10 @@ from dataclasses import dataclass
 from harness.domain.account import _account_currency, _account_deepseek, _account_plusvibe
 from harness.domain.credits import pricing_day
 from harness.domain.violations import outcome_of, row_violations
-from harness.sources import account as account_source, evals as evals_source, \
-    ledger as ledger_source, orca as orca_source, overhead as overhead_source, \
-    pricing as pricing_source, reviews as reviews_source, rules as rules_source, \
-    sessions as sessions_source, specs_on_disk as specs_source
+from harness.sources import account as account_source, agents_contract as agents_source, \
+    evals as evals_source, ledger as ledger_source, orca as orca_source, \
+    overhead as overhead_source, pricing as pricing_source, reviews as reviews_source, \
+    rules as rules_source, sessions as sessions_source, specs_on_disk as specs_source
 from harness.sources.account import ACCOUNT_FILE
 from harness.sources.cache import DataError, SourceCache
 from harness.sources.external import ccusage as ccusage_source
@@ -70,8 +70,14 @@ def stamp_text(moment):
 # own strings sort before `pricing`, `repos` and `specs`. One pass over this
 # sequence flattens the collected lists, so a read added elsewhere cannot move a
 # string `/api/state` already carried.
+#
+# `sessionFacts` and `agents` are telemetry-plane reads and render no problem
+# today (an absent store or contract is a block's own warning), but they are
+# named here so their strings, should they ever produce one, land in the
+# payload's `warnings` instead of disappearing.
 PROBLEM_ORDER = ("ledger", "rules", "reviews", "evals", "overhead", "dispatches",
-                 "pricing", "repos", "specs", "account", "journal")
+                 "pricing", "repos", "specs", "account", "journal",
+                 "sessionFacts", "agents")
 
 
 def _flatten(problem_lists):
@@ -130,6 +136,11 @@ class Snapshot:
     # its own label: the bill's weights are a read like every other, so the block
     # takes them off the snapshot and no renderer shells out (money-truth 2.3).
     ccusage: dict | None = None
+    # The owner's agent contract (`harness-agents.jsonl`), one row per agent, read
+    # under the `agents` label: `summary.agents` renders it (views/agents.py) and
+    # takes it off the snapshot rather than opening the file itself
+    # (telemetry-plane 5.3).
+    agents: list[dict] | None = None
 
 
 class SnapshotBuilder:
@@ -206,6 +217,11 @@ class SnapshotBuilder:
         # 2.3): `ccusage` answers a plain dict and never raises - a CLI that is
         # absent gives one empty answer, a state of its own that adds no warning.
         weights = self._read("ccusage", ccusage_source.read())
+        # The owner's agent contract, under its own `agents` label. Optional by
+        # design: an absent file is an empty block plus the one warning that
+        # names it, never an error (telemetry-plane 5.3).
+        agents = self._read("agents", agents_source.load_agents(
+            cache, os.path.join(state_dir, agents_source.AGENTS_FILE)))
         # Flattened once, at the end, in `PROBLEM_ORDER`: the read order decides
         # when a string is rendered, never where it lands in `warnings`.
         self.problems = _flatten(self.problem_lists)
@@ -227,6 +243,7 @@ class SnapshotBuilder:
             sessions=sessions,
             session_facts=session_facts,
             ccusage=weights,
+            agents=agents,
         )
 
     def _pricing_problems(self):

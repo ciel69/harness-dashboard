@@ -105,7 +105,7 @@ _TOP_LEVEL = (
     SectionSpec("sources", ("paths",), "cheap", False),
     SectionSpec("summary", ("ledger", "rules", "reviews", "evals", "overhead",
                             "dispatches", "repos", "specs", "pricing", "account",
-                            "journal", "sessionFacts"), "cheap", False),
+                            "journal", "sessionFacts", "agents"), "cheap", False),
     SectionSpec("warnings", ("ledger", "rules", "reviews", "evals", "overhead",
                              "dispatches", "pricing", "repos", "specs", "account",
                              "journal"), "cheap", False),
@@ -114,6 +114,8 @@ _TOP_LEVEL = (
 # The blocks of `summary` the client renders separately. The order is the one
 # `views/summary.py` assembles them in, so a reader can compare the two lists.
 _SUMMARY = (
+    # One row per agent off the owner's contract and the session facts (task 10).
+    SectionSpec("agents", ("agents", "sessionFacts"), "cheap", False),
     SectionSpec("activity", ("ledger", "journal", "overhead", "spend"), "expensive", True),
     SectionSpec("build", ("build-root",), "cheap", True),
     SectionSpec("cost", ("ledger", "journal", "overhead", "pricing"), "cheap", False),
