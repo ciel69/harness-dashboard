@@ -23,6 +23,15 @@ sends a `ping` within the 20 s period (checked on a shortened period so the
 suite stays fast), and a changed file is enough - no publisher thread - because
 the endpoint's own tick sees it.
 
+Two more tests are about the room with more than one client - the round-two
+gap that live behaviour with one client could not show. Both drive the process's
+real `Bus` directly: a reader thread blocked in `get_next` and a subscription
+that is *not* read are matters of the bus, not of a socket, and building a second
+socket to test them would make the assertion flake for a reason that is not the
+bus. `test_two_subscribers_one_slow_one_fast` proves one subscriber's overflow
+does not reach the other; `test_closing_one_connection_leaves_no_thread_blocked`
+proves a close wakes the blocked reader (joined with a timeout).
+
 The stream is read over a real socket rather than through `sse.hold` with a list,
 because "the frame arrived" is a property of the socket and a buffer that is
 never flushed is exactly the failure a list cannot show. `Fixture` builds a
@@ -49,7 +58,7 @@ if str(ROOT) not in sys.path:
 
 from harness.app import server as web  # noqa: E402
 from harness.app.realtime import protocol  # noqa: E402
-from harness.app.realtime.bus import Bus, QUEUE_SIZE  # noqa: E402
+from harness.app.realtime.bus import Bus, CLOSED, QUEUE_SIZE  # noqa: E402
 from harness.app.realtime.sse import PING_SECONDS, frame  # noqa: E402
 from harness.app.realtime.watcher import Watcher, watched  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
@@ -261,7 +270,80 @@ class EndpointTests(unittest.TestCase):
         tail = seen[[m["type"] for m in seen].index(protocol.RELOAD) + 1:]
         self.assertLessEqual(len(tail), QUEUE_SIZE)
 
-    # -- the keep-alive ------------------------------------------------------ #
+    # -- two clients on one bus --------------------------------------------- #
+
+    def test_two_subscribers_one_slow_one_fast(self):
+        """Two subscribers on one bus: the slow one gets one `reload`, the fast one all.
+
+        One client does not prove what a second does to it, and a live stream
+        with a single reader proves nothing about a room with two. Two
+        subscribers come off the process's `Bus` (the object every live stream
+        subscribes to), one drained by a reader thread as messages arrive and one
+        never read at all - the shape a lagging browser and a healthy one make.
+        The slow one's bounded queue overflows and must hold **exactly one**
+        `reload` and then be empty once read; the fast one must see every
+        published revision, in order, with no `reload`.
+
+        The bus is driven directly rather than through two sockets: the server
+        loop for a "fast" socket needs its own timing to keep up, and that race
+        would make the assertion about the bus flaky for a reason that is not
+        the bus. `test_a_client_that_stops_reading_gets_exactly_one_reload`
+        already carries the socket end to end.
+        """
+        fast = self.bus.subscribe(label="sse-fast")
+        slow = self.bus.subscribe(label="sse-slow")
+        self.assertEqual(self.bus.count(), 2)
+
+        # Publish and drain the fast subscriber inline - a healthy client that
+        # reads as it goes, which never overflows its eight-message queue - and
+        # never read the slow one, so its queue fills and collapses. One loop,
+        # no reader thread to race the publisher: "the fast one receives every
+        # message" is then an exact statement about the same data.
+        published = list(range(QUEUE_SIZE * 4))
+        fast_seen = []
+        for revision in published:
+            self.bus.publish(protocol.invalidate_envelope(revision, ["ledger"],
+                                                          "2026-11-22T19:00:00Z"))
+            fast_seen.extend(fast.messages())
+        self.assertEqual(slow.qsize(), 1, "the slow subscriber should hold one reload")
+
+        # The fast subscriber: every revision, in order, no reload.
+        self.assertNotIn(protocol.RELOAD, [m["type"] for m in fast_seen])
+        self.assertEqual([m["revision"] for m in fast_seen
+                          if m["type"] == protocol.INVALIDATE], published)
+        self.assertEqual(fast.qsize(), 0)
+
+        # The slow subscriber: one `reload`, and nothing else waiting.
+        slow_waiting = slow.messages()
+        self.assertEqual([m["type"] for m in slow_waiting], [protocol.RELOAD])
+        self.assertEqual(slow_waiting[0]["payload"]["reason"], protocol.BEHIND)
+        self.assertEqual(slow_waiting[0]["revision"], published[-1])
+        self.assertEqual(slow.qsize(), 0, "the slow subscriber's queue was not empty")
+
+    def test_closing_one_connection_leaves_no_thread_blocked(self):
+        """Requirement 4.3: closing a connection wakes the reader, and the join proves it.
+
+        A reader thread is blocked inside `Subscriber.get_next` - the state a
+        transport's connection loop sits in on an idle stream. Closing that
+        subscriber, which is what `sse.finish` -> `bus.drop` does on a closed
+        socket, must wake the thread with the sentinel. The join with a timeout
+        is the proof: a reader still blocked at the end is a thread leaked per
+        closed connection.
+        """
+        bus = Bus()
+        subscriber = bus.subscribe(label="sse-slow")
+        answers = []
+
+        def read():
+            answers.append(subscriber.get_next(60.0))   # blocks until closed
+
+        thread = threading.Thread(target=read, daemon=True)
+        thread.start()
+        time.sleep(0.05)                             # let it reach the wait
+        self.assertTrue(bus.drop(subscriber))
+        thread.join(timeout=5.0)
+        self.assertFalse(thread.is_alive(), "closing a connection left its reader blocked")
+        self.assertEqual(answers, [CLOSED])
 
     def test_an_idle_stream_sends_a_ping_within_the_period(self):
         """Requirement 1.4: an idle stream is pinged, not dropped.

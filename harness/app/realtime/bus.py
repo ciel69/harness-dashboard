@@ -25,8 +25,9 @@ accident:
 three added facts: `dropped` (the bus has removed it), `overflowed` (how many
 times its queue was collapsed - the count a test and a log line read), and
 `messages()` (`get_nowait` until the queue is empty, in order). Its
-`get_nowait` and `leave` are what a transport calls; its queue is the one the
-bus writes, so a subscriber is a view of the queue and never a copy of it.
+`get_nowait`, `get_next` and `leave` are what a transport calls; its queue is
+the one the bus writes, so a subscriber is a view of the queue and never a copy
+of it.
 
 **The locks, and why there is one per subscriber.** The bus lock guards the
 table of subscribers - who is in it and who is not - and is held for the walk of
@@ -37,6 +38,34 @@ empty the queue, put the one `reload`. Without it a publisher could interleave
 between the two halves and leave a drained queue with no instruction in it - the
 one state this module exists to prevent, "I missed everything and nobody told
 me".
+
+**The contract the code enforces, not the comment it hopes for.** A collapse
+must not be missed by a reader, and a close must not hang it:
+
+* **A collapse is not a message a reader can slip past.** `put` holds the
+  subscriber lock for the whole append-or-collapse decision, and the collapse
+  empties and refills the queue atomically. `get_next` waits on the `queue`
+  (whose own lock pairs every `get` with every `put`), then takes the
+  subscriber lock only for bookkeeping, so a collapse either precedes a read
+  (the reader finds the `reload` queued) or follows it (it is the next read).
+  One `reload` per collapse; never an emptied queue and then silence.
+* **"Closed" is a sentinel no message can be.** The wake-up is the module-level
+  `CLOSED` object, and `publish` refuses anything that is not a dict, so a
+  message can never be mistaken for the sentinel or the reverse. A read that
+  returns `CLOSED` is the end of the stream; a `None` is only "nothing yet".
+* **One `reload` per collapse, and no second one until it is read.**
+  `_reload_owed` holds the `reload` a collapse assembled; an overflow before it
+  is read updates that same dict's `revision` (same instruction, newer revision)
+  instead of queueing a second one, so a dead subscriber is bounded at one
+  message.
+
+**The lock, in one line.** One `threading.Lock` per subscriber. It covers the
+whole mutable state: `dropped`, `overflowed`, `_reload_owed` and every `queue`
+operation. `maxsize` and `label` are set once in `__init__` and need no lock -
+`dropped` only ever goes False to True, so `get_next` may read it unlocked. The
+bus's own lock covers only `Bus._subscribers` and is never held while a
+subscriber's lock is taken (the walk in `publish` copies the list and releases
+first), so the two lock kinds cannot deadlock.
 
 **A message is passed through, not built here.** `publish` takes an envelope
 dict (see `protocol.py`) and copies nothing: every subscriber sees the same
@@ -68,19 +97,49 @@ from harness.app.realtime import protocol
 QUEUE_SIZE = 8
 
 
+class _Closed:
+    """The sentinel a draining transport stops on; no envelope can be this.
+
+    A private type with a single instance (`CLOSED`) rather than `None`: `None`
+    is an ordinary value a queue can hold and a caller can pass, so "the queue
+    answered `None`" would be two facts with one spelling. This object is one
+    fact only - the subscriber is closed - and `publish` refuses a non-dict, so
+    a message can never be this.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self):
+        return "CLOSED"
+
+
+CLOSED = _Closed()
+
+
 class Subscriber:
     """One connection's queue: bounded, closed once, drained in order.
 
     Constructed by `Bus.subscribe()` and not by a caller directly - the bus is
     the thing that knows it exists, and a subscriber it never saw would be one
     its `drop()` could not reach.
+
+    **Lock discipline.** One lock guards the whole mutable state: `dropped`,
+    `overflowed`, `_reload_owed`, and every `queue` operation (`put`, `get`,
+    `qsize`, `empty`). `maxsize` and `label` are set once and never change.
+    Every method is safe from any thread; `get_next` is the one exception to
+    "acquire for the whole body" and says why in its own docstring.
     """
 
     def __init__(self, maxsize=QUEUE_SIZE, label=None):
-        self.queue = queue.Queue(maxsize=int(maxsize))
+        self.maxsize = int(maxsize)
         self.label = label
         self.dropped = False
         self.overflowed = 0
+        self.queue = queue.Queue(maxsize=self.maxsize)
+        # The `reload` a collapse assembled and nobody has read yet; cleared by
+        # the read that returns it. A second collapse replaces it instead of
+        # queueing a second one.
+        self._reload_owed = None
         self._lock = threading.Lock()
 
     def put(self, message, revision, at):
@@ -88,11 +147,21 @@ class Subscriber:
 
         Returns `True` when the message was appended and `False` when the queue
         overflowed (a `reload` was put in its place) or the subscriber has left.
-        The empty/full question is asked under the lock, so the collapse cannot
-        be split by a concurrent publish.
+        The empty/full question is asked under the lock, and the lock is held
+        for the whole collapse, so neither a concurrent publish nor a concurrent
+        read can be split across the two halves of it.
         """
         with self._lock:
             if self.dropped:
+                return False
+            if self._reload_owed is not None:
+                # A collapse is already pending and unread: one instruction to
+                # re-read is all a subscriber needs, so this message is folded
+                # into it - the owed `reload` takes this revision (the newest one
+                # missed) and the message itself is not queued. A dead
+                # subscriber is bounded at one message, never at a reload per
+                # collapse.
+                self._reload_owed["revision"] = revision
                 return False
             try:
                 self.queue.put_nowait(message)
@@ -109,51 +178,85 @@ class Subscriber:
         except queue.Empty:
             pass
         self.overflowed += 1
-        self.queue.put_nowait(
-            protocol.reload_envelope(revision, protocol.BEHIND, at))
+        self._reload_owed = protocol.reload_envelope(
+            revision, protocol.BEHIND, at)
+        self.queue.put_nowait(self._reload_owed)
+
+    def _take(self, message):
+        """Clear the owed `reload` when `message` is the one that was queued.
+
+        A reader that got the `reload` out of the queue has read it, so the
+        collapse is delivered and the next overflow assembles a fresh one. A
+        `reload` that arrived as an ordinary dict (a producer can publish one)
+        was never `_reload_owed`, so it does not clear anything.
+        """
+        if message is self._reload_owed:
+            self._reload_owed = None
+        return message
 
     def get_nowait(self):
-        """The next message, or `None` when the queue is empty.
+        """The next message, `CLOSED` once closed and drained, or `None` on idle.
 
-        `QueueEmpty` is the transport's normal idle case - the caller wakes on a
-        condition variable or a poll and finds nothing - so it is answered as
-        `None` rather than raised into a connection loop. The lock is the one
-        `put` holds, so a drain never interleaves with the collapse and take
-        away the `reload` that replaced the backlog.
+        `CLOSED` and `None` are different answers on purpose: `CLOSED` is the
+        end of the stream, `None` is "nothing right now". The lock is the one
+        `put` holds, so a drain never interleaves with the collapse and can
+        never take the `reload` out of a queue the collapse is half-way through
+        rewriting.
         """
         with self._lock:
+            if self.dropped:
+                return CLOSED
             try:
-                return self.queue.get_nowait()
+                return self._take(self.queue.get_nowait())
             except queue.Empty:
                 return None
 
     def messages(self):
-        """Every message queued now, in order, emptying the queue."""
+        """Every message queued now, in order, emptying the queue.
+
+        A closed subscriber answers the messages it still holds and ends: the
+        sentinel is not a message and is not returned, so a caller that loops on
+        this drains and stops instead of spinning.
+        """
         out = []
         while True:
             message = self.get_nowait()
-            if message is None:
+            if message is None or message is CLOSED:
                 return out
             out.append(message)
 
     def get_next(self, timeout):
-        """The next message, waiting up to `timeout` seconds; `None` on idle or end.
+        """The next message, waiting up to `timeout` seconds; `CLOSED` on the end.
 
         The one blocking read a transport makes, kept here rather than in the
-        connection loop so the sentinel rule has a single owner: a `None` on the
-        queue (what `close()` writes) ends the stream, and a `queue.Empty`
-        (nothing arrived within `timeout`) is the idle case the caller answers
-        with a `ping`. `Subscriber.empty()` cannot tell those apart, so a
-        transport must go through this method and never around it.
+        connection loop so the end-of-stream rule has a single owner. Three
+        answers:
+
+        * a dict - the next message;
+        * `None` - nothing arrived within `timeout`: the idle case the caller
+          answers with a `ping`;
+        * `CLOSED` - the subscriber is closed: the sentinel `close()` wrote, or
+          a close whose queue filled and which the collapse emptied. A
+          transport stops here.
+
+        The wait runs outside this lock: `queue.Queue` already pairs every `get`
+        with every `put`, so a collapse cannot land inside an armed wait - it
+        precedes it (the `reload` is already queued) or follows it (it is the
+        next read). The lock is taken only for the bookkeeping. The `dropped`
+        pre-check is read unlocked on purpose: `dropped` only ever goes False to
+        True, so a stale False falls through to the queue, which `close()` then
+        fills with `CLOSED`.
         """
-        with self._lock:
-            if self.dropped and self.queue.empty():
-                return None
+        if self.dropped and self.queue.empty():
+            return CLOSED
         try:
             message = self.queue.get(timeout=max(0.0, float(timeout)))
         except queue.Empty:
             return None
-        return message
+        if message is CLOSED:
+            return CLOSED
+        with self._lock:
+            return self._take(message)
 
     def qsize(self):
         """How many messages are waiting - the number the transport reports."""
@@ -180,23 +283,24 @@ class Subscriber:
 
         A transport blocked in `queue.get(timeout=...)` cannot see `dropped`
         flip, so a shutdown would wait for the whole timeout (one `ping`
-        period) before its thread noticed. One `None` is queued as that wake-up:
-        it is a sentinel no envelope can be (`Bus.publish` refuses a non-dict),
+        period) before its thread noticed. One `CLOSED` is queued as that
+        wake-up: it is not a dict, so `Bus.publish` could never have queued it,
         and it goes after whatever is already queued, so the transport drains
-        what it has and then meets the end. A full queue means the subscriber
-        is not reading anyway: dropping the backlog lets the sentinel in.
+        what it has and then meets the end. A full queue means the subscriber is
+        not reading anyway: dropping the backlog lets the sentinel in.
         """
         with self._lock:
             self.dropped = True
+            self._reload_owed = None
             try:
-                self.queue.put_nowait(None)
+                self.queue.put_nowait(CLOSED)
             except queue.Full:
                 try:
                     while True:
                         self.queue.get_nowait()
                 except queue.Empty:
                     pass
-                self.queue.put_nowait(None)
+                self.queue.put_nowait(CLOSED)
 
 
 class Bus:
@@ -258,14 +362,17 @@ class Bus:
         Answering `True` when it was in the table and `False` when it was not
         makes a double `drop()` (a transport's cleanup racing a watchdog) an
         observable no-op instead of a silent decrement of someone else's count.
+        The socket's connection loop is already gone by the time a transport
+        calls this, but a `drop()` from anywhere else (a watchdog, a shutdown
+        thread) must still wake a reader blocked in `get_next`, so it goes
+        through `close()` - `leave()` plus the sentinel - not a bare `leave()`.
         """
         with self._lock:
-            if subscriber in self._subscribers:
+            present = subscriber in self._subscribers
+            if present:
                 self._subscribers.remove(subscriber)
-                subscriber.leave()
-                return True
-            subscriber.leave()
-            return False
+        subscriber.close()
+        return present
 
     def count(self):
         """How many live subscribers the bus holds - the number requirement 4.3 names."""

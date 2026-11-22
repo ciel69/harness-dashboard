@@ -10,9 +10,9 @@ the shape of what it carries:
 
 * one publish reaches every live subscriber once (and a second publish is a
   second message, not a duplicate of the first);
-* a subscriber that never drains overflows to **exactly one** `reload` and an
-  empty queue - and it keeps collapsing, one `reload` each time, instead of
-  growing;
+* a subscriber that never drains overflows to **exactly one** `reload`, and it
+  keeps collapsing into that same unread `reload` instead of growing a backlog -
+  one instruction to re-read, never one per collapse;
 * a broken subscriber is removed, `count()` returns to zero, and republishing
   to the removed one is a no-op that does not raise;
 * publishing with no subscribers is a no-op and does not raise;
@@ -24,9 +24,11 @@ not stall the publisher or its peers (requirement 4.2's "non-blocking"), and the
 `hello`/`sections_for` pair speaks the registry's own section keys, so an
 `invalidate` can be handed to `?sections=` unchanged.
 
-No threads are created: "non-blocking" is proved by `publish` returning in the
-publisher's own call with a full queue waiting behind it, which is a stronger
-statement than a timing bound and cannot flake on a loaded machine.
+"Non-blocking" is proved by `publish` returning in the publisher's own call with
+a full queue waiting behind it, which is a stronger statement than a timing bound
+and cannot flake on a loaded machine. Threads appear only where the property is
+about a thread - `close()` waking a reader that is blocked - and there the test
+joins with a timeout rather than sleeping a fixed time.
 
 Stdlib only, no network, no writes.
 """
@@ -36,6 +38,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,7 +47,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from harness.app.realtime import protocol  # noqa: E402
-from harness.app.realtime.bus import Bus, Subscriber, QUEUE_SIZE  # noqa: E402
+from harness.app.realtime.bus import Bus, CLOSED, Subscriber, QUEUE_SIZE  # noqa: E402
 from harness.views.sections import SECTION_REGISTRY, resolve  # noqa: E402
 
 AT = "2026-11-22T19:30:00Z"
@@ -85,12 +89,17 @@ class PublishTests(unittest.TestCase):
             bus.publish("not an envelope")
 
     def test_a_dropped_subscriber_is_not_published_to(self):
-        """Removing a subscriber takes it out of the fan-out, not just out of the count."""
+        """Removing a subscriber takes it out of the fan-out, not just out of the count.
+
+        `drop()` closes the subscriber - it holds only the `CLOSED` sentinel, no
+        message - so the assertion is that no *message* reached it, not that its
+        queue is literally empty.
+        """
         bus = Bus()
         kept, gone = bus.subscribe(), bus.subscribe()
         bus.drop(gone)
         self.assertEqual(bus.publish(invalidate()), 1)
-        self.assertEqual(gone.qsize(), 0)
+        self.assertEqual(gone.messages(), [], "a dropped subscriber received a message")
         self.assertEqual(kept.qsize(), 1)
 
 
@@ -111,11 +120,11 @@ class OverflowTests(unittest.TestCase):
         """Requirement 4.2: overflow empties the queue and leaves exactly one `reload`.
 
         The collapse happens on the publish that finds the queue full: eight
-        messages are gone and one `reload` is in their place. A publish after
-        that appends normally (the queue is one message deep again) and fills
-        on the eighth, so when the drafter finally reads it sees the `reload`
-        followed by at most `QUEUE_SIZE - 1` newer messages - never the twenty
-        it missed.
+        messages are gone and one `reload` is in their place. Twelve further
+        publishes while the subscriber is still not reading fold into that one
+        owed `reload` (they do not queue a second instruction), so when the
+        drafter finally reads it sees the `reload` and nothing behind it -
+        never the twenty messages it missed and never two reloads.
         """
         bus = Bus()
         subscriber = bus.subscribe()
@@ -128,13 +137,14 @@ class OverflowTests(unittest.TestCase):
         self.assertEqual(subscriber.qsize(), 1)
         self.assertEqual(subscriber.messages()[0]["type"], protocol.RELOAD)
 
-        for revision in range(QUEUE_SIZE + 1, 20):   # twelve more, unread
+        bus.publish(invalidate(QUEUE_SIZE + 1))
+        for revision in range(QUEUE_SIZE + 2, 20):   # twelve more, unread
             bus.publish(invalidate(revision))
 
         waiting = subscriber.messages()
-        self.assertEqual(waiting[0]["type"], protocol.RELOAD)
+        self.assertEqual([message["type"] for message in waiting], [protocol.RELOAD])
         self.assertEqual(waiting[0]["payload"]["reason"], protocol.BEHIND)
-        self.assertLessEqual(len(waiting), QUEUE_SIZE)
+        self.assertEqual(waiting[0]["revision"], 19)   # the last one it missed
         self.assertEqual(subscriber.qsize(), 0)
 
     def test_the_reload_names_the_revision_that_was_missed(self):
@@ -149,11 +159,11 @@ class OverflowTests(unittest.TestCase):
     def test_every_further_publish_overflows_again_into_one_reload(self):
         """The collapse is not a one-off: a dead subscriber never grows a backlog.
 
-        After the first collapse the queue is one message deep and refills one
-        per publish, so the bound is eight *after* the collapse - the subscriber
-        is a bounded window on the last eight messages, not an eight-message
-        history of everything since it stopped reading. The check is on the
-        total: twenty publishes never produce more than one queue's worth.
+        After the first collapse the queue is one `reload` deep and the
+        subscriber is still not reading, so every further publish folds into that
+        same unread `reload` instead of queueing another. The check is on the
+        total: twenty publishes never produce more than one message, and its
+        revision names the last one the drafter missed.
         """
         bus = Bus()
         subscriber = bus.subscribe()
@@ -164,12 +174,13 @@ class OverflowTests(unittest.TestCase):
 
         for revision in range(200, 200 + 2 * QUEUE_SIZE):
             bus.publish(invalidate(revision))
-        self.assertLessEqual(subscriber.qsize(), QUEUE_SIZE)   # bounded, not 20
+        self.assertEqual(subscriber.qsize(), 1)              # bounded, not 20
 
         waiting = subscriber.messages()
-        self.assertLessEqual(len(waiting), QUEUE_SIZE)
-        self.assertEqual(waiting[-1]["revision"], 200 + 2 * QUEUE_SIZE - 1)
-        self.assertGreaterEqual(subscriber.overflowed, 1)
+        self.assertEqual(len(waiting), 1)
+        self.assertEqual(waiting[0]["type"], protocol.RELOAD)
+        self.assertEqual(waiting[0]["revision"], 200 + 2 * QUEUE_SIZE - 1)
+        self.assertEqual(subscriber.overflowed, 1)
 
     def test_a_slow_subscriber_does_not_stall_the_publisher_or_its_peers(self):
         """Requirement 4.2: publish returns with a full queue behind it.
@@ -254,6 +265,84 @@ class SubscriberLifecycleTests(unittest.TestCase):
         self.assertEqual(subscriber.get_nowait()["type"], protocol.INVALIDATE)
         self.assertIsNone(subscriber.get_nowait())
         self.assertTrue(subscriber.empty())
+
+    def test_a_closed_subscriber_reads_the_sentinel_not_a_message(self):
+        """A closed subscriber answers `CLOSED`, never `None` (which is idle)."""
+        bus = Bus()
+        subscriber = bus.subscribe()
+        subscriber.close()
+        self.assertIs(subscriber.get_nowait(), CLOSED)
+        self.assertIs(subscriber.get_next(0.0), CLOSED)
+        self.assertEqual(subscriber.messages(), [])
+
+    def test_a_reader_blocked_on_a_closed_subscriber_is_woken(self):
+        """Requirement 4.3: `close()` wakes a thread waiting in `get_next`."""
+        bus = Bus()
+        subscriber = bus.subscribe()
+        answers = []
+
+        def read():
+            answers.append(subscriber.get_next(30.0))
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        time.sleep(0.05)                # let it reach the wait
+        subscriber.close()
+        reader.join(timeout=5.0)
+        self.assertFalse(reader.is_alive(), "close() left the reader blocked")
+        self.assertEqual(answers, [CLOSED])
+
+
+class CollapseIsNotMissedTests(unittest.TestCase):
+    """The contract step 1 of the round-two brief names: a collapse cannot be missed."""
+
+    def test_a_reload_pending_when_a_reader_looks_is_what_it_reads(self):
+        """A collapse between two reads is seen by the next read, not skipped.
+
+        The reader drains, the publisher overflows the queue to one `reload`, and
+        the reader's next read is that `reload` - not an emptied queue and then
+        silence. The owed `reload` is cleared once read, so a *second* collapse
+        then assembles a fresh one, which is exactly what "one reload per
+        collapse" means.
+        """
+        bus = Bus()
+        subscriber = bus.subscribe()
+        for revision in range(QUEUE_SIZE):
+            bus.publish(invalidate(revision))
+        self.assertEqual(len(subscriber.messages()), QUEUE_SIZE)   # drained
+
+        for revision in range(QUEUE_SIZE + 3):                    # refill + overflow
+            bus.publish(invalidate(100 + revision))
+        first = subscriber.get_next(0.0)
+        self.assertEqual(first["type"], protocol.RELOAD)
+        self.assertEqual(first["payload"]["reason"], protocol.BEHIND)
+
+        for revision in range(QUEUE_SIZE):                       # refill again
+            bus.publish(invalidate(200 + revision))
+        bus.publish(invalidate(999))                             # second collapse
+        second = subscriber.get_next(0.0)
+        self.assertEqual(second["type"], protocol.RELOAD)
+        self.assertEqual(second["revision"], 999)
+
+    def test_a_second_overflow_before_the_reload_is_read_does_not_queue_another(self):
+        """One unread `reload`, one instruction: a second overflow folds into it.
+
+        Without this a subscriber that never reads accumulates one `reload` per
+        collapse, and its queue grows without bound - the memory leak the bound
+        exists to prevent.
+        """
+        bus = Bus()
+        subscriber = bus.subscribe()
+        for revision in range(QUEUE_SIZE):
+            bus.publish(invalidate(revision))
+        bus.publish(invalidate(500))            # first collapse: one reload owed
+        for revision in range(50):              # fifty more overflows, never read
+            bus.publish(invalidate(600 + revision))
+        self.assertEqual(subscriber.qsize(), 1, "a dead subscriber grew a backlog")
+        self.assertEqual(subscriber.overflowed, 1)
+        reload = subscriber.messages()[0]
+        self.assertEqual(reload["type"], protocol.RELOAD)
+        self.assertEqual(reload["revision"], 649)   # the newest revision it missed
 
 
 class EnvelopeTests(unittest.TestCase):

@@ -35,6 +35,7 @@ writes a file or a row.
 from __future__ import annotations
 
 import os
+import threading
 
 from harness.sources import journal as journal_source
 from harness.sources.base import file_fingerprint
@@ -117,6 +118,27 @@ class Watcher:
     `paths` is a `{name: path}` map (see `watched`); `db` is the journal
     file. `journal` in the answer is `False` on the tick the database could not
     be read - the revision then names the mtimes alone, and the caller says so.
+
+    **Thread safety.** `tick()` runs from more than one handler thread - each
+    open stream holds this watcher - so the two pieces of mutable state,
+    `_revision` and `_fingerprint`, are under one lock. The lock covers the
+    compare-and-move, so two concurrent ticks over the same state produce one
+    revision, not two (`test_two_concurrent_ticks_move_the_revision_once`). The
+    I/O - `SELECT MAX(events.id)` and the `stat`s - runs *outside* the lock: it
+    is read-only and idempotent, and holding the lock across a filesystem call
+    would serialise every stream's tick behind the slowest one. A tick that read
+    its fingerprint before another tick moved the revision therefore compares
+    against the newer `_fingerprint` under the lock and reports `changed` False,
+    which is the truthful answer: the state it saw is the state the watcher
+    already holds, and the client's next `GET` reads the same revision.
+
+    **Torn stamps.** Each watched file is one `os.stat`, so its `(mtime_ns,
+    size)` is one consistent pair; the pair can still be read while a producer
+    is mid-write, so a tick may honestly report a change that is not the final
+    state. That is not a torn *revision* - no revision is lost - and the next
+    tick sees the producer's final `stat`, moves the revision again, and the
+    client is told to read one more time. A torn read is therefore self-healing
+    on the following tick rather than a special case to detect here.
     """
 
     def __init__(self, db, paths=(), revision=0):
@@ -124,6 +146,7 @@ class Watcher:
         self.paths = dict(paths) if paths else {}
         self._revision = int(revision or 0)
         self._fingerprint = None
+        self._lock = threading.Lock()
 
     def tick(self):
         """Read the fingerprint, move the revision if it changed, answer.
@@ -131,17 +154,19 @@ class Watcher:
         The answer carries `revision`, `journal` (`True`/`False`), `changed`
         (did this tick move the revision), the `fingerprint` it now holds and the
         `stamps` map that names the files and their `(mtime_ns, size)` - enough
-        for a caller to log what moved without a second read.
+        for a caller to log what moved without a second read. Safe from several
+        threads at once: see the class's "Thread safety".
         """
         current = fingerprint(self.db, self.paths)
-        changed = current != self._fingerprint
-        if changed:
-            self._fingerprint = current
-            self._revision += 1
-        journal = current[0] is not None
+        with self._lock:
+            changed = current != self._fingerprint
+            if changed:
+                self._fingerprint = current
+                self._revision += 1
+            revision = self._revision
         return {
-            "revision": self._revision,
-            "journal": journal,
+            "revision": revision,
+            "journal": current[0] is not None,
             "changed": changed,
             "fingerprint": current,
             "stamps": current[1],
@@ -150,9 +175,11 @@ class Watcher:
     @property
     def revision(self):
         """The current revision without a tick."""
-        return self._revision
+        with self._lock:
+            return self._revision
 
     @property
     def fingerprint_value(self):
         """The fingerprint the last tick saw, or `None` before the first one."""
-        return self._fingerprint
+        with self._lock:
+            return self._fingerprint

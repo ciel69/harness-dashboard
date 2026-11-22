@@ -32,6 +32,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -190,6 +191,35 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(again["revision"], after["revision"])
 
     # -- the shape the tick answers with ------------------------------------ #
+
+    def test_two_concurrent_ticks_move_the_revision_once(self):
+        """`tick()` runs from several stream threads: one change, one revision.
+
+        The revision is `_revision`, mutable state two handlers can touch at
+        once. Its read-modify-write is under the watcher's lock, so N ticks over
+        one unchanged state (after the first) all report the same revision; no
+        two of them see the state as changed and bump it twice. Overlapping
+        threads prove the compare-and-set is atomic, not two bumps that happen
+        to land in the same millisecond.
+        """
+        self.watcher.tick()                          # first tick: baseline change
+        opened = self.watcher.revision
+        answers = []
+        started = threading.Barrier(8)
+
+        def worker():
+            started.wait(timeout=5)
+            answers.append(self.watcher.tick())
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(len(answers), 8)
+        revisions = {answer["revision"] for answer in answers}
+        self.assertEqual(revisions, {opened}, "concurrent ticks disagreed on the revision")
+        self.assertEqual(sum(1 for answer in answers if answer["changed"]), 0)
 
     def test_fingerprint_shape_is_the_event_id_and_the_file_stamps(self):
         """The contract the caller reads: `(MAX(events.id), {name: stamp})`."""

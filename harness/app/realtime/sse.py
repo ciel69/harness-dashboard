@@ -58,6 +58,7 @@ from __future__ import annotations
 import datetime as dt
 
 from harness.app.realtime import protocol
+from harness.app.realtime.bus import CLOSED
 
 # Requirement 1.4: a `ping` at least this often - a proxy with a 30 s idle
 # timeout stays alive, and a stream that heard nothing for a minute still has a
@@ -188,8 +189,8 @@ def hold(stream, subscriber, watch, first, stamp=None, clock=None,
         # Short enough that a starved queue or an idle stretch cannot hold the
         # keep-alive back, and short enough that a client that left is noticed.
         message = subscriber.get_next(_wait(poll, ping_every))
-        if message is None and subscriber.dropped:
-            return True                       # `bus.close()` wrote the sentinel
+        if message is CLOSED:
+            return True                       # closed: `close()` wrote the sentinel
         if message is not None:
             if not write(stream, message):
                 return True
