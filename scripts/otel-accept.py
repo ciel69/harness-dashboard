@@ -303,12 +303,12 @@ def prom_probe_values(label: str) -> set:
     Read from the series selector rather than the label index, because the label index cannot be
     filtered: everything with `job="otel-accept-probe"` is test residue, never producer data.
 
-    THE RULE (measured 2026-11-23, documented in `docs/otel-stack.md` under "Оставленный след"):
-    every synthetic series this harness writes carries `job="otel-accept-probe"`; a positive
-    assertion always excludes that job; the residue is never cleaned (this stack has no admin
-    API and none will be enabled) and never counts as producer data. A probe series is therefore
-    invisible to `--session`'s disjointness check on purpose - if it were visible, the harness
-    would fail on its own negative test.
+    THE RULE (measured 2026-11-23, documented in `docs/otel-stack.md` under "Проба харнесса и
+    её след"): every synthetic series this harness writes carries `job="otel-accept-probe"`, and
+    a positive assertion always excludes that job; the residue is never cleaned (this stack has
+    no admin API and none will be enabled) and never counts as producer data. A probe series is
+    therefore invisible to `--session`'s disjointness check on purpose - if it were visible, the
+    harness would fail on its own negative test.
 
     Only a dead Prometheus is swallowed: `Unavailable` means "cannot tell", and a check that
     cannot read the probe set is reportable to the caller as unavailable rather than as an
