@@ -1,180 +1,164 @@
 # Questions for the coordinator
 
-## BLOCKING — otel-metrics task 13 (`rt-7b`, fix round): `harness/app/jobs.py` is 456 lines against a 400 budget
+## BLOCKING — state-perf: the worktree is being edited by another agent while this dispatch runs
 
-**Blocks:** only the module-budget test. Everything the brief asks for is done and green:
-`py -3 tests/test_jobs_events.py` -> **29 tests, OK**, `test_realtime`, `test_bus`, `test_jobs`,
-`test_ws`, `test_layering`, `test_state_parity`, `test_readonly` all 0.
+**Blocks:** everything. `d-20261123164046158-42c622` cannot be finished in
+`C:\Users\alex4\orca\workspaces\harness-dashboard\state-perf` because a second
+writer is changing the same files under me.
 
-**The number, measured.** `master`: 395 lines (inside the budget). `70dcec1` (the previous half of this
-same task): **415 — already over**, so `test_module_budget.py::test_real_package_is_within_budget`
-was **red before this dispatch**, which is why the earlier 90.2 credits report did not mention it.
-This round's wire-budget fix adds 41 net lines, so the worktree is at **456**.
+**What was observed, in order.**
 
-The previous round filed this exact blocker (below; it predicted 417 off a 395 base that had already
-moved to 415) and no answer came back. The file list in this brief is
-`jobs.py`, `protocol.py`, `test_jobs_events.py`, `docs/backend-architecture.md` — so the three ways out
-are all forbidden by the brief:
+1. At dispatch the tree was clean at `e31fa82` (verified with `git status --short`).
+2. I built the whole fix and it was green: `tests/test_sections.py` 29/29 after
+   the inverted pin, `test_state_service.py` 16/16, `test_state_parity.py` 9/9,
+   `test_layering.py` 20/20; the full run had only the two pre-existing reds
+   (`test_otel_accept::test_print_matrix_needs_no_store` — a cp1251 console, and
+   `test_module_budget` — `app/jobs.py` 461 and `telemetry/live.py` 402, both red
+   on the base before this dispatch).
+3. Then `harness/sources/sessions.py` changed under me (mtime 20:49), containing a
+   finished "state-perf 3" rewrite (`MONEY_TYPE`, `message_fold`, `_money_cursor`)
+   that is **not in HEAD** and that I did not write. It silently drops message
+   rows, so `test_state_parity` went red (`summary.spendByProject` empty,
+   `efficiency` money null).
+4. A `git`-level reset followed: every file of my work returned to its pristine
+   base byte size, and my two new modules (`views/needs.py`, `app/witness.py`)
+   were deleted from disk.
+5. I re-applied the modules; `harness/views/state.py` then reverted to its base
+   content (20911 bytes) again while `harness/app/service.py` kept a
+   *different* implementation, with `from harness.app import witness` and
+   `witness.key(self.paths)` — a form I never wrote — plus a new
+   `harness/app/service.py.bak-before-key` backup file.
 
-* adding `"app/jobs.py"` to `ALLOWED` in `tests/test_module_budget.py` — not a listed file;
-* splitting `jobs.py` (e.g. `harness/app/job_frames.py`) — a new file, not a listed file;
-* deleting pre-existing module docstrings to buy 56 lines — the drive-by refactor the brief forbids.
+So at least one other session is working the same state-perf brief in this
+worktree, applies `git checkout`/reset, and writes `*.bak-*` files. Any diff I
+leave is invalidated within minutes, and a gate would review someone else's code.
 
 **Recommended answer (pick one).**
-1. **Preferred — add `tests/test_module_budget.py` to the file list** and ship one entry:
-   `"app/jobs.py": "output_tail + the wire-budget retry (otel-metrics 13) took it from 395 to 456; the split goes with the eval-runner wave"`.
-   That is the mechanism requirement 5.3 documents for exactly this case, and it is one visible line.
-2. **Cleaner — authorise a new `harness/app/job_frames.py`** holding `output_tail` + `terminal_frame`
-   (and the protocol's `job_frame` helper can stay where it is); `jobs.py` drops back to ~415, still
-   over, so this alone does not close the budget — it must land with option 1 for HEAD's 415 too.
-3. **Cheapest — authorise trimming the pre-existing module/class docstrings** of `jobs.py` by ~56
-   lines. I can do it, but it is scope creep and the diff stops being reviewable as this task.
 
-Option 1 is my recommendation: the 415 was inherited, the 41 is mine, and no further code change can
-make a 415-line file fit a 400-line budget without a split the brief does not allow.
-
----
-
-# Superseded: the previous round's version of the same question
-
-It said 417 because it measured against a 395-line base before `70dcec1` landed at 415. The
-recommendation (one `ALLOWED` entry in `tests/test_module_budget.py`) is unchanged.
+1. **Preferred — give this dispatch its own worktree** (a sibling path, e.g.
+   `state-perf-backend`) and re-dispatch with the same brief. Nothing is lost:
+   the whole design is in this report and the fix is mechanical.
+2. **Or — confirm that the other session is the intended owner of state-perf**
+   and cancel this dispatch. The implementation it has on disk is the same
+   design (a content keyed `witness.key`, section narrowing via `views/needs.py`),
+   so the two must not both land.
+3. Do not ask me to "merge them up" inside this worktree: the two writers share
+   one index, so a rebase here would silently mix two diffs and the gate could
+   not tell them apart.
 
 ---
 
-# Earlier questions (money / efficiency page)
+## State of the implementation at the moment of the stop
 
-Task: money and tokens in the dashboard, plus an efficiency signal on the main page.
+The full fix is designed and was proven green; only step 2 of the file list
+(`harness/views/state.py`) is currently missing from disk.
 
----
+1. **`harness/app/witness.py`** (present) — the enumeration the brief asks for:
+   `(watcher fingerprint, {path: stamp} over everything outside it)`.
+   The seven files `watcher.WATCHED_FILES` name are matched; the eight sources it
+   misses are watched here: the `harness-reviews/` tree, `<lab>/tasks.json`, the
+   OpenCode store (plus its `-wal`/`-shm`), `<repo>/.kiro|.opencode/specs/`
+   trees, the runtime logs, `harness-proposals*`, `harness-agents.jsonl`.
+2. **`harness/views/needs.py`** (deleted by the reset, re-creatable verbatim from
+   this report) — `reads_for(keys)`, the section → read map. It is
+   `SECTION_REGISTRY[*].sources` unioned transitively, plus two closures the
+   registry cannot state: every `summary.*` block is assembled by
+   `build_summary`, which reads `sessions`, `sessionFacts`, `ccusage`, `account`,
+   `logs`, `proposals`, `specs`, `repos` whatever block was named; and `warnings`
+   is the flatten of all of them. `summary.build` and `summary.freshness` are the
+   two blocks built only when their own input is present, so they are lone.
+3. **`harness/views/state.py`** (missing) — `build(paths, cache, needs=None)`
+   with `_read(name, produce, want=None)` taking a thunk, so an unneeded read is
+   never opened and answers `None`; `_read_journal` skips the journal the same
+   way.
+4. **`harness/app/service.py`** — revision-keyed memo: `fingerprint` callable,
+   `_key` beside `_snapshot`, `_narrowed[needs] = (key, snapshot)`, and the TTL
+   kept only for a caller with no fingerprint.
+5. **`harness/app/payload.py`** — `_needs_for(sections)` resolves `?sections=`
+   before the build; `EMPTY_JOURNAL` lets a journal-less narrow build assemble;
+   `rows_of` falls back to the ledger.
+6. **`tests/test_sections.py`** — the old
+   `test_a_ledger_only_request_still_reads_the_store_whole_snapshot` inverted to
+   `test_a_ledger_only_request_no_longer_reads_the_store`, its docstring opening
+   `INVERTED ON PURPOSE, state-perf 2: the read *is* narrowed now.`; `_reads_for`
+   takes the builder's raw `__dict__["_read"]` (taking it off the class after one
+   call restores the spy on top of itself and double-counts every read).
+7. Small `None`-tolerance fixes so a narrow build cannot crash: `build_overhead`,
+   `build_frame`, `spend_components`, `build_specs_on_disk`,
+   `apply_journal_markers`.
 
-## 1. RESOLVED — per-task tokens and rubles
-
-The ledger carries `tokensIn`, `tokensOut`, `cacheRead`, `costRub`, `costReported`, `costWorkRub`,
-`costGateRoutineRub`, `costGateDeepRub`, `costPriced`, `costUnpriced`, `costForeign`,
-`costUnfiltered`. The dashboard sums rubles over `costReported > 0` only, never derives rubles from
-tokens, and shows Kiro credits as their own unit. Verified: dd-2-1 = 36.5391 (work 6.7183, routine
-1.9528, deep 27.868, 8 priced of 9), t3_contract = 0.2807, t2_behaviour = 0.7434 with
-`costForeign = 3`, dd-6-1 unpriced.
-
----
-
-## 2. Is the efficiency formula the one you want?
-
-**Blocks:** nothing — the chart works; this is a product decision I took because the brief asked for a
-percentage rather than raw numbers.
-
-**What ships.** `days[].eff` = `100 − weighted sum of five frictions`, each measured against the level
-where it costs the whole bucket:
-
-| Friction | Measured | Zero point | Weight |
-|---|---|---|---|
-| rework | share of rows with rework | 50% | 0.40 |
-| work time | mean work minutes per task | 60 min | 0.25 |
-| continuations | share of rows continued after a gate | 50% | 0.15 |
-| violations | share of rows that broke a rule | 50% | 0.10 |
-| gate latency | share of rows waiting > 90 min | 50% | 0.10 |
-
-The work-time friction needs five measured rows, otherwise the day is scored on the rest.
-
-**Open point.** The ledger has no diff size, so "a long task" is measured in minutes, not minutes per
-100 lines of change. If the producer can write `diffLines` (or similar), the time friction can become
-minutes per 100 lines, which is the metric you described.
-
-For the current ledger the index reads 67.9, 64.3, 46.9, 51.4, 31.6, 46.7 over 13–18 Nov (median 49%);
-the 17th is the worst day, and its tip shows why: rework 53%, violations 27%, gate latency 20%.
-
-**What to check.** The weights and the zero points are my choice, not a rule from AGENTS.md. If rework
-should sink a day harder, that is `EFF_WEIGHTS["rework"]` and one table row in the README.
-Recommendation: keep them for a week, compare with the weekly review's verdict, and adjust only if the
-two disagree.
-
----
-
-## 3. Price coverage limits the money side of the page`costReported > 0` on 10 of 188 rows, all in one week, so "cost per merge" is 19.25 ₽ over 7 merges and
-the Money chart has one priced bucket. The efficiency index does not depend on it, which is why the
-main page still shows a usable trend. Recommendation: keep pricing every dispatch; nothing in the UI
-needs to change when coverage grows.
+**Budget note, and a decision I need either way.** `harness/views/state.py` is
+343 lines at base and the change takes it over 400 (I had it back at exactly 400
+by trimming my own docstrings). `tests/test_module_budget.py` has an **empty**
+`ALLOWED` and is not in the brief's file list; `app/jobs.py` (461) and
+`telemetry/live.py` (402) are already over on the base. Either the brief adds
+`tests/test_module_budget.py` to the file list, or `views/state.py` must stop at
+400 lines exactly — say which and I will comply.
 
 ---
-
 ---
 
-## 4. RESOLVED — eval runs from the page
+# SECOND CONFIRMATION — dispatch `d-20261123180100002-b08b17` (round 3), same blocker, independent evidence
 
-The owner overruled the read-only rule on 18 Nov: the dashboard is the entry point for the harness, so
-it must also start runs, not only show them. Shipped as `POST /api/eval-run`:
+I was dispatched into the same worktree with the *same* brief while the agent above
+was still running in it. I did **not** write any code: I confirmed the collision,
+measured what could be measured read-only, and stopped. My findings agree with the
+report above and add these facts.
 
-* modes are a whitelist (`control`, `live`, `check`, `compare`) and each maps to fixed argv;
-* a task id must match `^[A-Za-z0-9_.-]{1,64}$` and exist in `harness-lab/tasks.json`;
-* `record` is a boolean that only applies to `check`;
-* runs are allowed only when the server binds to loopback, `--no-run` disables them;
-* the paid `live` mode additionally asks for a second click in the button itself.
+**The collision, from my side.**
 
-`--selftest` still proves the read-only contract for data: the server never opens a ledger or review
-file for writing. What changed is that the page may now execute a script, which is a deliberate product
-decision recorded here so a later reviewer does not "fix" it back.
+* Step 0 of my brief says `git status --short` "must be empty (the tree was
+  reverted on purpose)". It was **not** empty when I started:
+  `M harness/app/service.py`, `M harness/sources/sessions.py`,
+  `M harness/views/state.py`, `?? harness/app/witness.py`, `?? harness/views/needs.py`,
+  plus a `harness/app/service.py.bak-before-key` file — the exact `*.bak-*` artefact
+  the report above describes.
+* The mtimes moved **while I was reading**: `service.py` 21:05:20, `sessions.py`
+  21:05:25, `views/state.py` 21:05:39 (`witness.py` 21:03:39, `needs.py` 21:03:19,
+  and `needs.py` had already been deleted again by the time I tried to open it).
+* `tests/fixtures/state-dir/orca-orch.json` appeared modified and then reverted
+  between two of my `git status` calls — the parity fixture's `stamped_fixture` dance,
+  which is another *live* process reading/building in this tree.
+* I hit the half-written code directly: `payload.build_payload(ctx)` raised
+  `TypeError: SnapshotBuilder._read() takes 3 positional arguments but 4 were given`
+  (the file on disk calls `self._read("ledger", lambda: ..., want)` while the
+  `_read` definition was still the base one). A tree in that state cannot be measured,
+  gated or committed.
 
----
+**Two design facts I measured read-only on `e31fa82`, because they bear on the fix
+whoever lands it.**
 
-## 5. How does the page learn that a dispatched worker finished?
+1. **The store read is ~2.5 s of SQL and ~0.5 s of row filtering — not 17 s.**
+   Directly on the live store (15 GB, 167 262 `session_message` rows):
+   `select session_id, data from session_message` → **2.46 s**, carrying **1.50 GB**
+   of `data`; `select id, directory from session_v2` → 8 ms;
+   `select id, time_created from session_v2` → 1 ms;
+   `select count(*) from session_message` → 60 ms. An **index is not the lever** the
+   brief's Part 2 lists first — the cost is that the store is walked **twice**
+   (`read_sessions` and `read_session_facts` are two independent full passes) and that
+   1.5 GB of JSON text is parsed in Python. "Read only the columns a section names"
+   also saves nothing here: `data` *is* the column, and both readers already select
+   only what they use.
 
-**Blocks:** the single "Run" button. It dispatches a worker, then has to wait before it can judge and
-record; without a completion signal it can only wait for its timeout (45 min) and then judge whatever
-the worktree holds.
+2. **The board's `revision` is not stable across two requests over an unchanged
+   fixture on the live clock**, which is what Part 1 wants to key its cache on.
+   Two consecutive full builds, live store, nothing touched:
+   `16407392882665465991` → `2237347671887239267` (24.68 s, 21.79 s), and in a second
+   process `10613723927678108716` → `2165094485168883617` (30.00 s, 18.15 s). And the
+   watcher's `revision` is a **monotonic counter** (`_revision += 1` in
+   `Watcher.tick`), not a content number: a memo keyed on it hits only when read from
+   the *same* watcher instance and only until the next tick moves it. Keying on
+   `Watcher.fingerprint_value` (the tuple) is the content key the brief is asking for;
+   keying on `tick()["revision"]` is not. The agent above landed on the same
+   conclusion (`witness.key`), independently — which is the strongest argument that
+   this is the right design and that the two of us must not both write it.
 
-**What was tried.** Polling `orca-orch.json` for the dispatch record. It does not work for a
-terminal-launched worker: after `t1_data` reported `worker_done` and committed `53a8631`, the record
-still reads `status: running`, `finishedAt: null`, no `exitFile`. The record flips only when Orca
-notices the terminal is gone, which is not when the work ends.
+**What I recommend, unchanged and now doubly evidenced.** Options 1–2 of the report
+above. If the coordinator picks "one owner", make it **explicit in the brief**
+(`witness.key` + `views/needs.py` narrowing) so the survivor does not re-derive it,
+and add `tests/test_module_budget.py` to the file list — the budget question in the
+report above is the one thing neither of us can settle by measuring.
 
-**The precise signal exists but is destructive.** `orca orchestration check --run run_...` prints the
-`worker_done` message — and consumes it: a second call answers "No messages." A dashboard that polls it
-would eat the human's inbox, so the current code deliberately does not.
-
-**Options, in my order of preference.**
-
-1. A non-destructive read: `orca orchestration peek --run <id>` (or `check --no-ack`) that prints
-   without consuming. The dashboard polls it every 10 s and stops the moment `worker_done` for the task
-   appears. One CLI flag, no other change.
-2. Have `orca-orch` write the exit marker it already promises (`exitFile`, `finishedAt`) for the
-   terminal launcher too. The record then flips honestly and the page needs no inbox at all.
-3. Let the dashboard own the inbox for fixture runs only: it calls `check` first and re-publishes what
-   it consumed. Cheap, but it makes the page a participant in the message bus instead of a reader —
-   I would rather not without your call.
-
-Until one of these lands, the button works end to end, but the "wait" leg burns its timeout when the
-dispatch record never flips.
-
----
-
-## 6. `?sections=ledger` still opens the store: the two halves of item 3 contradict each other
-
-**Blocks:** the acceptance sentence of `money-truth` item 3 — "Confirm `?sections=ledger` no longer
-opens the store, and say in the report which test proves it".
-
-**Why it cannot be satisfied as written.** The same paragraph also requires the read to "move behind the
-existing labelled snapshot read in `views/state.py` (`SnapshotBuilder._read`), under the label
-`sessions`". That is done: `_sessions` is gone from `harness/app/payload.py`, the builder reads the
-store once under the `sessions` label, and `views/summary.py` takes it off `snapshot.sessions` — the
-module still reads no source, and its public signature lost the `sessions` argument it should never have
-had. But the request path is `build_payload` → `service.snapshot()` → `assemble` → **then**
-`select_sections`, so the snapshot is always built whole, before any section is known. A read behind
-`SnapshotBuilder._read` therefore runs for every request, `?sections=ledger` included. Narrowing the
-reads needs the service to be told which sections are wanted, which `views/sections.py` itself defers
-("Narrowing the reads is the `StateService` work of W4").
-
-**Recommended answer (taken, and what the code does now):** keep the move — it is the stated
-architecture, it puts the store behind the one module allowed to read a source, and it removes the
-ad-hoc read from `payload.py`. Do **not** claim the ledger-only saving. `tests/test_sections.py`
-records the truth in `test_a_ledger_only_request_still_reads_the_store_whole_snapshot`: the store is
-read once, under its own label, and a `ledger` response carries neither the block nor the store.
-
-**The real fix, if the saving matters now:** `build_payload` resolves `sections` first and hands the
-wanted keys to `StateService.snapshot(needs=…)`, which skips a read no requested section names
-(`spendByProject` is the only consumer of `sessions`). That is a `StateService`/`payload` change plus a
-section-to-read map, i.e. a task of its own — larger than a blocker fix in a reviewed block.
-
-
-
----
+**Nothing of mine is in this tree**, so there is nothing to unwind: no commit, no new
+module, no edit outside this questions file. This file is the whole deliverable of
+dispatch `d-20261123180100002-b08b17`.
