@@ -33,6 +33,13 @@ import uuid
 
 from harness.app.realtime import protocol
 
+# How much of a run's output the terminal `job` frame offers, in **raw** UTF-8
+# bytes. Not the frame's budget: `protocol.MAX_BYTES` counts the *serialized*
+# envelope, and escaping (`\n` -> 2, `\r\n` -> 4, `"`/`\\` -> 2, `\x1b` -> 6)
+# inflates real output several times over, so `terminal_frame` shrinks this until
+# the frame fits and this number only decides the first offer.
+OUTPUT_TAIL_BYTES = 2048
+
 # The lab script every allowed mode runs. The path is the absolute one the
 # carrier has always used; `cwd` for every spawn is its directory.
 EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
@@ -55,6 +62,38 @@ def kill_tree(pid):
                        capture_output=True, timeout=20)
     except Exception:  # noqa: BLE001 - best effort, the job is already gone
         pass
+
+
+def output_tail(text, limit=OUTPUT_TAIL_BYTES):
+    """The last `limit` UTF-8 bytes of `text`, cut on a character boundary.
+
+    A blind byte cut can split a multi-byte character; decoding the last `limit`
+    bytes with `ignore` drops that partial character instead.
+    """
+    if not text:
+        return ""
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    return raw[-limit:].decode("utf-8", "ignore")
+
+
+def terminal_frame(fits, text):
+    """A terminal tail whose frame fits `MAX_BYTES` on the wire.
+
+    `fits(tail)` is the protocol's own measurement of the frame carrying that
+    tail - escaping inflates real output past its raw size, so `OUTPUT_TAIL_BYTES`
+    is the starting offer, never the guarantee. The tail is halved (onto a
+    character boundary) until it fits. If `""` still does not fit the frame is
+    unpublishable for a reason other than the tail; `""` is returned and the
+    caller sees the oversized frame.
+    """
+    budget = OUTPUT_TAIL_BYTES
+    while True:
+        tail = output_tail(text, limit=budget) if budget else ""
+        if not tail or fits(tail):
+            return tail
+        budget //= 2
 
 
 class EvalJobs:
@@ -94,25 +133,43 @@ class EvalJobs:
         with self._lock:
             self._publish = publish
 
-    def _publish_job(self, job_id, state, exit_code=None, ok=None):
-        """Send one `job` envelope; nothing a publisher does can reach the job.
+    def _publish_job(self, job_id, state, exit_code=None, ok=None, tail=None):
+        """Send one `job` envelope. True when the publisher received it.
 
-        The envelope is built here so the protocol stays the only shape owner,
-        and the call is inside `try/except Exception`: a bus that is gone, a
-        subscriber that raised while a frame was assembled - none of it is a
-        reason for a run to fail or hang. `revision` is `0`: a job frame is not a
-        state change, so there is no watcher revision to carry.
+        `EnvelopeTooLarge` is narrowed, not swallowed: on a terminal frame it is
+        the tail overflowing the *serialized* budget, so the tail is shrunk
+        (`terminal_frame`, measured with `protocol.job_frame`) until it fits.
+        Every other exception stays swallowed - a broken stream is not a failed
+        eval. `revision` is `0`: a job frame never moves a revision.
         """
         publisher = self._publish
         if publisher is None:
-            return
+            return False
         at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
         at = at[:-6] + "Z" if at.endswith("+00:00") else at
+
+        def fits(text):
+            # The protocol's frame and serializer: only the tail varies here.
+            return protocol.size(protocol.job_frame(
+                0, job_id, state, at, exit_code=exit_code, ok=ok,
+                output_tail=text)) < protocol.MAX_BYTES
+
         try:
-            publisher(protocol.job_envelope(
-                0, job_id, state, at, exit_code=exit_code, ok=ok))
+            text = None if state == protocol.JOB_STARTED else terminal_frame(fits, tail)
+            frame = protocol.job_envelope(0, job_id, state, at, exit_code=exit_code,
+                                         ok=ok, output_tail=text)
+        except protocol.EnvelopeTooLarge:
+            return False  # not the tail: nothing narrower left to publish
+        except Exception:  # noqa: BLE001 - building a frame must not kill the run
+            # `job_frame` rejects an unknown state, `int(exit_code)` rejects a bad
+            # code: none of it may escape into `_run` or into `start()` on the
+            # caller's thread, where it would take the job down without a frame.
+            return False
+        try:
+            publisher(frame)
         except Exception:  # noqa: BLE001 - a broken stream is not a failed eval
-            pass
+            return False
+        return True
 
     def start(self, argv, timeout, meta):
         job_id = uuid.uuid4().hex[:12]
@@ -162,18 +219,25 @@ class EvalJobs:
         with self._lock:
             return dict(self._jobs.get(job_id) or {})
 
-    def _claim_terminal(self, job_id, state, exit_code=None, ok=None):
-        """Publish one terminal frame, the first for this job, and no other.
+    def _claim_terminal(self, job_id, state, exit_code=None, ok=None, tail=None):
+        """Publish this job's one terminal frame, then record the state.
 
-        Only `_run` calls this, so nothing races for the frame; the guard stays
-        because the contract is one frame per job. The flag lives in `_terminal`
-        so `get()` never returns it.
+        Only `_run` calls it, so the guard is for the one-frame contract, not a
+        race. The state is recorded **after** the frame went out and only if it
+        did: a terminal state without its frame leaves the non-polling panel
+        never learning the job finished, and `_terminal` admits no retry. A
+        publisher that raised is not a claim either - the polling route still
+        answers.
         """
         with self._lock:
             if job_id not in self._jobs or job_id in self._terminal:
                 return False
+        if not self._publish_job(job_id, state, exit_code=exit_code, ok=ok, tail=tail):
+            return False
+        with self._lock:
+            if job_id not in self._jobs or job_id in self._terminal:
+                return False
             self._terminal[job_id] = state
-        self._publish_job(job_id, state, exit_code=exit_code, ok=ok)
         return True
 
     def cancel_all(self):
@@ -312,17 +376,19 @@ class EvalJobs:
 
         The record is written first so a poller that sees `done` can already
         read the outcome the frame carries, and the frame comes from the same
-        read that built `update`: `cancelled` or `finished`, never both.
+        read that built `update`: `cancelled` or `finished`, never both. Both
+        carry `output_tail`, cut here from the record the poller reads.
         """
         with self._lock:
             record = self._jobs.get(job_id)
             if record is not None:
                 record.update(update)
+            tail = output_tail((record or {}).get("output"))
         if cancelled:
             return self._claim_terminal(job_id, protocol.JOB_CANCELLED,
-                                        exit_code=None, ok=False)
+                                        exit_code=None, ok=False, tail=tail)
         return self._claim_terminal(job_id, protocol.JOB_FINISHED,
-                                    exit_code=code, ok=update["ok"])
+                                    exit_code=code, ok=update["ok"], tail=tail)
 
     def get(self, job_id):
         with self._lock:
