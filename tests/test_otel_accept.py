@@ -42,7 +42,11 @@ def fake_dispatch_invariants(runtime, session_id, verbose):
 
 def stores(types=None, cost_currency="unknown", tool_labels=("success",), metric_names=None,
            session_values=("ses_a",), task_values=("repo/task",)):
-    """A fake stack holding one complete session, with each argument as the one variation."""
+    """A fake stack holding one complete session, with each argument as the one variation.
+
+    The session check reads Tempo too (the link kind, the redaction of real spans), so every
+    store built here carries one healthy dispatch trace unless a test replaces it.
+    """
     names = types or FIVE_TYPES
     rows = [{"metric": {"type": name}, "value": [0, "7"]} for name in names]
     tool = [{"metric": {label: "true" for label in tool_labels}, "value": [0, "3"]}]
@@ -58,7 +62,47 @@ def stores(types=None, cost_currency="unknown", tool_labels=("success",), metric
         },
         labels={"session_id": list(session_values), "harness_task_key": list(task_values)},
         metric_names=list(metric_names or [HARNESS.TOKEN_SERIES]),
+        traces=[{"traceID": "t1"}],
+        traced={"t1": dispatch_trace()},
     )
+
+
+def prometheus_half():
+    """The Prometheus series a complete session has, keyed exactly as the harness asks."""
+    rows = [{"metric": {"type": name}, "value": [0, "7"]} for name in FIVE_TYPES]
+    return {
+        TOKEN_EXPR: rows,
+        '%s{session_id="%s"}' % (HARNESS.COST_SERIES, SESSION):
+            [{"metric": {"currency": "unknown"}, "value": [0, "0.5"]}],
+        '%s{session_id="%s"}' % (HARNESS.SESSION_SERIES, SESSION):
+            [{"metric": {}, "value": [0, "2"]}],
+        '%s{session_id="%s"}' % (HARNESS.TOOL_SERIES, SESSION):
+            [{"metric": {"success": "true"}, "value": [0, "3"]}],
+    }
+
+
+def span(name, span_id, parent="", **attributes):
+    """One OTLP/JSON span as Tempo returns it: a body with attributes and a parent id."""
+    body = {"name": name, "spanId": span_id,
+            "attributes": [{"key": key.replace("__", "."), "value": {"stringValue": value}}
+                           for key, value in attributes.items()]}
+    if parent:
+        body["parentSpanId"] = parent
+    return body
+
+
+def dispatch_trace(spans=None, resource=None):
+    """One dispatch trace: Orca's `invoke_agent` span, which `dispatch_spans` recognises."""
+    spans = spans or [span("opencode:backend:repo/task", "d1",
+                           gen_ai__operation__name="invoke_agent",
+                           harness__exit_code="0")]
+    resource = resource or {"harness.task_key": "repo/task"}
+    return {"batches": [{
+        "resource": {"attributes": [{"key": key, "value": {"stringValue": value}}
+                                    for key, value in resource.items()]},
+        "scopeSpans": [{"spans": spans}],
+    }]}
+
 
 
 class ExitCodeTests(unittest.TestCase):
@@ -134,27 +178,51 @@ class SessionTests(unittest.TestCase):
         self.assertIn("ttft", str(caught.exception))
 
     def test_a_shared_value_between_the_id_families_fails(self) -> None:
-        with stores(session_values=["shared-value"], task_values=["shared-value"]) as fake:
-            fake.traces = [{"traceID": "t1"}]
-            fake.traced = {"t1": {"batches": [{"resource": {"attributes": [
-                {"key": "harness.task_key", "value": {"stringValue": "repo/task"}}]},
-                "scopeSpans": [{"spans": [{"name": "s", "attributes": [
-                    {"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}},
-                    {"key": "harness.exit_code", "value": {"intValue": "0"}}]}]}]}]}}
+        with stores(session_values=["shared-value"], task_values=["shared-value"]):
             with self.assertRaises(HARNESS.Failed) as caught:
                 HARNESS.check_dispatch_invariants("opencode", SESSION, False)
         self.assertIn("share values", str(caught.exception))
 
     def test_disjoint_families_pass(self) -> None:
-        with stores() as fake:
-            fake.traces = [{"traceID": "t1"}]
-            fake.traced = {"t1": {"batches": [{"resource": {"attributes": [
-                {"key": "harness.task_key", "value": {"stringValue": "repo/task"}}]},
-                "scopeSpans": [{"spans": [{"name": "s", "attributes": [
-                    {"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}},
-                    {"key": "harness.exit_code", "value": {"intValue": "0"}}]}]}]}]}}
+        with stores():
             lines = HARNESS.check_dispatch_invariants("opencode", SESSION, False)
         self.assertTrue(any(line.startswith("DISJOINT") for line in lines), lines)
+
+    def test_a_probe_value_does_not_collide_with_a_label_family(self) -> None:
+        """The harness's own synthetic series may not fail its own disjointness check."""
+        fake = FakeStores.for_module(
+            HARNESS,
+            labels={"session_id": ["shared-value"], "harness_task_key": ["shared-value"]},
+            traces=[{"traceID": "t1"}],
+            traced={"t1": dispatch_trace()},
+        )
+        fake.probe("session_id", "shared-value")
+        with fake:
+            lines = HARNESS.check_dispatch_invariants("opencode", SESSION, False)
+        self.assertTrue(any("shared=0" in line for line in lines), lines)
+
+    def test_an_empty_tempo_fails_the_dispatch_check(self) -> None:
+        """The bug this pins: `none in Tempo` was a passed note, so --session exited 0."""
+        fake = FakeStores.for_module(HARNESS, labels={}, traces=[])
+        with fake:
+            with self.assertRaises(HARNESS.Failed) as caught:
+                HARNESS.check_dispatch_invariants("opencode", SESSION, False)
+        self.assertIn("lost-dispatch-span", str(caught.exception))
+
+    def test_an_empty_tempo_exits_one_from_main(self) -> None:
+        fake = stores()
+        fake.traces = []
+        with fake:
+            code = HARNESS.main(["--runtime", "opencode", "--session", SESSION])
+        self.assertEqual(code, 1)
+
+    def test_an_unreachable_tempo_exits_two_from_main(self) -> None:
+        fake = stores()
+        fake._tempo_search = lambda traceql, limit=20, lookback_s=3600: (_ for _ in ()).throw(
+            HARNESS.Unavailable("Tempo is not answering: refused"))
+        with fake:
+            code = HARNESS.main(["--runtime", "opencode", "--session", SESSION])
+        self.assertEqual(code, 2)
 
     def test_a_dispatch_span_without_exit_code_is_lost(self) -> None:
         with stores() as fake:
@@ -168,13 +236,109 @@ class SessionTests(unittest.TestCase):
         self.assertIn("lost-dispatch-span", str(caught.exception))
 
 
+class RedactionDataTests(unittest.TestCase):
+    """Blocker 3: REDACT is judged on data a store holds, not on the config alone."""
+
+    def _span_with(self, **attributes):
+        return HARNESS.spans_of({"batches": [{"resource": {"attributes": [
+            {"key": "service.name", "value": {"stringValue": "orca-orch"}}]},
+            "scopeSpans": [{"spans": [span("s", "1", **attributes)]}]}]})
+
+    def test_a_span_carrying_a_prompt_key_fails_the_check(self) -> None:
+        fake = stores()
+        fabricated = dispatch_trace()
+        fabricated["batches"][0]["scopeSpans"][0]["spans"].append(
+            span("chat", "c1", parent="d1", **{"gen_ai__prompt": "hello"}))
+        fake.traced = {"t1": fabricated}
+        with fake:
+            with self.assertRaises(HARNESS.Failed) as caught:
+                HARNESS.check_session("opencode", SESSION)
+        self.assertIn("gen_ai.prompt", str(caught.exception))
+
+    def test_a_span_carrying_a_body_key_exits_one_from_main(self) -> None:
+        fake = stores()
+        fabricated = dispatch_trace()
+        fabricated["batches"][0]["scopeSpans"][0]["spans"].append(
+            span("chat", "c1", parent="d1", **{"gen_ai__prompt": "hello"}))
+        fake.traced = {"t1": fabricated}
+        with fake:
+            code = HARNESS.main(["--runtime", "opencode", "--session", SESSION])
+        self.assertEqual(code, 1)
+
+    def test_a_span_carrying_a_message_sub_key_fails_too(self) -> None:
+        """`llm.input_messages.0.content` is the prompt, whatever the bare list name matches."""
+        fake = stores()
+        fabricated = dispatch_trace()
+        fabricated["batches"][0]["scopeSpans"][0]["spans"].append(
+            span("chat", "c1", parent="d1",
+                 **{"llm__input_messages__0__content": "the whole prompt"}))
+        fake.traced = {"t1": fabricated}
+        with fake:
+            code = HARNESS.main(["--runtime", "opencode", "--session", SESSION])
+        self.assertEqual(code, 1)
+
+    def test_an_event_attribute_is_checked_as_well(self) -> None:
+        span_with_event = span("chat", "c1", parent="d1")
+        span_with_event["events"] = [{"name": "prompt", "attributes": [
+            {"key": "llm.output_messages.0.content",
+             "value": {"stringValue": "the answer"}}]}]
+        found = HARNESS.redaction_violations(
+            self._span_with() + HARNESS.spans_of({"batches": [{
+                "resource": {}, "scopeSpans": [{"spans": [span_with_event]}]}]}),
+            [])
+        self.assertTrue([row for row in found if "llm.output_messages.0.content" in row], found)
+
+    def test_a_clean_span_set_passes_and_a_shape_key_is_not_a_violation(self) -> None:
+        clean = self._span_with(**{"gen_ai__operation__name": "chat",
+                                   "text__type": "assistant",
+                                   "llm__token_count__prompt": "12"})
+        clean += HARNESS.spans_of(dispatch_trace())
+        self.assertEqual(HARNESS.redaction_violations(clean, ["session_id", "type"]), [])
+
+    def test_a_long_value_under_a_bare_text_key_is_a_violation(self) -> None:
+        spans = self._span_with(**{"text": "x" * (HARNESS.REDACT_VALUE_MIN_CHARS + 1)})
+        self.assertTrue(HARNESS.redaction_violations(spans, []))
+
+    def test_a_label_named_after_a_body_key_is_a_violation(self) -> None:
+        found = HARNESS.redaction_violations([], ["session_id", "gen_ai.prompt"])
+        self.assertEqual(found, ["label gen_ai.prompt"])
+
+
+class DispatchModeTests(unittest.TestCase):
+    """`--dispatch` reads one trace and prints the kind computed from it."""
+
+    def test_a_dispatch_mode_runs_end_to_end_and_computes_its_own_kind(self) -> None:
+        spans = [span("dispatch", "d1", gen_ai__operation__name="invoke_agent",
+                      harness__exit_code="0"),
+                 span("chat", "c1", parent="d1", gen_ai__operation__name="chat",
+                      session_id=SESSION),
+                 span("execute_tool", "c2", parent="d1",
+                      gen_ai__operation__name="execute_tool")]
+        trace = dispatch_trace(spans, resource={"harness.task_key": "repo/task",
+                                                "harness.dispatch_id": "d-1"})
+        fake = FakeStores.for_module(HARNESS, labels={"session_id": [SESSION]},
+                                     traces=[{"traceID": "t1"}], traced={"t1": trace},
+                                     series=stores().series)
+        with fake:
+            lines = HARNESS.check_dispatch("d-1", "opencode", False)
+        self.assertTrue(any(line.startswith("TOKENS ") for line in lines), lines)
+        self.assertTrue(any(line.startswith("LINK_KIND ") for line in lines), lines)
+        self.assertTrue(any(line.startswith("DISPATCH_LINK d-1 trace=attribute")
+                            for line in lines), lines)
+
+    def test_an_unknown_dispatch_id_is_a_failed_assertion(self) -> None:
+        with stores():
+            with self.assertRaises(HARNESS.Failed):
+                HARNESS.check_dispatch("d-missing", "opencode", False)
+
+
 class ClaimTests(unittest.TestCase):
-    def test_alone_holds_for_a_runtime_the_file_does_not_list(self) -> None:
+    def test_alone_holds_for_a_dispatch_trace_with_no_children(self) -> None:
         with stores():
             lines = HARNESS.check_claim("opencode", "alone")
         self.assertTrue(any("ALONE holds" in line for line in lines), lines)
 
-    def test_nested_without_a_recorded_link_names_the_cell(self) -> None:
+    def test_nested_needs_a_span_the_predicates_would_not_accept(self) -> None:
         with stores():
             with self.assertRaises(HARNESS.Failed) as caught:
                 HARNESS.check_claim("opencode", "nested")
@@ -183,10 +347,77 @@ class ClaimTests(unittest.TestCase):
         self.assertIn("link_kind", message)
         self.assertIn("alone", message)
 
-    def test_attribute_without_a_recorded_link_fails_too(self) -> None:
+    def test_attribute_without_a_resource_dispatch_id_fails_too(self) -> None:
         with stores():
             with self.assertRaises(HARNESS.Failed):
                 HARNESS.check_claim("kiro", "attribute")
+
+    def test_a_claim_without_a_trace_is_unavailable(self) -> None:
+        fake = stores()
+        fake.traces = []
+        with fake:
+            with self.assertRaises(HARNESS.Unavailable):
+                HARNESS.check_claim("opencode", "alone")
+
+
+class ComputedLinkTests(unittest.TestCase):
+    """R4.4 as the trace computes it: `nested`, `attribute`, `alone`."""
+
+    def kind_of(self, spans, resource=None):
+        return HARNESS.compute_link_kind(spans, "d1")
+
+    def test_an_llm_child_and_a_tool_child_are_nested(self) -> None:
+        spans = [span("dispatch", "d1", gen_ai__operation__name="invoke_agent"),
+                 span("chat", "c1", parent="d1", gen_ai__operation__name="chat"),
+                 span("execute_tool", "c2", parent="d1",
+                      gen_ai__operation__name="execute_tool")]
+        self.assertEqual(self.kind_of(spans), "nested")
+
+    def test_an_llm_child_alone_is_not_nested(self) -> None:
+        spans = [span("dispatch", "d1", gen_ai__operation__name="invoke_agent"),
+                 span("chat", "c1", parent="d1", gen_ai__operation__name="chat")]
+        self.assertEqual(self.kind_of(spans), "alone")
+
+    def test_a_sibling_carrying_the_dispatch_id_is_an_attribute_link(self) -> None:
+        spans = [span("dispatch", "d1", gen_ai__operation__name="invoke_agent"),
+                 span("other", "s1", gen_ai__operation__name="chat")]
+        self.assertEqual(HARNESS.compute_link_kind(spans, "d1"), "alone")
+        self.assertEqual(self.kind_of(spans), "alone")
+        wrapper = dispatch_trace(resource={"harness.task_key": "repo/task",
+                                           "harness.dispatch_id": "d-1"})
+        listed = HARNESS.spans_of(wrapper)
+        self.assertEqual(HARNESS.compute_link_kind(listed, "d1"), "attribute")
+
+    def test_the_predicate_comes_from_the_file_not_from_a_literal(self) -> None:
+        """`chat` is an LLM span only because predicates.json says so."""
+        spans = [span("dispatch", "d1", gen_ai__operation__name="invoke_agent"),
+                 span("chat", "c1", parent="d1", gen_ai__operation__name="chat"),
+                 span("execute_tool", "c2", parent="d1",
+                      gen_ai__operation__name="execute_tool")]
+        narrowed = HARNESS.predicates()
+        narrowed["llm_span"] = {"all": [{"attr": "gen_ai.operation.name", "in": ["never"]}]}
+        self.assertEqual(HARNESS.compute_link_kind(spans, "d1", preds=narrowed), "alone")
+
+    def test_an_unknown_clause_fails_instead_of_reading_as_alone(self) -> None:
+        spans = [span("dispatch", "d1", gen_ai__operation__name="invoke_agent")]
+        broken = HARNESS.predicates()
+        broken["llm_span"] = {"all": [{"attr": "x", "matches": "y"}]}
+        with self.assertRaises(HARNESS.Failed):
+            HARNESS.compute_link_kind(spans, "d1", preds=broken)
+
+    def test_check_claim_compares_the_file_with_the_trace(self) -> None:
+        spans = [span("dispatch", "d1", gen_ai__operation__name="invoke_agent",
+                      harness__exit_code="0"),
+                 span("chat", "c1", parent="d1", gen_ai__operation__name="chat"),
+                 span("execute_tool", "c2", parent="d1",
+                      gen_ai__operation__name="execute_tool")]
+        fake = FakeStores.for_module(HARNESS, labels={}, traces=[{"traceID": "t1"}],
+                                     traced={"t1": dispatch_trace(spans)})
+        with fake:
+            lines = HARNESS.check_claim("opencode", "nested")
+        self.assertTrue(any("trace=nested" in line and "file=alone" in line for line in lines),
+                        lines)
+        self.assertTrue(any(line.startswith("FILE_DISAGREES") for line in lines), lines)
 
 
 class TemplateTests(unittest.TestCase):

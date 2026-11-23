@@ -4,9 +4,15 @@ The harness talks to three live stores, so the test loads the module once by pat
 stubs the module-level readers (`prom_series`, `prom_label_values`, `prom_metric_names`,
 `tempo_search`, `http`). Nothing here opens a socket, and the harness itself is never
 edited: the stubs live for the length of a `with` block only.
+
+`http` is stubbed at the transport, not at the reader: `prom_probe_values` reaches Prometheus
+through `/api/v1/series`, so the fake answers that route from `match` the way the real store
+does - a selector in, one label set per matching series out, and no rows for a selector it
+was never told about.
 """
 import importlib.util
 import json
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,13 +30,16 @@ class FakeStores:
     """Prometheus, Tempo and Grafana answering from dictionaries, for one `with` block."""
 
     def __init__(self, series=None, labels=None, metric_names=None, grafana=None, traces=None,
-                 traced=None):
+                 traced=None, match=None):
         self.series = series or {}
         self.labels = labels or {}
         self.metric_names = metric_names if metric_names is not None else []
         self.grafana = grafana or {}
         self.traces = traces or []
         self.traced = traced or {}
+        # `/api/v1/series?match[]=…` answers: a selector -> the label sets it matches. An
+        # absent selector matches nothing, which is "this harness left no probe residue".
+        self.match = match or {}
         self.calls: list[tuple[str, str]] = []
         self._saved: dict = {}
         self.module = None
@@ -65,9 +74,21 @@ class FakeStores:
         self.calls.append(("http", url))
         if "/api/ds/query" in url:
             return 200, json.dumps({"results": self.grafana}).encode()
+        if "/api/v1/series" in url:
+            # `prom_probe_values` asks which label values the harness's own probes carry:
+            # the selector is the `match[]` argument, and `data` is one label set per series.
+            selector = urllib.parse.parse_qs(
+                urllib.parse.urlsplit(url).query).get("match[]", [""])[0]
+            rows = self.match.get(selector, [])
+            return 200, json.dumps({"status": "success", "data": rows}).encode()
         if "/api/traces/" in url:
             return 200, json.dumps(self.traced.get(url.rsplit("/", 1)[-1], {})).encode()
         raise AssertionError("unexpected request: " + url)
+
+    def probe(self, label, value):
+        """Make `label=value` exist on a series the harness wrote, under the probe job."""
+        selector = '{job="otel-accept-probe"}'
+        self.match.setdefault(selector, []).append({label: value, "job": "otel-accept-probe"})
 
     @classmethod
     def for_module(cls, module, **kwargs):

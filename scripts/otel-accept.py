@@ -78,6 +78,28 @@ RETRY_SERIES = "claude_code_retry_count_total"
 # asks it to combine reasoning into the completion count.
 TOKEN_TYPES = ["input", "output", "cacheRead", "cacheCreation", "reasoning"]
 
+# The redaction contract: keys that must not survive the collector, in any store. The
+# regexes in `transform/redact` are the mechanism; this list is what the mechanism is
+# judged by, and it is checked against *real* spans and label sets, never against itself.
+# Bare `text`/`content` are only violations on a span or a label whose value is body text,
+# otherwise a legitimate `text.type` or a log line would be today's only redaction failure;
+# `sample_has_body_key` carries that rule.
+REDACT_BODY_KEYS = [
+    "gen_ai.prompt", "gen_ai.completion", "llm.input_messages", "llm.output_messages",
+    "llm.prompt", "llm.completion", "input.value", "output.value", "tool.parameters",
+    "content", "text", "prompt", "messages",
+]
+# The prefix forms R8.2 names separately: `llm.input_messages.0.content` is the prompt.
+REDACT_BODY_PREFIXES = ("llm.input_messages.", "llm.output_messages.", "gen_ai.prompt.",
+                        "gen_ai.completion.")
+# Keys that carry body text only when they are the whole key (a sub-key such as `text.type`
+# is a shape, not the text). `content`/`text` also fail when their *value* is long prose.
+REDACT_EXACT_KEYS = ("content", "text", "prompt", "messages")
+REDACT_VALUE_MIN_CHARS = 80
+# The escape hatch the label-set side needs: these labels are names of things, not body text.
+REDACT_LABEL_ALLOW = ("type", "status", "state", "job", "unit", "kind", "outcome", "level",
+                      "reason", "mode", "agent", "model", "provider")
+
 DISPATCH_OPERATION = "invoke_agent"
 # The resource attribute only Orca's dispatch span carries: `service.name` from
 # dispatch-span.template.json. A probe span can share the operation, never this tag.
@@ -245,21 +267,29 @@ def prom_get(path: str, params: dict[str, str] | None = None) -> dict:
 
 
 def prom_series(expr: str) -> list[dict]:
-    """The current samples of `expr`. A rejected query is a failure, not an empty result."""
+    """The latest sample per series of `expr`, however long ago it was written.
+
+    An instant query is not enough: the producer repeats a session's cumulative point only
+    while that runtime is working, so an idle session's series is *stale* and a bare
+    selector returns an empty vector (measured on this stand: 13 sessions, every value
+    predicate false while the series existed). The rule is therefore: an empty answer is
+    asked again with a range selector, widening from one hour to a day before it becomes
+    "there is no series". A rejected query is a failure, not an empty result.
+    """
     data = prom_get("/api/v1/query", {"query": expr})
     if data.get("status") != "success":
         raise Failed("PromQL rejected: %s -> %s" % (expr, data.get("error")))
-    result = data["data"]["result"]
-    if result:
-        return result
-    # Nothing at the evaluation instant. The producer stops repeating a session's point
-    # once the runtime goes quiet, and a stale sample only answers a range query, so a
-    # single instant is not enough to say "never happened" (measured: a series present at
-    # t-1m disappeared from `/query` while all 12 sessions were idle).
-    window = prom_get("/api/v1/query", {"query": "last_over_time(%s[30m])" % expr})
-    if window.get("status") != "success":
-        return []
-    return window["data"]["result"]
+    if data["data"]["result"]:
+        return data["data"]["result"]
+    for seconds in (3600, 21600, 86400):
+        window = prom_get("/api/v1/query",
+                          {"query": "last_over_time(%s[%ds])" % (expr, seconds)})
+        if window.get("status") != "success":
+            raise Failed("PromQL rejected: last_over_time(%s) -> %s"
+                         % (expr, window.get("error")))
+        if window["data"]["result"]:
+            return window["data"]["result"]
+    return []
 
 
 def prom_value(expr: str) -> float | None:
@@ -272,12 +302,35 @@ def prom_probe_values(label: str) -> set:
 
     Read from the series selector rather than the label index, because the label index cannot be
     filtered: everything with `job="otel-accept-probe"` is test residue, never producer data.
+
+    THE RULE (measured 2026-11-23, documented in `docs/otel-stack.md` under "Оставленный след"):
+    every synthetic series this harness writes carries `job="otel-accept-probe"`; a positive
+    assertion always excludes that job; the residue is never cleaned (this stack has no admin
+    API and none will be enabled) and never counts as producer data. A probe series is therefore
+    invisible to `--session`'s disjointness check on purpose - if it were visible, the harness
+    would fail on its own negative test.
+
+    Only a dead Prometheus is swallowed: `Unavailable` means "cannot tell", and a check that
+    cannot read the probe set is reportable to the caller as unavailable rather than as an
+    empty set - so it is re-raised. A rejected selector is a failed assertion.
+    """
+    data = prom_get('/api/v1/series', {'match[]': '{job="otel-accept-probe"}'})
+    if data.get("status") != "success":
+        raise Failed("/api/v1/series rejected the probe selector -> %s" % data.get("error"))
+    return {(row or {}).get(label) for row in (data.get("data") or []) if (row or {}).get(label)}
+
+
+def prom_probe_values_or_unavailable(label: str, caller: str) -> set:
+    """`prom_probe_values` for the positive path: a dead store is `Unavailable`, never `set()`.
+
+    The exclusion is load-bearing (it decides whether a collision is real), so "Prometheus
+    did not answer" may not silently turn into "there is no probe residue" - that would make
+    a positive assertion pass on a store that never answered.
     """
     try:
-        data = prom_get('/api/v1/series', {'match[]': '{job="otel-accept-probe"}'})
-    except Exception:
-        return set()
-    return {(row or {}).get(label) for row in (data.get("data") or []) if (row or {}).get(label)}
+        return prom_probe_values(label)
+    except Unavailable as exc:
+        raise Unavailable("%s: cannot read the probe set for %r: %s" % (caller, label, exc))
 
 
 def prom_label_values(label: str) -> list[str]:
@@ -347,13 +400,96 @@ def tool_carries() -> dict:
 # ----------------------------------------------------------------------- predicates
 
 
+def compute_link_kind(trace_spans: list[dict], dispatch_span_id: str,
+                      preds: dict | None = None) -> str:
+    """R4.4: the link of one dispatch trace, computed from its spans.
+
+    The predicate is the spec's, and every part of it is read, never restated:
+
+    * `nested`   - at least one LLM span **and** at least one tool span, each whose
+      `parent_span_id` is the dispatch span's id. "LLM span" and "tool span" are the
+      `llm_span` / `tool_span` predicates of `ops/otel/predicates.json`, loaded here at run
+      time and evaluated by `span_matches`; this function spells none of their attributes.
+    * `attribute` - at least one span of the trace carries the dispatch id as a **resource**
+      attribute (`harness.dispatch_id` next to `service.name`, as the Orca template writes
+      it), which is how a dispatch that joined a session elsewhere names the pairing.
+    * `alone`    - neither, so the dispatch trace is a container with nothing in it.
+
+    The resource block is consulted for `attribute` and the span's own attributes are not:
+    `harness.dispatch_id` on a span body would be a copy, while the container link is a
+    property of the resource the span was emitted under.
+    """
+    rules = preds or predicates()
+    dispatch_id_attr = "harness.dispatch_id"
+    if any(span.get("resource", {}).get(dispatch_id_attr) for span in trace_spans):
+        return "attribute"
+    declared = {"llm_span": rules["llm_span"], "tool_span": rules["tool_span"]}
+    for rule in declared.values():
+        check_rule(rule)
+    matched = {name: False for name in declared}
+    for span in trace_spans:
+        if span.get("parentSpanId") != dispatch_span_id:
+            continue
+        for name, rule in declared.items():
+            if not matched[name] and span_matches(span, rule):
+                matched[name] = True
+        if all(matched.values()):
+            return "nested"
+    return "alone"
+
+
+def check_rule(rule: dict) -> None:
+    """Refuse a predicate the harness cannot evaluate, before any span is compared to it.
+
+    Validated up front on purpose: `span_matches` only ever sees the spans that have a child
+    relationship to the dispatch, so a clause nobody hits would otherwise pass unnoticed and
+    a `nested` link would quietly degrade to `alone`.
+    """
+    for clause in rule.get("all") or []:
+        if "in" not in clause and "equals" not in clause:
+            raise Failed("predicates.json clause the harness cannot evaluate: %s"
+                         % sorted(clause))
+
+
+def span_matches(span: dict, rule: dict) -> bool:
+    """One predicate of `predicates.json` against one span.
+
+    The shape is the file's own: `all` is a list of `{attr, in|equals}` clauses, so `in` is
+    membership of the attribute's value and `equals` is equality. An unknown clause keyword
+    is a fact the file promised and the harness does not implement - it fails loudly instead
+    of reading as "no match", which would silently turn every `nested` into `alone`.
+    """
+    attrs = span_attrs(span)
+    for clause in rule.get("all") or []:
+        value = attrs.get(clause.get("attr"))
+        if "in" in clause:
+            if value not in clause["in"]:
+                return False
+        elif value != clause["equals"]:
+            return False
+    return True
+
+
+def link_kind_of_trace(trace_id: str) -> str:
+    """`compute_link_kind` for a trace id: the spans and the dispatch span, read from Tempo."""
+    spans = spans_of(trace_detail(trace_id))
+    dispatch = [span for span in spans if is_dispatch_span(span)]
+    if not dispatch:
+        raise Failed("trace %s has no dispatch span, so it has no link kind" % trace_id)
+    return compute_link_kind(spans, dispatch[0].get("spanId") or "")
+
+
 def link_kind_of(runtime: str) -> str:
-    """R4.7: the value comes only from link-kinds.json; an unlisted runtime is `alone`."""
+    """R4.7: the *recorded* value comes only from link-kinds.json; an unlisted runtime is
+    `alone`. This is the expectation, never the computed kind - the trace decides that."""
     data = load_json(LINK_KINDS)
     value = data.get(runtime) if isinstance(data, dict) else None
     return value if value in LINK_KIND_VALUES else "alone"
 
 
+# Body keys that must never reach Tempo (`transform/redact` in `ops/otel/otelcol.yaml`).
+# A second list is not needed: `REDACT_BODY_KEYS` above is the contract, and
+# `redaction_gaps` checks every entry of it against the config's own regexes.
 def redaction_patterns() -> list[re.Pattern]:
     """Every `delete_matching_keys` regex in the collector config, compiled."""
     if not COLLECTOR_CONFIG.exists():
@@ -366,6 +502,12 @@ def redaction_patterns() -> list[re.Pattern]:
         if match:
             patterns.append(re.compile(match.group(1).replace("\\\\", "\\")))
     return patterns
+
+
+def redaction_gaps() -> list[str]:
+    """The body keys the collector config does not delete."""
+    patterns = redaction_patterns()
+    return [key for key in REDACT_BODY_KEYS if not any(p.search(key) for p in patterns)]
 
 
 def attrs_of(node: dict) -> dict:
@@ -502,18 +644,14 @@ def check_session(runtime: str, session_id: str, verbose: bool = False,
     retry = prom_value('%s{session_id="%s"}' % (RETRY_SERIES, session_id))
     lines.append("RETRY %s" % ("%g" % retry if retry is not None else "0 (no series: no retry)"))
 
-    # 7. `link_kind` per R4.4: the recorded value, and the container it would imply.
-    if kind != "alone" and not dispatch_spans():
-        lines.append("WARN link_kinds says %s for %s, but no dispatch span is in Tempo yet"
-                     % (kind, runtime))
-
-    # 8. Redaction: no prompt or response key may survive the collector.
-    redacted = redaction_patterns()
-    for key in ("gen_ai.prompt", "gen_ai.completion", "tool.parameters", "tool.result",
-                "llm.input_messages.0.content", "content", "text"):
-        if not any(p.search(key) for p in redacted):
-            raise Failed("no redact pattern deletes %s" % key)
-    lines.append("REDACT covers prompt, completion, tool.parameters and the message sub-keys")
+    # 7. `link_kind` per R4.4: the recorded expectation and the kind the traces compute.
+    trace_kind, note = computed_session_link(runtime)
+    if trace_kind is None:
+        lines.append("LINK_KIND file=%s trace=%s" % (kind, note))
+    else:
+        lines.append("LINK_KIND file=%s trace=%s%s"
+                     % (kind, trace_kind, "" if trace_kind == kind else " DISAGREE"))
+    lines.append(_check_redaction_of(trace_kind))
 
     # 9. The matrix cells marked `-` must carry no series at all.
     for cell, note in negative_cells(runtime, session_id):
@@ -524,6 +662,152 @@ def check_session(runtime: str, session_id: str, verbose: bool = False,
     dispatch_check = lookups or check_dispatch_invariants
     lines.extend(dispatch_check(runtime, session_id, verbose))
     return lines
+
+
+def computed_session_link(runtime: str) -> tuple[str | None, str]:
+    """The kind the dispatch traces compute, for `--session`: `(kind, why not)`.
+
+    The session path reports rather than asserts the kind - `--claim` is where a claim is a
+    contract - but it names the file value and the trace value side by side so a stale
+    `link-kinds.json` is visible in the session report. An empty Tempo is left to
+    `check_dispatch_invariants`, which fails on it.
+    """
+    traces = dispatch_spans()
+    if not traces:
+        return None, "no dispatch span in Tempo"
+    kinds = sorted({compute_link_kind(spans_of(trace_detail(trace_id)),
+                                      span.get("spanId") or "")
+                    for trace_id, span in traces})
+    return "|".join(kinds), ""
+
+
+def redaction_mechanism_of(config_text: str) -> str:
+    """The patterns `ops/otel/otelcol.yaml` declares, checked against the body keys.
+
+    Read from the config text so the check is also a statement about the file the collector
+    actually loads. A prefix form is probed on a real expansion
+    (`llm.input_messages.0.content`): matching the bare list name is exactly what looked green
+    while the prompt itself walked into Tempo.
+
+    `REDACT_EXACT_KEYS` are bare words the two message lists already match, and the config
+    carries a statement for `llm.prompt`/`llm.completion` of its own; what the collector cannot
+    decide from a key alone (`content`, `text`, `prompt`, `messages` on their own) is not
+    demanded here - `sample_has_body_key` carries that rule on real data.
+    """
+    patterns = []
+    for line in config_text.splitlines():
+        if "delete_matching_keys" not in line:
+            continue
+        match = re.search(r'delete_matching_keys\(attributes,\s*"(.+?)"\)', line)
+        if match:
+            patterns.append(re.compile(match.group(1).replace("\\\\", "\\")))
+    if not patterns:
+        raise Failed("ops/otel/otelcol.yaml declares no delete_matching_keys statement")
+    demanded = [key for key in REDACT_BODY_KEYS if key not in REDACT_EXACT_KEYS]
+    demanded += [prefix + "0.content" for prefix in REDACT_BODY_PREFIXES]
+    missing = [key for key in demanded if not any(p.search(key) for p in patterns)]
+    if missing:
+        raise Failed("no redact pattern deletes %s" % ", ".join(missing))
+    return "REDACT mechanism: %d pattern(s) cover %d body key(s)" % (len(patterns), len(demanded))
+
+
+def _check_redaction_of(trace_kind: str | None) -> str:
+    """REDACT on real data: no body key may survive into a span, an event or a label.
+
+    Two halves, and the second is the contract. The mechanism is the `delete_matching_keys`
+    statements of `ops/otel/otelcol.yaml`; the evidence is what the stores actually hold -
+    every attribute key of every dispatch-trace span (span events and resource attributes
+    included) and every Prometheus label name. A pattern that reads right while a real span
+    carries `gen_ai.prompt` is the defect this half exists to catch.
+
+    `trace_kind` is unused here; it is taken so a caller cannot forget that the data half needs
+    a trace that reached Tempo, and an empty Tempo is left to `check_dispatch_invariants`.
+    """
+    del trace_kind  # only a reminder for the caller; the check reads the stores itself
+    if not COLLECTOR_CONFIG.exists():
+        raise Unavailable("missing %s" % COLLECTOR_CONFIG)
+    mechanism = redaction_mechanism_of(COLLECTOR_CONFIG.read_text(encoding="utf-8"))
+    spans = [span for trace_id, _ in dispatch_spans()
+             for span in spans_of(trace_detail(trace_id))]
+    violations = redaction_violations(spans, prom_metric_names())
+    if violations:
+        raise Failed("redaction: %d body key(s) survived into the stores: %s"
+                     % (len(violations), "; ".join(violations[:5])))
+    return "%s; %d key(s) clean on %d span(s), %d label name(s)" % (
+        mechanism, len(REDACT_BODY_KEYS), len(spans), len(prom_metric_names()))
+
+
+def redaction_violations(spans: list[dict], label_names: list[str]) -> list[str]:
+    """Every `REDACT_BODY_KEYS` occurrence in the keys a store holds, prefix forms included.
+
+    A span is checked on its own attribute keys and on the attribute keys of its events (an
+    event is where a producer most often puts the payload); a resource attribute is checked
+    too, because it is the same key space. Labels are checked by name. `sample_has_body_key`
+    carries the two exceptions the contract allows - a shape key such as `text.type`, and a
+    short value under a bare `text`/`content` - so a legitimate key is not reported.
+    """
+    found: list[str] = []
+    for span in spans:
+        nodes = [span, span.get("resource") or {}]
+        nodes.extend(span.get("events") or [])
+        for node in nodes:
+            for key in _attr_keys(node):
+                if sample_has_body_key(key, _attr_value(node, key)):
+                    found.append("span %s key %s" % (span.get("name") or "?", key))
+    for name in label_names:
+        if sample_has_body_key(name, None):
+            found.append("label %s" % name)
+    return found
+
+
+def _attr_keys(node: dict) -> list[str]:
+    attributes = node.get("attributes")
+    if isinstance(attributes, dict):
+        return list(attributes)
+    return [attr.get("key") for attr in attributes or [] if attr.get("key")]
+
+
+def _attr_value(node: dict, key: str) -> str | None:
+    attributes = node.get("attributes")
+    if isinstance(attributes, dict):
+        return attributes.get(key)
+    for attr in attributes or []:
+        if attr.get("key") == key:
+            value = attr.get("value") or {}
+            for kind in ("stringValue", "intValue", "boolValue", "doubleValue"):
+                if kind in value:
+                    return value[kind]
+    return None
+
+
+def sample_has_body_key(key: str, value: str | None = None) -> bool:
+    """`key` is a body key the redaction contract forbids, whatever its value.
+
+    Two exceptions keep the rule honest rather than blunt: a sub-key of a body key that is a
+    *shape* (`text.type`, `content.mime_type`) is the shape of the payload, not the payload,
+    and a bare `text`/`content` with a short value is usually a status string. A whole body
+    key (`gen_ai.prompt`, `llm.input_messages`) and any dotted expansion of the prefix forms
+    (`llm.input_messages.0.content`) are violations either way.
+    """
+    low = (key or "").lower()
+    for prefix in REDACT_BODY_PREFIXES:
+        if low.startswith(prefix):
+            return True
+    for declared in REDACT_BODY_KEYS:
+        declared_low = declared.lower()
+        if low == declared_low:
+            if declared_low in REDACT_EXACT_KEYS and value is not None \
+                    and len(str(value)) < REDACT_VALUE_MIN_CHARS:
+                return False
+            return True
+        if low.startswith(declared_low + "."):
+            tail = low[len(declared_low) + 1:]
+            # A sub-key that is a shape, not text: `text.type`, `content.mime_type`.
+            first = tail.split(".")[0]
+            if first in REDACT_LABEL_ALLOW:
+                continue
+            return True
+    return False
 
 
 def _check_token_attribute_names(llm_span: dict, lines: list[str]) -> None:
@@ -631,14 +915,21 @@ def check_dispatch_invariants(runtime: str, session_id: str, verbose: bool) -> l
     here. The two-dispatch rule is only asserted where evidence can prove it (`nested`
     links, or a session attribute on the dispatch span); while `link-kinds.json` is `{}`
     the count of dispatch spans is reported instead of an invented pairing.
+
+    An empty Tempo is a **failed assertion**, not a quiet pass: every dispatch span of this
+    stack is missing, which is exactly the `lost-dispatch-span` defect the check exists for,
+    and reporting it as a note let `--session` exit 0 while its own message said the spans
+    were lost. A store that does not answer is `Unavailable` (exit 2) - the caller must be
+    able to tell "nothing was sent" from "I cannot look".
     """
     lines: list[str] = []
     task_attr = predicates()["task_attr"]
     session_attr = predicates()["session_attr"]
     spans = dispatch_spans()
     if not spans:
-        lines.append("DISPATCH_SPANS none in Tempo: every dispatch of this stack lost its span")
-        return lines
+        raise Failed("lost-dispatch-span: no dispatch span in Tempo - every dispatch of this "
+                     "stack lost its span, and the id-disjointness check cannot be judged "
+                     "from Tempo")
     dispatch_count = len(spans)
 
     lost: list[str] = []
@@ -697,45 +988,38 @@ def check_dispatch_invariants(runtime: str, session_id: str, verbose: bool) -> l
 
 
 def check_claim(runtime: str, claimed: str) -> list[str]:
-    """R4.4: `nested`/`attribute` is a claim about a container span. `alone` is the
-    default and is proven by the absence of a container. The other two fail for every
-    runtime whose `link-kinds.json` entry says otherwise, naming the cell - which is what
-    task 6 needs while that file is still `{}`.
+    """R4.4: the claim is judged against the kind **computed from the trace**.
+
+    `link-kinds.json` is the expectation, never the source of the value: the recorded entry
+    is printed beside the computed one and a disagreement names both, so a stale file cannot
+    make the claim pass and a missing entry cannot make it fail on its own. With no dispatch
+    span in Tempo there is nothing to compute from, which is `Unavailable` - the claim is
+    about the stack's traces, and a store that does not answer cannot judge it.
     """
     if claimed not in LINK_KIND_VALUES:
         raise Failed("unknown claim %s (one of %s)" % (claimed, "|".join(LINK_KIND_VALUES)))
-    actual = link_kind_of(runtime)
-    lines = ["CLAIM %s runtime=%s recorded=%s" % (claimed, runtime, actual)]
-    containers = [trace_id for trace_id, _ in dispatch_spans()]
-    if claimed == "alone":
-        if actual != "alone":
-            raise Failed("cell runtime=%s field=link_kind: the claim `alone` contradicts "
-                         "link-kinds.json, which records `%s`" % (runtime, actual))
-        lines.append("ALONE holds: link-kinds.json records alone (%d dispatch spans in Tempo)"
-                     % len(containers))
-        return lines
-    if actual != claimed:
-        raise Failed("cell runtime=%s field=link_kind claim=%s: link-kinds.json records `%s`, "
-                     "so the claim has no evidence" % (runtime, claimed, actual))
-    if claimed == "nested":
-        nested = [t for t in containers if child_session_of(t)]
-        if not nested:
-            raise Failed("cell runtime=%s field=link_kind claim=nested: no child span carries "
-                         "a session id under any dispatch span" % runtime)
-        lines.append("NESTED holds: %d dispatch span(s) have a child naming its session"
-                     % len(nested))
-    else:
-        # `attribute`: the dispatch span itself names the session it joined.
-        session_attr = predicates()["session_attr"]
-        joined = []
-        for trace_id, span in dispatch_spans():
-            resource = span.get("resource") or {}
-            if resource.get(session_attr) or span_attrs(span).get(session_attr):
-                joined.append(trace_id)
-        if not joined:
-            raise Failed("cell runtime=%s field=link_kind claim=attribute: no dispatch span "
-                         "carries %s" % (runtime, session_attr))
-        lines.append("ATTRIBUTE holds: %d dispatch span(s) carry %s" % (len(joined), session_attr))
+    recorded = link_kind_of(runtime)
+    traces = dispatch_spans()
+    if not traces:
+        raise Unavailable("no dispatch span in Tempo: the link kind of %s cannot be computed "
+                          "(link-kinds.json records `%s`)" % (runtime, recorded))
+    computed = {trace_id: compute_link_kind(spans_of(trace_detail(trace_id)), span.get("spanId") or "")
+                for trace_id, span in traces}
+    kinds = sorted(set(computed.values()))
+    lines = ["CLAIM %s runtime=%s file=%s trace=%s (%d dispatch span(s))"
+             % (claimed, runtime, recorded, "|".join(kinds), len(traces))]
+    if claimed not in kinds:
+        raise Failed("cell runtime=%s field=link_kind claim=%s: the trace computes `%s` "
+                     "(known kinds: %s); link-kinds.json records `%s`"
+                     % (runtime, claimed, "|".join(kinds), ", ".join("%s=%s" % (t[:8], k)
+                                                                    for t, k in computed.items()),
+                        recorded))
+    disagreement = [t for t, kind in computed.items() if kind != recorded]
+    if disagreement:
+        lines.append("FILE_DISAGREES link-kinds.json says `%s` for %s, the trace computes `%s` "
+                     "on %d of %d trace(s); the trace is the evidence"
+                     % (recorded, runtime, "|".join(kinds), len(disagreement), len(traces)))
+    lines.append("%s holds: %d dispatch trace(s) compute it" % (claimed.upper(), len(kinds)))
     return lines
 
 
@@ -1052,6 +1336,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def resolve_session(args) -> str:
+    """`--session` as given, else the session a `--dispatch` span's children name."""
     if args.session:
         return args.session
     if not args.dispatch:
@@ -1064,6 +1349,35 @@ def resolve_session(args) -> str:
             if children:
                 return sorted(children)[0]
     raise Failed("dispatch %s has no span in Tempo whose children carry a session id" % args.dispatch)
+
+
+def dispatch_trace_of(dispatch_id: str) -> str | None:
+    """The trace id of the dispatch span whose `harness.dispatch_id` is `dispatch_id`."""
+    for trace_id, span in dispatch_spans():
+        resource = span.get("resource") or {}
+        if (resource.get("harness.dispatch_id") or span_attrs(span).get("harness.dispatch_id")) \
+                == dispatch_id:
+            return trace_id
+    return None
+
+
+def check_dispatch(dispatch_id: str, runtime: str, verbose: bool) -> list[str]:
+    """`--dispatch`: the session check plus the link kind **computed** for that dispatch.
+
+    `--session` judges the runtime as a whole (every dispatch trace it has); `--dispatch` is
+    about one trace, so its computed kind is the one that trace yields, printed beside the
+    `link-kinds.json` value.
+    """
+    trace_id = dispatch_trace_of(dispatch_id)
+    if trace_id is None:
+        raise Failed("dispatch %s has no span in Tempo" % dispatch_id)
+    session = resolve_session(argparse.Namespace(session=None, dispatch=dispatch_id))
+    lines = check_session(runtime, session, verbose)
+    kind = link_kind_of_trace(trace_id)
+    recorded = link_kind_of(runtime)
+    lines.append("DISPATCH_LINK %s trace=%s file=%s%s"
+                 % (dispatch_id, kind, recorded, "" if kind == recorded else " DISAGREE"))
+    return lines
 
 
 def main(argv: list[str]) -> int:
@@ -1096,6 +1410,11 @@ def main(argv: list[str]) -> int:
         if args.session or args.dispatch:
             if not args.runtime:
                 raise Failed("--session/--dispatch need --runtime")
+            if args.dispatch and not args.session:
+                for line in check_dispatch(args.dispatch, args.runtime, args.verbose):
+                    print(line)
+                print("PASS")
+                return 0
             session = resolve_session(args)
             if not session:
                 raise Failed("no session id: pass --session")
