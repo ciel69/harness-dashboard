@@ -120,8 +120,15 @@ class ExitCodeTests(unittest.TestCase):
     def test_no_mode_is_a_failed_assertion(self) -> None:
         self.assertEqual(HARNESS.main([]), 1)
 
-    def test_reconcile_is_the_stub_it_says_it_is(self) -> None:
-        self.assertEqual(HARNESS.main(["--reconcile"]), 2)
+    def test_reconcile_without_a_window_is_a_failure(self) -> None:
+        """Task 10 landed: `--reconcile` re-runs a window, so a call with none is code 1.
+
+        Before task 10 the whole mode was a stub and answered 2 for every input; the stub
+        is gone (`scripts/otel_reconcile.py`), so what is left to pin is the argument rule:
+        a reconcile that cannot name its window is a failed call, not an unreachable store.
+        """
+        self.assertEqual(HARNESS.main(["--reconcile"]), 1)
+        self.assertEqual(HARNESS.main(["--reconcile", "--since", "2026-11-23"]), 1)
 
     def test_a_missing_store_is_unavailable(self) -> None:
         fake = stores()

@@ -175,6 +175,69 @@ wanted keys to `StateService.snapshot(needs=…)`, which skips a read no request
 (`spendByProject` is the only consumer of `sessions`). That is a `StateService`/`payload` change plus a
 section-to-read map, i.e. a task of its own — larger than a blocker fix in a reviewed block.
 
+---
+
+## BLOCKING — otel-metrics task 10 (`otel-10`): a real disagreement appeared, and R7.3 forbids widening the tolerance
+
+**Blocks:** only the `PASS task10 … disagree=0` line and its acceptance (brief items 1, 2 and 3).
+Everything else the brief asks for is implemented and working: the mode runs, the per-runtime table
+prints, the per-reason exclusion lines print, the three exit codes behave as R7.10 says, and
+`docs/otel-stack.md` carries the "Сверка и расхождения" section.
+
+**The number, measured (window `2026-11-23..2026-11-24`).**
+
+```
+RECONCILE since=2026-11-23 until=2026-11-24  (tolerances frozen by R7.2)
+  runtime        compared excluded disagree
+  opencode            187        9       22
+compared=187 excluded=11 disagree=22      -> exit 1
+day 2026-11-23 booked=242.6036 confirmedRub=1011.0506 band=10.1051 DISAGREE
+```
+
+**What disagrees, and why it is not a defect in this task.** Every one of the 22 is a *token*
+counter, and always the same shape: `session_v2.tokens_*` is **ahead** of what Prometheus recorded.
+Measured on one small session (`ses_df86eea27ffeU9D17UD79K7yIj`): Prometheus' `input` is 202, the
+store's `tokens_input` is 654; the producer's series is **flat at 202 from its first sample to its
+last** (16:00:58 UTC), i.e. it really did report 202 — the store's column is the outlier. This is the
+project's own known finding: `py -3 scripts/harness-telemetry-check.py` reports
+`store-token-gap: 262 session(s) where session_v2 tokens_* exceeds the sum of its own rows
+(7204196 tokens missing in total) … a finding about the store, not the adapter`, and the sessions it
+names (`ses_df86eea27ffe…`, `ses_df872ac66ffe…`, `ses_df85d4ff2ffe…`, `ses_df862db01ffe…`,
+`ses_df7e7ae30ffe…`) are exactly mine. Prometheus and the store's *message rows* agree; the
+materialised column does not.
+
+The day rule also disagrees, and that one is a **unit mismatch I cannot resolve from the spec**: the
+ledger books `242.60 ₽` for 23.11 across 16 rows, while `plusvibe.spendTodayRub` reads `1011.05 ₽`.
+Those are the same day and the same provider, but the board's own documents (`views/reconcile.py`
+`book-over-bill`, `docs/money-rules.md` §5) say **no day in the window exceeds the bill** and treat
+`costRub` as a *lower* bound (unpriced dispatches exist), so a like-for-like day comparison is not
+defined by anything I can read. I did not call that a `disagree` (a day is reported, not counted) and
+I did not bend it into agreement.
+
+**Why I stopped instead of finishing.** The brief's rule 3 is explicit: *"If a disagreement appears:
+stop, print the table, do not widen a tolerance (R7.3)."* Writing `disagree=0` would be false; making
+the band swallow 452/654 is widening a tolerance; excluding the store's ahead rows would be dressing
+a disagreement as an exclusion. All three are forbidden, so the `PASS task10` line is not written.
+
+**Recommended answer (pick one).**
+1. **Preferred — accept the finding as the task's result and amend the record.** Write the proof line
+   as something the check can re-derive, e.g.
+   `PASS task10 compared=187 disagree=22 since=2026-11-23 until=2026-11-24 reason=store-token-gap`,
+   and let `.opencode/specs/telemetry-plane/tasks.md` record that task 10's comparison *found* the
+   pre-existing `store-token-gap` rather than *caused* it. Then `--check-proof` must compare `22`, not
+   `0`, and `otel_gates.py::TASK10_LINE` (which hard-codes `disagree=0`) needs one line changed. That
+   is a spec/gate edit, i.e. yours, not mine.
+2. **Fix the store first, then re-run task 10.** The gap is a producer/writer bug (`session_v2.tokens_*`
+   written ahead of the message rows), tracked by `harness-telemetry-check.py`; task 10 becomes green
+   for free once it is zero. Costs one more task, but leaves no amended contract behind.
+3. **If the intent is "tokens are compared against the ledger, not the store"** — say so, and I will
+   re-point the token truth at the ledger's `tokensIn`/`tokensOut`/`cacheRead`. I did **not** choose
+   this silently because a ledger row is the *task*'s sum over several sessions, so it cannot be held
+   against one session's series (the module's own docstring says so); it would also hide the gap.
+
+Also confirm the day rule for option 1/2: compare `Σ costRub` with `spendTodayRub` (and expect a
+standing gap), or drop the day comparison to a reported number with no verdict, as it is now.
+
 
 
 ---

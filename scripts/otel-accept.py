@@ -26,7 +26,7 @@ Modes (exactly these; exit codes are the contract - 0 pass, 1 a failed assertion
                                   prints the `traceparent` and waits for it in Tempo
   --panel <uid>                   the dashboard's own queries, run through Grafana
   --print-matrix                  the matrix as measured: runtime x field -> source|missing
-  --reconcile                     stub: exit 2 until task 10
+  --reconcile --since <d> --until <d>  tokens and cost against the `money-truth` account
 
 Stdlib only. Nothing here writes to a store; the only write is one span POST in
 `--root-span`, which is that mode's whole purpose.
@@ -1451,7 +1451,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--print-matrix", action="store_true",
                         help="print runtime x field -> source|missing without querying anything")
     parser.add_argument("--reconcile", action="store_true",
-                        help="STUB: exits 2 until task 10 implements reconciliation")
+                        help="reconcile telemetry against the money-truth account "
+                             "(needs --since and --until)")
+    parser.add_argument("--since", help="--reconcile: the window's first day (YYYY-MM-DD)")
+    parser.add_argument("--until", help="--reconcile: the window's end day, exclusive")
     parser.add_argument("--gates", metavar="MODE",
                         help="forward to scripts/otel_gates.py (check-proof, golden-diff, "
                              "scenario redaction, require-tag, deletion-baseline <g>, "
@@ -1540,14 +1543,61 @@ def otel_accept_file() -> Path:
 
 
 def check_reconcile(since: str, until: str) -> dict:
-    """`--reconcile` for a window: a stub, so task10 cannot be re-run - `Unavailable`.
+    """`--reconcile` for a window: `{"compared", "disagree"}` of `scripts/otel_reconcile.py`.
 
-    Task 10 owns reconciliation; until it lands, a proof that quotes its numbers cannot be
-    re-checked, and "cannot tell" (2) is the honest answer for that half of `--check-proof`.
+    Task 10 owns reconciliation; `--check-proof` re-runs the task10 line's window through
+    here, so the proof's numbers are re-derived from the live money source on every check.
+    `Unavailable` from the reconcile (a dead Prometheus, a missing account) travels as this
+    function's own `Unavailable`, which is the exit code 2 of that half of the proof.
     """
-    del since, until
-    raise Unavailable("reconcile is a stub until task 10: the task10 numbers cannot be "
-                      "re-run yet")
+    reconcile = reconcile_module()
+    report = reconcile.reconcile_window(
+        since, until, prom_series=reconcile.prom_series_reader,
+        ledger_path=os.path.join(reconcile.state_dir(), "harness-ledger.jsonl"),
+        account_path=os.path.join(reconcile.state_dir(), "harness-account.jsonl"),
+        link_kinds={})
+    return report.summary()
+
+
+def reconcile_module():
+    """`scripts/otel_reconcile.py` as a module: the two names above stay its own."""
+    import importlib.util
+
+    if "_otel_reconcile" in sys.modules:
+        return sys.modules["_otel_reconcile"]
+    path = Path(otel_accept_file()).parent / "otel_reconcile.py"
+    if not path.is_file():
+        raise Unavailable("missing %s" % path)
+    spec = importlib.util.spec_from_file_location("_otel_reconcile", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_otel_reconcile"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def run_reconcile(since: str, until: str, verbose: bool = False) -> int:
+    """`otel-accept.py --reconcile --since <d> --until <d>`: print the table, return the code.
+
+    0 pass, 1 a disagreement or an empty comparison, 2 unavailable - R7.10's three codes.
+    """
+    reconcile = reconcile_module()
+    try:
+        report = reconcile.reconcile_window(
+            since, until, prom_series=reconcile.prom_series_reader,
+            ledger_path=os.path.join(reconcile.state_dir(), "harness-ledger.jsonl"),
+            account_path=os.path.join(reconcile.state_dir(), "harness-account.jsonl"),
+            link_kinds={})
+    except Exception as exc:  # noqa: BLE001 - the pair is resolved here, not at decode time
+        if isinstance(exc, Unavailable):
+            print("UNAVAILABLE: %s" % exc, file=sys.stderr)
+            return 2
+        if isinstance(exc, Failed):
+            print("FAIL: %s" % exc, file=sys.stderr)
+            return 1
+        raise
+    for line in report.lines() + report.detail_lines(verbose):
+        print(line)
+    return reconcile.exit_code(report)
 
 
 def main(argv: list[str]) -> int:
@@ -1556,8 +1606,10 @@ def main(argv: list[str]) -> int:
         if args.gates:
             return forward_gates(args.gates)
         if args.reconcile:
-            print("reconcile is a stub until task 10: nothing is reconciled yet", file=sys.stderr)
-            return 2
+            if not (args.since and args.until):
+                print("--reconcile needs --since <date> --until <date>", file=sys.stderr)
+                return 1
+            return run_reconcile(args.since, args.until, args.verbose)
         if args.print_matrix:
             for line in print_matrix():
                 print(line)

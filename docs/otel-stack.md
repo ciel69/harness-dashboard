@@ -785,3 +785,57 @@ cancelled: 361, error: 87}`. Токенов нет ни в одном ключе
 (`langfuse\.observation\.(input|output)`), который эти ключи **вырезает**. Поэтому приёмочная проверка —
 `rg -n -i -e langfuse -e clickstack ops/otel/compose.yaml ops/grafana` — `otelcol.yaml` исключён намеренно,
 а не случайно: удаление альтернативы из списка ревдакции ничего не дало бы, кроме ложной тишины.
+
+## Сверка и расхождения (`--reconcile`)
+
+Сверка — единственный режим харнесса, который судит телеметрию не по ней самой, а по счёту,
+который владелец платит. Код: `scripts/otel_reconcile.py`, вызов:
+`py -3 scripts/otel-accept.py --reconcile --since <YYYY-MM-DD> --until <YYYY-MM-DD>`
+(`--until` не включается). Окно обязательно: без него режим отвечает кодом 1.
+
+### Что с чем сравнивается
+
+| Сторона | Источник | Поле, прочитанное из кода |
+|---|---|---|
+| токены, телеметрия | Prometheus, серия `claude_code_token_usage_tokens_total`, `sum by (type)` | метки `type`: `input`, `output`, `cacheRead`, `cacheCreation`, `reasoning` |
+| токены, истина | `session_v2` в хранилище opencode | `tokens_input`, `tokens_output`, `tokens_cache_read`, `tokens_cache_write`, `tokens_reasoning` |
+| деньги, диспатч | `harness-ledger.jsonl` (`harness/sources/ledger.py`) | `costRub` (валюта — `RUB`), ключ задачи — последний сегмент `key` |
+| деньги, счёт | `harness-account.jsonl` (`harness/sources/account.py`) | `plusvibe.spendTodayRub` — дневная цифра, которую раздаёт доска (`docs/money-rules.md`, M8) |
+| вес раздачи | строка леджера | `tokensIn`, `tokensOut`, `cacheRead`, `cacheWrite`, `tokensReasoning` |
+
+Доля диспатча — `счёт × вес / Σ вес` по непроценённым строкам дня, через
+`harness.domain.money.allocate_bill` — ту же функцию, которой раздаёт доска. Поэтому сверка
+держит арифметику доски, а не вторую.
+
+Строки, которые не сравниваются, уходят **по причине**, и каждая причина печатает свою строку
+под таблицей: `excluded not-proven=N`, `excluded no-session-key=N`, `excluded no-figure=N`,
+`excluded currency-mismatch=N` и т.д. Поэтому `compared=1` не читается как полное покрытие.
+
+### Допуски (заморожены R7.2, не параметр запуска)
+
+| Правило | Допуск |
+|---|---|
+| токены, счётчик сессии | `max(1 %, 5 токенов)` |
+| стоимость диспатча, RUB | `max(2 %, 0.05 ₽)` |
+| стоимость диспатча, USD | `max(2 %, 0.001 $)` |
+| день, одна валюта | `1 %` |
+
+### Коды выхода (R7.10)
+
+| Код | Когда |
+|---|---|
+| 0 | `compared >= 1` и `disagree = 0` |
+| 1 | `disagree > 0` **или** `compared = 0` |
+| 2 | недоступен бэкенд (Prometheus) или источник денег (`harness-account.jsonl`) |
+
+Расхождение называется числом и кодом 1; допуск под него не расширяется (R7.3).
+
+### Замер 23.11.2026
+
+`--since 2026-11-23 --until 2026-11-24`: `compared=187 excluded=11 disagree=22`, код 1.
+Расхождения — токены, и это **известная находка о хранилище**, а не о телеметрии:
+`session_v2.tokens_*` опережает сумму своих же строк (262 сессии, 7 204 196 токенов) —
+`store-token-gap` из `scripts/harness-telemetry-check.py`. Prometheus и строки сессии при
+этом сходятся; колонка хранилища — нет. Правильный ответ по R7.3 — назвать расхождение
+числом, а не расширять допуск, поэтому приёмка задачи 10 упёрлась здесь (см.
+`.orca/QUESTIONS.md`).

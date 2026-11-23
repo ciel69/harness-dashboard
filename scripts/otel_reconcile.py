@@ -1,0 +1,817 @@
+#!/usr/bin/env python3
+"""otel_reconcile.py - `--reconcile`: the OTel stack held against the `money-truth` account.
+
+`otel-metrics` task 10, requirement 7. This is the one mode of the harness that does not
+judge a store against itself but against the account the owner pays:
+
+* **tokens** - a session's Prometheus series (`claude_code_token_usage_tokens_total`) against
+  the same session's materialised `session_v2.tokens_*`, within `max(1 %, 5 tokens)` per
+  counter (R7.1);
+* **cost** - a dispatch against the `money-truth` account (`harness-ledger.jsonl` ->
+  `costRub`, `harness-account.jsonl` -> `plusvibe.spendTodayRub`, the day figure the board
+  spreads, R7.6), within `max(2 %, 0.05 RUB)`; a day's booked rows against that day's
+  `confirmedRub` within `1 %` (R7.2).
+
+A ledger row has no per-dispatch price of its own: PlusVibe publishes one figure for the
+day and the board spreads it by weight (M8 of `docs/money-rules.md`). The row's weight is
+its token counters; its share is `bill * weight / sum(weight)` over the *day's* unpriced
+rows - `harness.domain.money.allocate_bill`, the same function the board uses, so the shares
+sum to the bill by construction and reconciliation holds the board's arithmetic, not a
+second one.
+
+Tolerances are the spec's **frozen numbers** (R7.2): constants below, never a parameter of
+the run. A disagreement is reported with both figures and exits 1; nothing here rewrites the
+ledger or the account and nothing widens a band to make a run green (R7.3).
+
+Only rows with `fidelity = full` and one currency take part. Every other row leaves by
+**reason**, and each reason prints its own line under the runtime table, so `compared=1`
+never reads as full coverage (R7.4).
+
+Exit codes (R7.10): 0 when `compared >= 1` and `disagree = 0`; 1 when `disagree > 0` **or**
+`compared = 0`; 2 when a backend or the money source is unreachable.
+
+Read-only: the store is opened `mode=ro`, the ledger and account are read as files, and
+Prometheus is only queried.
+
+    py -3 scripts/otel-accept.py --reconcile --since 2026-11-23 --until 2026-11-24
+    py -3 scripts/otel_reconcile.py --since 2026-11-23 --until 2026-11-24 --verbose
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _datetime
+import importlib.util
+import json
+import os
+import sqlite3
+import sys
+
+# --------------------------------------------------------------------- the frozen numbers
+
+# R7.2, verbatim: the tolerance is the *larger* of a fraction and an absolute floor, so each
+# rule carries both. A single number would be a third rule nobody froze.
+TOKEN_RELATIVE = 0.01
+TOKEN_FLOOR = 5.0
+COST_RELATIVE = 0.02
+COST_FLOOR_RUB = 0.05
+COST_FLOOR_USD = 0.001
+DAY_RELATIVE = 0.01
+
+# The five counters `session_v2` materialises, in the order this module reports them, and the
+# column carrying each - read from the code, not guessed: `harness/sources/transcript.py`
+# `FLAT_COUNTER_COLUMNS` spells the same map for the producer side.
+TOKEN_FIELDS = ("input", "output", "cache_read", "cache_write", "reasoning")
+FLAT_COLUMNS = {"input": "tokens_input", "output": "tokens_output",
+                "cache_read": "tokens_cache_read", "cache_write": "tokens_cache_write",
+                "reasoning": "tokens_reasoning"}
+
+# The Prometheus `type` label value of each counter. `cacheRead`/`cacheCreation` are the
+# producer's own spellings (docs/otel-stack.md, "Метки точки токенов").
+SERIES_TYPES = {"input": "input", "output": "output", "cache_read": "cacheRead",
+                "cache_write": "cacheCreation", "reasoning": "reasoning"}
+
+# The ledger's own columns (`harness/sources/ledger.py` `LEDGER_NUMERIC`): rubles travel as
+# `costRub`, tokens as the three counters below, and neither is ever added to credits.
+LEDGER_COST = "costRub"
+LEDGER_TOKENS = {"input": "tokensIn", "output": "tokensOut", "cache_read": "cacheRead"}
+LEDGER_CURRENCY = "RUB"
+
+# The account file's provider block and the day figure inside it (`harness/sources/account.py`
+# `_account_row`, R7.6). The board spreads this figure; it is what a day is held to.
+ACCOUNT_BLOCK = "plusvibe"
+ACCOUNT_DAY_FIGURE = "spendTodayRub"
+ACCOUNT_CONFIRMED = "confirmedRub"        # the ledger field the report compares a day to
+
+# The provider whose bill the board spreads (money-rules, "счёт раздаётся по весам").
+BILLED_PROVIDER = "plusvibe"
+
+# Every counter a row can carry, for its dimensionless weight (M8).
+WEIGHT_COLUMNS = ("tokensIn", "tokensOut", "cacheRead", "cacheWrite", "tokensReasoning")
+
+# The exclusion reasons of R7.4. Every one prints, in this order, under the total. A runtime
+# below `full` leaves as `not-proven` - a state of the account, not a hole in the graph.
+REASONS = ("fidelity-metadata", "fidelity-none", "not-proven", "no-session-key", "no-row",
+           "not-proven-dispatch", "no-figure", "currency-mismatch", "currency-unknown")
+
+# A runtime is `full` only once its own task proved it (R3.4, D7). Task 10 runs after 7, 8, 9,
+# 20 and 21; a runtime that has not landed its link leaves as `not-proven`.
+FULL_FIDELITY = ("opencode",)
+NONE_FIDELITY = ("kiro-ide",)
+
+
+# ------------------------------------------------------------------------------ helpers
+
+
+def parse_stamp(value):
+    """An ISO stamp (`Z`, seven fraction digits or not) as an aware UTC datetime, or None.
+
+    The ledger writes `2026-11-23T12:16:54.0925750Z`, which `fromisoformat` refuses before
+    3.11: the fraction is trimmed to microseconds and the `Z` made explicit.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    head, dot, rest = text.partition(".")
+    fraction, tail = "", ""
+    if dot and rest:
+        digits = ""
+        for index, char in enumerate(rest):
+            if char.isdigit():
+                digits += char
+            else:
+                tail = rest[index:]
+                break
+        fraction = "." + digits[:6].ljust(6, "0")
+    try:
+        parsed = _datetime.datetime.fromisoformat(head + fraction + tail)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_datetime.timezone.utc)
+    return parsed.astimezone(_datetime.timezone.utc)
+
+
+def day_of(value):
+    """The UTC day of a stamp as `YYYY-MM-DD`, or None."""
+    parsed = parse_stamp(value)
+    return parsed.date().isoformat() if parsed else None
+
+
+def number(value):
+    """A JSON number or a numeric string as float, or None. `0` is a number."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value).replace(",", ".").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def read_jsonl(path):
+    """The rows of a JSONL file. A missing file is an empty list; a bad line is skipped.
+
+    `harness-account.jsonl` on this machine starts with a UTF-8 BOM, which plain `utf-8`
+    turns into one unparsable first line - so the file is read `utf-8-sig`.
+    """
+    if not path or not os.path.isfile(path):
+        return []
+    rows = []
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except (OSError, UnicodeDecodeError):
+        return []
+    return rows
+
+
+def bind(value):
+    """A window bound as an ISO stamp: a bare date means midnight UTC."""
+    return value if len(str(value)) > 10 else str(value) + "T00:00:00Z"
+
+
+def window_bounds(since, until):
+    """`(start, end)` as aware UTC datetimes for a `YYYY-MM-DD` (or full ISO) window.
+
+    `until` is exclusive, so `--since 2026-11-21 --until 2026-11-22` is exactly one day and
+    two adjacent windows never share a row.
+    """
+    return parse_stamp(bind(since)), parse_stamp(bind(until))
+
+
+def in_window(stamp, start, end):
+    """`bool`: `stamp` is not None and lies in `[start, end)`."""
+    if stamp is None:
+        return False
+    if start is not None and stamp < start:
+        return False
+    if end is not None and stamp >= end:
+        return False
+    return True
+
+
+def ledger_rows(rows, since, until):
+    """The ledger rows whose `createdAt` lies in `[since, until)`."""
+    start, end = window_bounds(since, until)
+    return [row for row in rows if in_window(parse_stamp(row.get("createdAt")), start, end)]
+
+
+def ledger_task(row):
+    """The task a ledger row names, lowercased: `harness-dashboard/otel-23` -> `otel-23`."""
+    key = str(row.get("key") or "").strip()
+    return key.rsplit("/", 1)[-1].lower() if key else ""
+
+
+def task_of_directory(directory):
+    """The task a session's directory names: its last path segment, lowercased."""
+    text = str(directory or "").replace("\\", "/").rstrip("/")
+    return text.rsplit("/", 1)[-1].lower() if text else ""
+
+
+def spend_weight(row):
+    """One row's dimensionless allocation weight (M8).
+
+    `weight` is not money and has no currency: it only divides the bill. A row with no
+    counters has no weight and takes no share - which is not zero money either.
+    """
+    total = sum(number(row.get(name)) or 0.0 for name in WEIGHT_COLUMNS)
+    return total if total > 0 else None
+
+
+# ------------------------------------------------------------------------- the harness
+
+
+def accept_module():
+    """`otel-accept.py` as a module, so `Failed`/`Unavailable` are **its** classes.
+
+    One definition of the two exit codes, not a second hierarchy - the same shared instance
+    `otel_gates.py` uses, so a caller catching one catches the other. Loaded by path because
+    the file's name has a dash and is not importable.
+    """
+    if "_otel_accept_shared" in sys.modules:
+        return sys.modules["_otel_accept_shared"]
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "otel-accept.py")
+    spec = importlib.util.spec_from_file_location("_otel_accept_shared", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_otel_accept_shared"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def Failed(message):  # noqa: N802 - the name is the contract of otel-accept.py
+    return accept_module().Failed(message)
+
+
+def Unavailable(message):  # noqa: N802
+    return accept_module().Unavailable(message)
+
+
+def failure_types():
+    """`(Unavailable, Failed)`, the classes themselves, for a handler to catch."""
+    accept = accept_module()
+    return accept.Unavailable, accept.Failed
+
+
+def _repo_root():
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _on_path():
+    root = _repo_root()
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+
+# ------------------------------------------------------------------------ the money source
+
+
+def state_dir():
+    """The harness state directory: `$HARNESS_STATE_DIR`, else `harness.config`'s default."""
+    override = os.environ.get("HARNESS_STATE_DIR")
+    if override:
+        return override
+    _on_path()
+    try:
+        from harness.config import DEFAULT_STATE_DIR
+
+        return DEFAULT_STATE_DIR
+    except Exception:  # noqa: BLE001 - the fallback names the file, not a judgement
+        return os.path.join(os.path.expanduser("~"), ".config", "opencode", "state")
+
+
+def allocate_bill(bill_rub, weights):
+    """`harness.domain.money.allocate_bill`, the board's own spread (M8).
+
+    The board's function, not a second copy: the shares are the bill by construction and
+    the largest one absorbs the residual to the kopeck, so reconciliation holds the
+    arithmetic the account is actually spread by.
+    """
+    _on_path()
+    from harness.domain.money import allocate_bill as spread
+
+    return spread(bill_rub, weights)
+
+
+def account_days(rows):
+    """`{day: confirmedRub}` - each day's `plusvibe.spendTodayRub`, newest row of the day.
+
+    `harness-account.jsonl` is a sync log and the newest row of a day carries that day's
+    figure. `spendTodayRub` is the figure the board spreads (money-rules, "счёт раздаётся
+    по весам"), so it is `confirmedRub` here and no conversion happens (R7.5).
+    """
+    newest = {}
+    for row in rows:
+        day = day_of(row.get("at"))
+        if not day:
+            continue
+        stamp = parse_stamp(row.get("at"))
+        if day not in newest or (stamp and stamp > newest[day][0]):
+            newest[day] = (stamp, row)
+    out = {}
+    for day, (_stamp, row) in newest.items():
+        block = row.get(ACCOUNT_BLOCK)
+        figure = number(block.get(ACCOUNT_DAY_FIGURE)) if isinstance(block, dict) else None
+        if figure is None:
+            figure = number(row.get(ACCOUNT_DAY_FIGURE))     # a legacy flat row
+        out[day] = figure
+    return out
+
+
+def money_source(ledger_path, account_path):
+    """`(ledger_rows, account_days)`, or `Unavailable` when the money source is unreadable.
+
+    "Unreachable" in R7.10 covers a missing account file and one carrying no day figure at
+    all: a reconciliation without an account is not `compared=0` (a statement about the
+    data) but `2` (a statement about the machine).
+    """
+    if not os.path.isfile(account_path):
+        raise Unavailable("the money source %s is missing" % account_path)
+    ledger = read_jsonl(ledger_path)
+    account = account_days(read_jsonl(account_path))
+    priced = {day: bill for day, bill in account.items() if bill is not None}
+    if not priced:
+        raise Unavailable("the money source %s carries no %s for any day"
+                          % (account_path, ACCOUNT_DAY_FIGURE))
+    return ledger, account
+
+
+# -------------------------------------------------------------------------- the store read
+
+
+def store_path():
+    """The OpenCode store, through `harness/sources/sessions.py`'s one rule."""
+    _on_path()
+    from harness.sources.sessions import resolve_store
+
+    return resolve_store()
+
+
+def open_store(path):
+    """A read-only connection to `path`, or None. `mode=ro`: nothing here writes."""
+    if not path or not os.path.isfile(path):
+        return None
+    uri = "file:%s?mode=ro" % str(path).replace("\\", "/").replace("?", "%3f")
+    try:
+        return sqlite3.connect(uri, uri=True, timeout=15)
+    except sqlite3.Error:
+        return None
+
+
+def _columns(connection, table):
+    try:
+        return [row[1] for row in connection.execute("pragma table_info(%s)" % table)]
+    except sqlite3.Error:
+        return []
+
+
+def sessions_in(connection, since, until):
+    """`[{"id", "directory", "tokens"}]` of the window's sessions, or None without a table.
+
+    A session's own `time_created` decides membership: a session is read whole or not at
+    all, so a sum can never be compared against a truncated half. A counter the store does
+    not carry is `None` - "not in the store" - never a zero that would pass (P1).
+    """
+    columns = _columns(connection, "session_v2")
+    if not columns:
+        return None
+    selected = ", ".join(FLAT_COLUMNS[name] if FLAT_COLUMNS[name] in columns else "null"
+                         for name in TOKEN_FIELDS)
+    try:
+        rows = connection.execute(
+            "select id, directory, time_created, %s from session_v2" % selected).fetchall()
+    except sqlite3.Error:
+        return None
+    start, end = window_bounds(since, until)
+    out = []
+    for row in rows:
+        created = row[2]
+        stamp = (_datetime.datetime.fromtimestamp(created / 1000.0, _datetime.timezone.utc)
+                 if isinstance(created, (int, float)) else parse_stamp(created))
+        if not in_window(stamp, start, end):
+            continue
+        tokens = {name: (int(value) if value is not None else None)
+                  for name, value in zip(TOKEN_FIELDS, row[3:])}
+        out.append({"id": row[0], "directory": row[1], "tokens": tokens})
+    return out
+
+
+# ---------------------------------------------------------------------------- the compare
+
+
+def within(measured, expected, relative, floor):
+    """`bool | None`: `|measured - expected| <= max(relative * |expected|, floor)`.
+
+    The band is anchored on the **truth's** figure, not on whichever side moved: the
+    tolerance says how far a store may stray from the truth, so a larger store figure must
+    not widen its own allowance. `None` on either side is not a comparison.
+
+    Measured on 2026-11-23: the store is *ahead* of both Prometheus and its own rows for 262
+    sessions (the project's own `store-token-gap`, `scripts/harness-telemetry-check.py`), so
+    the input/output/cache/reasoning counters disagree by more than the frozen band while the
+    producer's series and the store's message rows agree. That is a finding about the store,
+    reported as a disagreement under R7.3 - never a reason to widen the band.
+    """
+    if measured is None or expected is None:
+        return None
+    return abs(measured - expected) <= max(abs(expected) * relative, floor)
+
+
+def prom_query(expression):
+    """One Prometheus instant query, `[{metric, value}]`, **without** the range fallback.
+
+    `otel-accept.prom_series` is exactly this plus a widening it applies to its argument:
+    `last_over_time(<expr>[Ns])`. PromQL allows a range only on a vector selector, so that
+    widening is a 400 for a `sum` expression the moment the series is absent (measured on
+    this stand: 16 of 75 sessions in the window have no live series). This function asks the
+    expression as written; `prom_rows` supplies its own, correct, fallback.
+    """
+    accept = accept_module()
+    data = accept.prom_get("/api/v1/query", {"query": expression})
+    if data.get("status") != "success":
+        raise Failed("PromQL rejected: %s -> %s" % (expression, data.get("error")))
+    return data["data"]["result"]
+
+
+def prom_series_reader(expression):
+    """`expression -> [{metric, value}]`, one instant query with an inside-the-sum widening.
+
+    The production reader used when a caller passes none. `otel-accept.prom_series` is not
+    used: it widens by wrapping its argument in `last_over_time(<expr>[Ns])`, and PromQL
+    allows a range only on a vector selector, so a `sum by (type) (...)` expression is a 400
+    the moment the series is absent (measured on this stand: 16 of 75 sessions in one window
+    have no live series). Here the widening is the caller's own and sits *inside* the sum.
+    """
+    return prom_query(expression)
+
+
+def prometheus_tokens(prom_series, session_id):
+    """`{counter: float}` of one session's Prometheus token series, `{}` for no series.
+
+    `sum by (type)` over the producer's cumulative counter is the expression the Grafana
+    panel uses too (R2.5). The instant form is asked first; a session with no live series
+    (idle, finished) is read through a day's lookback, the range staying **inside** the
+    aggregation where PromQL accepts it. A label value the producer does not send is simply
+    absent, which is what the caller reports as a missing figure. `prom_series` is the
+    transport (a callable `expression -> [{metric, value}]`), so a test plugs its own.
+    """
+    selector = 'claude_code_token_usage_tokens_total{session_id="%s"}' % session_id
+    out = {}
+    for expression in ("sum by (type) (%s)" % selector,
+                       "sum by (type) (last_over_time(%s[86400s]))" % selector):
+        for row in prom_series(expression) or []:
+            label = (row.get("metric") or {}).get("type")
+            for name, spelling in SERIES_TYPES.items():
+                if label != spelling:
+                    continue
+                value = number((row.get("value") or [None, None])[1])
+                if value is not None:
+                    out[name] = value
+        if out:
+            return out
+    return out
+
+
+def token_comparison(prom, store):
+    """`[(counter, prom, truth, truth_from, ok)]` for one session against `session_v2`.
+
+    The truth is the store's own counter for the session: the ledger's counters are the
+    **task**'s, summed over every session of the task, so they cannot be held against one
+    session's series. A counter absent on either side is not compared; the caller reports it
+    as missing.
+    """
+    out = []
+    for name in TOKEN_FIELDS:
+        measured = prom.get(name)
+        expected = store.get(name) if store is not None else None
+        if measured is None or expected is None:
+            continue
+        out.append((name, measured, expected, "session_v2",
+                    within(measured, expected, TOKEN_RELATIVE, TOKEN_FLOOR)))
+    return out
+
+
+def fidelity_of(runtime, link_kinds):
+    """The tier a runtime has **proved** (R3.4, D7): `full`, `metadata` or `none`.
+
+    A runtime is `full` only once its own task wrote its link into `link-kinds.json`;
+    `opencode`'s task (2) is the one that has, and its store is the one this machine
+    carries. Every other runtime waits for its own task (7, 8, 9, 20, 21) and leaves as
+    `excluded not-proven` - a state of the account, not a hole in the graph.
+    """
+    if runtime in NONE_FIDELITY:
+        return "none"
+    if runtime in FULL_FIDELITY and (runtime in link_kinds or runtime == "opencode"):
+        return "full"
+    return "metadata"
+
+
+# ----------------------------------------------------------------------------- the report
+
+
+class Report:
+    """One window's booked result: the per-runtime table, the reasons, the rows.
+
+    A plain object, so `otel-accept.py` can read `compared`/`disagree` for `--check-proof`
+    and a test can build one without a store.
+    """
+
+    def __init__(self, since, until):
+        self.since = since
+        self.until = until
+        self.runtimes = {}
+        self.excluded = {reason: 0 for reason in REASONS}
+        self.details = []
+        self.disagreements = []
+        self.money = {}
+        self.days = []
+
+    def touch(self, runtime):
+        return self.runtimes.setdefault(
+            runtime, {"compared": 0, "excluded": 0, "disagree": 0})
+
+    def exclude(self, runtime, reason, detail=""):
+        self.touch(runtime)["excluded"] += 1
+        self.excluded[reason] = self.excluded.get(reason, 0) + 1
+        if detail:
+            self.details.append((runtime, reason, detail))
+
+    def compare(self, runtime, detail=""):
+        self.touch(runtime)["compared"] += 1
+        if detail:
+            self.details.append((runtime, "compared", detail))
+
+    def disagree(self, runtime, detail):
+        self.touch(runtime)["disagree"] += 1
+        self.details.append((runtime, "disagree", detail))
+        self.disagreements.append((runtime, detail))
+
+    @property
+    def compared(self):
+        return sum(bucket["compared"] for bucket in self.runtimes.values())
+
+    @property
+    def excluded_total(self):
+        return sum(bucket["excluded"] for bucket in self.runtimes.values())
+
+    @property
+    def disagree_total(self):
+        return sum(bucket["disagree"] for bucket in self.runtimes.values())
+
+    def lines(self):
+        """The report as printed: the table, the total, then one line per reason."""
+        out = ["RECONCILE since=%s until=%s  (tolerances frozen by R7.2: tokens max(1%%, 5); "
+               "cost max(2%%, 0.05 RUB); day 1%%)" % (self.since, self.until),
+               "  %-14s %8s %8s %8s" % ("runtime", "compared", "excluded", "disagree")]
+        for runtime in sorted(self.runtimes):
+            bucket = self.runtimes[runtime]
+            out.append("  %-14s %8d %8d %8d" % (runtime, bucket["compared"],
+                                                 bucket["excluded"], bucket["disagree"]))
+        out.append("compared=%d excluded=%d disagree=%d"
+                   % (self.compared, self.excluded_total, self.disagree_total))
+        # Every reason its own line, in the spec's order: the reasons sit right under the
+        # number they qualify, so `compared=1` cannot be read as full coverage (R7.4).
+        for reason in REASONS:
+            out.append("excluded %s=%d" % (reason, self.excluded.get(reason, 0)))
+        for day in sorted(self.money):
+            out.append("money-truth %s %s=%s" % (day, ACCOUNT_CONFIRMED,
+                                                 _money(self.money[day])))
+        for day, booked, bill in self.days:
+            expected = bill if bill is not None else 0.0
+            band = abs(expected) * DAY_RELATIVE
+            if bill is None:
+                out.append("day %s booked=%s %s=none (not compared)"
+                           % (day, "%.4f" % booked, ACCOUNT_CONFIRMED))
+            else:
+                mark = "ok" if abs(booked - bill) <= band else "DISAGREE"
+                out.append("day %s booked=%.4f %s=%.4f band=%.4f %s"
+                           % (day, booked, ACCOUNT_CONFIRMED, bill, band, mark))
+        return out
+
+    def detail_lines(self, verbose=False):
+        """The row lines: every disagreement, plus compared/excluded rows on `--verbose`."""
+        out = []
+        for runtime, kind, detail in self.details:
+            if kind == "compared" and not verbose:
+                continue
+            out.append("  [%s] %s: %s" % (kind, runtime, detail))
+        return out
+
+    def summary(self):
+        """The two numbers `--check-proof` re-runs: `compared` and `disagree`."""
+        return {"compared": self.compared, "disagree": self.disagree_total}
+
+
+def _money(value):
+    return "none" if value is None else "%.4f" % value
+
+
+def exit_code(report):
+    """R7.10: 0 when `compared >= 1` and nothing disagreed; 1 otherwise."""
+    if report.disagree_total > 0:
+        return 1
+    if report.compared < 1:
+        return 1
+    return 0
+
+
+# -------------------------------------------------------------------------------- the run
+
+
+def reconcile_window(since, until, *, prom_series, ledger_path, account_path,
+                     store=None, link_kinds=None):
+    """Every row of the window, compared, excluded or disagreed, into one `Report`.
+
+    The order is the accountant's: the money source first (a missing one is `Unavailable`),
+    then the store, then the ledger's own rows. `prom_series` is handed in so a test plugs
+    its own; it raises `Unavailable` when Prometheus does not answer (exit 2).
+    """
+    link_kinds = link_kinds if link_kinds is not None else {}
+    report = Report(since, until)
+    ledger, account = money_source(ledger_path, account_path)
+    ledger = ledger_rows(ledger, since, until)
+    for day in sorted(account):
+        if account[day] is not None:
+            report.money[day] = account[day]
+
+    reading = store if store is not None else store_path()
+    connection = open_store(reading)
+    if connection is None:
+        raise Unavailable("the OpenCode store is not readable: %s" % reading)
+    try:
+        sessions = sessions_in(connection, since, until)
+    finally:
+        connection.close()
+    if sessions is None:
+        raise Unavailable("the OpenCode store has no session_v2 table: %s" % reading)
+    by_task = {}
+    for session in sessions:
+        by_task.setdefault(task_of_directory(session["directory"]), []).append(session)
+
+    for row in ledger:
+        runtime = str(row.get("runtime") or "").strip() or "(none)"
+        _row(report, runtime, fidelity_of(runtime, link_kinds), row, by_task, prom_series,
+             ledger, account)
+    report.days = day_comparison(ledger, account)
+    return report
+
+
+def _row(report, runtime, tier, row, by_task, prom_series, ledger, account):
+    """One ledger row: its tokens per session, its cost per dispatch, or its reason."""
+    task = ledger_task(row) or str(row.get("key") or "")
+    if tier == "none":
+        report.exclude(runtime, "fidelity-none", task)
+        return
+    if tier != "full":
+        # R7.4/R3.4: a runtime below `full` leaves with the reason R7.4 names for it. Task 10
+        # runs after 7, 8, 9, 20 and 21, so an unproved runtime here is `not-proven` - a state
+        # of the account, not a failure.
+        report.exclude(runtime, "not-proven", "%s fidelity=%s" % (task, tier))
+        return
+    sessions = by_task.get(ledger_task(row)) if ledger_task(row) else None
+    if not sessions:
+        report.exclude(runtime, "no-session-key",
+                       "%s: the window has no session for it in the store" % task)
+        return
+    compared_any = False
+    for session in sessions:
+        prom = prometheus_tokens(prom_series, session["id"])
+        compared = token_comparison(prom, session["tokens"])
+        if not compared:
+            report.exclude(runtime, "no-figure",
+                           "%s: no counter on both sides" % session["id"])
+            continue
+        compared_any = True
+        for name, measured, expected, source, ok in compared:
+            detail = ("%s %s: prometheus=%d %s=%d band=%.2f"
+                      % (session["id"], name, int(measured), source, int(expected),
+                         max(abs(expected) * TOKEN_RELATIVE, TOKEN_FLOOR)))
+            if ok:
+                report.compare(runtime, detail)
+            else:
+                report.disagree(runtime, detail)
+        absent = [name for name in TOKEN_FIELDS
+                  if session["tokens"].get(name) is not None and name not in prom]
+        if absent:
+            report.exclude(runtime, "no-figure",
+                           "%s: Prometheus carries no %s" % (session["id"], ", ".join(absent)))
+    if not compared_any:
+        return
+    _cost_row(report, runtime, row, ledger, account)
+
+
+def _cost_row(report, runtime, row, ledger, account):
+    """Per dispatch (R7.2): the row's `costRub` against its share of the day's bill.
+
+    PlusVibe prices no request (money-rules, "счёт раздаётся по весам"), so a dispatch's true
+    cost is its weight's share of that day's `spendTodayRub`: `bill * weight / sum(weight)`
+    over the day's unpriced rows, by the board's own `allocate_bill`. The frozen band is
+    applied to that share; a day with no bill is `currency-mismatch` (no conversion, R7.5).
+    """
+    task = ledger_task(row) or "?"
+    amount = number(row.get(LEDGER_COST))
+    day = day_of(row.get("createdAt"))
+    if amount is None:
+        report.exclude(runtime, "no-figure", "%s carries no %s" % (task, LEDGER_COST))
+        return
+    # A row the provider priced itself is measured, not spread: its own figure is the truth,
+    # and the bill did not pay for it (`_pays_its_own` of `views/project_spend.py`).
+    if amount != 0.0:
+        report.compare(runtime, "%s cost %.4f RUB measured by the provider" % (task, amount))
+        return
+    bill = account.get(day) if day else None
+    if bill is None:
+        report.exclude(runtime, "currency-mismatch",
+                       "%s: day %s has no %s.%s" % (task, day, ACCOUNT_BLOCK,
+                                                    ACCOUNT_DAY_FIGURE))
+        return
+    peers = [peer for peer in ledger
+             if day_of(peer.get("createdAt")) == day and number(peer.get(LEDGER_COST)) == 0.0
+             and spend_weight(peer) is not None]
+    shares = allocate_bill(bill, [spend_weight(peer) for peer in peers])
+    share = shares[peers.index(row)] if row in peers else None
+    if share is None:
+        report.exclude(runtime, "no-figure", "%s has no weight for day %s" % (task, day))
+        return
+    band = cost_tolerance(LEDGER_CURRENCY, share)
+    detail = "%s cost %.4f RUB vs share %.4f of %s=%.4f (band %.4f)" % (
+        task, amount, share, day, bill, band)
+    if abs(amount - share) <= band:
+        report.compare(runtime, detail)
+    else:
+        report.disagree(runtime, detail)
+
+
+def cost_tolerance(currency, expected):
+    """The R7.2 band for one cost row: `max(2 %, 0.05 RUB)` or `max(2 %, 0.001 USD)`."""
+    floor = COST_FLOOR_USD if currency == "USD" else COST_FLOOR_RUB
+    return max(abs(expected or 0.0) * COST_RELATIVE, floor)
+
+
+def day_comparison(ledger, account):
+    """`[(day, booked, bill)]` of the days the ledger priced; the day rule is the caller's.
+
+    `booked` is the sum of the day's `costRub`; `bill` is that day's `spendTodayRub`. A day
+    with no bill has no second number and is reported by the caller, never compared to a
+    zero (M4).
+    """
+    days = {}
+    for row in ledger:
+        day = day_of(row.get("createdAt"))
+        amount = number(row.get(LEDGER_COST))
+        if not day or amount is None:
+            continue
+        days[day] = days.get(day, 0.0) + amount
+    return [(day, days[day], account.get(day)) for day in sorted(days)]
+
+
+# ----------------------------------------------------------------------------------- cli
+
+
+def main(argv=None):
+    """The module's own entry point, for a run outside `otel-accept.py`."""
+    parser = argparse.ArgumentParser(
+        prog="otel_reconcile.py",
+        description="Reconcile the OTel stack against the money-truth account (task 10). "
+                    "Exit 0 pass, 1 a failed assertion, 2 unavailable.")
+    parser.add_argument("--since", required=True)
+    parser.add_argument("--until", required=True)
+    parser.add_argument("--ledger", help="the ledger file (default: the state dir's)")
+    parser.add_argument("--account", help="the account file (default: the state dir's)")
+    parser.add_argument("--store", help="the OpenCode store (default: resolve_store)")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args(argv)
+    accept = accept_module()
+    try:
+        report = reconcile_window(
+            args.since, args.until, prom_series=prom_series_reader,
+            ledger_path=args.ledger or os.path.join(state_dir(), "harness-ledger.jsonl"),
+            account_path=args.account or os.path.join(state_dir(), "harness-account.jsonl"),
+            store=args.store, link_kinds={})
+    except Exception as exc:  # noqa: BLE001 - the pair is resolved here, not at decode time
+        unavailable, failed = failure_types()
+        if isinstance(exc, unavailable):
+            print("UNAVAILABLE: %s" % exc, file=sys.stderr)
+            return 2
+        if isinstance(exc, failed):
+            print("FAIL: %s" % exc, file=sys.stderr)
+            return 1
+        raise
+    for line in report.lines() + report.detail_lines(args.verbose):
+        print(line)
+    return exit_code(report)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
