@@ -226,6 +226,20 @@ RESULT runId=a4f536bd07eb40a48b29c3d32cc42124 spans=20/20 metrics=20/20
 (`--web.enable-otlp-receiver`), у которого есть `sending_queue` на диске и `retry_on_failure`. Прежний
 `prometheusremotewrite` на `0.165.0` очереди не имел и терял те же 20 метрик (`dropped_items: 20`).
 
+## Что проверено в конфигурации коллектора
+
+- **`spanmetrics.dimensions`** = `harness.runtime`, `harness.agent`, `gen_ai.request.model`,
+  `gen_ai.operation.name`, `harness.link_kind`. Ни одно из имён не входит в список ключей, которые удаляют
+  `transform/redact` (`gen_ai.prompt*`, `gen_ai.completion*`, `llm.input/output_messages*`, `tool.parameters`,
+  `tool.result`, `content`, `text`, `input.value`, `output.value`) и ни одно не переименовывает
+  `transform/semconv`/`transform/dropsession`. Размерности не могут ссылаться на удалённый ключ.
+- **Стоимость плагина — в USD.** `claude_code_cost_usage_USD_total` считает доллары, а plusvibe и routerai
+  платят рублями. Это не ошибка конфигурации: число продюсера не складывается с рублёвым счётом и не
+  пересчитывается курсом. Рублёвая истина остаётся в леджере (`money-truth`), а USD-число живёт отдельно и
+  помечено единицей в имени серии.
+- **Холодный старт.** Первые ~10–20 секунд после `up -d` коллектор отвечает 503: успевает подняться
+  `file_storage`. Это ожидаемо и записано здесь, чтобы не считалось дефектом приёмки.
+
 ## Объёмы
 
 Бюджет диска стека — 20 ГБ, предупреждение на 16 ГБ (R6.4). На свежем стеке значения малы.

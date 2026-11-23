@@ -24,10 +24,10 @@ processors:
     trace_statements:
       - context: span
         statements:
-          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output)|tool\\.parameters|tool\\.result|llm\\.(input|output)_messages)$")'
+          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output)|tool\\.parameters|tool\\.result|llm\\.(input|output)_messages(\\..*)?)$")'
       - context: spanevent
         statements:
-          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output)|tool\\.parameters|tool\\.result|llm\\.(input|output)_messages)$")'
+          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output)|tool\\.parameters|tool\\.result|llm\\.(input|output)_messages(\\..*)?)$")'
     log_statements:
       - context: log
         statements:
@@ -95,6 +95,7 @@ connectors:
 extensions:
   file_storage:
     directory: /var/lib/otelcol
+    create_directory: true
 
 exporters:
   otlp/tempo:
