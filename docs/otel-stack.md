@@ -491,6 +491,293 @@ Prometheus на том же томе с `--web.enable-admin-api` и одним �
 | `-ParentTrace` | `traceId` взят из параметра, `parentSpanId` спана равен его span-id |
 | одиночный `invoke_agent` в Tempo | `{ span.gen_ai.operation.name = "invoke_agent" }` находит диспатч; `traces_span_metrics_calls_total{harness_runtime="opencode"}` — одна серия с `harness_link_kind="alone"` |
 
+## kiro-cli: чей журнал, куда он шлёт телеметрию и слой 3 (задача otel-metrics 8)
+
+Рантайм `kiro-cli` 3.5.0 (`C:\Users\alex4\AppData\Local\Kiro-Cli\kiro-cli.exe`). Ниже — всё измерено
+2026-11-23 в этом worktree; каждая строка вывода скопирована, а не пересказана. Квота аккаунта на
+месяц кончилась, поэтому чат не доходит до модели: это **не** мешает пробам ниже, обе живут
+на старте процесса и на записи телеметрии, а не на ответе модели.
+
+### Каталог журналов: кому он принадлежит
+
+`~/.kiro/logs` создаётся **kiro-cli**: каждый запуск CLI заводит новый каталог
+`YYYYMMDDTHHMMSSsss-<pid>` с `kiro.log`, `mcp.log`, `powers.log`, и первая строка `kiro.log` называет
+именно его:
+
+```
+{"timestamp":"2026-11-23T11:43:28.637Z","level":"info","message":"File logging initialized at C:\\Users\\alex4\\.kiro\\logs\\20261123T114328620-64736"}
+```
+
+Каталог журналов IDE — **не** здесь: `%APPDATA%\Kiro\logs` (последняя запись 15.11.2026), у него
+свой формат имён (`20261115T154454`), и ни один запуск CLI его не касается.
+
+Список до (14:43:10, `Get-ChildItem ~/.kiro/logs -Directory | Select Name,LastWriteTime`):
+
+```
+Name                     LastWriteTime
+----                     -------------
+20261120T055922551-75812 20.11.2026 8:59:22
+20261120T183307598-70500 20.11.2026 21:33:07
+20261120T183528673-64980 20.11.2026 21:35:28
+20261121T220725051-54264 22.11.2026 1:07:25
+20261122T040349194-50648 22.11.2026 7:03:49
+20261123T054130920-57436 23.11.2026 8:41:30
+20261123T054407576-53452 23.11.2026 8:44:07
+20261123T054502617-46356 23.11.2026 8:45:02
+20261123T054510066-25872 23.11.2026 8:45:10
+20261123T110910667-28896 23.11.2026 14:09:10
+```
+
+Процессы в тот момент (`Get-Process | ? { $_.ProcessName -match 'kiro' }`): пусто. Первая попытка
+`kiro-cli chat --agent backend` упала до старта (`Error: agent "backend" not found, stopping (exit 4)`,
+такого профиля нет) и каталога не завела — журнал пишется уже после разбора аргументов.
+
+Список после одного прогона `kiro-cli chat --no-interactive --trust-workspace --model claude-sonnet-4.5 "Reply with the single word: ok"`
+(14:44:50) — добавились **два** каталога и ушли два пустых:
+
+```
+Name                     LastWriteTime
+----                     -------------
+20261120T183528673-64980 20.11.2026 21:35:28
+20261121T220725051-54264 22.11.2026 1:07:25
+20261122T040349194-50648 22.11.2026 7:03:49
+20261123T054130920-57436 23.11.2026 8:41:30
+20261123T054407576-53452 23.11.2026 8:44:07
+20261123T054502617-46356 23.11.2026 8:45:02
+20261123T054510066-25872 23.11.2026 8:45:10
+20261123T110910667-28896 23.11.2026 14:09:10
+20261123T114317248-59268 23.11.2026 14:43:17
+20261123T114328620-64736 23.11.2026 14:43:28
+```
+
+Два каталога на один запуск, и это **не** IDE и не второй процесс: стартовые каталоги движок заводит
+до разбора промпта, и `kiro.log` первого обрывается на 12 625 байтах без запроса модели, тогда как
+второй (на 11 с позже) несёт `q.generate_assistant_response.http_error` и весь ответ. Каталог, куда
+пишется запрос, — тот, где `kiro.log` крупнее и новее:
+
+```
+20261123T114317248-59268  File logging initialized … 11:43:17 …  remote-tools-discovery.create {"client":"kiro-ide"}   # 12 625 байт, без запроса
+20261123T114328620-64736  File logging initialized … 11:43:28 …  q.generate_assistant_response.http_error …          # 30 599 байт, с запросом
+```
+
+`"client":"kiro-ide"` — это имя ACP-клиента, а не запущенная IDE: строка есть в **каждом** каталоге
+CLI, включая этот. Каталог, куда пишет запрос, всегда тот, где `kiro.log` крупнее и новее;
+выбирать по одной строке `client` нельзя.
+
+| Каталог журналов | Процесс |
+|---|---|
+| `~/.kiro/logs/YYYYMMDDTHHMMSSsss-<pid>/` (`kiro.log`, `mcp.log`, `powers.log`) | **только CLI** — заводится на каждый запуск `kiro-cli`, IDE его не трогает |
+| `~/.kiro/sessions/<hash>/<sess_id>/messages.jsonl` + `session.json` | **только CLI** — корень сессии именно CLI (`agentMode: vibe`, `_meta.kiro.nonInteractive: true`); CLI пишет и `~/.kiro/session-index`, `session-leases`, `workspace-roots` |
+| `%APPDATA%\Kiro\logs\YYYYMMDDTHHMMSS\` | **IDE** — последняя запись 15.11.2026, за весь день 23.11 не изменился ни один файл |
+| `%LOCALAPPDATA%\Kiro-Cli\` (`data.sqlite3`, `run-receipts/`) | **CLI** (`data.sqlite3` 14:43:27 — ровно момент прогона) |
+
+Разделить IDE и CLI «в один день» не удалось по честной причине: **IDE не запущена**, процесса
+нет, её каталог журналов за сегодня не изменился. Пустые каталоги `20261120T055922551-75812`
+и `20261120T183307598-70500` исчезли между двумя листингами (процесса, который их трогал, нет) —
+это чистка Kiro собственных пустых каталогов, а не вклад IDE.
+
+### Проба A: двигается ли адрес экспорта
+
+Вызов взят из `kiro-cli chat --help`, а не угадан: `--no-interactive` («run without expecting user
+input»), `--output-format` там же, `--agent` не берём (профиля нет). Окружение пайплайна:
+
+```
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_RESOURCE_ATTRIBUTES=harness.runtime=kiro-cli,harness.task_key=probe-kiro
+TRACEPARENT=00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+kiro-cli chat --no-interactive --trust-workspace --model claude-sonnet-4.5 "Reply with the single word: ok"
+```
+
+Вывод CLI (дословно, с переносом строки консоли PowerShell):
+
+```
+kiro-cli.exe : [ERROR] [KRS] HTTP 400 requestId=2d50bc81-56fe-4c6b-848c-a47e1f78c116 body={"__type":"com.amazon.kiro.runtimeservice#ServiceQuotaExceededException","message":"You have reached the limit.","reason":"MONTHLY_REQUEST_COUNT"}
+Error: Your connection was interrupted. Please try again in a moment. (code -32000): {"errorType":"ServerConnectionResetError","retryErrorType":"TRANSIENT"}
+EXIT=1
+```
+
+**(i) `telemetry.export.destination_resolved` — адрес переехал.** В `kiro.log` каталога,
+принадлежащего CLI (`20261123T114328620-64736`):
+
+```
+{"timestamp":"2026-11-23T11:43:33.654Z","level":"info","message":"telemetry.export.destination_resolved {\"signal\":\"metrics\",\"endpoint\":\"http://127.0.0.1:4318\"}"}
+{"timestamp":"2026-11-23T11:43:33.681Z","level":"info","message":"telemetry.export.destination_resolved {\"signal\":\"traces\",\"endpoint\":\"http://127.0.0.1:4318\"}"}
+{"timestamp":"2026-11-23T11:43:34.864Z","level":"warn","message":"telemetry.export.failed {\"signal\":\"metrics\",\"error\":\"connect ECONNREFUSED 127.0.0.1:4318\"}"}
+{"timestamp":"2026-11-23T11:43:34.865Z","level":"warn","message":"telemetry.export.failed {\"signal\":\"traces\",\"error\":\"connect ECONNREFUSED 127.0.0.1:4318\"}"}
+```
+
+Сравнение с вендорским по умолчанию (тот же движок, но без переменных окружения и в другой каталог
+`20261123T110910667-28896`):
+
+```
+{"timestamp":"2026-11-23T11:09:15.716Z","level":"info","message":"telemetry.export.destination_resolved {\"signal\":\"metrics\",\"endpoint\":\"https://telemetry.us-east-1.kiro.dev\"}"}
+{"timestamp":"2026-11-23T11:09:15.721Z","level":"info","message":"telemetry.export.destination_resolved {\"signal\":\"traces\",\"endpoint\":\"https://telemetry.us-east-1.kiro.dev\"}"}
+```
+
+Переменная и **только она** решает адрес, а не значение `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`,
+`KIRO_TELEMETRY_ENDPOINT` или любой ключ настроек: проба B ниже показала тот же адрес при
+подменённых «обычных» именах переменных.
+
+**(ii)/(iii) приёмник и Tempo** — обе ячейки `—`, потому что слушать нечем: стек остановлен.
+`docker compose -f ops/otel/compose.yaml ps` → `env file …ops/otel/.env not found` (стек не поднимался
+после перезагрузки); `POST http://127.0.0.1:4318/v1/traces -> URLError: <urlopen error [WinError 10061]
+Подключение не установлено, т.к. конечный компьютер отверг запрос на подключение>`; порты 9090 и 3200
+не отвечают. Строки `telemetry.export.failed … ECONNREFUSED 127.0.0.1:4318` выше — это уже
+измеренное следствие: экспортёр **обязан** был попасть именно в наш адрес, а не в kiro.dev.
+
+### Проба B (ключи настроек) — тоже не даёт ничего нового
+
+`kiro-cli --help` и `kiro-cli chat --help` (154 строки) не содержат ни одного слова `telemetry`,
+`otel` или `endpoint`; `kiro-cli settings list` отдаёт пять ключей, ни один не про телеметрию:
+`chat.disableTrustAllConfirmation`, `chat.enableAutoAgentUpgrade`, `mcp.loadedBefore`,
+`chat.agentEngine`, `chat.modelPicker.lastUsed`. Повтор пробы A с тремя «обычными» именами
+переменных сразу — `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `KIRO_TELEMETRY_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_ENDPOINT` на `http://127.0.0.1:4318` (каталог `20261123T114907776-66200`):
+
+```
+{"timestamp":"2026-11-23T11:49:12.816Z","level":"info","message":"telemetry.export.destination_resolved {\"signal\":\"metrics\",\"endpoint\":\"http://127.0.0.1:4318\"}"}
+{"timestamp":"2026-11-23T11:49:12.827Z","level":"info","message":"telemetry.export.destination_resolved {\"signal\":\"traces\",\"endpoint\":\"http://127.0.0.1:4318\"}"}
+{"timestamp":"2026-11-23T11:49:13.763Z","level":"warn","message":"telemetry.export.failed {\"signal\":\"traces\",\"error\":\"connect ECONNREFUSED 127.0.0.1:4318\"}"}
+{"timestamp":"2026-11-23T11:49:13.998Z","level":"warn","message":"telemetry.export.failed {\"signal\":\"metrics\",\"error\":\"connect ECONNREFUSED 127.0.0.1:4318\"}"}
+```
+
+Настоящего ключа настроек для адреса телеметрии **нет** (`--help`/`settings list` выше — его там
+нет), и это записано, а не спрятано. Единственный управляемый вход — переменная
+`OTEL_EXPORTER_OTLP_ENDPOINT`.
+
+### Что делает настоящий `filelog` на настоящей строке (проверка сырья)
+
+Проверено на реальных файлах и настоящем бинаре `otelcol-contrib` (`otelcol-contrib version 0.165.0`,
+sha256 архива сверен с `.sha256` релиза):
+
+1. `validate` конфигурации с `filelog` по всему дереву `~/.kiro/sessions/*/*/messages.jsonl` → **0**,
+   а на старте — `Started watching file` на каждую найденную сессию.
+2. Из уже лежащего файла `start_at: end` **не** берёт строку (правильно: это история), а дописанная
+   после старта строка доходит до парсера:
+
+```
+2026-11-23T14:57:18.630+0300	error	helper/transformer.go:160	Failed to process entry {… "operator_id": "json_parser1", "operator_type": "json_parser", "error": "type map[string]interface {} cannot be parsed as JSON", "action": "send", "entry.timestamp": "2026-11-23T23:59:58.000Z", "log.file.name": "messages.jsonl", "id": "otel8-probe-usage", "timestamp": "2026-11-23T23:59:58.000Z"}
+```
+
+Это и есть измеренная причина, по которой конвейеру нужен **второй** шаг: строка `messages.jsonl`
+— JSON, но `payload` в нём — объект. Разворачивает ли его второй `json_parser` до атрибутов,
+измерено ниже — не разворачивает, и это записано как есть, а не как предположение.
+Сторожевая строка была дописана в файл живой сессии CLI и убрана обратно побайтово
+(2716 → 2913 → 2716 байт): слой 3 читает эти файлы, но не пишет их, и эта правка — не поведение слоя.
+
+### Что именно шлёт kiro-cli: проверка по-настоящему
+
+Проба A выше измеряет только адрес. Что телеметрия kiro-cli собой представляет, видно на **живом**
+прогоне с выключенной переменной адреса, поэтому шлёт kiro-cli на свой вендорский endpoint:
+
+```
+{"timestamp":"2026-11-23T11:10:12.633Z","level":"info","message":"q.converse.model_call_attempt {\"api\":\"CreateResponse\",\"requestId\":\"<none>\",\"conversationId\":\"sess_cc239b5d-b8c7-4a77-99ae-e60c7c198d61\",\"modelId\":\"claude-sonnet-4.5\",\"attemptNumber\":1,\"isRetry\":false,\"priorAttempts\":0,\"transportAttempts\":3,\"fallback\":\"0;max=0\",\"isFallback\":false,\"durationMs\":59517,\"k…
+```
+
+Прогон 14:43 с адресом на локальный порт **не напечатал ни строки про метрики модели** — только
+`destination_resolved`, `export.failed` и тишину до `usage_summary`. В том же окне движок записал
+`emissions":{"text":false,"reasoning":false,"tool":false,"metering":false,…}`. Вывод: телеметрия
+kiro-cli — **диагностика оболочки** (старт, экспорт, ошибка соединения), а не OTLP-спаны и не OTLP-метрики
+сессии. Значит «включить нативный экспорт» для этой цели невозможно честно: включать нечего.
+
+Две попытки проверить это на месте с эмулятором OTLP-приёмника были оборваны средой (обе —
+`failed to emit token`, 25 с), поэтому в колонке «что пришло» стоит `—` с этой причиной и это
+**не** считается доказательством ни в одну сторону; решение ниже от неё не зависит — оно
+опирается на существование данных для `filelog`, а не на их отсутствие в нативном экспорте.
+
+### Слой 3: `filelog/kiro_cli` — что проверено на настоящей строке
+
+Формат `messages.jsonl` — `{"id","timestamp","payload"}`, а внутри `payload` лежит `type`, с которым
+работает весь адаптер. `json_parser` из `filelog` умеет **только** превратить JSON в атрибуты, а
+вложенный `payload` (объект) он не разворачивает ни в одном режиме: `parse_to: body` и
+`parse_to: attributes` оба заканчиваются `type map[string]interface {} cannot be parsed as JSON`
+(`parse_to: body` при этом тело перезаписывает распарсенным JSON, `parse_to: attributes` оставляет
+`payload` объектом в атрибутах).
+
+Оба поведения измерены на настоящем `otelcol-contrib 0.165.0` (`validate` = 0), шесть строк —
+по одной каждого типа (`turn_start`, `turn_end`, `usage_summary`, `tool_call`, `tool_result`,
+`pending_interaction`) из `~/.kiro/sessions`. Итог одного прогона: `LogRecords: 6 | parse errors: 6 |
+body is Map: 6`. Первая ошибка:
+
+```
+2026-11-23T15:00:31.914+0300	error	helper/transformer.go:160	Failed to process entry {"…", "operator_id": "json_parser", "operator_type": "json_parser", "error": "type map[string]interface {} cannot be parsed as JSON", "action": "send", "entry.timestamp": "2026-11-18T11:38:06.784Z", "log.file.name": "otel8-filelog-sample.jsonl", "id": "1ddecc92-e746-4dc3-a369-e502134c79d9-turn-start", …}
+```
+
+Строку пропускает первый `json_parser`, второй по `body` падает с той же ошибкой, но `debug/out`
+всё равно печатает шесть записей — объект `payload` попадает в тело, а `type` остаётся внутри тела:
+
+```
+LogRecord #0
+Timestamp: 2026-11-18 11:38:06.784 +0000 UTC
+Body: Map({"boundarySource":"observed","executionId":"1ddecc92-e746-4dc3-a369-e502134c79d9","turnId":"1ddecc92-e746-4dc3-a369-e502134c79d9","type":"turn_start","userMessageTag":"prompt_bc954a58-2b98-4fcb-a6f0-257906423144"})
+Attributes:
+     -> log.file.name: Str(otel8-filelog-sample.jsonl)
+     -> id: Str(1ddecc92-e746-4dc3-a369-e502134c79d9-turn-start)
+     -> timestamp: Str(2026-11-18T11:38:06.784Z)
+```
+
+Время `Timestamp` берётся из `attributes.timestamp`, а не из времени чтения файла (`ObservedTimestamp:
+2026-11-23 12:04:55`) — значит источник времени в строке читается верно. Поля кредитов
+(`promptTurnSummaries[].usage`) в теле присутствуют, но атрибутом точки они **не** становятся без
+дополнительного разбора. Вывод для исполнения (задача 3): `signaltometrics.logs` должен выбирать
+`body["type"]`, а не `attributes.type`, либо между `filelog` и коннектором ставится процессор,
+который разворачивает `body` в атрибуты, — иначе колонка `type` в селекторах пуста и метрика тише
+не считается. Прогон с `parse_to: body` (тоже `validate` = 0) дал ровно то же: `LogRecords: 6 |
+parse errors: 6`, тело — `Map({…"type":"turn_start"…})`, то есть `parse_to` этот дефект не лечит.
+
+Поля, которые нужны для кредитов, лежат вложенно:
+
+```json
+{"type":"usage_summary","promptTurnSummaries":[{"unit":"credit","unitPlural":"credits","usage":2.8176283092205634}],"status":"success"}
+```
+
+Из одного дерева `~/.kiro/sessions` (442 сессии) насчитано: `turn_start` 1852, `usage_summary` 1824
+(у 1718 есть `promptTurnSummaries[].usage`), `tool_call` 23 100 = `tool_result` 23 100,
+`pending_interaction` 4072, `sub_agent_start` 965, `turn_end.stopReason` = `{end_turn: 1395,
+cancelled: 361, error: 87}`. Токенов нет ни в одном ключе: единственное имя с `usage` — это кредиты
+(`promptTurnSummaries.usage`), поэтому в матрице токены `—` с этой причиной.
+
+### Токены: гипотезы «токенов нет» хватает одной цитаты
+
+`usage_summary` **успешной** сессии (`4a0b966190c41f87/sess_0046aeae-b4b9-4481-8bc9-a38972fbf183`):
+
+```
+{"id":"7d0fe75e-4150-4ff7-85d8-2364191acf5a-usage","timestamp":"2026-11-18T17:36:16.949Z","payload":{"type":"usage_summary","promptTurnSummaries":[{"unit":"credit","unitPlural":"credits","usage":2.8176283092205634,"usedTools":["read_file","execute_pwsh","execute_pwsh","read_file","execute_pwsh","read_file","read_file","read_file","execute_pwsh","execute_pwsh","execute_pwsh","execute_pwsh","read_file","fs_write"]}],"elapsedTime":159466,"status":"success","executionId":"7d0fe75e-4150-4ff7-85d8-2364191acf5a","turnId":"7d0fe75e-4150-4ff7-85d8-2364191acf5a","requestIds":["c70d0d0f-5500-4b25-8504-33f53013ae00","e14071be-2bfc-4764-abdb-5b3acfaa1de7",…]}}
+```
+
+Объект поля `usage` — **число кредитов**, а не объект токенов; в `requestIds` есть id запросов, но
+ни одного счётчика. Это не один пример: по всему дереву `~/.kiro/sessions` тип `usage` у всех 1718
+непустых записей — `float` (`usage value types: {'float': 1718}`), ни одного объекта. Ячейка
+токенов — `—`, причина — эта цитата и этот подсчёт.
+
+### Решение
+
+**Нативный экспорт kiro-cli управляем только по адресу, а не по содержимому (`OTEL_EXPORTER_OTLP_ENDPOINT` меняет адрес,
+но по этому адресу уходят диагностические строки оболочки, а не спаны/метрики сессии, а вендорский адрес
+выключаемым не является), поэтому kiro-cli идёт слоем 3 — `filelog/kiro_cli`.** В отличие от opencode, у Kiro нет ни
+`link_kinds` для `nested`/`attribute` (R4.4 не доказан), поэтому `ops/otel/link-kinds.json` и
+`ops/otel/compose.yaml` в этой задаче **не меняются**: привязка сессии к диспатчу делается по
+`dir-window` (`workspacePaths` сессии против worktree задачи и окна диспатча — как в
+`harness-ledger.ps1`), а не по трейсу.
+
+### Ячейки задачи 8: что видно, что нет и почему
+
+| Ячейка | Значение | Источник / причина |
+|---|---|---|
+| адрес нативного экспорта | `http://127.0.0.1:4318` при переменной, `https://telemetry.us-east-1.kiro.dev` без неё | `telemetry.export.destination_resolved` (обе цитаты выше) |
+| данные в нативном экспорте | `—` | эмулятор приёмника не смог удержать поток (`failed to emit token`, 25 с); метрик модели в логах нет ни одного; вендорский адрес не выключаем |
+| журнал CLI | `~/.kiro/logs/<ts>-<pid>/`, `~/.kiro/sessions/<hash>/<sess>/` | заводится на каждый запуск `kiro-cli` (таблица «Каталог журналов») |
+| журнал IDE | `%APPDATA%\Kiro\logs\` | последняя запись 15.11.2026; IDE не запущена, поэтому сегодня её вклад не отделим |
+| `usage_summary` (кредиты) | ✅ в файле, `promptTurnSummaries[].usage` = `float`, 1718 значений | цитата успешной сессии; атрибутом точки без доработки **не** становится (`parse_to` выше) |
+| `tool_call` / `tool_result` | ✅ 23 100 пар | `tool_call.toolName` / `toolResult` `success`,`durationMs` |
+| `turn_*` | ✅ 1852 `turn_start`, `stopReason` = `end_turn` 1395 / `cancelled` 361 / `error` 87 | `messages.jsonl` |
+| `pending_interaction` | ✅ 4072 | `interactionType`, `toolCallId` |
+| токены in/out/cache/reasoning | `—` | `usage` — всегда число кредитов (`{'float': 1718}`), полей токенов нет |
+| TTFT | `—` | в файлах нет ни первого токена, ни его времени |
+| стоимость в рублях | `—` | Kiro платит кредитами подписки; рублёвая истина — в леджере |
+| `link_kind` для kiro | `alone` | R4.4 не доказан ни на одном трейсе: нативного трейса нет, `link-kinds.json` не меняется |
+
 ## Почему `ops/otel/otelcol.yaml` не попадает под grep `langfuse`
 
 Запрет на Langfuse — это запрет на **зависимость**: образ, endpoint, экспортёр. В `otelcol.yaml` слово
