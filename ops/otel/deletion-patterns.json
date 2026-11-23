@@ -1,0 +1,67 @@
+{
+  "$comment": [
+    "The deletion ledger of the OTel stack rework (otel-metrics task 23), one group per",
+    "task that removes code, so each group is proven deleted on its own.",
+    "This file lives in `ops/otel/`, OUTSIDE every `scope` below: a ledger inside the",
+    "searched tree would match its own text and `--deletion-proof` could never reach zero.",
+    "`scope` is one top-level directory of the repository. `exclude_paths` are",
+    "repository-relative paths dropped from the match set BEFORE the count - that is how",
+    "`scripts/otel_gates.py` (a group scoped at `scripts/` would otherwise count the checker",
+    "itself, which names `harness-spans` and `run_live` in its own docstrings) and this file",
+    "are told apart from the code they name. A test of the gate machine",
+    "(`tests/test_otel_gates.py`) is scoped out by directory; adding it to `exclude_paths`",
+    "is the move when a group's scope ever reaches `tests/`.",
+    "`alternatives` is one pattern per entry; a group with a nested list is rejected.",
+    "`must_not_exist` lists the paths the deletion removed outright.",
+    "`size_guard` are `{path, min_bytes}` pairs the deletion shrank: the baseline records",
+    "the measured size and the proof fails while the file is still that big or bigger.",
+    "",
+    "The patterns name the pre-stack surfaces the four dependent tasks replace: the",
+    "transcript-era views and readers (task 15-17), the plugin's cost/token hooks (19), and",
+    "the live spool reader (14)."
+  ],
+  "groups": {
+    "ui": {
+      "comment": "Task 15-18: transcript-derived views replaced by the spans the stack carries.",
+      "scope": "src",
+      "exclude_paths": [],
+      "alternatives": [
+        { "name": "transcript-chart", "pattern": "transcript", "note": "the charts that read the transcript API" }
+      ],
+      "must_not_exist": [],
+      "size_guard": []
+    },
+    "plugin": {
+      "comment": "Task 19: the opencode plugin's cost/token hooks replaced by the collector's series.",
+      "scope": "scripts",
+      "exclude_paths": ["otel_gates.py"],
+      "alternatives": [
+        { "name": "ccusage-reader", "pattern": "ccusage", "note": "the ccusage cost reader" },
+        { "name": "currency-generator", "pattern": "otel-gen-currency", "note": "the generated currency fragment and its writer" }
+      ],
+      "must_not_exist": [],
+      "size_guard": []
+    },
+    "readers": {
+      "comment": "Task 17: the source readers that only fed the deleted views.",
+      "scope": "harness",
+      "exclude_paths": ["sources/__init__.py"],
+      "alternatives": [
+        { "name": "session-facts-reader", "pattern": "session_facts", "note": "the transcript fact reader" }
+      ],
+      "must_not_exist": [],
+      "size_guard": []
+    },
+    "live": {
+      "comment": "Task 14: the live spool reader and its wiring, superseded by the stack's spans.",
+      "scope": "harness",
+      "exclude_paths": [],
+      "alternatives": [
+        { "name": "harness-spans-spool", "pattern": "harness-spans", "note": "the spool path and its readers" },
+        { "name": "run-live-entry-point", "pattern": "run_live", "note": "the importer's live pass" }
+      ],
+      "must_not_exist": ["harness/telemetry/live.py"],
+      "size_guard": [{ "path": "harness/telemetry_wiring.py", "min_bytes": 2000 }]
+    }
+  }
+}
