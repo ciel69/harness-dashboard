@@ -23,13 +23,17 @@ Five decisions, and each is why this module is shaped the way it is:
   session; the injected registry may only *raise* a fact (a readable adapter is
   stronger than an envelope), and an absent, unavailable or throwing adapter
   leaves it alone. The pass never names a concrete runtime.
-* **An available adapter is asked for its spans, and a half-finished span is a
-  stopped cursor.** The transcript the fact came from also holds the turn and
-  tool rows, so the registry is asked `spans(session)` for each session of a
-  runtime it can read - and a session whose spans could not all be written pins
-  the cursor *before* it, because a record the cursor stepped over is never read
-  again. The envelope path (no adapter, unavailable, or throwing) writes no
-  spans and is not a failure: it is what a runtime nothing can read gets.
+* **An available adapter is asked for its spans, and the writer alone freezes
+  them.** The transcript the fact came from also holds the turn and tool rows,
+  so the registry is asked `spans(session)` for each session of a runtime it can
+  read, and every span is handed to `journal.write_spans` - but the `spans`
+  table is frozen (`journal_writer.ingest_target.SPANS_WRITABLE`), so the writer
+  returns 0 for all of them and the rows are left exactly as they were found.
+  There is one mechanism: the call is here, the switch is there, and flipping
+  the switch writes the spans the pass read. The envelope path (no adapter,
+  unavailable, or throwing) has no spans to read and is not a failure: it is
+  what a runtime nothing can read gets. The table stays a readable frozen
+  history, so a snapshot that reads it gets the rows it already had.
 
 The store is read through `sources.sessions.read_session_facts`, whose own
 store-open is already `mode=ro`; this module never opens the store.
@@ -73,7 +77,8 @@ def ingest(db_path, store=None, state_dir=None, now=None, since=None, journal=No
     never raises. `since` overrides the stored cursor (a test or a backfill); the
     production caller passes nothing and the cursor in `telemetry_meta` decides
     the window. `now` is the pass's clock and never advances the cursor - only
-    the newest record actually written does.
+    the newest record actually written does. `spans` is always 0 while the table
+    is frozen (the pass writes sessions only).
 
     `journal` is the writer half, `reader` the store half and `registry` the
     adapter registry. All three are injected by the caller: `test_layering.py`
@@ -111,9 +116,9 @@ def _pass(db_path, store, state_dir, since, journal, reader, registry, problems)
         fresh = [fact for fact in facts if _is_newer(fact.get("last_event_at"), bound)]
         counts = journal.write_facts(conn, fresh, problems)
         failed = _spans(conn, fresh, registry, journal, problems, counts)
-        # The cursor stops before the oldest session whose spans did not land: an
-        # event it stepped over would never be read again, and a span lost by a
-        # half-finished tick is lost for ever.
+        # A session whose spans did not all land holds the cursor back: an event
+        # the cursor stepped over is never read again. While the table is frozen
+        # the writer accepted every span (counted 0), so nothing is held.
         safe = fresh[:failed] if failed is not None else fresh
         advanced = _newest([fact.get("last_event_at") for fact in safe], cursor)
         if advanced and advanced != cursor:
@@ -124,14 +129,26 @@ def _pass(db_path, store, state_dir, since, journal, reader, registry, problems)
 
 
 def _spans(conn, fresh, registry, journal, problems, counts):
-    """Write every span of every session an available adapter covers.
+    """Hand every span of every session an available adapter covers to the writer.
+
+    The `spans` table is frozen by one switch, not two: the spans are read here
+    exactly as they always were and are handed to `journal.write_spans`, which
+    returns 0 for every one of them while
+    `journal_writer.ingest_target.SPANS_WRITABLE` is false. That is the *only*
+    mechanism that keeps the table untouched - remove the call and the freeze
+    holds with the switch flipped, which is two switches and a freeze nobody
+    pins. The read half stays too, so a caller still sees which sessions an
+    adapter could read and a broken transcript is still named under
+    `spans-unreadable`; `counts["spans"]` counts what the writer actually wrote,
+    so it is 0 while the switch is off and the real count when it is on.
+
+    A span the writer could not store (0 with the switch on) is a
+    `spans-failed` problem at the same boundary the live pass uses: the cursor
+    stops before the session whose span did not land. While the switch is off
+    every span returns 0 by design, so nothing is named and nothing is held.
 
     Returns the index of the first session whose spans did not all land, or
-    `None` when every span did. The spans of one failed session stop the pass:
-    writing the rest of the window while the cursor waits on a gap would hide
-    the gap behind newer rows. A rejected span is named by the writer under
-    `span-unwritable` and summarised here under `spans-failed`, so a reader can
-    see which session held the cursor back. `counts["spans"]` is what landed.
+    `None` when every span did (or the table is frozen).
     """
     failed = None
     for index, fact in enumerate(fresh):
@@ -139,7 +156,7 @@ def _spans(conn, fresh, registry, journal, problems, counts):
         if instance is None:
             continue
         recorded = _read_spans(instance, registry, fact, problems)
-        written, rejected = 0, []
+        written, rejected = 0, 0
         for span in recorded:
             try:
                 wrote = journal.write_spans(conn, _span_json(span), problems) or 0
@@ -151,14 +168,24 @@ def _spans(conn, fresh, registry, journal, problems, counts):
             if wrote:
                 written += 1
             else:
-                rejected.append(span)
+                rejected += 1
         counts["spans"] += written
-        if rejected:
+        if rejected and _writable(journal):
             problems.append("spans-failed: %s: %d of %d spans were not written"
-                            % (fact.get("id"), len(rejected), len(recorded)))
+                            % (fact.get("id"), rejected, len(recorded)))
             failed = index
             break
     return failed
+
+
+def _writable(journal):
+    """True when the writer's `spans` switch is on, so a 0 really is a failure.
+
+    A frozen writer returns 0 for a healthy span by design; naming that as
+    `spans-failed` would turn every frozen pass into a problem. The switch is
+    read from the journal half the pass was given, never from a second one.
+    """
+    return bool(getattr(journal, "SPANS_WRITABLE", False))
 
 
 def _covered(fact, registry):

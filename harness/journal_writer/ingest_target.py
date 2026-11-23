@@ -77,8 +77,9 @@ def write_facts(conn, facts, problems):
 
     Each fact already carries `id = runtime:session_id` (the key `cmd_session`
     builds and the writer upserts on), so a second pass over the same window
-    rewrites the same rows and the counts do not move. The floor has no spans;
-    `spans` counts what `write_spans` returned.
+    rewrites the same rows and the counts do not move. The pass writes sessions
+    only: the `spans` table is frozen (`SPANS_WRITABLE`), so `spans` counts what
+    `write_spans` returned and is always zero here.
     """
     sessions = spans = 0
     for fact in facts:
@@ -95,8 +96,27 @@ def write_facts(conn, facts, problems):
     return {"sessions": sessions, "spans": spans}
 
 
+# The `spans` write-freeze. An ingest pass leaves the table exactly as it found
+# it - no `INSERT`, no `UPDATE`, no `DELETE` - because the trace halves are still
+# being re-plumbed and a writer that keeps moving the table makes their rows
+# impossible to compare. The table stays readable (a frozen historical read), so
+# a snapshot that reads it gets the rows it already had, and nothing downstream
+# that only reads `spans` changes behaviour.
+#
+# This switch is the one place both writers pass through: `telemetry/ingest.py`
+# calls `write_spans` itself (`SPAN_SHAPE`), and `telemetry/live.py` hands it a
+# live span (`LIVE_SHAPE`). Freezing here freezes both, and neither can write
+# the table behind the other's back.
+SPANS_WRITABLE = False
+
+
 def write_spans(conn, fact, problems):
     """The spans one record contributes, through `cmd_span`; the count written.
+
+    While `SPANS_WRITABLE` is false this writes nothing and returns 0 for every
+    shape, so a pass leaves the `spans` table untouched. The shapes are kept
+    below because the switch is meant to be turned back on once the trace halves
+    settle, and because the reader still has to know what it would have written.
 
     Two shapes reach here, and both upsert on `span_id`, so a repeated write
     rewrites one row:
@@ -111,6 +131,8 @@ def write_spans(conn, fact, problems):
     A live span is recognised by carrying its own `span_id` and no `id`; a
     session record never does, because its key is `runtime:session_id`.
     """
+    if not SPANS_WRITABLE:
+        return 0
     if fact.get("span_id") and not fact.get("id"):
         return _write_one(conn, fact, problems)
     written = 0
@@ -241,5 +263,5 @@ class _SpanArgs:
         self.attrs_json = _json(span.get("attrs"))
 
 
-__all__ = ["close", "connect", "read_cursor", "write_cursor", "write_facts",
-           "write_spans"]
+__all__ = ["SPANS_WRITABLE", "close", "connect", "read_cursor", "write_cursor",
+           "write_facts", "write_spans"]

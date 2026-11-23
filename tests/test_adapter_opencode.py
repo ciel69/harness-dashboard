@@ -374,9 +374,14 @@ class RecordJoinTests(StoreCase):
     Found in the live journal on 22 Nov 2026: 4 701 spans were written under the
     store's bare id, and `select count(*) from spans where session_id in
     (select id from sessions)` returned 0 - the drill-down, the tool-error count
-    and the TTFT column all read that join. The spans are written by the real
-    `ingest_target` into a real `harness.db`, the session by the real adapter
-    through `REGISTRY.raw_session`, so this is the writer's own two rows.
+    and the TTFT column all read that join. The session is written by the real
+    adapter through `REGISTRY.raw_session`; the join key is the record id the
+    session fact carries (`opencode:ses_a`), which is what the frozen span rows
+    from before the freeze were written against.
+
+    The `spans` table is now frozen, so an ingest pass writes none: the first two
+    cases below plant the spans the old writer produced and read them back
+    through the same join, and the third asserts the freeze from the pass itself.
     """
 
     def write_pass(self, messages):
@@ -397,9 +402,31 @@ class RecordJoinTests(StoreCase):
         self.assertEqual(summary["problems"], [])
         return journal, summary
 
+    def plant_spans(self, journal):
+        """Frozen history: two span rows keyed to the record id, planted with SQL.
+
+        The real span ids an adapter produces for this session: a `turn` and its
+        `tool` nested under it by `parent_span_id`, attached to `opencode:ses_a`
+        - the record id, never the store's bare `ses_a`.
+        """
+        conn = sqlite3.connect(str(journal))
+        try:
+            conn.executemany(
+                "INSERT INTO spans (span_id, session_id, kind, parent_span_id, tool_name,"
+                " capability, updated_at) VALUES (?,?,?,?,?,?,?)",
+                [("opencode:ses_a:turn:0", "opencode:ses_a", "turn", None, None,
+                  "transcript", "2026-11-22T09:00:00Z"),
+                 ("opencode:ses_a:tool:1", "opencode:ses_a", "tool",
+                  "opencode:ses_a:turn:0", "read", "transcript",
+                  "2026-11-22T09:00:00Z")])
+            conn.commit()
+        finally:
+            conn.close()
+
     def test_a_span_joins_its_session_by_session_id(self):
         """Acceptance: `session_id = sessions.id` returns the session's spans."""
         journal, summary = self.write_pass(chat("m", TOKENS, tools=[[opencode_store.tool_part("call_1", "read")]]))
+        self.plant_spans(journal)
         conn = sqlite3.connect(str(journal))
         try:
             joined = conn.execute(
@@ -409,16 +436,22 @@ class RecordJoinTests(StoreCase):
             record = conn.execute("SELECT id FROM sessions").fetchone()[0]
         finally:
             conn.close()
-        self.assertEqual(summary["spans"], total)
-        self.assertEqual(joined, total, "every span joins its session record")
+        self.assertEqual(summary["spans"], 0, "the pass itself wrote no span")
+        self.assertEqual(total, joined, "every planted span joins its session record")
+        self.assertGreater(total, 0, "the planted history is there to join")
         self.assertEqual(record, "opencode:ses_a")
 
     def test_the_tree_query_returns_the_turns_and_their_tools(self):
-        """The drill-down's join yields one turn with its tool, through the view."""
+        """The drill-down's join yields one turn with its tool, through the view.
+
+        The spans are frozen history planted by `plant_spans`; the pass writes
+        none of them, so the view reads exactly those two rows over the join.
+        """
         from harness.views.session_detail import build_detail
 
         journal, _summary = self.write_pass(
             chat("m", TOKENS, tools=[[opencode_store.tool_part("call_1", "read")]]))
+        self.plant_spans(journal)
         conn = sqlite3.connect(str(journal))
         conn.row_factory = sqlite3.Row
         try:
@@ -427,7 +460,7 @@ class RecordJoinTests(StoreCase):
         finally:
             conn.close()
         item = build_detail(facts, spans, [])["items"][0]
-        self.assertEqual(item["span_kinds"], {"turn": 3, "tool": 1})
+        self.assertEqual(item["span_kinds"], {"turn": 1, "tool": 1})
         self.assertEqual(item["turns"][0]["tools"][0]["tool_name"], "read")
         self.assertEqual(item["absent_kinds"], ["interaction"])
 
