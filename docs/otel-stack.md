@@ -273,7 +273,227 @@ Tempo `compactor.compaction.block_retention: 4320h` (180 дней).
   `Test-NetConnection 127.0.0.1 -Port 4318` → `TcpTestSucceeded : True`.
   (Healthcheck'ов в compose нет — «healthy» недостижимо и не требуется.)
 
+## Hermes: нативный OTLP-экспорт (слой 1, задача otel-metrics 20)
+
+Всё ниже снято с **живой** установки `%LOCALAPPDATA%\hermes` (Hermes Agent v0.23.1, `_config_version: 53`)
+2026-11-23: ключи — из исходников экспортёра, имена — из ответа Tempo, а не из документации.
+
+### Ключи, которые читает исходник
+
+Читает их `agent/monitoring/otlp_exporter.py` (`otlp_exporter.py:76-84`), а не какой-либо ключ из
+документации:
+
+```
+def _monitoring_section(config, *path):
+    node = (config or {}).get("monitoring") or {}
+    for key in path:
+        node = node.get(key) or {}
+    return node
+
+def _otlp_config(config):
+    return _monitoring_section(config, "export", "otlp")
+```
+
+Значит корень — `monitoring.export.otlp`, ровно как предполагала спека; подтверждение — первая строка
+модуля (`otlp_exporter.py:3-4`): «Maps gateway monitoring events to OTel spans for the operator-configured
+``monitoring.export.otlp`` endpoint (no default destination ships)». Второй блок — `monitoring.gateway_health_export`
+(`gateway_health_export.py:105-110`, `_gateway_health_config`), он включает сам экспортёр: без `enabled: true`
+там `otlp_exporter.start_streaming` никогда не вызывается.
+
+`event_filter` — не значение конфига, а **аргумент вызова**, и у Hermes он ровно один
+(`gateway_health_export.py:269-271`):
+
+```
+def _gateway_health_event(ev):
+    return ev.get("event") in {"gateway_health", "cron_execution"}
+```
+
+поэтому «записать настоящий `event_filter` в конфиг» нечем: этого ключа в конфиге нет, фильтр задан в
+коде. Диагностические события идут другим путём — `GatewayDiagnosticLogStreamer` отбрасывает всё, кроме`event == "gateway_diagnostic"` (`gateway_health_export.py:253-254`), и они уходят OTLP-**логами**, а не спанами.
+
+### Что записано в конфиг
+
+Блок дописан в конец `config.yaml` (копия до правки — `config.yaml.bak-before-otel`); ни одного
+существующего байта не тронуто. **Правка нужна в двух файлах**, потому что активный профиль —
+`conductor` (`~/AppData/Local/hermes/active_profile`), а host-gateway читает профильный конфиг:
+`profiles/conductor/config.yaml` (копия — `config.yaml.bak-before-otel`).
+
+```yaml
+monitoring:
+  export:
+    otlp:
+      enabled: true
+      # The signal path is written OUT: the bundled Python SDK (1.45.1) takes a non-empty
+      # `endpoint` as final and never appends `/v1/traces`, so the bare host answers 404
+      # (measured from the exporter object itself; docs/otel-stack.md, "Hermes").
+      endpoint: http://127.0.0.1:4318/v1/traces
+      headers_env: {}
+  gateway_health_export:
+    enabled: true
+    metrics_enabled: true
+    diagnostic_events_enabled: true
+    warning_error_events_enabled: true
+    export_interval_seconds: 60
+    logs_export_interval_seconds: 5
+    resource_attributes:
+      service.name: hermes-gateway
+      deployment.environment.name: production
+```
+
+`endpoint` записан **вместе с путём сигнала**. Причина измерена на объекте экспортёра, не угадана:
+SDK 1.45.1 из `hermes-agent[otlp]` считает непустой `endpoint` финальным и `/v1/traces` не дописывает
+(`OTLPSpanExporter(endpoint="http://127.0.0.1:4318")._client.export(b"")` → `404`; тот же вызов с
+`.../v1/traces` → `200`). С голым хостом gateway пишет в `profiles/conductor/logs/agent.log`
+`Failed to export spans batch code: 404, reason: Not Found` каждые ~5 с, и ни одного спана в Tempo нет.
+Адрес сигнала для метрик и логов Hermes строит сам: `_signal_endpoint` заменяет `/v1/traces` на
+`/v1/<signal>` (`otlp_exporter.py:99-108`), поэтому один и тот же `endpoint` работает для трёх сигналов.
+
+Проверка после правки — штатная команда Hermes (её видит оператор, и она читает тот же `load_config`):
+
+```
+PS> hermes monitoring status
+Gateway monitoring
+  Health export:  enabled (monitoring.gateway_health_export.enabled)
+    Metrics:            on (interval 60s)
+    Diagnostic events:  on
+    Warning/error logs: on (interval 5s)
+    Content safety:     always on (rendered messages are never exported; not configurable)
+  OTLP endpoint:  http://127.0.0.1:4318/v1/traces
+  OTel SDK:       installed (optional extra: hermes-agent[otlp])
+```
+
+Две ловушки на этом пути, обе измерены и обе стоили прогона:
+
+- **`hermes pm install --extra otlp` пишет SDK не туда, куда смотрит gateway.** Команда отвечает
+  `✓ venv +otlp`, а в `installs/<id>/environments/<hash>/venv/lib/site-packages` появляется только
+  `opentelemetry-api-1.45.1` (`import opentelemetry.exporter` → `ModuleNotFoundError`). Гарантированно
+  ставит SDK `hermes pm environment <имя> --extra otlp` — он печатает путь отдельного venv, в котором
+  `opentelemetry-sdk` и `opentelemetry-exporter-otlp-proto-http` действительно лежат.
+- **Hermes сам переписывает `config.yaml`.** `pm install` переставил `monitoring:` в конец файла и
+  уронил тудаже `install_id` — то есть `monitoring.install_id` последней строкой блока, и блок стал
+  читаться как `install_id` с чужими ключами. После такой правки `monitoring status` снова показывает
+  `disabled`; порядок ключей восстановлен, и итоговый блок — тот, что процитирован выше.
+
+### Что реально приходит в Tempo
+
+Спаны появились, когда gateway перезапустился с новым конфигом: `profiles/conductor/logs/gateway.log`
+`Gateway health OTLP export: enabled` (16:20:30), и Tempo сразу показал сервис `hermes-gateway`
+(`GET /api/search/tag/service.name/values`). Пример реального трейса (первая строка —
+`GET /api/traces/<id>`): **trace id `fb55703a4894ffa002824eb258986d9d`**:
+
+```
+RESOURCE {"deployment.environment.name":"production","service.instance.id":"sha256:a051fc368445f71326cbfb55",
+          "service.name":"hermes-gateway","telemetry.scope":"gateway_monitoring",
+          "telemetry.sdk.language":"python","telemetry.sdk.name":"opentelemetry","telemetry.sdk.version":"1.45.1"}
+  SCOPE {"name":"hermes.monitoring"}
+  SPAN hermes.gateway_health | parent None
+    ATTRS {"hermes.active_agents":"0","hermes.event":"gateway_health","hermes.fatal_platform_count":"0",
+           "hermes.gateway_busy":false,"hermes.gateway_drainable":true,"hermes.gateway_state":"running",
+           "hermes.name":"gateway.health_snapshot","hermes.pid":"612","hermes.platform_count":"0",
+           "hermes.supervision_mode":"manual","hermes.version":"0.23.1"}
+    EVENTS 0
+```
+
+- **Имя трейсера — `hermes.monitoring`** (`provider.get_tracer("hermes.monitoring")`, `otlp_exporter.py:204`),
+  а имя спана — `hermes.<event>` (`otlp_exporter.py:208`: `f"hermes.{ev.get('event', 'event')}"`).
+- **Все атрибуты — `hermes.<key>`**, по одному allowlist-списку на вид события (`_KEEP_BY_KIND`,
+  `otlp_exporter.py:174-191`); `hermes.event` есть всегда (`_span_attrs`, `otlp_exporter.py:194-199`).
+- **Наблюдённые значения по разным атрибутам** (все 29 трейсов сервиса): `hermes.event` = `gateway_health`;
+  `hermes.name` = `gateway.health_snapshot` | `gateway.lifecycle`; `hermes.gateway_state` = `running` | `starting`;
+  `hermes.old_state` = `starting`, `hermes.new_state` = `running`; `hermes.restart_requested` = `false`;
+  `hermes.gateway_busy` = `false`, `hermes.gateway_drainable` = `false` | `true`; `hermes.active_agents` = `0`;
+  `hermes.pid` = `612`; `hermes.version` = `0.23.1`; `hermes.supervision_mode` = `manual`;
+  `hermes.platform_count` = `0`, `hermes.fatal_platform_count` = `0`.
+- Сервис появляется с задержкой: первый трейс читается в Tempo через несколько секунд после
+  `Gateway health OTLP export: enabled`, не мгновенно.
+
+### Редакция: чего в этих спанах нет
+
+Allowlist вырезает всё, что «не про здоровье шлюза», ещё до отправки, а `transform/redact` коллектора —
+второй эшелон для чужих ключей. Измерено, а не обещано:
+
+1. **Проба через настоящий маппер** (`_span_attrs` из того же файла) с внедрёнными ключами
+   `gen_ai.prompt`, `content`, `text`, `input.value`, `llm.input_messages.0.content`,
+   `tool.parameters`, `tool.result` — в результате спана остались **только** allowlist-ключи, а
+   `dropped -> ['content', 'gen_ai.prompt', 'input.value', 'llm.input_messages.0.content', 'text',
+   'tool.parameters', 'tool.result']`.
+2. **Grep по всем реальным трейсам сервиса в Tempo** (31 спан на момент проверки): ключи атрибутов —
+   только четырнадцать `hermes.*`; ни одного имени из `REDACT_BODY_KEYS`, ни одного значения пробы —
+   `endangered keys found: []`, `probe payload values found: []`.
+3. **Ресурс спана собран по белому списку.** На сборку ресурса поставлен белый список
+   (`_safe_resource_attributes`, `otlp_exporter.py:126-147`): `service.name` ставится жёстко как
+   `hermes-gateway`, `resource_attributes` из конфига допускаются только по списку
+   `_RESOURCE_ATTRIBUTE_KEYS`, а `service.instance.id` — `sha256:` от install id.
+
+### Слой сессии: что мониторинг-плоскость Hermes не несёт
+
+Плоскость Hermes — это **не** LLM-спаны: ни промптов, ни истории сессии, ни использования. В `-`-ячейках
+матрицы `docs/telemetry-plane.md` (раздел «третий слой», колонка `hermes / новый`) править нечего:
+сессия Hermes не публикует ни одной из них, и вот чем это доказано:
+
+- Сессия `hermes chat -q "Reply with the single word: ok" --oneshot -Q --provider deepseek -m deepseek-flash`
+  (14:23:52, `session_id: local-3880961aaf4cfe7b67656aeef39a5796f8c3c6642114b1d7db27ae75c83b8ded`,
+  exit 0) **не дала ни одного спана**: в Tempo `hermes.event` остаётся `gateway_health`, `hermes.name`
+  по-прежнему только `gateway.health_snapshot` | `gateway.lifecycle`, и ни `turn_*`, ни `tool_*`, ни
+  `usage_summary` не появились. Это ожидаемо: `_KEEP_BY_KIND` знает три вида событий —
+  `gateway_health`, `gateway_diagnostic`, `cron_execution` (`otlp_exporter.py:174-181`), — а событий
+  сессии в мониторинг-плоскости нет вовсе.
+- Путь запроса — **одно** поле, а не адрес клиента: `gateway_health_export.py:113-115` `_exporter_kwargs`
+  берёт путь от `otlp.endpoint`, а ID сессии в сборе спана не участвует. Поэтому id сессии есть только
+  в stdout CLI (`session_id: local-…`), и в Tempo его нет ни на одном трейсе.
+- Токены, TTFT и стоимость в рублях эта плоскость не считает вовсе: её метрики — `hermes.gateway.up`,
+  `hermes.gateway.active_agents`, `hermes.cron.*` (`gateway_health_export.py:47-54`, `_OBSERVABLE_METRIC_NAMES`).
+
+### link_kind: `alone`, и вот почему он не `nested` и не `attribute`
+
+- **Инъекция есть, но не у сессии.** `OTEL_RESOURCE_ATTRIBUTES` **применяется**: сборщик ресурса —
+  `Resource.create(_runtime_resource_attributes(config))` (`otlp_exporter.py:166`, `gateway_health_export.py:211`
+  и `:242`), а `Resource.create` внутри SDK делает
+  `get_aggregated_resources(_build_resource_detectors(), _DEFAULT_RESOURCE).merge(Resource(attributes, schema_url))`
+  (`opentelemetry/sdk/resources/__init__.py:199`). Детектор `OTELResourceDetector.detect()` читает
+  `environ.get(OTEL_RESOURCE_ATTRIBUTES)` и раскладывает пары в словарь (`:333-348`), а `.merge()` даёт
+  **победу явному словарю** (`merged_attributes.update(other.attributes)`), поэтому переменные окружения
+  попадают в resource спана. Именно поэтому в живых трейсах Hermes
+  `6e6bdc90e4c1aee862209f1d8638471e` и `9d43911f78ff32071fa70e4b16715a45` resource несёт
+  `harness.runtime=opencode,harness.dispatch_id=d-20261123121647415-7bc9d3` — ключи, которые Orca
+  положила в запускавшую оболочку.
+- **`TRACEPARENT` не читается** — это верно и остаётся верным: ни один путь Hermes не разбирает
+  `TRACEPARENT`, поэтому идентификатор трейса от переменной не меняется. Инъекция ресурса и
+  инъекция контекста — разные вещи, и вторая у этого экспорта отсутствует.
+- **Почему проба на сессии ничего не увидела.** `hermes chat ...` не строит OTLP-провайдер:
+  `start_gateway_health_export` вызывается **только** из `gateway/run_startup.py:1020`, то есть в
+  процессе шлюза, а не в CLI-сессии. Сессия собирает её метрики из чистой `session_id` в stdout, и
+  в Tempo от неё спанов нет. Шлюз — другой процесс, унаследовавший окружение диспатча, и именно он
+  эмитит спаны `hermes.gateway_health`, чей ресурс и показывает инъекцию.
+- **Исправление атрибуции.** Значения из конфига `monitoring.gateway_health_export.resource_attributes`
+  до ресурса **не доходят**: `_safe_resource_attributes` пропускает только `_RESOURCE_ATTRIBUTE_KEYS`
+  (`otlp_exporter.py:111-114, 126-138`), а `harness.*` в этом списке нет — проверено на установленном
+  коде: `SAFE: {'service.name': 'x', 'deployment.environment.name': 'production'}`. Поэтому
+  `harness.runtime: hermes` в конфиг писать бессмысленно, он будет молча отброшен. Честное место —
+  лаунчер: `gateway-service/Hermes_Gateway.cmd` и `Hermes_Gateway.vbs` дописывают
+  `,harness.runtime=hermes` к `OTEL_RESOURCE_ATTRIBUTES`. В `detect()` **последнее вхождение ключа
+  побеждает** (`env_resource_map[key] = value`, `:348`), поэтому унаследованный `opencode`/`kiro`
+  перекрывается, а `harness.dispatch_id`/`task_key`/`agent` остаются унаследованными — они и должны
+  описывать реальный диспатч.
+- **Переизмерено.** Короткий прогон через `start_gateway_health_export` с окружением
+  `harness.dispatch_id=otel20-fix-round` дал трейсы `c8e2d0e8f87a3968dd0e9514d081b6d5`,
+  `33ab395fbd6f89d7049143b0ca31041e`, `a70d54d1ce8648ad148ed6d6759bb61e`, `f24926f76a5fd9ead9fb1ad05e874119`;
+  resource первого: `harness.runtime=hermes, harness.dispatch_id=otel20-fix-round,
+  harness.task_key=harness-dashboard/otel-20, harness.agent=backend, service.name=hermes-gateway,
+  deployment.environment.name=production, telemetry.scope=gateway_monitoring` — рантайм исправлен,
+  остальные ключи унаследованы, как и задумано.
+- **Харнесс считает то же самое.** `py -3 scripts/otel-accept.py --claim alone --runtime hermes` → `0`
+  (`CLAIM alone runtime=hermes file=alone trace=alone (24 dispatch span(s))`), а
+  `--claim attribute --runtime hermes` падает (`1`, `the trace computes alone`). Причина не в отсутствии
+  id, а в форме трейса: R4.4 засчитывает `attribute`, когда dispatch id несёт resource **чужого** спана
+  трейса (см. ниже, четвёртый круг задачи 5), а у Hermes в трейсе ровно один спан и его ресурс несёт
+  id **свой**. Поэтому `dispatch_id` в ресурсе теперь есть (и это настоящий id запускающего
+  диспатча при реальном запуске), но `alone` от этого не становится `attribute`.
+- `ops/otel/link-kinds.json` **не менялся** (там всё ещё `{}`): R4.4 не доказан на реальном трейсе Hermes —
+  у него нет второго спана с чужим `harness.dispatch_id` в resource, — а отсутствие ключа и означает `alone`.
+
 ## Имена, которые плагин реально шлёт
+
 
 Измерено на живой сессии OpenCode 2.3.0 с `@devtheops/opencode-plugin-otel` 2.1.0 (задача otel-metrics 2).
 Не из документации конвенций — из `GET /api/v1/label/__name__/values` и из `GET /api/traces/<id>`.
