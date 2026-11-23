@@ -9,7 +9,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Uid,
-    [string]$BaseUrl = 'http://127.0.0.1:3000'
+    [string]$BaseUrl = 'http://127.0.0.1:3300'
 )
 
 $ErrorActionPreference = 'Stop'

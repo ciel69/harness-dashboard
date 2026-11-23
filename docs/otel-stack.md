@@ -148,10 +148,10 @@ PS> curl ... 'http://127.0.0.1:9090/api/v1/query?query=increase(otelcol_receiver
 Grafana health и оба datasource через прокси (без ручной настройки, R1.1c/R6.3):
 
 ```
-GET http://127.0.0.1:3000/api/health
+GET http://127.0.0.1:3300/api/health
 {"database":"ok","version":"13.2.6","commit":"c9c5a9ecc233aea7be9d25261012da7c9ddc8797"}
 
-GET http://127.0.0.1:3000/api/datasources                                   (admin + GF_SECURITY_ADMIN_PASSWORD)
+GET http://127.0.0.1:3300/api/datasources                                   (admin + GF_SECURITY_ADMIN_PASSWORD)
   prom   prometheus  http://prometheus:9090
   tempo  tempo       http://tempo:3200
 
