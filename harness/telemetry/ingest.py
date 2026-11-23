@@ -23,13 +23,15 @@ Five decisions, and each is why this module is shaped the way it is:
   session; the injected registry may only *raise* a fact (a readable adapter is
   stronger than an envelope), and an absent, unavailable or throwing adapter
   leaves it alone. The pass never names a concrete runtime.
-* **An available adapter is asked for its spans, and a half-finished span is a
-  stopped cursor.** The transcript the fact came from also holds the turn and
-  tool rows, so the registry is asked `spans(session)` for each session of a
-  runtime it can read - and a session whose spans could not all be written pins
-  the cursor *before* it, because a record the cursor stepped over is never read
-  again. The envelope path (no adapter, unavailable, or throwing) writes no
-  spans and is not a failure: it is what a runtime nothing can read gets.
+* **An available adapter is asked for its spans, and none are written.** The
+  transcript the fact came from also holds the turn and tool rows, so the
+  registry is asked `spans(session)` for each session of a runtime it can read -
+  but the `spans` table is frozen (`journal_writer.ingest_target.SPANS_WRITABLE`),
+  so the pass reads the spans and writes nothing: the rows are left exactly as
+  they were found. The envelope path (no adapter, unavailable, or throwing) has
+  no spans to read and is not a failure: it is what a runtime nothing can read
+  gets. The table stays a readable frozen history, so a snapshot that reads it
+  gets the rows it already had.
 
 The store is read through `sources.sessions.read_session_facts`, whose own
 store-open is already `mode=ro`; this module never opens the store.
@@ -51,19 +53,6 @@ from harness.util.timeutil import parse_ts
 # pass has no row and reads the window from the beginning.
 CURSOR_KEY = "ingest.cursor"
 
-# The `Span` fields the writer reads, by name. A field the record does not carry
-# is `None`; the writer's `_SpanArgs` renames the few that differ
-# (`tokens_cache_read` -> `cache_read`), so this copy is mechanical.
-_SPAN_FIELDS = (
-    "span_id", "session_id", "dispatch_id", "task_key", "repo", "spec", "runtime",
-    "agent", "role", "model", "kind", "ordinal", "parent_span_id", "started_at",
-    "ended_at", "duration_ms", "status", "error_class", "finish_reason",
-    "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write",
-    "tokens_reasoning", "cost_rub", "credits", "ttft_ms", "ttft_kind", "tool_name",
-    "tool_call_id", "tool_ok", "source_path", "source_offset", "join_kind",
-    "join_confidence", "capability", "attrs",
-)
-
 
 def ingest(db_path, store=None, state_dir=None, now=None, since=None, journal=None,
            reader=None, registry=None):
@@ -73,7 +62,8 @@ def ingest(db_path, store=None, state_dir=None, now=None, since=None, journal=No
     never raises. `since` overrides the stored cursor (a test or a backfill); the
     production caller passes nothing and the cursor in `telemetry_meta` decides
     the window. `now` is the pass's clock and never advances the cursor - only
-    the newest record actually written does.
+    the newest record actually written does. `spans` is always 0 while the table
+    is frozen (the pass writes sessions only).
 
     `journal` is the writer half, `reader` the store half and `registry` the
     adapter registry. All three are injected by the caller: `test_layering.py`
@@ -111,9 +101,9 @@ def _pass(db_path, store, state_dir, since, journal, reader, registry, problems)
         fresh = [fact for fact in facts if _is_newer(fact.get("last_event_at"), bound)]
         counts = journal.write_facts(conn, fresh, problems)
         failed = _spans(conn, fresh, registry, journal, problems, counts)
-        # The cursor stops before the oldest session whose spans did not land: an
-        # event it stepped over would never be read again, and a span lost by a
-        # half-finished tick is lost for ever.
+        # No span reaches the writer while the table is frozen, so `_spans`
+        # never holds the cursor back; the guard stays for the day it writes
+        # again, because an event the cursor stepped over is never read again.
         safe = fresh[:failed] if failed is not None else fresh
         advanced = _newest([fact.get("last_event_at") for fact in safe], cursor)
         if advanced and advanced != cursor:
@@ -124,41 +114,26 @@ def _pass(db_path, store, state_dir, since, journal, reader, registry, problems)
 
 
 def _spans(conn, fresh, registry, journal, problems, counts):
-    """Write every span of every session an available adapter covers.
+    """Read every span of every session an available adapter covers; write none.
 
-    Returns the index of the first session whose spans did not all land, or
-    `None` when every span did. The spans of one failed session stop the pass:
-    writing the rest of the window while the cursor waits on a gap would hide
-    the gap behind newer rows. A rejected span is named by the writer under
-    `span-unwritable` and summarised here under `spans-failed`, so a reader can
-    see which session held the cursor back. `counts["spans"]` is what landed.
+    The `spans` table is frozen (`journal_writer.ingest_target.SPANS_WRITABLE`):
+    an ingest pass must leave it exactly as it found it. The read half stays, so
+    a caller still sees which sessions an adapter could read and a broken
+    transcript is still named under `spans-unreadable` - but no span reaches the
+    writer, `write_spans` is never called from here, and `counts["spans"]` stays
+    0. The table is untouched, not emptied: a snapshot that reads it still gets
+    the frozen rows.
+
+    Returns `None`: nothing was rejected, so the cursor never has to stop short
+    of a session for a span that did not land.
     """
-    failed = None
-    for index, fact in enumerate(fresh):
+    del conn, journal  # no writer is reached while the table is frozen
+    for fact in fresh:
         instance = _covered(fact, registry)
         if instance is None:
             continue
-        recorded = _read_spans(instance, registry, fact, problems)
-        written, rejected = 0, []
-        for span in recorded:
-            try:
-                wrote = journal.write_spans(conn, _span_json(span), problems) or 0
-            except Exception as exc:  # noqa: BLE001 - one bad row never stops the pass
-                problems.append("span-unwritable: %s: %s"
-                                % (getattr(span, "span_id", None),
-                                   "%s: %s" % (type(exc).__name__, exc)))
-                wrote = 0
-            if wrote:
-                written += 1
-            else:
-                rejected.append(span)
-        counts["spans"] += written
-        if rejected:
-            problems.append("spans-failed: %s: %d of %d spans were not written"
-                            % (fact.get("id"), len(rejected), len(recorded)))
-            failed = index
-            break
-    return failed
+        _read_spans(instance, registry, fact, problems)
+    return None
 
 
 def _covered(fact, registry):
@@ -240,19 +215,6 @@ class _SESSION:
                      "join_kind", "join_confidence", "source_path", "source_offset",
                      "attrs"):
             setattr(self, name, fact.get(name))
-
-
-def _span_json(span):
-    """One span record as the writer's span dict.
-
-    A dict is copied as it is, so a writer handed a line-shaped span keeps it.
-    Anything else (a `Span` record from an adapter) is read field by field; the
-    writer keys the row on `span_id` and attaches it to `session_id`, both of
-    which the record already carries.
-    """
-    if isinstance(span, dict):
-        return dict(span)
-    return {field: getattr(span, field, None) for field in _SPAN_FIELDS}
 
 
 def _enrich(fact, registry):

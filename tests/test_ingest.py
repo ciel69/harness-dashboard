@@ -5,7 +5,7 @@
 
     py -3 tests/test_ingest.py
 
-Five properties, and each is a case the brief names:
+Five properties of the pass, and each is a case the brief names:
 
 * two passes over the same window leave the same row counts, and the second
   reports zero new sessions;
@@ -15,6 +15,11 @@ Five properties, and each is a case the brief names:
 * a missing store -> sessions zero, the problem named, no exception;
 * the cursor advances to the newest record written, not to `now`, so a record
   older than the pass's clock is not skipped on the next run.
+
+And the `spans` write-freeze, one test per clause: a pass leaves `SELECT count(*)
+FROM spans` exactly as it found it, `sessions` is still written by that same pass,
+a second pass moves neither, a read of `spans` after the freeze still returns the
+frozen rows, and the one switch freezes the live writer too.
 
 The pass is exercised over throwaway SQLite fixtures in a temp directory: a
 minimal `session_v2` / `session_message` store, and a real `harness.db` built by
@@ -132,9 +137,9 @@ class IngestTests(unittest.TestCase):
     def test_two_passes_over_one_window_do_not_change_the_row_counts(self):
         """Idempotency is the acceptance: a re-run rewrites, it never duplicates.
 
-        The fixture's one assistant message is one `turn` span: the first pass
-        writes the session and its span, and the second pass - with the cursor on
-        the record it just wrote - rewrites the same two rows rather than adding.
+        The first pass writes the session and - with `spans` frozen - no span;
+        the second, with the cursor on the record it just wrote, finds nothing
+        new and adds nothing.
         """
         store = _make_store(self.tmp, [("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:30:00Z")])
         journal = _make_journal(self.tmp)
@@ -144,12 +149,12 @@ class IngestTests(unittest.TestCase):
 
         self.assertEqual(first["problems"], [])
         self.assertEqual(first["sessions"], 1)
-        self.assertEqual(first["spans"], 1, "the one assistant message is one turn span")
+        self.assertEqual(first["spans"], 0, "the spans table is frozen")
         self.assertEqual(second["sessions"], 0, "the second pass found nothing new")
         self.assertEqual(second["spans"], 0, "and wrote no span either")
         self.assertEqual(second["problems"], [])
         sessions, spans, _ = _counts(journal)
-        self.assertEqual((sessions, spans), (1, 1), "the re-run added no row")
+        self.assertEqual((sessions, spans), (1, 0), "the re-run added no row")
         self.assertEqual(first["cursor"], second["cursor"], "the window did not move")
 
     def test_a_record_landing_after_the_first_pass_is_picked_up(self):
@@ -230,7 +235,9 @@ class IngestTests(unittest.TestCase):
         Both shipped adapters are unavailable stubs, so a pass over an ordinary
         fact writes an `envelope` row. A planted available adapter for the same
         runtime lifts the capability to `transcript` - the pass reads a runtime
-        from the registry, and never special-cases one by name.
+        from the registry, and never special-cases one by name. The available
+        adapter is asked for spans, but the table is frozen, so nothing lands in
+        it either way.
         """
         store = _make_store(self.tmp, [("ses_r", "2026-11-22T10:00:00Z", "2026-11-22T10:30:00Z")])
         journal = _make_journal(self.tmp)
@@ -265,6 +272,7 @@ class IngestTests(unittest.TestCase):
             summary = self.ingest(journal, store=store, registry=registry,
                                   since="2026-11-22T00:00:00Z")
             self.assertEqual(summary["problems"], [], instance.probe().reason)
+            self.assertEqual(summary["spans"], 0, "the frozen table takes no span")
             conn = sqlite3.connect(journal)
             try:
                 row = conn.execute("SELECT capability FROM sessions WHERE id = ?",
@@ -276,7 +284,7 @@ class IngestTests(unittest.TestCase):
 
 
 def _kind_counts(journal_path):
-    """`{kind: n}` of the written spans, straight from the journal."""
+    """`{kind: n}` of the spans already in the journal, read straight from it."""
     conn = sqlite3.connect(journal_path)
     try:
         return dict(conn.execute("SELECT kind, COUNT(*) FROM spans GROUP BY kind").
@@ -285,17 +293,68 @@ def _kind_counts(journal_path):
         conn.close()
 
 
-class SpanWriteTests(unittest.TestCase):
-    """The pass asks an available adapter for spans and writes them, keyed by id.
+def _seed_spans(journal_path, rows):
+    """Put a frozen historical row per `(span_id, session_id, kind)` straight in.
 
-    The store is a real `session_v2`/`session_message` fixture and the adapter is
-    the shipped OpenCode one pointed at it, so the spans are the ones the store
-    itself produces: one `turn` per assistant message and one `tool` per tool
-    part. Nothing here is a made-up span count.
+    A pass must leave these rows exactly as they are, so the fixture plants them
+    before the pass runs - the way the owner's journal already holds rows from
+    the days the table was still written.
+    """
+    conn = sqlite3.connect(journal_path)
+    try:
+        conn.executemany(
+            "INSERT INTO spans (span_id, session_id, kind, capability, updated_at)"
+            " VALUES (?,?,?,?,?)",
+            [(span_id, session_id, kind, "transcript", "2026-11-22T09:00:00Z")
+             for span_id, session_id, kind in rows])
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _span_rows(journal_path):
+    """The whole `spans` table as a tuple of named columns, ordered by id.
+
+    Comparing this before and after a pass proves the freeze at column level:
+    not one row added, changed or removed.
+    """
+    conn = sqlite3.connect(journal_path)
+    try:
+        return conn.execute(
+            "SELECT span_id, session_id, kind, status, capability FROM spans "
+            "ORDER BY span_id").fetchall()
+    finally:
+        conn.close()
+
+
+def _session_row(journal_path, session_id):
+    """One `sessions` row as a tuple, or None - what the pass should move."""
+    conn = sqlite3.connect(journal_path)
+    try:
+        return conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    finally:
+        conn.close()
+
+
+def _session_count(journal_path):
+    """How many `sessions` rows the journal holds."""
+    conn = sqlite3.connect(journal_path)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+    finally:
+        conn.close()
+
+
+class SpansFreezeTests(unittest.TestCase):
+    """The `spans` table is frozen while `sessions` keeps writing.
+
+    The pass reads a real store whose adapter produces spans for every session; a
+    pass over it must still leave `spans` exactly as it found it and still write
+    the `sessions` rows. One test per clause of the freeze contract.
     """
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-spans-")
+        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-freeze-")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -314,97 +373,87 @@ class SpanWriteTests(unittest.TestCase):
         self.journal = _make_journal(self.tmp)
         return self.journal
 
-    def test_an_available_adapter_writes_its_spans_with_turn_and_tool_kinds(self):
-        """Acceptance: the pass writes the adapter's spans, not just its sessions."""
+    def test_a_pass_leaves_the_spans_count_exactly_as_it_found_it(self):
+        """Clause 1: `SELECT count(*) FROM spans` is equal before and after."""
         store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z")],
                            tools=2)
         journal = self.setUp_journal()
+        _seed_spans(journal, [("opencode:ses_a:turn:0", "opencode:ses_a", "turn")])
+        before = _counts(journal)[1]
 
         summary = self.run_pass(store)
 
         self.assertEqual(summary["problems"], [])
-        self.assertEqual(summary["sessions"], 1)
-        self.assertEqual(summary["spans"], 3, "one turn and its two tool parts")
-        kinds = _kind_counts(journal)
-        self.assertEqual(kinds.get("turn"), 1)
-        self.assertEqual(kinds.get("tool"), 2)
+        self.assertEqual(summary["spans"], 0, "no span was written")
+        self.assertEqual(_counts(journal)[1], before,
+                         "the adapter produced spans, and none of them landed")
 
-    def test_a_second_pass_over_the_same_window_writes_no_new_span(self):
-        """The cursor and the `span_id` upsert both hold: the count does not move."""
+    def test_the_same_pass_still_updates_its_session_row(self):
+        """Clause 2: `sessions` is written by the pass that freezes `spans`."""
         store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z")],
                            tools=1)
         journal = self.setUp_journal()
 
-        first = self.run_pass(store)
-        second = self.run_pass(store)
-
-        self.assertEqual(first["spans"], 2)
-        self.assertEqual(second["spans"], 0, "nothing new in the window")
-        self.assertEqual(sum(_kind_counts(journal).values()), 2, "no duplicate row")
-
-    def test_a_session_with_no_adapter_writes_its_row_and_no_span(self):
-        """A runtime the registry does not cover keeps the envelope and says why."""
-        store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z")])
-        journal = self.setUp_journal()
-        registry = dict(HALVES["registry"])
-        registry.pop("opencode", None)          # this runtime has no adapter now
-
-        summary = ingest(journal, store=store, now=NOW, journal=ingest_target,
-                         reader=sessions_module, registry=registry)
+        summary = self.run_pass(store)
 
         self.assertEqual(summary["sessions"], 1)
-        self.assertEqual(summary["spans"], 0)
-        self.assertEqual(summary["problems"], [])
-        self.assertEqual(_kind_counts(journal), {}, "no span was invented")
-        conn = sqlite3.connect(journal)
-        try:
-            row = conn.execute("SELECT capability FROM sessions").fetchone()
-        finally:
-            conn.close()
-        self.assertEqual(row[0], "envelope")
+        row = _session_row(journal, "opencode:ses_a")
+        self.assertIsNotNone(row, "the session the pass should touch was written")
+        self.assertIn("opencode:ses_a", row, "the row carries its runtime:session key")
+        self.assertEqual(summary["cursor"], "2026-11-22T10:00:00Z",
+                         "and the cursor advanced to what it wrote")
 
-    def test_a_span_write_that_fails_leaves_the_cursor_before_the_session(self):
-        """A half-written tick keeps the cursor, so the next pass retries the session."""
-        store = self.store([
-            ("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z"),
-            ("ses_b", "2026-11-22T11:00:00Z", "2026-11-22T11:00:00Z"),
-        ])
+    def test_a_second_pass_changes_neither_spans_nor_sessions(self):
+        """Clause 3: a re-run adds no span and no duplicate session."""
+        store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z"),
+                            ("ses_b", "2026-11-22T11:00:00Z", "2026-11-22T11:00:00Z")],
+                           tools=1)
         journal = self.setUp_journal()
+        _seed_spans(journal, [("opencode:ses_a:turn:0", "opencode:ses_a", "turn")])
 
-        class Broken:
-            """The shipped writer, except that one span id cannot be stored."""
+        self.run_pass(store)
+        frozen = _span_rows(journal)
+        sessions = _session_count(journal)
 
-            def __init__(self):
-                self.attempts = 0
+        second = self.run_pass(store)
 
-            def __getattr__(self, name):
-                return getattr(ingest_target, name)
+        self.assertEqual(second["spans"], 0)
+        self.assertEqual(_span_rows(journal), frozen, "not one span row moved")
+        self.assertEqual(_session_count(journal), sessions, "no duplicate session row")
 
-            def write_spans(self, conn, span, problems):
-                self.attempts += 1
-                if span.get("session_id") == "opencode:ses_a":
-                    problems.append("span-unwritable: rejected by the test")
-                    return 0
-                return ingest_target.write_spans(conn, span, problems)
+    def test_a_read_of_spans_after_the_freeze_returns_the_frozen_rows(self):
+        """Clause 4: the freeze is not a deletion - the row is still there."""
+        # The whole rows, not just the count: a delete-then-reinsert would pass a
+        # count check and fail this one.
+        store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z")],
+                           tools=1)
+        journal = self.setUp_journal()
+        _seed_spans(journal, [("opencode:ses_a:turn:0", "opencode:ses_a", "turn")])
+        before = _span_rows(journal)
 
-        writer = Broken()
-        summary = ingest(journal, store=store, now=NOW, journal=writer,
-                         reader=sessions_module,
-                         registry=_bound(store, self.tmp))
+        self.run_pass(store)
 
-        self.assertTrue(any("spans-failed" in problem for problem in summary["problems"]))
-        self.assertTrue(writer.attempts >= 1)
-        self.assertIsNone(summary["cursor"],
-                          "the first (failed) session's stamp is not stepped over")
+        self.assertEqual(_span_rows(journal), before, "the frozen history is readable")
+        self.assertEqual(_kind_counts(journal).get("turn"), 1,
+                         "the frozen turn is still what a read returns")
 
-        # The cursor is still before `ses_a`, so a healthy pass reads it again.
-        retry = ingest(journal, store=store, now=NOW, journal=ingest_target,
-                       reader=sessions_module, registry=_bound(store, self.tmp))
-        self.assertEqual(retry["sessions"], 2, "both sessions were re-read")
-        self.assertEqual(retry["spans"], 2, "and both turns landed")
-        sessions, spans, cursor = _counts(journal)
-        self.assertEqual((sessions, spans), (2, 2))
-        self.assertEqual(cursor, "2026-11-22T11:00:00Z")
+    def test_a_live_pass_through_the_same_writer_writes_no_span_either(self):
+        """The one switch freezes both: `live.ingest_spans` writes nothing."""
+        from harness.telemetry import live
+
+        journal = self.setUp_journal()
+        spool = os.path.join(self.tmp, "harness-spans.jsonl")
+        with open(spool, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"event": "session.created", "session_id": "ses_z",
+                                     "span_id": "opencode:ses_z:turn:0",
+                                     "kind": "turn"}) + "\n")
+        before = _counts(journal)[1]
+
+        summary = live.ingest_spans(journal, state_dir=self.tmp, journal=ingest_target,
+                                    spool=spool)
+
+        self.assertEqual(summary["spans"], 0, "the live writer is frozen too")
+        self.assertEqual(_counts(journal)[1], before, "no live span landed")
 
 
 def _bound(store, state_dir):
