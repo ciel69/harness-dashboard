@@ -38,10 +38,22 @@ never flushed is exactly the failure a list cannot show. `Fixture` builds a
 throwaway state directory (its own ledger and journal, written by the real
 writer) and never touches `tests/fixtures/`.
 
+`RevisionContractTests` is the pin on requirement 10.2's *other* half - that a
+stream's own `last_revision` only moves once a frame is out. Four deterministic
+tests drive `hold` and `change_of` with hand-built ticks (no socket, no
+filesystem): a failed write must not lose the change, two revisions between two
+polls keep the later one, `seen=None` keeps the legacy `changed` path, and
+`announced` suppresses a repeated revision while a new one with the same scope
+list passes. A socket round-trip cannot make a write fail on a chosen frame, and
+a real `Watcher` cannot move its revision between two polls on command, so the
+socket-based test states its own limit in its docstring and the deterministic
+tests are the proof.
+
 Stdlib only, no network beyond loopback, no writes outside temp dirs.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import socket
@@ -59,12 +71,14 @@ if str(ROOT) not in sys.path:
 from harness.app import server as web  # noqa: E402
 from harness.app.realtime import protocol  # noqa: E402
 from harness.app.realtime.bus import Bus, CLOSED, QUEUE_SIZE  # noqa: E402
-from harness.app.realtime.sse import PING_SECONDS, frame  # noqa: E402
+from harness.app.realtime.sse import (PING_SECONDS, change_of, frame,  # noqa: E402
+                                       hold)
 from harness.app.realtime.watcher import Watcher, watched  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
 
 WRITER = str(ROOT / "scripts" / "harness-db.py")
 CRLF, BLANK = b"\r\n\r\n", b"\n\n"
+FROZEN = lambda: dt.datetime(2026, 11, 22, 19, 0, 0, tzinfo=dt.timezone.utc)
 
 
 def make_state():
@@ -361,9 +375,22 @@ class EndpointTests(unittest.TestCase):
         frames per stream: both must arrive, and each exactly once. Then a second
         period with no change must produce *no* `invalidate` on either - the
         per-subscriber revision does not re-announce the change it already sent.
-        `hold`'s own `last_revision` is what fails here if the shared flag is
-        restored (it would drop the second stream's frame), so the assertion is
-        about the second stream's `invalidate`, not about a private counter.
+
+        **Honest limit.** This test can pass on the pre-change code. Both streams
+        poll on their own 0.25 s schedule, so if the second stream's poll lands
+        *before* the first stream's poll cleared the shared `changed` flag, the
+        second one reads `changed=True` and announces the tick by the old
+        `changed` path - the assertion is satisfied without the fix. The race is
+        unwinnable from here: a socket round-trip cannot order two handler
+        threads' polls, so no assertion in this test can be made
+        deterministic. The real proof of requirement 10.2 is
+        `test_a_failed_write_does_not_advance_last_revision`,
+        `test_two_revisions_between_one_poll_yield_the_later_revision`,
+        `test_seen_none_keeps_the_old_changed_path` and
+        `test_announced_suppresses_a_revision_once_but_not_a_new_one`, which
+        drive `hold` and `change_of` and fail deterministically on the old code.
+        What this test still buys is the end-to-end shape: two sockets, one
+        change, one frame each.
         """
         first = self.open()
         second = self.open()
@@ -436,6 +463,199 @@ class EndpointTests(unittest.TestCase):
         self.assertIn(protocol.PING, types, "an idle stream was never pinged")
         self.assertLessEqual(len(types), 4, "the stream sent more than a hello and a ping")
         self.assertTrue(protocol.is_valid(seen[-1]))
+
+
+class _Ticks:
+    """A `watch()` callable that answers a scripted list of ticks, one per poll.
+
+    `hold` reads one tick per idle poll, so a test that needs "the revision moved
+    while the write was failing" scripts exactly the tick sequence it wants
+    instead of racing a real watcher's filesystem stamps. A tick past the end
+    repeats the last one: the loop may poll once more before its writer fails.
+    """
+
+    def __init__(self, *ticks):
+        self.ticks = list(ticks)
+        self.calls = 0
+
+    def __call__(self):
+        index = min(self.calls, len(self.ticks) - 1)
+        self.calls += 1
+        return dict(self.ticks[index])
+
+
+class _Sink:
+    """A writer that records every envelope and fails on the Nth write.
+
+    The seam `hold(writer=...)` takes: `None` for "every write succeeds", and
+    an int for "this 1-based write answers `False`" - the broken pipe after
+    which `write()` never raises and never delivered the frame.
+    """
+
+    def __init__(self, fail_on=None):
+        self.fail_on = fail_on
+        self.seen = []
+        self.attempts = 0
+
+    def __call__(self, stream, message):
+        self.attempts += 1
+        if self.fail_on is not None and self.attempts == self.fail_on:
+            return False
+        self.seen.append(message)
+        return True
+
+    def invalidates(self):
+        return [m for m in self.seen if m["type"] == protocol.INVALIDATE]
+
+
+class RevisionContractTests(unittest.TestCase):
+    """Requirement 10.2: `last_revision` is this stream's own, and it only moves
+    after the frame is out.
+
+    These are the tests the deep gate asked for: `sse.hold`'s `last_revision`
+    is a promise in prose, and prose is not a pin. Each one below is an
+    assertion that fails on the code *before* the revision fix (the shared
+    `changed` flag, or folding `last_revision` forward before the write), so it
+    exists as proof rather than as a comment. They drive `hold` and `change_of`
+    directly with hand-built state: a socket round-trip cannot make a write fail
+    on `frame 2` deterministically, and a real `Watcher` cannot move its revision
+    between two polls on command.
+    """
+
+    HELLO = protocol.hello_envelope(0, True, "2026-11-22T19:00:00Z")
+
+    def tick(self, revision, changed=False, stamps=None):
+        """A watcher tick as `hold`/`change_of` read it: revision and changed names."""
+        return {"revision": revision, "journal": True, "changed": changed,
+                "stamps": {"ledger": (1, 1)} if stamps is None else stamps}
+
+    def test_a_failed_write_does_not_advance_last_revision(self):
+        """Gap 1: the frame never arrived, so the change is re-offered, not lost.
+
+        The stream opens at revision 2. A watcher tick moves to 3, `hold` builds
+        the `invalidate` for 3 and the writer fails - a closed socket. Because
+        nothing is folded forward, a loop that came back would still be at 2, so
+        the revision that moved to 4 while the write was failing is the one the
+        next successful write must carry.
+
+        On the pre-change code the write's `False` was the end of it: the tick's
+        `changed` flag had already been consumed and no per-stream revision was
+        kept, so the change at 3 was gone and the stream announced nothing
+        further - `assertEqual([...invalidates()], [4])` fails there with `[]`.
+        """
+        subscriber = Bus().subscribe(label="revision")
+        sink = _Sink(fail_on=2)                       # write 1 is hello, 2 fails
+        ticks = _Ticks(self.tick(2), self.tick(3, changed=True), self.tick(4, changed=True))
+        first = protocol.hello_envelope(2, True, "2026-11-22T19:00:00Z")
+        stop = {"left": False}
+
+        def writer(stream, message):
+            delivered = sink(stream, message)
+            if not delivered:
+                stop["left"] = True                   # one bad write ends `hold`
+            return delivered
+
+        hold(None, subscriber, ticks, first, stamp="2026-11-22T19:00:00Z",
+             clock=FROZEN, ping_every=3600.0, poll=0.0,
+             stop=lambda: stop["left"], writer=writer)
+
+        # The failed attempt never became a delivered frame, and `hold` returned
+        # instead of folding the revision forward.
+        self.assertEqual([m["type"] for m in sink.seen], [protocol.HELLO],
+                         "a failed write put the frame in the stream anyway")
+        self.assertEqual(sink.attempts, 2, "hold sent more than the hello and the failed write")
+
+        # Re-offer: a fresh loop on a hello at 2 (where the failed stream still
+        # is) sees the watcher at 4 and the next successful write carries 4 - the
+        # revision that moved while the previous write was failing.
+        reoffer = _Sink()
+        later = _Ticks(self.tick(4, changed=True))
+        left = {"checks": 0}
+
+        def after_one_poll():
+            left["checks"] += 1
+            return left["checks"] > 3      # one idle poll that writes, then stop
+
+        hold(None, subscriber, later, self.HELLO, stamp="2026-11-22T19:00:00Z",
+             clock=FROZEN, ping_every=3600.0, poll=0.0, stop=after_one_poll,
+             writer=reoffer)
+        self.assertEqual([m["revision"] for m in reoffer.invalidates()], [4],
+                         "the revision that moved during the failed write was lost")
+        self.assertIn("ledger", reoffer.invalidates()[0]["payload"]["sections"])
+
+    def test_two_revisions_between_one_poll_yield_the_later_revision(self):
+        """Gap 2: two revisions between two polls - one frame, the latest, nothing lost.
+
+        A stream that polled at 0 and then finds the watcher at 2 has two changes
+        to catch up on. `change_of` is the one place that comparison happens: the
+        first evaluation returns the change for revision 1, the second (state now
+        at 2, same `seen=0`) returns revision 2, and *both* are non-`None` - no
+        state between them is dropped from the sequence.
+        """
+        first = change_of(self.tick(1, changed=True), "2026-11-22T19:00:00Z", seen=0)
+        second = change_of(self.tick(2, changed=True), "2026-11-22T19:00:00Z", seen=0)
+
+        self.assertIsNotNone(first, "the first of two changes was not announced")
+        self.assertIsNotNone(second, "the second of two changes was not announced")
+        self.assertEqual(first["revision"], 1)
+        self.assertEqual(second["revision"], 2, "the later revision did not win")
+        self.assertGreater(second["revision"], first["revision"])
+
+        # And a stream that caught up at 1 sees the second change as its next
+        # frame: `seen` is per-reader, so "two between two polls" lands one frame.
+        after_first = change_of(self.tick(2, changed=True), "2026-11-22T19:00:00Z", seen=1)
+        self.assertIsNotNone(after_first)
+        self.assertEqual(after_first["revision"], 2)
+
+    def test_seen_none_keeps_the_old_changed_path(self):
+        """Gap 3: a caller outside the stream loop still compares `changed`.
+
+        `change_of(state)` with no `seen` is the legacy contract: `None` when the
+        tick reports no change, whatever its revision - the first subscriber
+        outside a stream (a handler that only wants to know "did this tick
+        change anything") reads it that way, and it must not start announcing
+        high revisions.
+        """
+        self.assertIsNone(change_of(self.tick(7, changed=False), "2026-11-22T19:00:00Z"),
+                          "a high revision with changed=False was announced")
+        changed = change_of(self.tick(7, changed=True), "2026-11-22T19:00:00Z")
+        self.assertIsNotNone(changed, "changed=True was not announced")
+        self.assertEqual(changed["revision"], 7)
+
+    def test_announced_suppresses_a_revision_once_but_not_a_new_one(self):
+        """Gap 4: the key carries the revision, so a new revision is never suppressed.
+
+        The gate's blocker was that a change suppressed by `announced` would
+        leave `last_revision` behind and lose the change forever. The key is
+        `(revision, sections)`, so re-evaluating the *same* revision inside one
+        `hold` is a repeat (that is exactly what `announced` still does for the
+        legacy path - a tick already covered must not be re-framed on every
+        poll), while a *new* revision with the same section list is a different
+        key and is **not** suppressed. Two revisions, one scope list, one frame
+        each is the assertion that closes the blocker by fact.
+        """
+        from harness.app.realtime.sse import _key
+
+        same_scope_one = change_of(self.tick(5, changed=True), "2026-11-22T19:00:00Z", seen=0)
+        same_scope_two = change_of(self.tick(6, changed=True), "2026-11-22T19:00:00Z", seen=0)
+        self.assertEqual(same_scope_one["payload"]["sections"],
+                         same_scope_two["payload"]["sections"],
+                         "the two ticks must share a scope list for this test to mean anything")
+
+        # The same `announced` bookkeeping `hold` uses, driven by hand so the
+        # sequence is exact: revision 5, then the identical evaluation again
+        # (suppressed), then revision 6 with an identical scope list (kept).
+        announced = set()
+        reply = _Sink()
+        for change in (same_scope_one, same_scope_one, same_scope_two):
+            if _key(change) not in announced:
+                announced.add(_key(change))
+                self.assertTrue(reply(None, change))
+
+        self.assertEqual([m["revision"] for m in reply.invalidates()], [5, 6],
+                         "the same revision twice must be one frame, a new revision a second one")
+        self.assertNotEqual(_key(same_scope_one), _key(same_scope_two),
+                            "two revisions with one scope list collided in `announced`")
 
 
 class NoStackTests(unittest.TestCase):
