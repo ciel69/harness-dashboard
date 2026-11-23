@@ -7,12 +7,15 @@ services:
     image: otel/opentelemetry-collector-contrib:0.165.0
     mem_limit: 512m
     cpus: "1.0"
-    command: ["--config=/etc/otelcol/otelcol.yaml"]
+    command:
+      - "--config=/etc/otelcol/otelcol.yaml"
+      - "--config=/etc/otelcol/currency.generated.yaml"
     ports:
       - "127.0.0.1:4317:4317"
       - "127.0.0.1:4318:4318"
     volumes:
       - ./otelcol.yaml:/etc/otelcol/otelcol.yaml:ro
+      - ./currency.generated.yaml:/etc/otelcol/currency.generated.yaml:ro
       - otel-collector:/var/lib/otelcol
     depends_on:
       - prometheus

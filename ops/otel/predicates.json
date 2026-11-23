@@ -1,0 +1,76 @@
+{
+  "$comment": [
+    "Span predicates for the OTel stack: what counts as an 'LLM span' and as a 'tool span'.",
+    "Every attribute here was MEASURED from a live OpenCode 2.3.0 session through the",
+    "@devtheops/opencode-plugin-otel 2.1.0 exporter (docs/otel-stack.md, section",
+    "'Имена, которые плагин реально шлёт'); no name is taken from a convention document.",
+    "",
+    "The producer ships OpenInference names, not GenAI ones: a span carries",
+    "`openinference.span.kind` = `LLM` | `TOOL` (the plugin itself writes no",
+    "`gen_ai.operation.name`). The collector's `transform/semconv` therefore DERIVES",
+    "`gen_ai.operation.name` (`chat` for LLM, `execute_tool` for TOOL) before these",
+    "predicates run, so both spellings are true of a span in Tempo. Predicates match on",
+    "the derived attribute, because that is the stable, vendor-neutral one.",
+    "IMPORTANT: every attribute named below is the POST-collector spelling. The collector's transform/semconv deletes `openinference.span.kind`, `llm.model_name` and `llm.provider`, and transform/dropsession renames `session.id` to `session_id`. A predicate that matched the producer's names would match nothing in Tempo.",
+    "`openinference.span.kind` is not used: it is deleted before Tempo. The producer's spelling is recorded in docs/otel-stack.md, not here."
+  ],
+  "llm_span": {
+    "description": "One completed LLM step: the unit the token counters belong to.",
+    "all": [
+      {
+        "attr": "gen_ai.operation.name",
+        "in": [
+          "chat",
+          "text_completion"
+        ]
+      }
+    ],
+    "carries": {
+      "tokens": [
+        "llm.token_count.prompt",
+        "llm.token_count.completion",
+        "llm.token_count.completion_details.reasoning",
+        "llm.token_count.prompt_details.cache_read",
+        "llm.token_count.prompt_details.cache_write",
+        "llm.token_count.total"
+      ],
+      "model": "gen_ai.request.model",
+      "provider": "gen_ai.provider.name",
+      "session": "session_id",
+      "cost_usd": [
+        "llm.cost.total",
+        "cost_usd"
+      ],
+      "ttft_ms": null
+    },
+    "notes": [
+      "`ttft_ms` is null on purpose: this producer exports no time-to-first-token",
+      "attribute. `time_to_first_token_ms` exists in the ledger schema but nothing",
+      "writes it from a span here; the matrix cell for TTFT stays '-' until a producer",
+      "emits it. `duration_ms` is the whole step, not the first token."
+    ]
+  },
+  "tool_span": {
+    "description": "One tool invocation: a shell call, an edit, an MCP tool.",
+    "all": [
+      {
+        "attr": "gen_ai.operation.name",
+        "equals": "execute_tool"
+      }
+    ],
+    "carries": {
+      "tool_name": "tool.name",
+      "tool_call_id": "tool.id",
+      "success": "tool.success",
+      "result_size_bytes": "tool.result_size_bytes",
+      "session": "session_id"
+    },
+    "notes": [
+      "`tool.parameters` is present at the producer and is DELETE at the collector by",
+      "`transform/redact` (it carried a real file's old and new text; measured). A tool",
+      "predicate never reads it."
+    ]
+  },
+  "session_attr": "session_id",
+  "task_attr": "harness.task_key"
+}
