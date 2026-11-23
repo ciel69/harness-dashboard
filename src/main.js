@@ -31,6 +31,7 @@ import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
 /* boot                                                                */
 /* ------------------------------------------------------------------ */
 
+const JOB_FRAME_GRACE_MS = 10000; // a running job with no frame this long is checked with one GET
 const TRANSPORT = 'sse'; // 'poll' brings the 15 s timer and the job polling back
 
 function init() {
@@ -3585,7 +3586,7 @@ async function runEval(mode, task, record, button) {
          to do instead of leaving the raw line as the answer. */
       const gone = /worktree is gone/i.test(job.output || '')
         ? `\n\n${t('evals.worktreeGone')}` : '';
-      result.textContent = `${head}${note}${gone}\n\n${job.output || ''}`.trim();
+      result.textContent = `${head}${note}${gone}\n\n${job.output || t('evals.runNoOutput')}`.trim();
     }
   } catch (error) {
     if (result) {
@@ -3639,10 +3640,12 @@ function onJobFrame(payload) {
     if (evalJobs.early.size > 20) evalJobs.early.delete(evalJobs.early.keys().next().value);
     return;
   }
-  if (payload.state === 'started') return; // already shown as running
+  if (payload.state === 'started') { waiter.touch(); return; } // already shown as running
+  /* output_tail is absent on started and "" for a run that printed nothing. */
   waiter.finish({
     state: 'done', ok: payload.ok === true, code: payload.exitCode,
     cancelled: payload.state === 'cancelled',
+    output: typeof payload.output_tail === 'string' ? payload.output_tail : '',
   });
 }
 
@@ -3652,6 +3655,7 @@ function waitEvalJob(jobId, started) {
   const result = $('evals-run-result');
   return new Promise((resolve, reject) => {
     let info = {};
+    let grace = null;
     const ticker = setInterval(() => {
       if (!result) return;
       const seconds = Math.round((Date.now() - started) / 1000);
@@ -3659,10 +3663,31 @@ function waitEvalJob(jobId, started) {
     }, 1000);
     const settle = (fn, value) => {
       clearInterval(ticker);
+      clearTimeout(grace);
       evalJobs.waiters.delete(jobId);
       fn(value);
     };
+    /* A lost final frame must not hang the panel: with no frame for the grace
+       period, one GET reads the job, and a finished record settles it with the
+       full output. A job still running is checked again after another period. */
+    const armGrace = () => {
+      if (!evalJobs.waiters.has(jobId)) return;
+      clearTimeout(grace);
+      grace = setTimeout(async () => {
+        try {
+          const response = await fetch(`/api/eval-job/${jobId}`, { cache: 'no-store' });
+          const job = await response.json();
+          if (response.status === 404) throw new Error(t('evals.runLost'));
+          if (!response.ok) throw new Error(job.error || `HTTP ${response.status}`);
+          if (job.state === 'done') settle(resolve, job);
+          else armGrace();
+        } catch (error) {
+          settle(reject, error);
+        }
+      }, JOB_FRAME_GRACE_MS);
+    };
     evalJobs.waiters.set(jobId, {
+      touch: armGrace,
       finish: (frame) => settle(resolve, {
         ...info, ...frame, seconds: Math.round((Date.now() - started) / 100) / 10,
       }),
@@ -3674,6 +3699,7 @@ function waitEvalJob(jobId, started) {
         if (!response.ok) throw new Error(job.error || `HTTP ${response.status}`);
         info = { argv: job.argv, writes: job.writes };
         if (job.state === 'done') { settle(resolve, job); return; }
+        armGrace();
         const early = evalJobs.early.get(jobId);
         evalJobs.early.delete(jobId);
         if (early) onJobFrame(early);
