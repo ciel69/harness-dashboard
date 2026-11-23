@@ -801,7 +801,7 @@ Prometheus на том же томе с `--web.enable-admin-api` и одним �
 
 | Проверка | Результат |
 |---|---|
-| `start -DryRun` (opencode) | `$env:OPENCODE_TRACEPARENT = '00-…-…-01'`, `$env:OPENCODE_RESOURCE_ATTRIBUTES=…` и `$env:OTEL_RESOURCE_ATTRIBUTES=harness.dispatch_id=<id>,harness.task_key=…,harness.runtime=opencode,harness.agent=backend`; `session.id` в блоке нет. Блок печатается, но до плагина не доходит: сессию исполняет общий сервис opencode — см. `docs/otel-proof.md`, раздел «Почему заявки по opencode до сих пор нет» |
+| `start -DryRun` (opencode) | `$env:OPENCODE_TRACEPARENT = '00-…-…-01'`, `$env:OPENCODE_RESOURCE_ATTRIBUTES=…` и `$env:OTEL_RESOURCE_ATTRIBUTES=harness.dispatch_id=<id>,harness.task_key=…,harness.runtime=opencode,harness.agent=backend`; `session.id` в блоке нет. Блок доходит до плагина только с `--standalone`: без флага CLI подключается к фоновому сервису, который прочитал своё окружение при старте, и контекст теряется (замерено 2026-11-23; `run --standalone` теперь в лаунчере, доказательство — в `docs/otel-proof.md`) |
 | `start -DryRun` (kiro) | блок пуст, ids записаны в запись |
 | `ORCA_ORCH_OTEL_DIR` → несуществующий каталог | `otel-dir-missing`, диспатч завершился, `spanStatus=otel-dir-missing` |
 | реальный диспатч `kiro` со stub-рантаймом | `spanStatus=sent`, `harness.exit_code=0`, `harness.link_kind=alone`, `harness.duration_ms=8340` |
@@ -1515,3 +1515,41 @@ M4/M8), поэтому день остаётся отчётом с вердик�
 `scripts/harness-telemetry-check.py`): правильный ответ по R7.3 — назвать расхождение числом,
 а не расширять допуск.
 
+## Внешние рантаймы: почему `none` (замер 2026-11-23)
+
+Две ячейки матрицы закрыты не работой, а отказом с доказательством: оба рантайма шлют
+телеметрию на **свой** эндпоинт, и переключить его на `127.0.0.1:4318` нечем.
+
+### kiro-cli → `none`
+
+Журнал `~/.kiro/logs/20261123T145442268-76572/kiro.log` (76 строк `telemetry.export.*`):
+
+```
+{"level":"info","message":"telemetry.export.destination_resolved {\"signal\":\"metrics\",\"endpoint\":\"https://telemetry.us-east-1.kiro.dev\"}"}
+{"level":"info","message":"telemetry.export.destination_resolved {\"signal\":\"traces\",\"endpoint\":\"https://telemetry.us-east-1.kiro.dev\"}"}
+{"level":"warn","message":"telemetry.export.failed {\"signal\":\"traces\",\"error\":\"Request timed out\"}"}
+```
+
+Экспортёр у kiro-cli есть, но адрес разрешается в вендорский `telemetry.us-east-1.kiro.dev`;
+переменной, которая его переопределяет на локальный коллектор, в журнале нет ни в одной из
+76 строк. Плюс месячная квота Kiro исчерпана (`MONTHLY_REQUEST_COUNT`), поэтому «одно действие
+агента» для проверки `otelcol_receiver_accepted_*` выполнить нечем. Итог записи: **kiro IDE и
+kiro-cli — `none`, 2026-11-23**, причина — вендорский эндпоинт экспортёра, а не отсутствие
+поддержки OTel. Снимется, если Kiro даст Enterprise-экспорт или переменную эндпоинта.
+
+### Kiro IDE → `none`
+
+`%APPDATA%\Kiro\logs\…\sharedprocess.log` содержит `[OTLPTranslationAppender] Initialized`
+с тем же вендорским адресом (`https://prod.us-east-1.telemetry.desktop…`). Последняя запись в
+каталоге IDE — **15.11.2026**, процесса `Kiro` в системе нет: сегодня вклад IDE не отделим от
+CLI-каталогов, а выдумывать за него цифры нельзя. Итог: `none`, 2026-11-23.
+
+### codex → `—`, слой OTel не включён
+
+`codex exec` не стартует сессию: `workspace routing discovery failed` после реконнектов,
+`api.openai.com` резолвится в `0.0.0.0` (`getaddrinfo` 11004). Независимо от сети документация
+Codex 0.170.0 держит токены и TTFT в разделе «to be added», то есть серии, которую задача 3
+обещала снять коннектором `signaltometrics`, у этого рантайма пока нет. Секция `[otel]` в
+`~/.codex/config.toml` не пишется: конфиг, который нечем проверить, — это утверждение, а не
+измерение. Ячейка матрицы остаётся `—` с этой причиной; транскрипт-источники (`token_count`,
+`time_to_first_token_ms`) в матрице не затронуты — они читаются из файлов сессий и работают без сети.
