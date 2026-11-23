@@ -339,6 +339,10 @@ type="input|output|reasoning|cacheRead|cacheCreation"  project_id="eadbb80..."  
   `otelcol.yaml` и этот фрагмент (`transform/currency` вешает метку `currency` на точку).
 - `ops/otel/predicates.json` — определения «LLM-спан» и «tool-спан» по измеренным именам
   (`gen_ai.operation.name` в `chat`/`text_completion` и `execute_tool`).
+- `scripts/otel-accept.py` — приёмочный харнесс стека (задача otel-metrics 5): утверждения по
+  сессии и диспатчу, R4.4 для заявленной связи, корневой спан, панели Grafana, печать матрицы.
+  Коды: 0 — прошло, 1 — утверждение не выполнено, 2 — хранилище недоступно. Разбор и прогон —
+  «Корреляция: dispatch span от Orca», подраздел «Приёмка задачи 5».
 - Дашборд `tokens-by-type` (uid `otel-tokens`): токены по `type` для одной сессии, переменная
   `$session_id`; экспорт — `powershell -File ops/grafana/export.ps1 -Uid otel-tokens`, лежит в
   `ops/grafana/dashboards/tokens-by-type.json`.
@@ -385,6 +389,67 @@ R4 и D5 спеки `otel-metrics`. Orca (`~/.config/opencode/scripts/orca-orch.
 `no-trace-context`. Повторной отправки нет (R5.3), диспатч завершается нормально; харнесс задачи 5
 читает `spanStatus != sent` как `lost-dispatch-span`. Повторный `Sync-DispatchResult` второй спан не
 шлёт: запись уже не `pending`.
+
+**Приёмка задачи 5: `scripts/otel-accept.py`.**
+
+Одна stdlib-программа, которая проверяет стек по трём хранилищам и четырём файлам данных; чужих
+истин не повторяет — предикаты читает из `ops/otel/predicates.json`, форму тела — из
+`dispatch-span.template.json`, связь — из `link-kinds.json`, а `-`-ячейки — из
+`docs/telemetry-plane.md` (раздел 4). Коды выхода — часть контракта: `0` — прошло, `1` — не
+выполнилось утверждение, `2` — недоступно (хранилище лежит, нет пароля Grafana). Режимы:
+
+| Режим | Что доказывает |
+|---|---|
+| `--session <id> --runtime <rt>` | пять типов токенов по `type`; серия стоимости (USD, не суммируется с ₽); гистограмма длительности сессии; отсутствие TTFT, объявленное в предикатах; метка исхода инструмента; счётчик ретраев (ноль — это число, а не отсутствие); `link_kind`; что ревдакция вырезает промпты и `tool.parameters`; ни одной серии на каждой `-`-ячейке; `lost-dispatch-span` (спан без `harness.exit_code`); непересечение значений `session_id` и `harness_task_key` |
+| `--dispatch <id> --runtime <rt>` | то же, id сессии ищется в Tempo по `harness.dispatch_id` спана |
+| `--claim nested\|attribute\|alone` | предикат R4.4 для **заявленной** связи: `alone` проходит, пока `link-kinds.json` пуст, `nested`/`attribute` падают с названием ячейки (`cell runtime=… field=link_kind claim=…`), потому что доказательства нет |
+| `--root-span --runtime <rt>` | один POST корневого спана через тот же шаблон, что у Orca; печатает `traceparent` и ждёт трейс в Tempo |
+| `--panel <uid> --var k=v` | читает запросы из `ops/grafana/dashboards/*.json` (по полю `uid`), подставляет **только** переменные дашборда и запускает `POST /api/ds/query` с Basic auth; `$__range`/`$__rate_interval` раскрывает сам Grafana |
+| `--print-matrix` | `runtime x field -> source\|missing` без единого запроса; расхождение с разделом 4 печатается как `(doc says …)` |
+| `--reconcile` | заглушка: код `2` до задачи 10 |
+
+Найденное при приёмке (и учтённое кодом, чтобы проверки не врали):
+
+- **Диспатч-спан ищется по `service.name="orca-orch"`, а не по `gen_ai.operation.name="invoke_agent"`**:
+  ту же операцию носит проба `claude-code-probe` (`claude_code.interaction`), лежащая в Tempo.
+  `service.name` ставит только шаблон Orca.
+- **Связь двух диспатчей одной задачи в Tempo пока не читается**: `link-kinds.json` пуст, детей у
+  диспатч-спана нет (`resource.session_id` не записан). Поэтому правило «два диспатча → ≥ двух
+  session id» **печатается**, а не утверждается; утверждается доказуемое: `harness.exit_code` у
+  каждого спана и непересечение значений двух id-семейств.
+- **`--panel` при остановленном Prometheus — это `2`, а не `1`**: Grafana отвечает `400` с
+  `errorSource=downstream`, и это недоступность источника, а не провал утверждения.
+- **Исход инструмента — метка `success`, не `tool.success`**: Prometheus срезает префикс `tool.` у
+  атрибута datapoint (измерено). Код пробует оба написания и только потом падает.
+- **`--session` читает и `last_over_time(...[30m])`**: продьюсер перестаёт повторять точку сессии,
+  как только рантайм затих, а стухший сэмпл отвечает только на range-запрос — мгновенный `/query`
+  даёт пустоту при живой серии (измерено: серия есть в t−1 мин, `/query` пуст, все 12 сессий простаивали).
+  Поэтому пустой мгновенный ответ повторяется range-версией, и только после этого делается вывод.
+- **Стоимость в рублях — `-` у всех рантаймов**: продьюсер считает в USD, рублёвая истина в леджере.
+  Проверка — отсутствие `currency="RUB"` на любой серии стоимости для сессии.
+
+Прогон приёмки (2026-11-23, стек поднят):
+
+```
+py -3 scripts/otel-accept.py --runtime opencode --session ses_df87cbf4bffeEz5PtGeRrugjOj            # 0
+py -3 scripts/otel-accept.py --panel otel-tokens --var session_id=ses_df87cbf4bffeEz5PtGeRrugjOj    # 0
+py -3 scripts/otel-accept.py --root-span --runtime opencode                                         # 0, traceparent -> Tempo
+py -3 scripts/otel-accept.py --print-matrix                                                         # 0
+py -3 scripts/otel-accept.py --reconcile                                                            # 2 (заглушка)
+# при остановленном prometheus:            --session -> 2,  --panel -> 2
+# --claim nested --runtime opencode     -> 1 (cell runtime=opencode field=link_kind claim=nested)
+```
+
+**Оставленный след синтетической серии.** Отрицательная проверка 7 отправляет точку
+`claude_code.token.usage` с меткой `session_id="harness-dashboard/otel-2"` — значением из
+`harness_task_key`. Точка попадает в TSDB как серия
+`claude_code_token_usage_total{session_id=…,type="input"}` (измерено: `POST /v1/metrics` → 200,
+через 15 с значение видно в `/api/v1/label/session_id/values`), и стереть её нельзя: admin API у
+живого Prometheus выключен (`{"error":"admin APIs disabled"}`), а аддитивный счётчик не удаляется.
+Пока метка лежит в TSDB, `--session` падает на
+`session_id and harness_task_key share values: ['harness-dashboard/otel-2']` — это и есть
+доказательство проверки 7, но и цена прогона: id-семейства остаются пересечёнными, пока серию не
+уберут из хранилища.
 
 **Проверено 2026-11-23 (эта задача).**
 

@@ -134,3 +134,47 @@ section-to-read map, i.e. a task of its own — larger than a blocker fix in a r
 
 
 ---
+
+
+# otel-5 (acceptance harness): run log and the two things the owner must know
+
+State of the stand after the acceptance run, and two decisions that were taken because the
+evidence demanded them. Neither blocks the work in this branch.
+
+## 1. Negative check 7 left the label space collided, and that is the expected state now
+
+Proving "a session id equal to a task key is caught" needs such a series to exist: the check
+sent one OTLP point (`claude_code.token.usage`, `session_id="harness-dashboard/otel-2"`,
+`type="input"`) straight into the collector. Measured: `POST /v1/metrics` -> 200, and 15 s
+later the value is a `session_id` label (`/api/v1/label/session_id/values`). It cannot be
+deleted through the stack: the admin API is off (`{"error":"admin APIs disabled"}`), the
+admin API cannot be enabled without editing the owner's `compose.yaml`, and a temporary
+Prometheus attached to the same volume with `--web.enable-admin-api` **cannot start** while
+the real one holds the TSDB lock (`opening storage failed: lock DB directory`; deleting
+through it matched nothing because a second process does not see the live head).
+
+Consequence: `--session` now fails on `session_id and harness_task_key share values:
+['harness-dashboard/otel-2']`, which is the assertion working, not a regression. To get a
+green `--session` back, the series has to go: either the owner enables the admin API for one
+restart (`--web.enable-admin-api`, then `POST /api/v1/admin/tsdb/delete_series` +
+`clean_tombstones`), or the stand is shipped as it is. Recommendation: leave it; a fresh
+stack loses it anyway.
+
+## 2. Fixed: a dead datasource is exit 2, not exit 1
+
+`--panel` with Prometheus stopped returns exit **2** now. Grafana reports a dead downstream as
+HTTP 400 with `{"errorSource":"downstream","status":502}` in the body - so the status code
+alone made "the store is down" look like "the assertion failed". The body is read before the
+status now.
+
+## Run log (2026-11-23, stack up)
+
+| Check | Command | Exit |
+|---|---|---|
+| 1 | `--runtime opencode --session ses_df87cbf4bffeEz5PtGeRrugjOj` | 0 before 7, 1 after it (see 1) |
+| 2 | `--panel otel-tokens --var session_id=ses_df87cbf4bffeEz5PtGeRrugjOj` | 0 |
+| 3 | `--root-span --runtime opencode` | 0 (`00-1253d065…-d461213c…-01`, found in Tempo) |
+| 4 | containers stopped -> `--session` / `--panel` | 2 / 2 |
+| 5 | field removed from the matrix -> `--print-matrix` exit 1 | proved by unit test, not by editing the doc |
+| 6 | `--claim nested --runtime opencode` | 1 (`cell runtime=opencode field=link_kind claim=nested`) |
+| 7 | synthetic series with a task-key value as `session_id` | 1 (`session_id and harness_task_key share values`) |
