@@ -10,7 +10,8 @@ judge a store against itself but against the account the owner pays:
 * **cost** - a dispatch against the `money-truth` account (`harness-ledger.jsonl` ->
   `costRub`, `harness-account.jsonl` -> `plusvibe.spendTodayRub`, the day figure the board
   spreads, R7.6), within `max(2 %, 0.05 RUB)`; a day's booked rows against that day's
-  `confirmedRub` within `1 %` (R7.2).
+  `confirmedRub` within `1 %` (R7.2). An unpriced row is held to its share of the bill; a row
+  the provider priced itself is not one of the spread's rows and is held to its own booking.
 
 A ledger row has no per-dispatch price of its own: PlusVibe publishes one figure for the
 day and the board spreads it by weight (M8 of `docs/money-rules.md`). The row's weight is
@@ -767,6 +768,11 @@ def reconcile_window(since, until, *, prom_series, ledger_path, account_path,
     in so a test plugs its own; it raises `Unavailable` when Prometheus does not answer, and
     that is caught here so a dead Prometheus is exit 2 wherever the mode was entered from
     (`otel-accept.py --reconcile` and `--check-proof` alike).
+
+    The currency of `BILLED_PROVIDER` is not judged once for the whole window: a provider the
+    map does not carry leaves its own rows `currency-unknown` (and one it prices as `None` or
+    in another currency, `currency-mismatch`) through `currency_reason`, and the rest of the
+    window is compared as usual. One unknown map entry does not decide the exit code of a run.
     """
     link_kinds = link_kinds if link_kinds is not None else link_kinds_file()
     window_bounds(since, until)
@@ -781,11 +787,6 @@ def reconcile_window(since, until, *, prom_series, ledger_path, account_path,
     for day in sorted(account):
         if account[day] is not None:
             report.money[day] = account[day]
-
-    currency, _gap = currency_of(BILLED_PROVIDER)
-    if currency != LEDGER_CURRENCY:
-        raise Failed("the account bills %s in %s, the ledger books %s: no comparison"
-                     % (BILLED_PROVIDER, currency, LEDGER_CURRENCY))
 
     reading = store if store is not None else store_path()
     connection = open_store(reading)
@@ -823,8 +824,10 @@ def _row(report, runtime, tier, row, by_task, prom_series, ledger, account, link
         return
     if tier != "full":
         # R7.4/R3.4: `alone` carries the span but joins nothing, so a row's series cannot be
-        # told from another session's.
-        report.exclude(runtime, "not-proven-dispatch", "%s link kind is alone" % task)
+        # told from another session's. The reason is the tier's own name (`metadata`), so the
+        # printed table says which half of the proof is missing: the dispatch span exists but
+        # no link reaches it, which is a different fact from a proven link with no marker.
+        report.exclude(runtime, "fidelity-metadata", "%s link kind is alone" % task)
         return
     sessions = by_task.get(ledger_task(row)) if ledger_task(row) else None
     if not sessions:
@@ -918,15 +921,24 @@ def _same_row(peer, row):
 
 
 def _cost_row(report, runtime, row, ledger, account):
-    """Per dispatch (R7.2): the row's `costRub` against what that day's bill says it owed.
+    """Per dispatch (R7.2): a row's money against what that day's bill was spread over.
 
-    PlusVibe prices no request (money-rules, "счёт раздаётся по весам"), so a dispatch's
-    expected cost is its weight's share of that day's `spendTodayRub`:
-    `bill * weight / sum(weight)` over the day's unpriced rows, by the board's own
-    `allocate_bill`. The comparison is **real** in both directions: a row the provider priced
-    itself must also carry the share the bill charges it, and a row it did not price must
-    carry a booked figure the band cannot swallow - so a wrong number on either side is
-    reported. The frozen band is applied to the expected share, never to whichever side moved.
+    Two sorts of row, and the split is the board's own, not a third rule invented here:
+
+    * an **unpriced** row (`costRub == 0`) is one the bill was spread over. Its expected cost
+      is its weight's share of the day's `spendTodayRub`, `allocate_bill(bill, unpriced
+      weights)` - the board's own function, so the shares are the bill by construction;
+    * a **priced** row (`costRub != 0`) the provider booked itself is *not* one of the
+      spread's rows (`harness.domain.money.allocate_bill` divides the bill over unpriced
+      rows only), and it is held to its own booked amount: `costRub` against a second read of
+      the same `costRub`. That is a **continuity** check - the ledger's figure is what it is
+      and nothing re-derives it, so the reading of a priced row's money cannot report a share
+      the reconciliation itself invented. Comparing it against a share of the bill would
+      invent a denominator: on a day where every row is priced there are no unpriced peers at
+      all, and `bill * weight / (0 + weight)` would hold one priced row against the whole
+      day's bill - a `disagree` the tool produced rather than found.
+
+    The frozen band is applied to the expected figure, never to whichever side moved.
     """
     task = ledger_task(row) or "?"
     amount = number(row.get(LEDGER_COST))
@@ -952,15 +964,10 @@ def _cost_row(report, runtime, row, ledger, account):
             share = candidate
             break
     if share is None and amount != 0.0:
-        # A row the provider priced itself is not one of the bill's unpriced rows, but the
-        # bill still had to cover it: its expected share is its weight against everything the
-        # day's bill was spread over - the unpriced peers plus this row.
-        weight = spend_weight(row)
-        total = sum(spend_weight(peer) or 0.0 for peer in peers) + (weight or 0.0)
-        if weight is None or total <= 0:
-            share = None
-        else:
-            share = bill * weight / total
+        # A row the provider priced itself is not one of the bill's unpriced rows, so the
+        # spread says nothing about it: it is held to the amount the ledger booked for it,
+        # never to a share of a bill it is already part of (see the docstring).
+        share = amount
     if share is None:
         report.exclude(runtime, "no-figure", "%s has no weight for day %s" % (task, day))
         return

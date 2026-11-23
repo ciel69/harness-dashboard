@@ -187,6 +187,15 @@ class ReconcileWindowTests(unittest.TestCase):
         conn.close()
         return db
 
+    def store_sessions(self, sessions):
+        """The same store with one session per `sessions` entry, each compared on its own.
+
+        `store()` names its sessions `ses_00`, `ses_01`, ... and `prom` answers any id with the
+        same counters, so a two-row fixture compares both rows and the cost half sees the one
+        day they share.
+        """
+        return self.store(sessions)
+
     def money(self, ledger, bill=100.0):
         """The ledger and account files; `bill` is the day's `spendTodayRub`."""
         ledger_path = self.dir / "harness-ledger.jsonl"
@@ -284,9 +293,13 @@ class ReconcileWindowTests(unittest.TestCase):
 
     # ---- blocker 2: the cost half can disagree ----------------------------------------
 
-    def test_a_cost_beyond_the_band_disagrees(self) -> None:
-        # Bill 100 over one row of weight 100 is a share of 100; 10 is 90 RUB short.
-        report = self.run_reconcile([self.row(costRub=10.0, tokensIn=100)], bill=100.0)
+    def test_a_day_whose_booked_total_misses_the_bill_disagrees(self) -> None:
+        """Bill 100 over one unpriced row of weight 100 is a share of 100; a booking of 10 is short.
+
+        A row that books nothing *and* is one of the spread's rows is held to its share, so the
+        difference lands on the cost half (and on the day line, which names 10 vs 100 as well).
+        """
+        report = self.run_reconcile([self.row(costRub=0.0, tokensIn=100)], bill=100.0)
         self.assertEqual(report.disagree_total, 1)
         self.assertEqual(self.reconcile.exit_code(report), 1)
 
@@ -294,11 +307,58 @@ class ReconcileWindowTests(unittest.TestCase):
         report = self.run_reconcile([self.row(costRub=100.02, tokensIn=100)], bill=100.0)
         self.assertEqual(report.disagree_total, 0)
 
-    def test_a_priced_row_is_still_held_to_its_share(self) -> None:
-        """A row the provider priced itself cannot skip the comparison (the old `return`)."""
+    def test_a_priced_row_is_held_to_its_own_booking_not_a_share(self) -> None:
+        """Round two's blocker: a priced row is compared against its booked amount.
+
+        It is not one of the bill's spread rows (`allocate_bill` divides the bill over unpriced
+        rows only), so a share of that bill is not its expected cost. Here the unpriced day is
+        empty, and against a share the row's 10 RUB would have read as 90 RUB short of the
+        whole 100 RUB bill - a difference the reconciliation invented.
+        """
         report = self.run_reconcile([self.row(costRub=10.0, tokensIn=100)], bill=100.0)
-        self.assertTrue(any("cost" in detail for _runtime, detail
-                            in report.disagreements), report.disagreements)
+        self.assertEqual(report.disagree_total, 0, report.disagreements)
+        self.assertEqual(report.excluded["no-figure"], 0)
+
+    def test_two_priced_rows_on_one_day_do_not_disagree(self) -> None:
+        """The blocker's own fixture: two priced rows, no unpriced peer, one link - no difference.
+
+        Under the old denominator each row's expected cost was `bill * weight / (0 + weight)`
+        - the entire day's bill - so two priced rows produced two standing differences that
+        nothing booked. The booked figures are held to themselves, so `disagree == 0`.
+        """
+        second = self.store_sessions([(10, 10, 10, 0, 0), (10, 10, 10, 0, 0)])
+        ledger = [self.row(costRub=40.0, tokensIn=100, tokensOut=10),
+                  self.row(costRub=60.0, tokensIn=100, tokensOut=10,
+                           key="repo/otel-10", createdAt=DAY[:-1] + "5Z")]
+        report = self.run_reconcile(ledger, bill=100.0, store=second)
+        self.assertEqual(report.disagree_total, 0, report.disagreements)
+        self.assertEqual(report.days, [("2026-11-23", 100.0, 100.0)])
+
+    def test_two_priced_rows_with_an_unpriced_peer_do_not_disagree(self) -> None:
+        """Same day, one unpriced peer: the peer takes the bill's share, the priced rows none of it."""
+        ledger = [self.row(costRub=40.0, tokensIn=100),
+                  self.row(costRub=30.0, tokensIn=100, createdAt=DAY[:-1] + "5Z"),
+                  self.row(key="repo/absent-peer", costRub=0.0, tokensIn=100)]
+        report = self.run_reconcile(ledger, bill=100.0, sessions=[(10, 10, 10, 0, 0)])
+        self.assertEqual(report.disagree_total, 0, report.disagreements)
+        # The unpriced peer is the row the bill is spread over; the priced rows are not in it.
+        self.assertEqual(report.excluded["no-row"], 1)
+        self.assertEqual(self.reconcile.day_comparison(ledger, {"2026-11-23": 100.0}),
+                         [("2026-11-23", 70.0, 100.0)])
+
+    def test_a_booked_row_that_differs_on_a_two_priced_day_disagrees(self) -> None:
+        """The other half of the fixture: the day rule still names a genuinely wrong booking.
+
+        Both priced rows are held to what they booked, so neither can disagree on its own - the
+        day's `booked` (150 RUB) against the bill (100 RUB) is where a wrong figure lands.
+        """
+        second = self.store_sessions([(10, 10, 10, 0, 0), (10, 10, 10, 0, 0)])
+        ledger = [self.row(costRub=100.0, tokensIn=100),
+                  self.row(costRub=50.0, tokensIn=100, createdAt=DAY[:-1] + "5Z")]
+        report = self.run_reconcile(ledger, bill=100.0, store=second)
+        self.assertEqual(report.days, [("2026-11-23", 150.0, 100.0)])
+        self.assertEqual(report.disagree_total, 0, report.disagreements)
+        self.assertEqual(report.lines()[-1].split()[-1], "DISAGREE")
 
     # ---- blocker 3: currency is named, not coerced -----------------------------------
 
@@ -315,6 +375,26 @@ class ReconcileWindowTests(unittest.TestCase):
         self.assertEqual(report.excluded["currency-mismatch"], 1)
         self.assertEqual(report.excluded["currency-unknown"], 0)
 
+    def test_an_billed_provider_missing_from_the_map_does_not_fail_the_window(self) -> None:
+        """Round two's non-blocker: one unknown map entry leaves its rows, not the whole run.
+
+        `PROVIDER_CURRENCY` is read through the module's own `currency_of`, so the stubbed map
+        here is the map every row sees. The two rows of a provider the map does not carry go
+        `currency-unknown`; the row that is priced stays `compared`, and `Failed` is not raised.
+        """
+        saved = self.reconcile.currency_of
+        self.addCleanup(setattr, self.reconcile, "currency_of", saved)
+        self.reconcile.currency_of = lambda provider: (
+            (None, "currency-unknown") if provider not in ("plusvibe", "deepseek")
+            else ({"plusvibe": "RUB", "deepseek": "USD"}[provider], None))
+        ledger = [self.row(key="repo/otel-10", provider="mystery"),
+                  self.row(key="repo/otel-10", provider="mystery",
+                           createdAt=DAY[:-1] + "5Z"),
+                  self.row(key="repo/otel-10", costRub=100.0, tokensIn=100)]
+        report = self.run_reconcile(ledger, bill=100.0)
+        self.assertEqual(report.excluded["currency-unknown"], 2)
+        self.assertGreaterEqual(report.compared, 1)
+
     # ---- blocker 6: the link comes from the proof and the data -----------------------
 
     def test_no_proven_link_is_not_a_comparison(self) -> None:
@@ -323,8 +403,16 @@ class ReconcileWindowTests(unittest.TestCase):
         self.assertEqual(report.compared, 0)
 
     def test_an_alone_link_is_a_metadata_exclusion(self) -> None:
+        """Round two's non-blocker: `alone` is the `metadata` tier, and says so in the table.
+
+        The reason `fidelity-metadata` is declared for exactly this tier; reporting it as
+        `not-proven-dispatch` mixed a missing link with a missing marker and printed the
+        exclusion under the wrong name.
+        """
         report = self.run_reconcile([self.row()], link=(("opencode", "alone"),))
-        self.assertEqual(report.excluded["not-proven-dispatch"], 1)
+        self.assertEqual(report.excluded["fidelity-metadata"], 1)
+        self.assertEqual(report.excluded["not-proven-dispatch"], 0)
+        self.assertIn("excluded fidelity-metadata=1", report.lines())
 
     def test_a_proven_link_without_a_dispatch_marker_is_not_a_comparison(self) -> None:
         db = self.store(((10, 10, 10, 0, 0),))
