@@ -639,6 +639,24 @@ class OutputTailTests(unittest.TestCase):
                                       exit_code=0, ok=True, tail="")
         self.assertFalse(claimed, "the id alone is past the limit: no frame, no claim")
 
+    def test_a_frame_that_cannot_be_built_returns_false_instead_of_raising(self):
+        """A bad `exit_code` is not the tail's fault, and it must not escape.
+
+        `job_envelope` calls `int(exit_code)`; a non-numeric code raises before
+        any frame exists. That exception used to sit inside the blanket `except`,
+        and once the tail path narrowed it to `EnvelopeTooLarge` it reached `_run`
+        (and `start()` on the caller's thread) and took the job down with no frame
+        at all - the very loss this round removes. It must be `False`, and
+        `_claim_terminal` must therefore never record a state for it.
+        """
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        self.assertFalse(
+            runner._publish_job("abc123", protocol.JOB_FINISHED,
+                                exit_code="not-a-number", ok=True, tail="some output"),
+            "an unbuildable frame is a refusal, not an exception")
+        self.assertEqual(recorder.envelopes, [], "nothing reached the publisher")
+
     def test_an_empty_output_carries_an_empty_tail_not_a_missing_key(self):
         """Decided: `""` and present. A client reads `output_tail` unconditionally."""
         payload, job = self._terminal_payload(FAST_OK)

@@ -160,6 +160,11 @@ class EvalJobs:
                                          ok=ok, output_tail=text)
         except protocol.EnvelopeTooLarge:
             return False  # not the tail: nothing narrower left to publish
+        except Exception:  # noqa: BLE001 - building a frame must not kill the run
+            # `job_frame` rejects an unknown state, `int(exit_code)` rejects a bad
+            # code: none of it may escape into `_run` or into `start()` on the
+            # caller's thread, where it would take the job down without a frame.
+            return False
         try:
             publisher(frame)
         except Exception:  # noqa: BLE001 - a broken stream is not a failed eval
