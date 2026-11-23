@@ -3,6 +3,9 @@
 # exporters otlphttp/prometheus -> Prometheus OTLP receiver and otlp/tempo -> tempo; connector spanmetrics;
 # own telemetry on :8888. No signaltometrics and no logs pipeline yet (design D9, added by task 3).
 #
+# Task otel-metrics 20 (Hermes) needs no new component: `hermes.*` attributes arrive already spelled
+# that way (otlp_exporter.py) and no redaction anchor matches them, so the block below is a measurement.
+#
 # Metrics travel over OTLP, not remote-write: on this pin `prometheusremotewrite` has no `sending_queue`,
 # so every point was dropped while Prometheus was down (dropped_items: 20). Prometheus 3.16 accepts OTLP
 # natively (`--web.enable-otlp-receiver`), and `otlphttp` does have a disk-backed `sending_queue`.
@@ -57,6 +60,13 @@ processors:
           - 'delete_key(attributes, "openinference.span.kind")'
           - 'delete_key(attributes, "llm.model_name")'
           - 'delete_key(attributes, "llm.provider")'
+
+  # Hermes (task otel-metrics 20) needs no statement here. Every attribute it emits is
+  # `hermes.<key>` (`_allowlisted_attrs`, otlp_exporter.py:184-191) and every span is named
+  # `hermes.<event>` (`export_batch`, otlp_exporter.py:208), so there is nothing to rename;
+  # no redaction anchor (`gen_ai.*`, `content`, `text`, `input.value`, `tool.*`, `llm.*`)
+  # matches a `hermes.` name, so nothing is dropped either. Measured on the real traces of
+  # 2026-11-23: `hermes.*` survive, the probe's `gen_ai.prompt`/`tool.parameters` do not.
 
   # The producer sends `session.id` (dotted) on spans. The datapoint already carries the
   # flat `session_id`, so a span must speak the same name Grafana's variable selects, and
