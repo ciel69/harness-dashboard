@@ -492,6 +492,105 @@ Allowlist вырезает всё, что «не про здоровье шлю�
 - `ops/otel/link-kinds.json` **не менялся** (там всё ещё `{}`): R4.4 не доказан на реальном трейсе Hermes —
   у него нет второго спана с чужим `harness.dispatch_id` в resource, — а отсутствие ключа и означает `alone`.
 
+## Hermes: токены и стоимость — ступень D8 и запасной читатель (задача otel-metrics 21)
+
+Токены и стоимость Hermes в OTLP-плоскости **нет** (задача 20 выше: `_KEEP_BY_KIND` знает три вида
+событий шлюза, ни одного про usage). Число живёт в SQLite `%LOCALAPPDATA%\hermes\state.db`, таблица
+**`session_model_usage`**. Лестница D8 проверена по порядку, каждая ступень — записанным выводом.
+
+### Ступень 1: `sqlquery` — выбыла, драйвера SQLite нет
+
+Приёмник в сборке есть, драйвера нет:
+
+```
+PS> docker exec otel-otelcol-1 /otelcol-contrib components | Select-String sqlqueryreceiver|signaltometricsconnector
+      module: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/sqlqueryreceiver v0.165.0
+      module: github.com/open-telemetry/opentelemetry-collector-contrib/connector/signaltometricsconnector v0.165.0
+```
+
+README `sqlqueryreceiver` на пине `v0.165.0` перечисляет драйверы и SQLite среди них нет:
+
+```
+- `driver` (required): The name of the database driver: one of _postgres_, _mysql_, _snowflake_,
+  _sqlserver_, _azuresql_, _hdb_ (SAP HANA), _oracle_ (Oracle DB), _tds_ (SapASE/Sybase), _clickhouse_.
+```
+
+Ступень выбывает: подключить `state.db` этим приёмником нечем.
+
+### Ступень 2: `hermes -z --usage-file PATH` — выбыла, это один объект, а не строки
+
+Флаг у Hermes документированный (`hermes --help`: «write a JSON usage report … to PATH») и работает:
+
+```
+PS> hermes -z "Reply with the single word: ok" --usage-file $env:TEMP\otel21-usage.json --provider deepseek -m deepseek-flash
+ok
+EXIT=0
+```
+
+Файл `otel21-usage.json` — **один JSON-объект** с итогами за один вызов `-z` (фрагмент, целиком — в
+`hermes_cli/oneshot.py:113` `_write_usage_file`, `json.dumps(report)`):
+
+```json
+{ "estimated_cost_usd": 0.00185877, "cost_status": "estimated",
+  "cost_source": "official_docs_snapshot", "input_tokens": 19283, "output_tokens": 2,
+  "cache_read_tokens": 7040, "cache_write_tokens": 0, "reasoning_tokens": 0,
+  "total_tokens": 19285, "api_calls": 1, "model": "deepseek-flash", "provider": "deepseek",
+  "session_id": "local-09a41add…", "completed": true, "auxiliary": { … }, … }
+```
+
+`filelog` читает файл **по строкам**, а здесь одна строка на весь прогон, и она перезаписывается
+каждым следующим `-z` (`out.write_text`, `:131`). Ни имени таблицы, ни строки-на-вызов нет — значит
+`signaltometrics` нечего считать, а история одного прогона в файле не накапливается. Ступень выбывает.
+
+### Ступень 3: запасной читатель `harness/sources/hermes_usage.py` — выбрана
+
+Один read-only модуль, `file:…?mode=ro`, **именованные столбцы** (`USAGE_SQL` собирается из
+`USAGE_COLUMNS`, `SELECT *` в нём нет). Число видно **только в дашборде, не в Grafana**: ячейка матрицы
+помечена `DD:`, рядом стоит подпись `field.hermesFromStateDb` — «из state.db, не из Grafana»; Grafana для
+Hermes панелей токенов/стоимости не имеет и по этому числу не строится.
+
+**Имя таблицы и правила учёта — из `hermes_state_usage.py`, а не из догадки:**
+
+- `session_model_usage` пишет **только** инкрементальный путь (`_record_model_usage` вызывается при
+  `absolute=False`) и пишет **накопительно** (`input_tokens = input_tokens + excluded.input_tokens`,
+  `_MODEL_USAGE_UPSERT_SQL`), поэтому каждая строка — дельта; итог сессии — их сумма (R7.9).
+- Накопительный путь шлюза (`absolute=True`) эту таблицу **не** трогает — он перезаписывает счётчики
+  `sessions`. Строки этого пути помечаются `HERMES_MODE=cumulative`, и тогда берётся **последнее**
+  значение, а не сумма; режим — свойство строки, читатель его не выводит.
+- `task = ''` — главный цикл агента; `title_generation`, `background_review`, `vision` и т. п. — служебные
+  вызовы. Сессия называется по главному циклу.
+
+**Значения enum `cost_status`/`cost_source` — измерены, не угаданы** (живой `state.db`, 2026-11-23):
+`cost_status` = `NULL` (4 строки), `estimated` (4), `unknown` (2); `cost_source` = `NULL` (4), `none` (2),
+`official_docs_snapshot` (3), `provider_models_api` (1). Правило стоимости: `actual_cost_usd` берётся,
+только когда `cost_status`/`cost_source` подтверждают факт и сумма не нулевая; иначе
+`estimated_cost_usd` с меткой `estimate`; строка `unknown`/`none` — **отсутствующая** стоимость, а не «бесплатно».
+
+**Хуже того, что число не в Grafana:** `session_model_usage` включает служебные вызовы, а `sessions`
+их не включает. Поэтому сумма строк таблицы **больше** счётчиков `sessions` ровно на служебную часть —
+это измерено, а не предположено:
+
+| Сессия (начало id) | главная строка: in/out/cache_read | минус `sessions` (служебная часть) |
+|---|---|---|
+| `local-e46b9f7e77` | 493 439 / 11 753 / 382 400 | 112 129 / 8 456 / 99 200 |
+| `local-41712ef491` | 60 046 / 26 174 / 1 779 840 | 12 846 / 10 204 / 774 784 |
+| `local-eb3f7a6190` | 20 181 / 3 / 0 | 0 / 0 / 0 |
+
+Сверка задачи берётся по двум точкам одной сессии, и обе сделаны прямым SQL, не модулем:
+**сумма строк `session_model_usage`** (`SUM(input_tokens)`, …) совпадает с итогом модуля **побитово по
+токенам** и **в пределах 1 % по стоимости** — на всех шести сессиях 2026-11-23
+(`tokens_match_sum=True cost<=1%=True`); сверка «главная строка против `sessions`» даёт ноль плюс
+служебную часть выше. Допуск не расширялся.
+
+### Что показано и где
+
+| Ячейка (`--print-matrix`, hermes) | Значение | Источник |
+|---|---|---|
+| `tokens_in_out`, `cache`, `reasoning` | ✅ сумма строк `session_model_usage` | `DD:` — `harness/sources/hermes_usage.py` → дашборд |
+| `cost` (USD) | ✅ `estimated_cost_usd`/`actual_cost_usd` по `cost_status`/`cost_source` | `DD:` — там же |
+| те же поля в Grafana | **нет данных** (панели нет) | число живёт вне бэкенда, R1.5 |
+| `model` | `D:` `gen_ai.request.model` (при явном `-Model`); в таблице есть `model`, но матрица называет `D:` | dispatch span |
+
 ## Имена, которые плагин реально шлёт
 
 
