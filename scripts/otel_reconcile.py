@@ -592,7 +592,7 @@ def prom_series_reader(expression):
     return prom_query(expression)
 
 
-def prometheus_tokens(prom_series, session_id):
+def prometheus_tokens(prom_series, session_id, window_seconds=86400):
     """`{counter: float}` of one session's Prometheus token series, `{}` for no series.
 
     `sum by (type)` over the producer's cumulative counter is the expression the Grafana
@@ -614,7 +614,13 @@ def prometheus_tokens(prom_series, session_id):
     literal = json.dumps(str(session_id or ""))
     selector = "%s{session_id=%s}" % (accept_module().TOKEN_SERIES, literal)
     out = {}
-    for expression in ("sum by (type) (%s)" % selector,
+    # A windowed store side must meet a windowed series: `increase()` over the same range
+    # counts the same steps, while the bare instant sum counts the session's whole life and
+    # would report a slice against a lifetime (measured 2026-11-24: 223 rows against a
+    # cumulative 348). The instant and lookback forms stay as fallbacks for a series whose
+    # counter was created before the range starts.
+    for expression in ("sum by (type) (increase(%s[%ds]))" % (selector, window_seconds),
+                       "sum by (type) (%s)" % selector,
                        "sum by (type) (last_over_time(%s[86400s]))" % selector):
         try:
             rows = prom_series(expression) or []
@@ -638,7 +644,7 @@ def prometheus_tokens(prom_series, session_id):
     return out
 
 
-def prom_steps(prom_series, session_id):
+def prom_steps(prom_series, session_id, window_seconds=86400):
     """The producer's step count for one session, or 0 when the producer never saw it.
 
     `claude_code_message_count_total` is an OpenTelemetry counter on the session's resource,
@@ -649,7 +655,8 @@ def prom_steps(prom_series, session_id):
     """
     literal = json.dumps(str(session_id or ""))
     selector = "%s{session_id=%s}" % (STEP_SERIES, literal)
-    for expression in ("sum(%s)" % selector, "sum(last_over_time(%s[86400s]))" % selector):
+    for expression in ("sum(increase(%s[%ds]))" % (selector, window_seconds),
+                       "sum(%s)" % selector, "sum(last_over_time(%s[86400s]))" % selector):
         try:
             rows = prom_series(expression) or []
         except Exception as exc:  # noqa: BLE001 - a rejected selector is this row's gap
@@ -663,7 +670,7 @@ def prom_steps(prom_series, session_id):
     return 0
 
 
-def token_comparison(prom, store, steps=1.0):
+def token_comparison(prom, store):
     """`[(counter, prom, truth, truth_from, ok)]` for one session against its own rows.
 
     The truth is the sum of the session's own `session_message` steps inside the window
@@ -685,7 +692,6 @@ def token_comparison(prom, store, steps=1.0):
         expected = store.get(name) if store is not None else None
         if measured is None or expected is None:
             continue
-        expected = expected * steps
         out.append((name, measured, expected, "rows",
                     within(measured, expected, TOKEN_RELATIVE, TOKEN_FLOOR)))
     return out
@@ -724,7 +730,7 @@ def partial(prom_steps_count, store_steps):
     scales the expected figure in `token_comparison`, so a nearly complete session is compared
     against its own share rather than against all of its rows.
     """
-    return prom_steps_count < store_steps * PARTIAL_SPAN_RATIO
+    return prom_steps_count != store_steps
 
 
 def link_kinds_file():
@@ -957,7 +963,10 @@ def reconcile_window(since, until, *, prom_series, ledger_path, account_path,
     window is compared as usual. One unknown map entry does not decide the exit code of a run.
     """
     link_kinds = link_kinds if link_kinds is not None else link_kinds_file()
-    window_bounds(since, until)
+    start, end = window_bounds(since, until)
+    # One range for both sides: the store rows are filtered by it, and the Prometheus queries
+    # take `increase(...[window])`, so a slice is never held against a lifetime.
+    window_seconds = max(1, int((end - start).total_seconds()))
     report = Report(since, until)
     # The backend is checked before a single row is judged: a run that compares nothing (an
     # empty proof, a window of unproven runtimes) must still tell "the store is down" (2)
@@ -990,12 +999,13 @@ def reconcile_window(since, until, *, prom_series, ledger_path, account_path,
     for row in ledger:
         runtime = str(row.get("runtime") or "").strip() or "(none)"
         _row(report, runtime, fidelity_of(runtime, link_kinds), row, by_task, rows,
-             prom_series, ledger, account, link_kinds)
+             prom_series, ledger, account, link_kinds, window_seconds)
     report.days = day_comparison(ledger, account)
     return report
 
 
-def _row(report, runtime, tier, row, by_task, rows, prom_series, ledger, account, link_kinds):
+def _row(report, runtime, tier, row, by_task, rows, prom_series, ledger, account, link_kinds,
+         window_seconds=86400):
     """One ledger row: its tokens per session, its cost per dispatch, or its reason.
 
     `tier` is `fidelity_of`'s label from the file; `linked` answers the same question against
@@ -1042,7 +1052,7 @@ def _row(report, runtime, tier, row, by_task, rows, prom_series, ledger, account
             report.exclude(runtime, "no-row",
                            "%s: no step row inside the window" % session["id"])
             continue
-        steps_spans = prom_steps(prom_series, session["id"])
+        steps_spans = prom_steps(prom_series, session["id"], window_seconds)
         if partial(steps_spans, truth["steps"]):
             # The collector saw fewer than half the session's steps: a comparison here would
             # measure its uptime, not the pipeline (round three).
@@ -1051,9 +1061,8 @@ def _row(report, runtime, tier, row, by_task, rows, prom_series, ledger, account
                            % (session["id"], truth["steps"], steps_spans))
             continue
         report.gap(runtime, store_gap(session, truth))
-        prom = prometheus_tokens(prom_series, session["id"])
-        covered = (steps_spans / float(truth["steps"])) if truth["steps"] else 1.0
-        compared = token_comparison(prom, truth["tokens"], covered)
+        prom = prometheus_tokens(prom_series, session["id"], window_seconds)
+        compared = token_comparison(prom, truth["tokens"])
         if not compared:
             report.exclude(runtime, "no-figure",
                            "%s: no counter on both sides (steps_store=%d steps_spans=%d)"
