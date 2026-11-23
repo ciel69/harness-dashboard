@@ -19,7 +19,12 @@ Five properties of the pass, and each is a case the brief names:
 And the `spans` write-freeze, one test per clause: a pass leaves `SELECT count(*)
 FROM spans` exactly as it found it, `sessions` is still written by that same pass,
 a second pass moves neither, a read of `spans` after the freeze still returns the
-frozen rows, and the one switch freezes the live writer too.
+frozen rows, and the one switch freezes the live writer too. The freeze is *one*
+mechanism - `ingest.py` calls `write_spans`, `SPANS_WRITABLE = False` makes it a
+no-op - so `FlippedSwitchTests` forces the switch on and shows the same four
+clauses failing: the count grows, the second pass rewrites, the read sees the new
+row, and the live pass writes. A freeze pinned only by the frozen run is a freeze
+nobody tests.
 
 The pass is exercised over throwaway SQLite fixtures in a temp directory: a
 minimal `session_v2` / `session_message` store, and a real `harness.db` built by
@@ -454,6 +459,150 @@ class SpansFreezeTests(unittest.TestCase):
 
         self.assertEqual(summary["spans"], 0, "the live writer is frozen too")
         self.assertEqual(_counts(journal)[1], before, "no live span landed")
+
+    def test_a_new_record_advances_the_byte_offset_and_not_the_session(self):
+        """The offset invariant that outlived the removed spans test.
+
+        The stored cursor is a record's byte position in the store - its own
+        `time_created` in epoch ms, the store's clock unit - so a second pass
+        that sees a newer record moves the cursor to that record's stamp and
+        reports exactly one session written. It must not move to `now`, and it
+        must not re-report the record the first pass already wrote: that is
+        "read only the tail", with `spans` frozen and no span count to lean on.
+        """
+        store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:30:00Z")])
+        journal = self.setUp_journal()
+
+        first = self.run_pass(store)
+
+        self.assertEqual(first["sessions"], 1)
+        self.assertEqual(first["cursor"], "2026-11-22T10:30:00Z",
+                         "the cursor is the record's newest byte position, not its start")
+        self.assertNotEqual(first["cursor"], "2026-11-22T10:00:00Z",
+                            "the cursor was left at the record's start")
+        self.assertNotEqual(first["cursor"], NOW, "and never to the pass's clock")
+
+        _append_session(store, "ses_b", "2026-11-22T11:00:00Z", "2026-11-22T11:20:00Z")
+        second = self.run_pass(store)
+
+        self.assertEqual(second["sessions"], 1, "the new record only, never the first twice")
+        self.assertEqual(second["cursor"], "2026-11-22T11:20:00Z",
+                         "the cursor moved to the new byte position")
+        self.assertNotEqual(second["cursor"], first["cursor"],
+                            "a pass that did not advance the offset would keep the old one")
+        self.assertGreater(int(_ms(second["cursor"])), int(_ms(first["cursor"])),
+                           "the offset moved forward in the store's clock unit")
+        self.assertNotEqual(second["cursor"], NOW, "and never to the pass's clock")
+        self.assertEqual(_session_count(journal), 2, "two sessions, one per record")
+
+
+def _append_session(store, session_id, started, last, tools=0):
+    """One more `session_v2` row plus its one assistant message, into `store`."""
+    conn = sqlite3.connect(store)
+    try:
+        conn.execute("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?)",
+                     (session_id, "E:/my-projects/demo", None, "purpose " + session_id,
+                      None, _ms(started), _ms(last), None, None))
+        parts = [{"type": "tool", "id": "prt_%s_%d" % (session_id, n),
+                  "name": "bash", "state": {"status": "ok"}} for n in range(tools)]
+        conn.execute("INSERT INTO session_message VALUES (?,?,?,?)",
+                     (session_id, "assistant", _ms(last),
+                      json.dumps({"model": {"id": "m1"},
+                                  "time": {"created": _ms(last), "completed": _ms(last)},
+                                  "content": parts})))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class FlippedSwitchTests(unittest.TestCase):
+    """The same four clauses with `SPANS_WRITABLE` forced on: they must all fail.
+
+    `SpansFreezeTests` proves the table does not move while the switch is off.
+    Alone that is not evidence the switch is the mechanism - a pass that never
+    called `write_spans` would pass every one of those clauses too. Here the
+    module attribute is set to `True` for the duration of one test and restored
+    in `finally`, and each clause is asked the opposite way: the count grows,
+    the second pass rewrites a row, and a read after the pass sees the span the
+    frozen run could not store. If the pass stopped calling the writer, every
+    test in this class stays red - which is exactly the defect it guards.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-flipped-")
+        self._saved = ingest_target.SPANS_WRITABLE
+        ingest_target.SPANS_WRITABLE = True
+
+    def tearDown(self):
+        ingest_target.SPANS_WRITABLE = self._saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_pass(self, store, journal, **kwargs):
+        """One wired pass with the switch forced on, pointed at this store."""
+        return ingest(journal, store=store, now=NOW, journal=ingest_target,
+                      reader=sessions_module, registry=_bound(store, self.tmp),
+                      **kwargs)
+
+    def test_the_count_grows_when_the_switch_is_on(self):
+        """The frozen run writes 0; with the switch on the same run writes its spans."""
+        store = _make_store(self.tmp, [("ses_a", "2026-11-22T10:00:00Z",
+                                        "2026-11-22T10:00:00Z")], tools=2)
+        journal = _make_journal(self.tmp)
+
+        summary = self.run_pass(store, journal)
+
+        self.assertEqual(summary["problems"], [])
+        self.assertEqual(summary["spans"], 3, "one turn and its two tool parts")
+        self.assertEqual(_counts(journal)[1], 3, "the spans reached the table")
+        self.assertEqual(_kind_counts(journal), {"turn": 1, "tool": 2})
+
+    def test_the_second_pass_rewrites_the_same_rows(self):
+        """Upsert, not duplicate: a re-run with nothing new adds no row."""
+        store = _make_store(self.tmp, [("ses_a", "2026-11-22T10:00:00Z",
+                                        "2026-11-22T10:00:00Z")], tools=1)
+        journal = _make_journal(self.tmp)
+
+        self.run_pass(store, journal)
+        after_first = _span_rows(journal)
+        second = self.run_pass(store, journal)
+
+        self.assertEqual(second["sessions"], 0, "the cursor moved past the record")
+        self.assertEqual(second["spans"], 0, "and the second pass wrote no span")
+        self.assertEqual(_span_rows(journal), after_first,
+                         "the rows are the same rows, not a duplicate set")
+
+    def test_the_read_sees_the_new_row(self):
+        """The frozen read returns the seeded history; the flipped read returns more."""
+        store = _make_store(self.tmp, [("ses_a", "2026-11-22T10:00:00Z",
+                                        "2026-11-22T10:00:00Z")], tools=0)
+        journal = _make_journal(self.tmp)
+        _seed_spans(journal, [("opencode:ses_a:turn:0", "opencode:ses_a", "turn")])
+        before = _span_rows(journal)
+
+        self.run_pass(store, journal)
+        after = _span_rows(journal)
+
+        self.assertGreater(len(after), len(before),
+                           "the pass stored a span the frozen table never would")
+        self.assertTrue(set(before) <= set(after), "and left the frozen row alone")
+
+    def test_the_live_pass_writes_when_the_switch_is_on(self):
+        """The one writer is the one switch: `live.ingest_spans` lands its span too."""
+        from harness.telemetry import live
+
+        journal = _make_journal(self.tmp)
+        spool = os.path.join(self.tmp, "harness-spans.jsonl")
+        with open(spool, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"event": "session.next.tool.called",
+                                     "session_id": "ses_z", "runtime": "opencode",
+                                     "tool_call_id": "call_z", "tool_name": "shell",
+                                     "status": "ok"}) + "\n")
+
+        summary = live.ingest_spans(journal, state_dir=self.tmp, journal=ingest_target,
+                                    spool=spool)
+
+        self.assertEqual(summary["spans"], 1, "the live writer wrote through the switch")
+        self.assertEqual(_counts(journal)[1], 1, "the live span reached the table")
 
 
 def _bound(store, state_dir):
