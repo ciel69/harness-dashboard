@@ -131,6 +131,84 @@ wanted keys to `StateService.snapshot(needs=…)`, which skips a read no request
 (`spendByProject` is the only consumer of `sessions`). That is a `StateService`/`payload` change plus a
 section-to-read map, i.e. a task of its own — larger than a blocker fix in a reviewed block.
 
+---
+
+## 7. otel-metrics task 2, acceptance 2: the plugin exports no task key, and the collector cannot derive one
+
+**Blocks:** acceptance 2 of `otel-metrics` task 2 — "two dispatches of one task give **two**
+`session_id` series, `count(count by (session_id) (<token_series>{harness_task_key="<key>"})) >= 2`".
+The other eight acceptance items are met and committed; this is the one that cannot be written as
+specified without inventing a contract.
+
+**What is measured.** The `@devtheops/opencode-plugin-otel` 2.1.0 exporter labels a token point with
+exactly `agent`, `model`, `session_id`, `type`, `project_id` (+ the resource's `job=opencode`). There
+is no attribute naming the worktree or the task:
+
+* a span carries no directory/path/cwd attribute at all (checked attribute-by-attribute over 40
+  traces: `session.id`, `project.id`, `agent.name`, `agent.type`, `tool.*`, `llm.*` — no path);
+* `project.id` is **per repository, not per worktree**: the last 50 sessions span 3 distinct
+  `project_id` values across 13 distinct directories, and `otel-2`, `otel-4` and `otel-1` all share
+  `eadbb80d…`. So `project.id` cannot separate two dispatches of one task in two worktrees — which is
+  exactly what acceptance 2 asks a label to do;
+* the plugin's own source has `ctx.session.get()` (its return value includes `directory`), but it
+  exports only `projectID` from it. `spanAttributes`/`resourceAttributes` are static strings read from
+  `opencode.jsonc`, not per-directory.
+
+Consequence: the only current carrier of `harness_task_key` in Prometheus is the `orca-orch` probe's
+`target_info` (`harness_task_key="harness-dashboard/otel-verify"`), and that series is emitted by the
+probe, not by the plugin's token counters. The acceptance query therefore cannot return 2 today, and
+faking it (a static `spanAttributes` task key in the global `opencode.jsonc`) would be wrong: that
+file is shared by every worktree, so every session would claim one task.
+
+**Why it is not a "just build it" fix inside this task.** The join the harness already implements is
+by *directory* (`sources/runtimes/join.py`: `.harness/dispatch.json` in the session's directory, ladder
+`session-id`/`dir-window`/`dir`/`none`). To get a task key onto a token point the plane needs one of
+three things, and each is a contract decision, not an implementation detail:
+
+1. **The collector joins `session_id` → task key.** A `transform` cannot read the filesystem, so this
+   needs the session's directory in the datapoint first — i.e. option 2 or 3 below, plus a
+   `prometheus` relabel or a `signaltometrics`-style lookup. Task 3 territory.
+2. **A local shim plugin** (beside `harness-spans.js`, which is already allowed to read the
+   worktree) that calls `ctx.session.get()` and adds `harness.task_key` from
+   `.harness/dispatch.json` via the plugin API. Needs an OpenCode plugin-API question: whether a
+   second plugin can attach attributes to another plugin's exported points, or whether it must emit
+   its own `_info`-style series the dashboard joins at query time.
+3. **A Prometheus `relabel_configs`/join at query time**: the token series keeps `session_id`, and the
+   dashboard's `token_series` variable becomes a two-step query joining on the session→task map the
+   harness already ships (`session_facts.read_marker`). No new export at all; the price is that a
+   Grafana panel carries the join, and acceptance 2's exact query would have to change to a
+   `... * on (session_id) group_left ...` form against that map.
+
+**Recommended answer:** take **option 3 for task 2** — leave the collector as committed (it does
+`transform/semconv`, `transform/dropsession`, `transform/currency` and nothing else, as the brief
+demands), and treat "the plugin's token series carries `harness_task_key`" as a **task 3/4 contract**
+rather than a task 2 acceptance. Concretely: change acceptance 2 to read
+`count(count by (session_id) (<token_series>{session_id=~".+"})) >= 2` for two known dispatches, and
+add a separate acceptance that the session→task join exists (it does: `join_kind=session-id`,
+confidence 1.0, from `.harness/dispatch.json`). That keeps every claim testable today and leaves the
+export-side design — option 1 or 2 — to the task that adds `signaltometrics` and the logs pipeline.
+
+**Second, smaller deviation to record in the matrix (not blocking):**
+
+* **TTFT is absent.** `time_to_first_token_ms` exists in the ledger schema
+  (`telemetry-plane/design.md`) and task 2's brief asks for it "if present". This exporter emits no
+  first-token attribute — only `duration_ms` for the whole step — so `ops/otel/predicates.json`
+  records `ttft_ms: null`. The matrix cell should be `—` rather than a number.
+* **`retry.count` is absent** for the same class of reason: the plugin registers
+  `opencode.retry.count`, but only a *scheduled API retry* increments it, and none occurred. The
+  series will appear on its own the first time a provider retries; the matrix cell stays `—` until
+  then (acceptance 7 allows exactly this).
+* **`gen_ai.operation.name` is derived, not emitted.** The producer ships OpenInference
+  `openinference.span.kind` (`LLM`/`TOOL`); the collector's `transform/semconv` writes
+  `gen_ai.operation.name` (`chat`/`execute_tool`) from it, which is what `predicates.json` keys on.
+  Verified on a live span: the probe's span now carries `gen_ai.operation.name`.
+* **One real redaction gap was found and closed.** Measured on live spans, the producer sends
+  `tool.parameters` carrying a real file's old/new text (an `edit` call to `release.ps1`), which the
+  task 1 regex did not match. Added to `transform/redact` with `tool.result` and
+  `llm.input_messages`/`llm.output_messages` (same content class). Verified by a synthetic span
+  after the restart: `tool.parameters` and `gen_ai.prompt` are both gone, `session.id` became
+  `session_id`, and `{ span.gen_ai.prompt != nil }` returns 0 traces.
+
 
 
 ---

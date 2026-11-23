@@ -38,6 +38,9 @@ $dashboard.PSObject.Properties.Remove('version')
 
 if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
 $outFile = Join-Path $outDir ($Uid + '.json')
-$dashboard | ConvertTo-Json -Depth 100 | Set-Content -Path $outFile -Encoding utf8
+# No BOM: `Set-Content -Encoding utf8` on PowerShell 5.1 writes one, and both Grafana's
+# provisioning file provider and `json.load` reject a BOM at byte 0.
+$json = $dashboard | ConvertTo-Json -Depth 100
+[System.IO.File]::WriteAllText($outFile, $json, (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host "Exported '$($resp.dashboard.title)' -> $outFile" -ForegroundColor Green

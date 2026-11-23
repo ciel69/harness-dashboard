@@ -259,6 +259,76 @@ Tempo `compactor.compaction.block_retention: 4320h` (180 дней).
   `Test-NetConnection 127.0.0.1 -Port 4318` → `TcpTestSucceeded : True`.
   (Healthcheck'ов в compose нет — «healthy» недостижимо и не требуется.)
 
+## Имена, которые плагин реально шлёт
+
+Измерено на живой сессии OpenCode 2.3.0 с `@devtheops/opencode-plugin-otel` 2.1.0 (задача otel-metrics 2).
+Не из документации конвенций — из `GET /api/v1/label/__name__/values` и из `GET /api/traces/<id>`.
+
+**Метрики.** Префикс `claude_code.` задан в `opencode.jsonc` (`metricPrefix`). Prometheus добавляет
+суффикс единицы, поэтому серия токенов называется:
+
+| Метрика плагина | Серия в Prometheus | Тип |
+|---|---|---|
+| `opencode.token.usage` | `claude_code_token_usage_tokens_total` | counter |
+| `opencode.session.count` | `claude_code_session_count_total` | counter |
+| `opencode.cost.usage` | `claude_code_cost_usage_USD_total` | counter |
+| `opencode.tool.duration` | `claude_code_tool_duration_milliseconds_*` | histogram |
+| `opencode.session.duration` | `claude_code_session_duration_milliseconds_*` | histogram |
+| `opencode.session.token.total` | `claude_code_session_token_total_tokens_*` | histogram |
+| `opencode.session.cost.total` | `claude_code_session_cost_total_USD_*` | histogram |
+| `opencode.cache.count` | `claude_code_cache_count_total` | counter |
+| `opencode.message.count` | `claude_code_message_count_total` | counter |
+| `opencode.model.usage` | `claude_code_model_usage_total` | counter |
+| `opencode.commit.count` | `claude_code_commit_count_total` | counter |
+| `opencode.retry.count` | `claude_code_retry_count_total` | counter (серии нет, пока не было ретрая) |
+
+Счётчик токенов — **кумулятивный** (не delta), поэтому `deltatocumulative` в коллектор не добавлен:
+`sum by (type) (...)` даёт растущие монотонные значения, что и нужно Prometheus.
+
+**Метки точки токенов** (ровно эти, ничего лишнего):
+
+```
+agent="backend"  model="deepseek-v4.1-flash-1017"  session_id="ses_df87..." 
+type="input|output|reasoning|cacheRead|cacheCreation"  project_id="eadbb80..."  job="opencode"
+```
+
+`project_id` — **на репозиторий, а не на worktree**: `otel-1`, `otel-2`, `otel-4` делят один
+`project_id`. Разделить два диспатча одной задачи по нему нельзя — см. `.orca/QUESTIONS.md` п. 7.
+Метки `type` — ровно пять значений, без `reasoning` только при `OPENCODE_COMBINE_REASONING_TOKENS`.
+
+**Атрибуты спанов.** Продюсер шлёт имена OpenInference, не GenAI:
+
+| Что | Атрибут продюсера | После `transform/semconv` |
+|---|---|---|
+| вид спана | `openinference.span.kind` = `LLM` \| `TOOL` | `gen_ai.operation.name` = `chat` \| `execute_tool` |
+| модель | `llm.model_name` | `gen_ai.request.model` |
+| провайдер | `llm.provider` | `gen_ai.provider.name` |
+| сессия | `session.id` | `session_id` (`transform/dropsession`) |
+| токены | `llm.token_count.prompt` / `.completion` / `.completion_details.reasoning` / `.prompt_details.cache_read` / `.cache_write` / `.total` | без изменений |
+| стоимость USD | `llm.cost.total`, `cost_usd` | без изменений |
+| инструмент | `tool.name`, `tool.id`, `tool.success`, `tool.result_size_bytes` | без изменений |
+
+**TTFT отсутствует**: `time_to_first_token_ms` из `telemetry-plane/design.md` этот продюсер не шлёт —
+только `duration_ms` на весь шаг. Ячейка матрицы — `—`.
+**`retry.count` отсутствует** по той же причине: счётчик зарегистрирован, но ретраев не было.
+
+**Вырезано в `transform/redact`** (найдено измерением, а не угадано): `tool.parameters` нёс реальный
+текст файла из вызова `edit`, а `llm.input_messages`/`llm.output_messages` — содержимое сообщений.
+Оба добавлены к списку задачи 1. Проверено синтетическим спаном после рестарта: `tool.parameters` и
+`gen_ai.prompt` исчезают, `session.id` становится `session_id`.
+
+## Идентификаторы дашборда и генераторы
+
+- `ops/otel/currency.generated.yaml` — **генерируется**, не правится руками:
+  `py -3 scripts/otel-gen-currency.py` (источник — `harness.domain.currency.PROVIDER_CURRENCY`),
+  `--check` возвращает 1 на устаревшем файле. Коллектор получает **два** `--config`:
+  `otelcol.yaml` и этот фрагмент (`transform/currency` вешает метку `currency` на точку).
+- `ops/otel/predicates.json` — определения «LLM-спан» и «tool-спан» по измеренным именам
+  (`gen_ai.operation.name` в `chat`/`text_completion` и `execute_tool`).
+- Дашборд `tokens-by-type` (uid `otel-tokens`): токены по `type` для одной сессии, переменная
+  `$session_id`; экспорт — `powershell -File ops/grafana/export.ps1 -Uid otel-tokens`, лежит в
+  `ops/grafana/dashboards/tokens-by-type.json`.
+
 ## Почему `ops/otel/otelcol.yaml` не попадает под grep `langfuse`
 
 Запрет на Langfuse — это запрет на **зависимость**: образ, endpoint, экспортёр. В `otelcol.yaml` слово

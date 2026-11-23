@@ -3,3 +3,8 @@
 # `core.autocrlf=true` and no rule, a fresh checkout turns every LF in
 # `golden/selftest.txt` into CRLF and the parity gate fails only after a merge.
 tests/fixtures/** -text
+# The currency fragment is generated with LF and compared byte-for-byte by
+# `scripts/otel-gen-currency.py --check` and by tests/test_otel_currency.py. With
+# `core.autocrlf=true` a fresh checkout would turn its LF into CRLF and the
+# generator would report the file stale while nothing had changed.
+ops/otel/currency.generated.yaml -text

@@ -1,0 +1,20 @@
+# GENERATED - do not edit. Source of truth: harness/domain/currency.py PROVIDER_CURRENCY.
+# Regenerate with: py -3 scripts/otel-gen-currency.py
+# Staleness is an acceptance failure: py -3 scripts/otel-gen-currency.py --check
+#
+# Passed to the collector as a second --config file (ops/otel/compose.yaml), so this
+# fragment can be regenerated without touching the hand-written otelcol.yaml.
+
+# Providers in the map: deepseek, lmstudio, opencode, plusvibe, routerai
+# nil currency (declined price): opencode
+processors:
+  transform/currency:
+    metric_statements:
+      - context: datapoint
+        statements:
+          - 'set(attributes["currency"], "USD") where attributes["provider"] == "deepseek" or attributes["gen_ai.provider.name"] == "deepseek" or attributes["llm.provider"] == "deepseek"'
+          - 'set(attributes["currency"], "RUB") where attributes["provider"] == "lmstudio" or attributes["gen_ai.provider.name"] == "lmstudio" or attributes["llm.provider"] == "lmstudio"'
+          - 'set(attributes["currency"], "unknown") where attributes["provider"] == "opencode" or attributes["gen_ai.provider.name"] == "opencode" or attributes["llm.provider"] == "opencode"'
+          - 'set(attributes["currency"], "RUB") where attributes["provider"] == "plusvibe" or attributes["gen_ai.provider.name"] == "plusvibe" or attributes["llm.provider"] == "plusvibe"'
+          - 'set(attributes["currency"], "RUB") where attributes["provider"] == "routerai" or attributes["gen_ai.provider.name"] == "routerai" or attributes["llm.provider"] == "routerai"'
+          - 'set(attributes["currency"], "unknown") where attributes["currency"] == nil'

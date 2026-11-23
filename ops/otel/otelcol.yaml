@@ -24,15 +24,58 @@ processors:
     trace_statements:
       - context: span
         statements:
-          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output))$")'
+          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output)|tool\\.parameters|tool\\.result|llm\\.(input|output)_messages)$")'
       - context: spanevent
         statements:
-          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output))$")'
+          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output)|tool\\.parameters|tool\\.result|llm\\.(input|output)_messages)$")'
     log_statements:
       - context: log
         statements:
           - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content)$")'
           - 'set(body, "")'
+
+  # The plugin ships OpenInference-style names on metrics and spans, and GenAI ones on
+  # spans only in part. Rename what differs from the GenAI conventions, using the names
+  # measured off a live session (docs/otel-stack.md, "Имена, которые плагин реально шлёт"):
+  # metrics are already `claude_code.*` on datapoints (`agent`, `model`, `session_id`,
+  # `type`, `project_id`) and need only a dotted, schema-stable spelling for Grafana;
+  # spans carry `llm.model_name`/`llm.provider` where `gen_ai.request.model`/
+  # `gen_ai.provider.name` is the convention, and `openinference.span.kind` where
+  # `gen_ai.operation.name` is (LLM -> chat, TOOL -> execute_tool).
+  transform/semconv:
+    trace_statements:
+      - context: span
+        statements:
+          # One span kind, two spellings: the GenAI conventions name the operation, and
+          # `ops/otel/predicates.json` keys on `gen_ai.operation.name`.
+          - 'set(attributes["gen_ai.operation.name"], "chat") where attributes["openinference.span.kind"] == "LLM"'
+          - 'set(attributes["gen_ai.operation.name"], "execute_tool") where attributes["openinference.span.kind"] == "TOOL"'
+          - 'set(attributes["gen_ai.request.model"], attributes["llm.model_name"]) where attributes["llm.model_name"] != nil'
+          - 'set(attributes["gen_ai.provider.name"], attributes["llm.provider"]) where attributes["llm.provider"] != nil and attributes["gen_ai.provider.name"] == nil'
+          # `session.id` (dotted, as the plugin sends it) is what Grafana's variable
+          # reads; the plain form is a duplicate and is dropped in transform/dropsession.
+          - 'delete_key(attributes, "openinference.span.kind")'
+          - 'delete_key(attributes, "llm.model_name")'
+          - 'delete_key(attributes, "llm.provider")'
+
+  # The producer sends `session.id` (dotted) on spans. The datapoint already carries the
+  # flat `session_id`, so a span must speak the same name Grafana's variable selects, and
+  # the dotted form is the duplicate that gets dropped (measured: a live span carried
+  # `session.id`, a token point carried `session_id` — one spelling per signal is wrong).
+  # Disjointness from `harness_task_key` (acceptance 3) comes from the value itself: a
+  # session id is `ses_…` and a task key is `repo/task`, so a shared *name* is never a
+  # shared *value*; the two label sets are compared in acceptance, not rewritten here.
+  transform/dropsession:
+    trace_statements:
+      - context: span
+        statements:
+          - 'set(attributes["session_id"], attributes["session.id"]) where attributes["session.id"] != nil'
+          - 'delete_key(attributes, "session.id")'
+    metric_statements:
+      - context: datapoint
+        statements:
+          - 'set(attributes["session_id"], attributes["session.id"]) where attributes["session.id"] != nil'
+          - 'delete_key(attributes, "session.id")'
 
   batch:
     timeout: 5s
@@ -91,9 +134,11 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, transform/redact, batch]
+      processors: [memory_limiter, transform/redact, transform/semconv, transform/dropsession, batch]
       exporters: [otlp/tempo, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [memory_limiter, batch]
+      # transform/currency is defined in currency.generated.yaml, the second --config
+      # file: the component registry is shared across merged configs, so it is usable here.
+      processors: [memory_limiter, transform/currency, transform/dropsession, batch]
       exporters: [otlphttp/prometheus]
