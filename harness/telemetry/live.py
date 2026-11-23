@@ -45,7 +45,7 @@ import os
 OFFSET_KEY = "spans.offset"
 
 # The spool file's name inside the state dir. The plugin writes it, this reads.
-# Read by name rather than by number, here and in `harness/telemetry/gates.py`
+# Read by name rather than by number, here and in `scripts/otel_gates.py`
 # (`--check-proof` hashes the archive copy of this file), so the two cannot drift.
 SPOOL_FILE = "harness-spans.jsonl"
 

@@ -24,9 +24,9 @@ What this module never restates, and where the truth lives instead:
 * the base tag and the golden file - `BASE_TAG`, `GOLDEN_FILE`.
 
 `--deletion-proof` is the reason `deletion-patterns.json` lives outside every `scope`, and
-why the `scripts` group carries `otel_gates.py` in `exclude_paths`: this file names the live
-spool and `run_live` in its own docstrings, and a ledger that counted itself could never
-reach zero.
+why the `plugin` group (scoped at `scripts/`) carries `otel_gates.py` in `exclude_paths`: this
+file names the live spool and `run_live` in its own docstrings, and a ledger that counted itself
+could never reach zero.
 """
 from __future__ import annotations
 
