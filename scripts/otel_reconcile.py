@@ -93,10 +93,13 @@ WEIGHT_COLUMNS = ("tokensIn", "tokensOut", "cacheRead", "cacheWrite", "tokensRea
 REASONS = ("fidelity-metadata", "fidelity-none", "not-proven", "no-session-key", "no-row",
            "not-proven-dispatch", "no-figure", "currency-mismatch", "currency-unknown")
 
-# A runtime is `full` only once its own task proved it (R3.4, D7). Task 10 runs after 7, 8, 9,
-# 20 and 21; a runtime that has not landed its link leaves as `not-proven`.
-FULL_FIDELITY = ("opencode",)
-NONE_FIDELITY = ("kiro-ide",)
+# `link_kinds` (`ops/otel/link-kinds.json`) is the **only** source of a runtime's tier: a
+# runtime whose link is recorded as `nested` or `attribute` is `full` (its dispatch can be
+# found from the session), `alone` is `metadata` (the dispatch span exists, nothing joins it),
+# and a runtime the file does not carry is `none`. Nothing here names a runtime - a runtime
+# proven later is compared without a change to this file.
+LINK_FULL = ("nested", "attribute")
+LINK_NONE = ("alone",)
 
 
 # ------------------------------------------------------------------------------ helpers
@@ -186,9 +189,16 @@ def window_bounds(since, until):
     """`(start, end)` as aware UTC datetimes for a `YYYY-MM-DD` (or full ISO) window.
 
     `until` is exclusive, so `--since 2026-11-21 --until 2026-11-22` is exactly one day and
-    two adjacent windows never share a row.
+    two adjacent windows never share a row. A bound that is not a date at all is `Failed`,
+    never `None`: a `None` bound means "no bound", and every row would pass a window that
+    cannot even name itself - the run would then report a `compared` it did not measure.
     """
-    return parse_stamp(bind(since)), parse_stamp(bind(until))
+    start, end = parse_stamp(bind(since)), parse_stamp(bind(until))
+    if start is None:
+        raise Failed("--since %r is not a date (YYYY-MM-DD or an ISO stamp)" % (since,))
+    if end is None:
+        raise Failed("--until %r is not a date (YYYY-MM-DD or an ISO stamp)" % (until,))
+    return start, end
 
 
 def in_window(stamp, start, end):
@@ -377,11 +387,15 @@ def _columns(connection, table):
 
 
 def sessions_in(connection, since, until):
-    """`[{"id", "directory", "tokens"}]` of the window's sessions, or None without a table.
+    """`[{"id", "directory", "dispatch_id", "tokens"}]` of the window's sessions, or None.
 
     A session's own `time_created` decides membership: a session is read whole or not at
     all, so a sum can never be compared against a truncated half. A counter the store does
     not carry is `None` - "not in the store" - never a zero that would pass (P1).
+
+    `dispatch_id` is the launcher's own answer for that directory, read through
+    `harness.sources.runtimes.join` (`session-id`, 1.0): the marker names the dispatch a
+    session started under, and no other reading of the store does.
     """
     columns = _columns(connection, "session_v2")
     if not columns:
@@ -395,16 +409,37 @@ def sessions_in(connection, since, until):
         return None
     start, end = window_bounds(since, until)
     out = []
+    markers = {}
     for row in rows:
         created = row[2]
         stamp = (_datetime.datetime.fromtimestamp(created / 1000.0, _datetime.timezone.utc)
                  if isinstance(created, (int, float)) else parse_stamp(created))
         if not in_window(stamp, start, end):
             continue
+        directory = row[1]
+        if directory not in markers:
+            markers[directory] = joined_dispatch(directory)
         tokens = {name: (int(value) if value is not None else None)
                   for name, value in zip(TOKEN_FIELDS, row[3:])}
-        out.append({"id": row[0], "directory": row[1], "tokens": tokens})
+        out.append({"id": row[0], "directory": directory,
+                    "dispatch_id": markers[directory], "tokens": tokens})
     return out
+
+
+def joined_dispatch(directory):
+    """The dispatch id the launcher's marker gives this directory, or None.
+
+    `harness.sources.runtimes.join.read_marker` is the one reader of
+    `.harness/dispatch.json`, so this module and the session facts cannot disagree about
+    which dispatch a checkout belongs to.
+    """
+    _on_path()
+    try:
+        from harness.sources.runtimes.join import read_marker
+    except Exception:  # noqa: BLE001 - no join module is "no marker", not a failed run
+        return None
+    marker = read_marker(directory)
+    return str(marker["dispatchId"]).strip() if marker else None
 
 
 # ---------------------------------------------------------------------------- the compare
@@ -462,24 +497,43 @@ def prometheus_tokens(prom_series, session_id):
     `sum by (type)` over the producer's cumulative counter is the expression the Grafana
     panel uses too (R2.5). The instant form is asked first; a session with no live series
     (idle, finished) is read through a day's lookback, the range staying **inside** the
-    aggregation where PromQL accepts it. A label value the producer does not send is simply
-    absent, which is what the caller reports as a missing figure. `prom_series` is the
-    transport (a callable `expression -> [{metric, value}]`), so a test plugs its own.
+    aggregation where PromQL accepts it. `prom_series` is the transport (a callable
+    `expression -> [{metric, value}]`), so a test plugs its own.
+
+    Two rules keep a measurement from being silently distorted:
+
+    * the id goes into the selector as a **JSON string**, which is PromQL's own string
+      literal syntax: a `"` or `\\` inside it is escaped instead of breaking the query, so no
+      session id a store carries can turn the run into a failure. A query Prometheus still
+      rejects is `no-figure` for that session - named by the caller, not fatal;
+    * the lookback **tops up** the instant answer rather than replacing it: the first pass
+      may carry three counters and a fourth only exists in the range, and returning that
+      first answer would report a partial set as the whole one.
     """
-    selector = 'claude_code_token_usage_tokens_total{session_id="%s"}' % session_id
+    literal = json.dumps(str(session_id or ""))
+    selector = "%s{session_id=%s}" % (accept_module().TOKEN_SERIES, literal)
     out = {}
     for expression in ("sum by (type) (%s)" % selector,
                        "sum by (type) (last_over_time(%s[86400s]))" % selector):
-        for row in prom_series(expression) or []:
+        try:
+            rows = prom_series(expression) or []
+        except Exception as exc:  # noqa: BLE001 - a rejected selector is that row's gap
+            # `Unavailable` is re-raised: a dead Prometheus is exit 2, not a missing figure.
+            # Anything else (a `Failed` from either copy of `otel-accept.py`, a transport
+            # error) is this session's gap and is reported as one.
+            if isinstance(exc, failure_types()[0]):
+                raise
+            break
+        for row in rows:
             label = (row.get("metric") or {}).get("type")
             for name, spelling in SERIES_TYPES.items():
-                if label != spelling:
+                if label != spelling or name in out:
                     continue
                 value = number((row.get("value") or [None, None])[1])
                 if value is not None:
                     out[name] = value
-        if out:
-            return out
+        if len(out) == len(TOKEN_FIELDS):
+            break
     return out
 
 
@@ -502,19 +556,80 @@ def token_comparison(prom, store):
     return out
 
 
+def link_kinds_file():
+    """`ops/otel/link-kinds.json` as `otel-accept.py` reads it, or `{}` when unreadable.
+
+    The file is the proof of a runtime's link (R3.4, D7) and this module reads **it**, not a
+    list in code. `otel-accept.link_kind_of` is the one reader: an unlisted runtime is
+    `alone` there, and `fidelity_of` turns that into the file's own answer.
+    """
+    accept = accept_module()
+    try:
+        data = accept.load_json(accept.LINK_KINDS)
+    except Exception:  # noqa: BLE001 - a missing file is "nothing proven", not a crash
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def fidelity_of(runtime, link_kinds):
     """The tier a runtime has **proved** (R3.4, D7): `full`, `metadata` or `none`.
 
-    A runtime is `full` only once its own task wrote its link into `link-kinds.json`;
-    `opencode`'s task (2) is the one that has, and its store is the one this machine
-    carries. Every other runtime waits for its own task (7, 8, 9, 20, 21) and leaves as
-    `excluded not-proven` - a state of the account, not a hole in the graph.
+    The kind, not the runtime's name, decides: `nested` and `attribute` are `full` (a
+    dispatch span can be joined to its session), `alone` is `metadata`, and a kind that is
+    unknown or absent is `none`. `link_kinds` is `ops/otel/link-kinds.json` - so a runtime
+    enters this comparison the moment its task writes its link, with no change here.
+
+    A `full` row still has to **show** the link: see `linked`.
     """
-    if runtime in NONE_FIDELITY:
-        return "none"
-    if runtime in FULL_FIDELITY and (runtime in link_kinds or runtime == "opencode"):
+    kind = str((link_kinds or {}).get(runtime) or "").strip().lower()
+    if kind in LINK_FULL:
         return "full"
-    return "metadata"
+    if kind in LINK_NONE:
+        return "metadata"
+    return "none"
+
+
+def linked(link_kinds, runtime, sessions):
+    """`bool`: the link is proven in `link-kinds.json` **and** present in the data.
+
+    A proof in the file is a claim about the runtime; the store is what shows it for a
+    window. Two independent facts have to hold:
+
+    * `link-kinds.json` names the runtime `nested` or `attribute` (a dispatch span can be
+      joined to its session at all);
+    * the sessions being compared carry a dispatch id of their own - the launcher's
+      `.harness/dispatch.json` marker, which `harness.sources.runtimes.join` reads at 1.0
+      (`session-id`). A session the marker did not cover has no dispatch, and a task's
+      sessions cannot be told from a concurrent task's in the same checkout.
+
+    Neither fact is a list of runtime names, so a runtime proven later compares with no change
+    here. A window whose marker was already removed (a closed dispatch keeps the join in the
+    journal, not on disk) is `not-proven-dispatch`, named, not guessed past.
+    """
+    kind = str((link_kinds or {}).get(runtime) or "").strip().lower()
+    if kind not in LINK_FULL:
+        return False
+    return bool(sessions) and all(session.get("dispatch_id") for session in sessions)
+
+
+def currency_of(provider):
+    """`(currency, reason)` of a provider: its billing currency, or why a row may not be compared.
+
+    `harness.domain.currency.PROVIDER_CURRENCY` is the one map (`docs/money-rules.md`, M5/M6)
+    and it is read, not restated. `None` in the map means **unpriced by design** (a local
+    runtime) and a name absent from it is **unknown**: both leave, and they leave under
+    different reasons, because only the second is a gap in the account.
+    """
+    _on_path()
+    from harness.domain.currency import PROVIDER_CURRENCY
+
+    name = str(provider or "").strip().lower()
+    if name not in PROVIDER_CURRENCY:
+        return None, "currency-unknown"
+    currency = PROVIDER_CURRENCY[name]
+    if currency is None:
+        return None, "currency-mismatch"
+    return str(currency), None
 
 
 # ----------------------------------------------------------------------------- the report
@@ -629,21 +744,48 @@ def exit_code(report):
 # -------------------------------------------------------------------------------- the run
 
 
+def backend_alive(prom_series):
+    """Ask Prometheus one trivial query; a refused connection is `Unavailable`.
+
+    `prom_series` is the same transport the rows use, so a test plugs its own and this asks
+    exactly what the run will ask. An answer - even an empty vector - is "the store is up";
+    a rejected expression is the store's own error, which `prom_series` raises as `Failed`.
+    """
+    try:
+        prom_series("%s{}" % accept_module().TOKEN_SERIES)
+    except Exception as exc:  # noqa: BLE001 - only `Unavailable` passes through
+        if isinstance(exc, failure_types()[0]):
+            raise
+
+
 def reconcile_window(since, until, *, prom_series, ledger_path, account_path,
                      store=None, link_kinds=None):
     """Every row of the window, compared, excluded or disagreed, into one `Report`.
 
-    The order is the accountant's: the money source first (a missing one is `Unavailable`),
-    then the store, then the ledger's own rows. `prom_series` is handed in so a test plugs
-    its own; it raises `Unavailable` when Prometheus does not answer (exit 2).
+    The order is the accountant's: the window itself (an unparsable bound is `Failed`), then
+    the money source (a missing one is `Unavailable`), then the store. `prom_series` is handed
+    in so a test plugs its own; it raises `Unavailable` when Prometheus does not answer, and
+    that is caught here so a dead Prometheus is exit 2 wherever the mode was entered from
+    (`otel-accept.py --reconcile` and `--check-proof` alike).
     """
-    link_kinds = link_kinds if link_kinds is not None else {}
+    link_kinds = link_kinds if link_kinds is not None else link_kinds_file()
+    window_bounds(since, until)
     report = Report(since, until)
+    # The backend is checked before a single row is judged: a run that compares nothing (an
+    # empty proof, a window of unproven runtimes) must still tell "the store is down" (2)
+    # from "the store answered and there was nothing to compare" (1). R7.10 reserves 2 for
+    # exactly this, and a row-by-row query cannot report it when no row is compared.
+    backend_alive(prom_series)
     ledger, account = money_source(ledger_path, account_path)
     ledger = ledger_rows(ledger, since, until)
     for day in sorted(account):
         if account[day] is not None:
             report.money[day] = account[day]
+
+    currency, _gap = currency_of(BILLED_PROVIDER)
+    if currency != LEDGER_CURRENCY:
+        raise Failed("the account bills %s in %s, the ledger books %s: no comparison"
+                     % (BILLED_PROVIDER, currency, LEDGER_CURRENCY))
 
     reading = store if store is not None else store_path()
     connection = open_store(reading)
@@ -662,27 +804,45 @@ def reconcile_window(since, until, *, prom_series, ledger_path, account_path,
     for row in ledger:
         runtime = str(row.get("runtime") or "").strip() or "(none)"
         _row(report, runtime, fidelity_of(runtime, link_kinds), row, by_task, prom_series,
-             ledger, account)
+             ledger, account, link_kinds)
     report.days = day_comparison(ledger, account)
     return report
 
 
-def _row(report, runtime, tier, row, by_task, prom_series, ledger, account):
-    """One ledger row: its tokens per session, its cost per dispatch, or its reason."""
+def _row(report, runtime, tier, row, by_task, prom_series, ledger, account, link_kinds):
+    """One ledger row: its tokens per session, its cost per dispatch, or its reason.
+
+    `tier` is `fidelity_of`'s label from the file; `linked` answers the same question against
+    the window's own sessions. The reason a row leaves is chosen in that order, each one
+    naming the fact that stopped it: no proven link, a link with no dispatch on the session,
+    a task with no session, a counter missing on one side.
+    """
     task = ledger_task(row) or str(row.get("key") or "")
     if tier == "none":
         report.exclude(runtime, "fidelity-none", task)
         return
     if tier != "full":
-        # R7.4/R3.4: a runtime below `full` leaves with the reason R7.4 names for it. Task 10
-        # runs after 7, 8, 9, 20 and 21, so an unproved runtime here is `not-proven` - a state
-        # of the account, not a failure.
-        report.exclude(runtime, "not-proven", "%s fidelity=%s" % (task, tier))
+        # R7.4/R3.4: `alone` carries the span but joins nothing, so a row's series cannot be
+        # told from another session's.
+        report.exclude(runtime, "not-proven-dispatch", "%s link kind is alone" % task)
         return
     sessions = by_task.get(ledger_task(row)) if ledger_task(row) else None
     if not sessions:
-        report.exclude(runtime, "no-session-key",
+        report.exclude(runtime, "no-row",
                        "%s: the window has no session for it in the store" % task)
+        return
+    if not linked(link_kinds, runtime, sessions):
+        # The file proves the runtime's link; these sessions carry no dispatch of their own,
+        # so which task the series belong to is not shown and nothing is compared.
+        report.exclude(runtime, "not-proven-dispatch",
+                       "%s: %d session(s), no dispatch marker" % (task, len(sessions)))
+        return
+    # A row whose money is in no known currency, or in one the account does not bill, is not
+    # compared at all - not one counter of it, and never as "compared" with its cost silently
+    # dropped (R7.5, M6). The reason is the currency fact itself.
+    reason = currency_reason(_with_provider(row))
+    if reason:
+        report.exclude(runtime, reason[0], "%s: %s" % (task, reason[1]))
         return
     compared_any = False
     for session in sessions:
@@ -708,27 +868,71 @@ def _row(report, runtime, tier, row, by_task, prom_series, ledger, account):
                            "%s: Prometheus carries no %s" % (session["id"], ", ".join(absent)))
     if not compared_any:
         return
-    _cost_row(report, runtime, row, ledger, account)
+    _cost_row(report, runtime, _with_provider(row), ledger, account)
+
+
+def _with_provider(row):
+    """The row as the cost half reads it: `provider` defaults to the billed provider.
+
+    A ledger row predating the provider switch carries runtime `opencode` and no `provider`
+    (`_pays_its_own`, `views/project_spend.py`): the gateway spread the bill over it, so the
+    provider is the one that sent the bill (M8). A named provider is kept as written and
+    checked against the currency map by `_cost_row`.
+    """
+    if str(row.get("provider") or "").strip():
+        return row
+    return dict(row, provider=BILLED_PROVIDER)
+
+
+def currency_reason(row):
+    """`(reason, detail)` when a row's money is in no currency this account can compare, else None.
+
+    Currency is named, never coerced (R7.5, M5/M6). `harness.domain.currency.PROVIDER_CURRENCY`
+    answers for the row's provider: a name it has never seen is `currency-unknown`, a provider
+    it prices as `None` (a local runtime, a real zero) is `currency-mismatch`, and a currency
+    that is not the account's own is `currency-mismatch` too - a `USD` row is not a RUB row and
+    is never converted into one here.
+    """
+    provider = str(row.get("provider") or "").strip() or BILLED_PROVIDER
+    currency, reason = currency_of(provider)
+    if reason == "currency-unknown":
+        return reason, "provider %r is not in PROVIDER_CURRENCY" % provider
+    if reason:
+        return reason, "provider %s is priced in no currency (local, a real zero)" % provider
+    if currency != LEDGER_CURRENCY:
+        return ("currency-mismatch",
+                "provider %s bills %s, the account books %s - not converted"
+                % (provider, currency, LEDGER_CURRENCY))
+    return None
+
+
+def _same_row(peer, row):
+    """`bool`: two ledger rows are the same dispatch.
+
+    `key` plus `createdAt` identifies a booked row (`harness-ledger.jsonl` writes one row per
+    key per start, and the same key repeats across attempts). Identity is compared by value,
+    because a caller may hand in a copy (`_with_provider`).
+    """
+    return (str(peer.get("key") or "") == str(row.get("key") or "")
+            and str(peer.get("createdAt") or "") == str(row.get("createdAt") or ""))
 
 
 def _cost_row(report, runtime, row, ledger, account):
-    """Per dispatch (R7.2): the row's `costRub` against its share of the day's bill.
+    """Per dispatch (R7.2): the row's `costRub` against what that day's bill says it owed.
 
-    PlusVibe prices no request (money-rules, "счёт раздаётся по весам"), so a dispatch's true
-    cost is its weight's share of that day's `spendTodayRub`: `bill * weight / sum(weight)`
-    over the day's unpriced rows, by the board's own `allocate_bill`. The frozen band is
-    applied to that share; a day with no bill is `currency-mismatch` (no conversion, R7.5).
+    PlusVibe prices no request (money-rules, "счёт раздаётся по весам"), so a dispatch's
+    expected cost is its weight's share of that day's `spendTodayRub`:
+    `bill * weight / sum(weight)` over the day's unpriced rows, by the board's own
+    `allocate_bill`. The comparison is **real** in both directions: a row the provider priced
+    itself must also carry the share the bill charges it, and a row it did not price must
+    carry a booked figure the band cannot swallow - so a wrong number on either side is
+    reported. The frozen band is applied to the expected share, never to whichever side moved.
     """
     task = ledger_task(row) or "?"
     amount = number(row.get(LEDGER_COST))
     day = day_of(row.get("createdAt"))
     if amount is None:
         report.exclude(runtime, "no-figure", "%s carries no %s" % (task, LEDGER_COST))
-        return
-    # A row the provider priced itself is measured, not spread: its own figure is the truth,
-    # and the bill did not pay for it (`_pays_its_own` of `views/project_spend.py`).
-    if amount != 0.0:
-        report.compare(runtime, "%s cost %.4f RUB measured by the provider" % (task, amount))
         return
     bill = account.get(day) if day else None
     if bill is None:
@@ -739,14 +943,30 @@ def _cost_row(report, runtime, row, ledger, account):
     peers = [peer for peer in ledger
              if day_of(peer.get("createdAt")) == day and number(peer.get(LEDGER_COST)) == 0.0
              and spend_weight(peer) is not None]
+    # The row's own share, not `peers.index(row)`: `_with_provider` hands in a copy, and
+    # identity is the dispatch, not the dict (`harness-ledger.jsonl` keys are not unique).
     shares = allocate_bill(bill, [spend_weight(peer) for peer in peers])
-    share = shares[peers.index(row)] if row in peers else None
+    share = None
+    for peer, candidate in zip(peers, shares):
+        if _same_row(peer, row):
+            share = candidate
+            break
+    if share is None and amount != 0.0:
+        # A row the provider priced itself is not one of the bill's unpriced rows, but the
+        # bill still had to cover it: its expected share is its weight against everything the
+        # day's bill was spread over - the unpriced peers plus this row.
+        weight = spend_weight(row)
+        total = sum(spend_weight(peer) or 0.0 for peer in peers) + (weight or 0.0)
+        if weight is None or total <= 0:
+            share = None
+        else:
+            share = bill * weight / total
     if share is None:
         report.exclude(runtime, "no-figure", "%s has no weight for day %s" % (task, day))
         return
     band = cost_tolerance(LEDGER_CURRENCY, share)
-    detail = "%s cost %.4f RUB vs share %.4f of %s=%.4f (band %.4f)" % (
-        task, amount, share, day, bill, band)
+    detail = "%s cost %.4f RUB vs share %.4f of %s=%s RUB (band %.4f)" % (
+        task, amount, share, day, _money(bill), band)
     if abs(amount - share) <= band:
         report.compare(runtime, detail)
     else:
@@ -792,13 +1012,12 @@ def main(argv=None):
     parser.add_argument("--store", help="the OpenCode store (default: resolve_store)")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
-    accept = accept_module()
     try:
         report = reconcile_window(
             args.since, args.until, prom_series=prom_series_reader,
             ledger_path=args.ledger or os.path.join(state_dir(), "harness-ledger.jsonl"),
             account_path=args.account or os.path.join(state_dir(), "harness-account.jsonl"),
-            store=args.store, link_kinds={})
+            store=args.store, link_kinds=None)
     except Exception as exc:  # noqa: BLE001 - the pair is resolved here, not at decode time
         unavailable, failed = failure_types()
         if isinstance(exc, unavailable):

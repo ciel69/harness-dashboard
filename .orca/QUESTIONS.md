@@ -1,5 +1,43 @@
 # Questions for the coordinator
 
+## otel-metrics task 10 (fix round): `compared = 0` on this machine, and why it is the honest number
+
+**Not a blocker for the seven blockers** — all seven are implemented and both suites are green
+(`tests/test_otel_accept.py` 77 OK, `tests/test_otel_gates.py` 47 OK). This note explains the one
+acceptance line the brief expects and what it reads here.
+
+**Measured, `--since 2026-11-23 --until 2026-11-24`:**
+
+```
+compared=0 excluded=22 disagree=0        opencode 0/19, kiro,opencode 0/1, (none) 0/2
+excluded fidelity-none=22
+day 2026-11-23 booked=283.9859 confirmedRub=2148.3761 band=21.4838 DISAGREE
+```
+
+`compared=0` because `ops/otel/link-kinds.json` is `{}` on this machine: per `docs/otel-stack.md`
+line 364 an empty file means **every** runtime is `alone`, i.e. no runtime → dispatch link is proven.
+The old code forced `opencode` to `full` with a hardcoded name (blocker 6); removing that list is what
+turns 187 compared rows into 22 `fidelity-none` rows. Writing `{"opencode": "nested"}` into the file
+would restore the old comparison, but that is task 6's proof to write, not this task's, so it is not
+done here.
+
+The sessions of that window additionally carry no dispatch: `.harness/dispatch.json` is removed when a
+dispatch closes, so `sessions_in` finds no marker for 23.11 and the second half of the link
+(`session-id`, confidence 1.0) is absent too. A marker present **now** does give a comparison — pinned
+in `test_a_proven_link_with_a_marker_compares` (5 counters + the cost row).
+
+**Decision taken** (per the conductor's standing order, the recommended option): the code is correct
+and the file stays as task 6 left it; `disagree=0` is not written into `docs/otel-proof.md` and no band
+is widened. The day line stays `DISAGREE` and visible, because `Σ costRub` and `spendTodayRub` are not
+the same measurement (M4/M8: unpriced rows are not in `costRub`).
+
+**What the owner may want to decide:** whether `link-kinds.json` should carry `opencode` → `nested` /
+`attribute` on the strength of task 6's evidence already in `docs/telemetry-plane.md` §4. If yes, that
+is a one-line data edit and `compared` jumps back to the 187-row figure with the token disagreements
+the task-10 report already named.
+
+---
+
 ## BLOCKING — otel-metrics task 13 (`rt-7b`, fix round): `harness/app/jobs.py` is 456 lines against a 400 budget
 
 **Blocks:** only the module-budget test. Everything the brief asks for is done and green:

@@ -1542,21 +1542,50 @@ def otel_accept_file() -> Path:
     return Path(inspect.getfile(otel_accept_file))
 
 
+def reconcile_window(since: str, until: str):
+    """`scripts/otel_reconcile.py`'s report for a window, with the store **probed** first.
+
+    The store's path only tells whether a file exists: a SQLite file in `delete`/`wal` mode
+    whose store process is gone still has a path, and reading it is what fails, halfway
+    through a report. One `select 1` on it turns that into `Unavailable` (exit 2) before a
+    single row is compared, which is what R7.10 asks of an unreachable backend.
+    """
+    import sqlite3
+
+    reconcile = reconcile_module()
+    path = reconcile.store_path()
+    connection = reconcile.open_store(path)
+    if connection is None:
+        raise Unavailable("the OpenCode store is not readable: %s" % path)
+    try:
+        connection.execute("select 1").fetchall()
+    except sqlite3.Error as exc:
+        raise Unavailable("the OpenCode store %s does not answer: %s" % (path, exc))
+    finally:
+        connection.close()
+    return reconcile.reconcile_window(
+        since, until, prom_series=reconcile.prom_series_reader,
+        ledger_path=os.path.join(reconcile.state_dir(), "harness-ledger.jsonl"),
+        account_path=os.path.join(reconcile.state_dir(), "harness-account.jsonl"),
+        store=path)
+
+
 def check_reconcile(since: str, until: str) -> dict:
     """`--reconcile` for a window: `{"compared", "disagree"}` of `scripts/otel_reconcile.py`.
 
     Task 10 owns reconciliation; `--check-proof` re-runs the task10 line's window through
     here, so the proof's numbers are re-derived from the live money source on every check.
-    `Unavailable` from the reconcile (a dead Prometheus, a missing account) travels as this
-    function's own `Unavailable`, which is the exit code 2 of that half of the proof.
+    `Unavailable` from the reconcile (a dead Prometheus, a missing account, an unreadable
+    store) travels as this function's own `Unavailable` - the exit code 2 of the proof - and
+    so does a `Failed`, the same pair `main` maps.
     """
-    reconcile = reconcile_module()
-    report = reconcile.reconcile_window(
-        since, until, prom_series=reconcile.prom_series_reader,
-        ledger_path=os.path.join(reconcile.state_dir(), "harness-ledger.jsonl"),
-        account_path=os.path.join(reconcile.state_dir(), "harness-account.jsonl"),
-        link_kinds={})
-    return report.summary()
+    unavailable, failed = reconcile_module().failure_types()
+    try:
+        return reconcile_window(since, until).summary()
+    except (unavailable, Unavailable) as exc:
+        raise Unavailable(str(exc))
+    except (failed, Failed) as exc:
+        raise Failed(str(exc))
 
 
 def reconcile_module():
@@ -1578,23 +1607,20 @@ def reconcile_module():
 def run_reconcile(since: str, until: str, verbose: bool = False) -> int:
     """`otel-accept.py --reconcile --since <d> --until <d>`: print the table, return the code.
 
-    0 pass, 1 a disagreement or an empty comparison, 2 unavailable - R7.10's three codes.
+    0 pass, 1 a disagreement, an empty comparison or an unparsable window, 2 unavailable -
+    R7.10's three codes. An unreachable backend is classified here, not by the caller: a dead
+    Prometheus (`Unavailable` raised mid-run) and an unreadable store are both exit 2.
     """
     reconcile = reconcile_module()
+    unavailable, failed = reconcile.failure_types()
     try:
-        report = reconcile.reconcile_window(
-            since, until, prom_series=reconcile.prom_series_reader,
-            ledger_path=os.path.join(reconcile.state_dir(), "harness-ledger.jsonl"),
-            account_path=os.path.join(reconcile.state_dir(), "harness-account.jsonl"),
-            link_kinds={})
-    except Exception as exc:  # noqa: BLE001 - the pair is resolved here, not at decode time
-        if isinstance(exc, Unavailable):
-            print("UNAVAILABLE: %s" % exc, file=sys.stderr)
-            return 2
-        if isinstance(exc, Failed):
-            print("FAIL: %s" % exc, file=sys.stderr)
-            return 1
-        raise
+        report = reconcile_window(since, until)
+    except (unavailable, Unavailable) as exc:
+        print("UNAVAILABLE: %s" % exc, file=sys.stderr)
+        return 2
+    except (failed, Failed) as exc:
+        print("FAIL: %s" % exc, file=sys.stderr)
+        return 1
     for line in report.lines() + report.detail_lines(verbose):
         print(line)
     return reconcile.exit_code(report)

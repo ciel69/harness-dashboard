@@ -27,7 +27,12 @@ writes outside temp dirs.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
+import pathlib
+import shutil
+import sqlite3
+import tempfile
 import unittest
 
 from _otel_accept_helpers import FakeStores, load_harness
@@ -37,6 +42,19 @@ SESSION = "ses_test000000000000000000"
 TOKEN_EXPR = '%s{session_id="%s"}' % (HARNESS.TOKEN_SERIES, SESSION)
 FIVE_TYPES = ["input", "output", "cacheRead", "cacheCreation", "reasoning"]
 NO_DISPATCH = ("tempo_search", lambda traceql, limit=20, lookback_s=3600: [])
+
+# The reconcile's own day: one fixture window, one stamp, one marker for every test in it.
+DAY = "2026-11-23T18:00:00Z"
+STAMP_MS = 1795456800000        # 2026-11-23T18:00:00Z, the middle of the fixture window
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def module_of(filename: str, name: str):
+    """A sibling script as its own module, loaded by path (the file names carry a dash)."""
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def fake_dispatch_invariants(runtime, session_id, verbose):
@@ -114,6 +132,303 @@ def dispatch_trace(spans=None, resource=None):
         "scopeSpans": [{"spans": spans}],
     }]}
 
+
+
+class Closeable:
+    """A stand-in for the store connection: `reconcile_window` closes it in a `finally`."""
+
+    def close(self) -> None:
+        return None
+
+
+class ReconcileWindowTests(unittest.TestCase):
+    """`--reconcile` on a fixture store: the seven blockers of the deep gate, as behaviour.
+
+    Every number here is chosen so the *band* cannot hide it (`max(1 %, 5)` tokens, `max(2 %,
+    0.05 RUB)` cost): a case that would pass by accident under a wider band is a case that
+    would not pin anything.
+    """
+
+    def setUp(self) -> None:
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="otel10-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.reconcile = module_of("otel_reconcile.py", "_otel_reconcile_test")
+        self.link = self.dir / "link-kinds.json"
+        self.link_kinds = self.reconcile.link_kinds_file
+        self.reconcile.link_kinds_file = lambda: json.loads(self.link.read_text("utf-8"))
+
+    def tearDown(self) -> None:
+        self.reconcile.link_kinds_file = self.link_kinds
+
+    # ---- the fixture -------------------------------------------------------------------
+
+    def store(self, sessions, task="repo/otel-10", dispatch="d-1"):
+        """An SQLite store shaped like `session_v2`, plus the marker that names its dispatch.
+
+        The checkout is the task's own last path segment, because a ledger row and a session
+        are matched by it (`task_of_directory`).
+        """
+        checkout = self.dir / task.rsplit("/", 1)[-1]
+        (checkout / ".harness").mkdir(parents=True, exist_ok=True)
+        (checkout / ".harness" / "dispatch.json").write_text(
+            json.dumps({"dispatchId": dispatch, "taskKey": task}), "utf-8")
+        db = self.dir / "store.db"
+        if db.exists():
+            db.unlink()
+        conn = sqlite3.connect(str(db))
+        conn.execute("create table session_v2 (id text, directory text, time_created integer, "
+                     "tokens_input integer, tokens_output integer, tokens_cache_read integer, "
+                     "tokens_cache_write integer, tokens_reasoning integer)")
+        for index, tokens in enumerate(sessions):
+            sid = "ses_%02d" % index
+            conn.execute("insert into session_v2 values (?,?,?,?,?,?,?,?)",
+                         (sid, str(checkout), STAMP_MS, *tokens))
+        conn.commit()
+        conn.close()
+        return db
+
+    def money(self, ledger, bill=100.0):
+        """The ledger and account files; `bill` is the day's `spendTodayRub`."""
+        ledger_path = self.dir / "harness-ledger.jsonl"
+        account_path = self.dir / "harness-account.jsonl"
+        ledger_path.write_text("\n".join(json.dumps(row) for row in ledger), "utf-8")
+        account_path.write_text(json.dumps({"at": DAY, "plusvibe": {
+            "spendTodayRub": bill, "currency": "RUB"}}), "utf-8")
+        return ledger_path, account_path
+
+    def row(self, **fields):
+        """A ledger row with the columns the money rules read: `costRub` and the counters."""
+        row = {"key": "repo/otel-10", "runtime": "opencode", "createdAt": DAY,
+               "costRub": 0, "tokensIn": 100, "provider": "plusvibe"}
+        row.update(fields)
+        return row
+
+    def prom(self, tokens, fail=None):
+        """`expression -> rows`: one `type` per counter, `7` each unless `tokens` says so."""
+        def series(expression):
+            if fail is not None:
+                raise fail
+            return [{"metric": {"type": spelling}, "value": [0, str(value)]}
+                    for name, value in (tokens or {}).items()
+                    for spelling in [self.reconcile.SERIES_TYPES[name]]]
+        return series
+
+    def run_reconcile(self, ledger, sessions=((10, 10, 10, 0, 0),), prom=None, bill=100.0,
+                      link=(("opencode", "nested"),), store=None):
+        """One `reconcile_window` over the fixture, with the marker present when `link` is."""
+        self.link.write_text(json.dumps(dict(link)), "utf-8")
+        ledger_path, account_path = self.money(ledger, bill)
+        db = store if store is not None else self.store(sessions)
+        prom = prom if prom is not None else self.prom(
+            {"input": 10, "output": 10, "cache_read": 10, "cache_write": 0, "reasoning": 0})
+        return self.reconcile.reconcile_window(
+            DAY[:10], "2026-11-24", prom_series=prom, ledger_path=ledger_path,
+            account_path=account_path, store=str(db))
+
+    # The reconcile resolves `Failed`/`Unavailable` through the shared `otel-accept.py`
+    # instance (`_otel_accept_shared`), which this test's `HARNESS` is not. A stub that
+    # raises must raise *that* pair, or the production catch would be called wrong.
+    @property
+    def failed(self):
+        return self.reconcile.failure_types()[1]
+
+    @property
+    def unavailable(self):
+        return self.reconcile.failure_types()[0]
+
+    # ---- blocker 1: a session id cannot break the query -------------------------------
+
+    def test_a_quote_in_a_session_id_is_escaped_not_fatal(self) -> None:
+        """One foreign row whose id carries `"` falls out as `no-figure`, named; run survives."""
+        asked = []
+
+        def prom(expression):
+            # The health probe (`<series>{}`) answers as an empty store would: up, no data.
+            if expression.endswith("{}"):
+                return []
+            asked.append(expression)
+            return []
+
+        report = self.run_reconcile([self.row()], store=self.store_with_id('ses_wi"th\\quote'),
+                                    prom=prom)
+        self.assertEqual(report.compared, 0)
+        self.assertEqual(report.excluded["no-figure"], 1)
+        self.assertIn('\\"', asked[0])
+        self.assertTrue(report.detail_lines(verbose=True))
+
+    def test_a_rejected_selector_is_no_figure_rather_than_a_failed_run(self) -> None:
+        failed = self.failed
+
+        def prom(expression):
+            if expression.endswith("{}"):
+                return []
+            raise failed("PromQL rejected: %s" % expression)
+
+        report = self.run_reconcile([self.row()], prom=prom)
+        self.assertEqual(report.excluded["no-figure"], 1)
+
+    def test_the_lookback_tops_up_a_partial_instant_answer(self) -> None:
+        """Three counters now, the other two only in the range: five are compared, not three."""
+        def prom(expression):
+            if "last_over_time" in expression:
+                return [{"metric": {"type": "cacheCreation"}, "value": [0, "10"]},
+                        {"metric": {"type": "reasoning"}, "value": [0, "10"]}]
+            return [{"metric": {"type": spelling}, "value": [0, "10"]}
+                    for spelling in ("input", "output", "cacheRead")]
+
+        report = self.run_reconcile([self.row()], prom=prom)
+        token_rows = [detail for _runtime, _kind, detail in report.details
+                      if " prometheus=" in detail]
+        self.assertEqual(len(token_rows), 5, token_rows)
+        self.assertEqual(report.excluded["no-figure"], 0)
+
+    # ---- blocker 2: the cost half can disagree ----------------------------------------
+
+    def test_a_cost_beyond_the_band_disagrees(self) -> None:
+        # Bill 100 over one row of weight 100 is a share of 100; 10 is 90 RUB short.
+        report = self.run_reconcile([self.row(costRub=10.0, tokensIn=100)], bill=100.0)
+        self.assertEqual(report.disagree_total, 1)
+        self.assertEqual(self.reconcile.exit_code(report), 1)
+
+    def test_a_cost_within_the_band_agrees(self) -> None:
+        report = self.run_reconcile([self.row(costRub=100.02, tokensIn=100)], bill=100.0)
+        self.assertEqual(report.disagree_total, 0)
+
+    def test_a_priced_row_is_still_held_to_its_share(self) -> None:
+        """A row the provider priced itself cannot skip the comparison (the old `return`)."""
+        report = self.run_reconcile([self.row(costRub=10.0, tokensIn=100)], bill=100.0)
+        self.assertTrue(any("cost" in detail for _runtime, detail
+                            in report.disagreements), report.disagreements)
+
+    # ---- blocker 3: currency is named, not coerced -----------------------------------
+
+    def test_an_unknown_provider_currency_is_excluded_and_named(self) -> None:
+        report = self.run_reconcile([self.row(provider="a-provider-nobody-knows")])
+        self.assertEqual(report.excluded["currency-unknown"], 1)
+        self.assertIn("a-provider-nobody-knows", " ".join(
+            detail for _runtime, _reason, detail in report.details))
+        self.assertEqual(report.compared, 0)
+        self.assertEqual(report.excluded["currency-mismatch"], 0)
+
+    def test_a_provider_that_bills_another_currency_is_not_converted(self) -> None:
+        report = self.run_reconcile([self.row(provider="deepseek")])
+        self.assertEqual(report.excluded["currency-mismatch"], 1)
+        self.assertEqual(report.excluded["currency-unknown"], 0)
+
+    # ---- blocker 6: the link comes from the proof and the data -----------------------
+
+    def test_no_proven_link_is_not_a_comparison(self) -> None:
+        report = self.run_reconcile([self.row()], link=())
+        self.assertEqual(report.excluded["fidelity-none"], 1)
+        self.assertEqual(report.compared, 0)
+
+    def test_an_alone_link_is_a_metadata_exclusion(self) -> None:
+        report = self.run_reconcile([self.row()], link=(("opencode", "alone"),))
+        self.assertEqual(report.excluded["not-proven-dispatch"], 1)
+
+    def test_a_proven_link_without_a_dispatch_marker_is_not_a_comparison(self) -> None:
+        db = self.store(((10, 10, 10, 0, 0),))
+        (self.dir / "otel-10" / ".harness" / "dispatch.json").unlink()
+        report = self.run_reconcile([self.row()], store=db)
+        self.assertEqual(report.excluded["not-proven-dispatch"], 1)
+        self.assertEqual(report.compared, 0)
+
+    def test_a_proven_link_with_a_marker_compares(self) -> None:
+        # Five counters plus the cost row: the whole dispatch is compared, not half of it.
+        report = self.run_reconcile([self.row(costRub=100.0, tokensIn=100)])
+        self.assertEqual(report.compared, 6)
+
+    def test_a_window_with_no_session_leaves_by_its_own_reason(self) -> None:
+        report = self.run_reconcile([self.row(key="repo/absent")])
+        self.assertEqual(report.excluded["no-row"], 1)
+
+    def test_a_dead_backend_is_unavailable_even_when_nothing_would_compare(self) -> None:
+        """Blocker 4: the store is checked first, so 'down' (2) is never read as 'nothing' (1).
+
+        With no proven link no row is compared, and without this check a dead Prometheus
+        would look exactly like an empty window - exit 1, the code for "nothing compared".
+        """
+        def dead(expression):
+            raise self.unavailable("127.0.0.1:9090 is not answering: refused")
+
+        with self.assertRaises(self.unavailable):
+            self.run_reconcile([self.row()], prom=dead, link=())
+
+    # ---- blocker 5: a garbage window is never "everything" ---------------------------
+
+    def test_a_garbage_bound_is_a_failed_assertion(self) -> None:
+        self.link.write_text("{}", "utf-8")
+        ledger_path, account_path = self.money([self.row()])
+        db = self.store(((10, 10, 10, 0, 0),))
+        with self.assertRaises(self.failed):
+            self.reconcile.reconcile_window(
+                "garbage", "x", prom_series=self.prom({}), ledger_path=ledger_path,
+                account_path=account_path, store=str(db))
+
+    # ---- blocker 7: the same window twice is the same numbers -----------------------
+
+    def test_the_same_window_twice_prints_the_same_numbers(self) -> None:
+        ledger = [self.row(costRub=10.0, tokensIn=100)]
+        first = self.run_reconcile(ledger, bill=100.0)
+        second = self.run_reconcile(ledger, bill=100.0)
+        self.assertEqual(first.lines(), second.lines())
+
+    def store_with_id(self, session_id):
+        """One session whose id carries whatever the caller says."""
+        db = self.store(((10, 10, 10, 0, 0),))
+        conn = sqlite3.connect(str(db))
+        conn.execute("update session_v2 set id = ?", (session_id,))
+        conn.commit()
+        conn.close()
+        return db
+
+
+class ReconcileExitCodeTests(unittest.TestCase):
+    """The three codes of R7.10, through the two entry points the gate calls."""
+
+    def setUp(self) -> None:
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="otel10-exit-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.reconcile = module_of("otel_reconcile.py", "_otel_reconcile_exit")
+
+    def test_a_dead_prometheus_is_code_two_from_main(self) -> None:
+        reconcile = self.reconcile
+        saved = (reconcile.state_dir, reconcile.store_path, reconcile.prom_series_reader,
+                 reconcile.open_store, reconcile.link_kinds_file, reconcile.failure_types,
+                 reconcile.sessions_in)
+        for name, value in zip(("state_dir", "store_path", "prom_series_reader",
+                                "open_store", "link_kinds_file", "failure_types",
+                                "sessions_in"), saved):
+            self.addCleanup(setattr, reconcile, name, value)
+        reconcile.state_dir = lambda: str(self.dir)
+        reconcile.store_path = lambda: str(self.dir / "store.db")
+        reconcile.link_kinds_file = lambda: {"opencode": "nested"}
+        reconcile.failure_types = lambda: (HARNESS.Unavailable, HARNESS.Failed)
+        reconcile.open_store = lambda path: Closeable()
+        reconcile.sessions_in = lambda *_args: [
+            {"id": "ses_01", "directory": "repo/otel-10", "dispatch_id": "d-1",
+             "tokens": {"input": 1, "output": 1, "cache_read": 1, "cache_write": 0,
+                        "reasoning": 0}}]
+        reconcile.prom_series_reader = lambda _expression: (_ for _ in ()).throw(
+            HARNESS.Unavailable("127.0.0.1:9090 is not answering: refused"))
+        (self.dir / "harness-ledger.jsonl").write_text(json.dumps({
+            "key": "repo/otel-10", "runtime": "opencode", "createdAt": DAY,
+            "costRub": 0, "tokensIn": 100, "provider": "plusvibe"}), "utf-8")
+        (self.dir / "harness-account.jsonl").write_text(
+            json.dumps({"at": DAY, "plusvibe": {"spendTodayRub": 1.0}}), "utf-8")
+        self.assertEqual(reconcile.main(["--since", DAY[:10], "--until", "2026-11-24"]), 2)
+
+    def test_an_unreadable_store_is_code_two(self) -> None:
+        reconcile = self.reconcile
+        saved = (reconcile.money_source, reconcile.store_path)
+        for name, value in zip(("money_source", "store_path"), saved):
+            self.addCleanup(setattr, reconcile, name, value)
+        reconcile.money_source = lambda *_args: ([], {})
+        reconcile.store_path = lambda: str(self.dir / "no-such-store.db")
+        self.assertEqual(reconcile.main(["--since", DAY[:10], "--until", "2026-11-24"]), 2)
+
+    def test_a_garbage_window_is_code_one(self) -> None:
+        self.assertEqual(HARNESS.main(["--reconcile", "--since", "garbage", "--until", "x"]), 1)
 
 
 class ExitCodeTests(unittest.TestCase):

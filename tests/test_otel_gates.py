@@ -581,6 +581,50 @@ class DispatchLineTests(unittest.TestCase):
         self.assertIn("--since", source)
         self.assertNotIn("reconcile is a stub", source)
 
+    def test_a_dead_prometheus_is_code_two_through_the_harness(self):
+        """Blocker 4: `run_reconcile` classifies a dead backend as 2, not 1.
+
+        The reconcile raises `Unavailable` (its own copy, resolved through the shared
+        `otel-accept.py`), and `otel-accept.py --reconcile` has to map it to exit 2 - the
+        code R7.10 reserves for an unreachable store. A test that only called the module
+        would pass while the mode answered 1.
+        """
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("otel_accept_test3",
+                                                      ROOT / "scripts" / "otel-accept.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        reconcile = module.reconcile_module()
+        original = reconcile.reconcile_window
+
+        def dead(*_args, **_kwargs):
+            raise reconcile.failure_types()[0]("127.0.0.1:9090 is not answering: refused")
+
+        reconcile.reconcile_window = dead
+        try:
+            self.assertEqual(module.run_reconcile("2026-11-23", "2026-11-24"), 2)
+        finally:
+            reconcile.reconcile_window = original
+
+    def test_a_dead_store_is_code_two_through_the_harness(self):
+        """Blocker 4, the store half: an unreadable store is 2, not a raised exception."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("otel_accept_test4",
+                                                      ROOT / "scripts" / "otel-accept.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        reconcile = module.reconcile_module()
+        saved = reconcile.store_path
+        reconcile.store_path = lambda: str(ROOT / "no-such-store.db")
+        try:
+            self.assertEqual(module.run_reconcile("2026-11-23", "2026-11-24"), 2)
+            with self.assertRaises(module.Unavailable):
+                module.check_reconcile("2026-11-23", "2026-11-24")
+        finally:
+            reconcile.store_path = saved
+
     def test_the_six_modes_are_the_contract(self):
         source = GATES.read_text(encoding="utf-8")
         for flag in ("--check-proof", "--deletion-baseline", "--deletion-proof",
