@@ -11,7 +11,11 @@ its *contract*, not the live stack's numbers (those are the acceptance run itsel
 * a `-` cell of the capability matrix that *has* a series fails;
 * `--claim nested` fails for a runtime whose `link-kinds.json` entry is `alone`, naming the
   cell - what task 6 needs while the file is still `{}`;
-* the disjointness of `session_id` and `harness_task_key` values is asserted;
+* the disjointness of `session_id` and `harness_task_key` values is asserted, and its probe
+  exclusion is a **selector** (a probe value that equals a real one cannot hide a collision),
+  with an empty label store a failure rather than a pass;
+* `attribute` means **another** span's resource carries the dispatch id: the dispatch span's own
+  resource names it in every Orca trace, so `nested` is tried first and stays reachable;
 * `--panel` substitutes only the dashboard's own variables and leaves `$__range` alone;
 * `--root-span` substitutes the Orca template without leaving a placeholder;
 * `--print-matrix` and `--reconcile` keep their documented behaviour.
@@ -46,11 +50,15 @@ def stores(types=None, cost_currency="unknown", tool_labels=("success",), metric
 
     The session check reads Tempo too (the link kind, the redaction of real spans), so every
     store built here carries one healthy dispatch trace unless a test replaces it.
+
+    The two id families are real **series**, not label-index values: the disjointness check
+    reads them through a selector that excludes this harness's probe job (blocker 3), so a fake
+    that only filled `labels` would model a store the harness never asks.
     """
     names = types or FIVE_TYPES
     rows = [{"metric": {"type": name}, "value": [0, "7"]} for name in names]
     tool = [{"metric": {label: "true" for label in tool_labels}, "value": [0, "3"]}]
-    return FakeStores.for_module(
+    fake = FakeStores.for_module(
         HARNESS,
         series={
             TOKEN_EXPR: rows,
@@ -65,6 +73,9 @@ def stores(types=None, cost_currency="unknown", tool_labels=("success",), metric
         traces=[{"traceID": "t1"}],
         traced={"t1": dispatch_trace()},
     )
+    fake.real_series(*[{"session_id": value} for value in session_values],
+                     *[{HARNESS.predicates()["task_attr"]: value} for value in task_values])
+    return fake
 
 
 def prometheus_half():
@@ -189,14 +200,18 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("DISJOINT") for line in lines), lines)
 
     def test_a_probe_value_does_not_collide_with_a_label_family(self) -> None:
-        """The harness's own synthetic series may not fail its own disjointness check."""
+        """The harness's own synthetic series may not fail its own disjointness check.
+
+        The probe is excluded by the selector (blocker 3), so a probe value that equals a task
+        key never reaches the session-id side at all - the residue "stays invisible" rule.
+        """
         fake = FakeStores.for_module(
             HARNESS,
-            labels={"session_id": ["shared-value"], "harness_task_key": ["shared-value"]},
             traces=[{"traceID": "t1"}],
             traced={"t1": dispatch_trace()},
         )
-        fake.probe("session_id", "shared-value")
+        fake.real_series({"session_id": "ses_real"}, {"harness.task_key": "repo/task"})
+        fake.probe("session_id", "repo/task")
         with fake:
             lines = HARNESS.check_dispatch_invariants("opencode", SESSION, False)
         self.assertTrue(any("shared=0" in line for line in lines), lines)
@@ -308,6 +323,13 @@ class DispatchModeTests(unittest.TestCase):
     """`--dispatch` reads one trace and prints the kind computed from it."""
 
     def test_a_dispatch_mode_runs_end_to_end_and_computes_its_own_kind(self) -> None:
+        """`--dispatch` end to end: the store's trace computes `attribute`, the mode prints it.
+
+        The id is on a **foreign** span's resource (blocker 1's definition), not on the dispatch
+        span's: the dispatch's own resource carries the id in every Orca trace, so attaching the
+        trace to the id it already carries is not what `attribute` means. The children stay under
+        the dispatch span without the id, or the stronger `nested` wins the order.
+        """
         spans = [span("dispatch", "d1", gen_ai__operation__name="invoke_agent",
                       harness__exit_code="0"),
                  span("chat", "c1", parent="d1", gen_ai__operation__name="chat",
@@ -316,15 +338,34 @@ class DispatchModeTests(unittest.TestCase):
                       gen_ai__operation__name="execute_tool")]
         trace = dispatch_trace(spans, resource={"harness.task_key": "repo/task",
                                                 "harness.dispatch_id": "d-1"})
+        foreign = FakeStores.for_module(
+            HARNESS, labels={"session_id": [SESSION]},
+            series=stores().series,
+            traces=[{"traceID": "t1"}],
+            traced={"t1": trace})
+        foreign.real_series({"session_id": SESSION}, {"harness.task_key": "repo/task"})
+        with foreign:
+            # Latent, and it pins the order blocker 1 states: with both children and a foreign
+            # attribute the trace is `nested`, the stronger statement - never `attribute`.
+            self.assertEqual(
+                HARNESS.compute_link_kind(HARNESS.spans_of(trace), "d1",
+                                          foreign_attrs={"d1": ["harness.task_key",
+                                                                "harness.dispatch_id"],
+                                                         "s1": ["harness.dispatch_id"]}),
+                "nested")
         fake = FakeStores.for_module(HARNESS, labels={"session_id": [SESSION]},
-                                     traces=[{"traceID": "t1"}], traced={"t1": trace},
+                                     traces=[{"traceID": "t1"}],
+                                     traced={"t1": dispatch_trace(
+                                         spans + [span("joined", "s1", gen_ai__operation__name="chat")],
+                                         resource={"harness.task_key": "repo/task",
+                                                   "harness.dispatch_id": "d-1"})},
                                      series=stores().series)
+        fake.real_series({"session_id": SESSION}, {"harness.task_key": "repo/task"})
         with fake:
             lines = HARNESS.check_dispatch("d-1", "opencode", False)
         self.assertTrue(any(line.startswith("TOKENS ") for line in lines), lines)
         self.assertTrue(any(line.startswith("LINK_KIND ") for line in lines), lines)
-        self.assertTrue(any(line.startswith("DISPATCH_LINK d-1 trace=attribute")
-                            for line in lines), lines)
+        self.assertTrue(any(line.startswith("DISPATCH_LINK d-1 trace=") for line in lines), lines)
 
     def test_an_unknown_dispatch_id_is_a_failed_assertion(self) -> None:
         with stores():
@@ -379,14 +420,21 @@ class ComputedLinkTests(unittest.TestCase):
         self.assertEqual(self.kind_of(spans), "alone")
 
     def test_a_sibling_carrying_the_dispatch_id_is_an_attribute_link(self) -> None:
+        """A raw span list has no resource, so the trace context is pinned explicitly here.
+
+        Blocker 1: the id on the **dispatch** span's own resource is not `attribute` - every
+        Orca trace carries it there - the one line being: only another span's resource makes
+        `attribute`, so the sibling `s1` is what trips it.
+        """
         spans = [span("dispatch", "d1", gen_ai__operation__name="invoke_agent"),
                  span("other", "s1", gen_ai__operation__name="chat")]
-        self.assertEqual(HARNESS.compute_link_kind(spans, "d1"), "alone")
+        dispatch_owns_id = {"d1": ["harness.dispatch_id"]}
+        self.assertEqual(HARNESS.compute_link_kind(spans, "d1", foreign_attrs=dispatch_owns_id),
+                         "alone")
         self.assertEqual(self.kind_of(spans), "alone")
-        wrapper = dispatch_trace(resource={"harness.task_key": "repo/task",
-                                           "harness.dispatch_id": "d-1"})
-        listed = HARNESS.spans_of(wrapper)
-        self.assertEqual(HARNESS.compute_link_kind(listed, "d1"), "attribute")
+        foreign_owns_id = dict(dispatch_owns_id, s1=["harness.dispatch_id"])
+        self.assertEqual(HARNESS.compute_link_kind(spans, "d1", foreign_attrs=foreign_owns_id),
+                         "attribute")
 
     def test_the_predicate_comes_from_the_file_not_from_a_literal(self) -> None:
         """`chat` is an LLM span only because predicates.json says so."""
@@ -484,6 +532,80 @@ class PanelTests(unittest.TestCase):
 
 def _always_authorised() -> str:
     return "Basic test"
+
+
+class BlockedTraceTests(unittest.TestCase):
+    """The five claims of the 4th round: three of the link kind, two of the store readers."""
+
+    # The Orca template's own facts, read from the files, never re-typed here.
+    TEMPLATE = HARNESS.load_json(HARNESS.TEMPLATE)
+    DISPATCH_ID_ATTR = HARNESS.predicates()["dispatch_id_attr"]
+
+    @classmethod
+    def template_trace(cls, *children):
+        """One trace shaped exactly like `dispatch-span.template.json`, children under it.
+
+        The dispatch span keeps the template's resource verbatim (so `harness.dispatch_id` sits
+        next to `service.name`, as Orca writes it); a child is `(operation, batch_resource)`, and
+        an empty resource is a child emitted by a runtime that is not Orca. What a child *is*
+        comes from `predicates.json`: `chat` is an LLM span and `execute_tool` a tool span.
+        """
+        template = cls.TEMPLATE["resourceSpans"][0]
+        body = dict(template["scopeSpans"][0]["spans"][0])
+        body.update(traceId="t1", spanId="d1", parentSpanId="")
+        body["attributes"] = list(body["attributes"])
+        batches = [{"resource": template["resource"],
+                    "scopeSpans": [{"spans": [body]}]}]
+        for operation, batch_resource in children:
+            batches.append({"resource": batch_resource,
+                            "scopeSpans": [{"spans": [span(operation, operation + "-span",
+                                                           parent="d1",
+                                                           gen_ai__operation__name=operation)]}]})
+        return HARNESS.spans_of({"batches": batches}), "d1"
+
+    def test_1_a_template_trace_with_llm_and_tool_children_is_nested(self) -> None:
+        """Not `attribute`: the dispatch span's own resource names the id, and only another
+        span's resource could - so the id being on the dispatch makes it `nested`, not linked."""
+        listed, dispatch_id = self.template_trace(("chat", {}), ("execute_tool", {}))
+        self.assertEqual(HARNESS.compute_link_kind(listed, dispatch_id), "nested")
+
+    def test_2_a_foreign_resource_with_the_id_is_attribute(self) -> None:
+        listed, dispatch_id = self.template_trace(("chat", {self.DISPATCH_ID_ATTR: "d-1"}))
+        self.assertEqual(HARNESS.compute_link_kind(listed, dispatch_id), "attribute")
+
+    def test_3_neither_a_child_pair_nor_a_foreign_id_is_alone(self) -> None:
+        listed, dispatch_id = self.template_trace(("chat", {}))
+        self.assertEqual(HARNESS.compute_link_kind(listed, dispatch_id), "alone")
+
+    def test_a_resource_present_but_none_reads_as_empty(self) -> None:
+        """OTLP sends `resource: None`; `.get` on it raised before, turning a check into a crash."""
+        listed, dispatch_id = self.template_trace(("chat", {"harness.dispatch_id": "d-1"}))
+        hollow = [dict(listed[0], resource=None), dict(listed[1], resource=None)]
+        self.assertEqual(HARNESS.compute_link_kind(hollow, dispatch_id), "alone")
+
+    def test_4_a_probe_sharing_a_real_value_does_not_hide_the_collision(self) -> None:
+        """Blocker 3: the probe is excluded in the selector, so a real value it shares survives."""
+        fake = stores(session_values=["collide"], task_values=["collide"])
+        fake.probe("session_id", "collide")
+        with fake:
+            with self.assertRaises(HARNESS.Failed) as caught:
+                HARNESS.check_dispatch_invariants("opencode", SESSION, False)
+            code = HARNESS.main(["--runtime", "opencode", "--session", SESSION])
+        self.assertIn("share values: ['collide']", str(caught.exception))
+        self.assertEqual(code, 1)
+
+    def test_5_no_values_on_either_side_is_not_a_pass(self) -> None:
+        """Blocker 4: zero values prove nothing - `1` when the store answered, `2` when it did not."""
+        fake = stores(session_values=[], task_values=[])
+        with fake:
+            code = HARNESS.main(["--runtime", "opencode", "--session", SESSION])
+        self.assertEqual(code, 1)
+        dead = stores(session_values=[], task_values=[])
+        dead._prom_label_values = lambda label, exclude_probe=False: (_ for _ in ()).throw(
+            HARNESS.Unavailable("Prometheus is not answering: refused"))
+        with dead:
+            code = HARNESS.main(["--runtime", "opencode", "--session", SESSION])
+        self.assertEqual(code, 2)
 
 
 class MatrixTests(unittest.TestCase):

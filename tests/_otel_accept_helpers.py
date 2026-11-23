@@ -8,7 +8,8 @@ edited: the stubs live for the length of a `with` block only.
 `http` is stubbed at the transport, not at the reader: `prom_probe_values` reaches Prometheus
 through `/api/v1/series`, so the fake answers that route from `match` the way the real store
 does - a selector in, one label set per matching series out, and no rows for a selector it
-was never told about.
+was never told about. The disjointness check reads the two id families through the same route
+with the probe job excluded in the selector (`real_series` fills it, `probe` fills the probe's).
 """
 import importlib.util
 import json
@@ -59,9 +60,15 @@ class FakeStores:
         self.calls.append(("series", expr))
         return self.series.get(expr, [])
 
-    def _prom_label_values(self, label):
+    def _prom_label_values(self, label, exclude_probe=False):
         self.calls.append(("label", label))
-        return self.labels.get(label, [])
+        if not exclude_probe:
+            return self.labels.get(label, [])
+        # A positive selector: the probe job is dropped in the query, so a label set under
+        # `job="otel-accept-probe"` never reaches the result - the store's own behaviour.
+        selector = '{__name__=~".+", job!="%s"}' % self.module.PROBE_JOB
+        rows = self.match.get(selector, [])
+        return sorted({row.get(label) for row in rows if row.get(label)})
 
     def _prom_metric_names(self):
         return self.metric_names
@@ -75,8 +82,9 @@ class FakeStores:
         if "/api/ds/query" in url:
             return 200, json.dumps({"results": self.grafana}).encode()
         if "/api/v1/series" in url:
-            # `prom_probe_values` asks which label values the harness's own probes carry:
-            # the selector is the `match[]` argument, and `data` is one label set per series.
+            # `prom_probe_values` asks which label values the harness's own probes carry and
+            # `prom_label_values(exclude_probe=True)` asks for the series that are *not* a probe:
+            # the selector is the `match[]` argument, `data` is one label set per series.
             selector = urllib.parse.parse_qs(
                 urllib.parse.urlsplit(url).query).get("match[]", [""])[0]
             rows = self.match.get(selector, [])
@@ -85,10 +93,24 @@ class FakeStores:
             return 200, json.dumps(self.traced.get(url.rsplit("/", 1)[-1], {})).encode()
         raise AssertionError("unexpected request: " + url)
 
+    def real_series(self, *rows):
+        """Make `rows` (label sets) the non-probe series the positive selectors see.
+
+        Raises `AssertionError` on an empty `label` for the same reason the real store's
+        `Prometheus refused label` is an error and not an empty answer: an invalid argument
+        would make the fake report "no series", which is the very confusion the check tests.
+        """
+        for row in rows:
+            for label in row:
+                if not label:
+                    raise AssertionError("a fake series needs a non-empty label name: %r" % (row,))
+        selector = '{__name__=~".+", job!="%s"}' % self.module.PROBE_JOB
+        self.match.setdefault(selector, []).extend(rows)
+
     def probe(self, label, value):
         """Make `label=value` exist on a series the harness wrote, under the probe job."""
-        selector = '{job="otel-accept-probe"}'
-        self.match.setdefault(selector, []).append({label: value, "job": "otel-accept-probe"})
+        selector = '{job="%s"}' % self.module.PROBE_JOB
+        self.match.setdefault(selector, []).append({label: value, "job": self.module.PROBE_JOB})
 
     @classmethod
     def for_module(cls, module, **kwargs):

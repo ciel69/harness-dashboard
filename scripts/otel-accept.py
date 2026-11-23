@@ -104,6 +104,11 @@ DISPATCH_OPERATION = "invoke_agent"
 # The resource attribute only Orca's dispatch span carries: `service.name` from
 # dispatch-span.template.json. A probe span can share the operation, never this tag.
 DISPATCH_SERVICE = "orca-orch"
+# Every `harness.*` name the harness reads lives in `ops/otel/predicates.json`; these two
+# constants are the file's own fallback spellings, used only when the file does not carry the
+# key (`attr_of` asks the file first, so nothing here is a second source of truth).
+DEFAULT_DISPATCH_ID_ATTR = "harness.dispatch_id"
+DEFAULT_EXIT_CODE_ATTR = "harness.exit_code"
 LINK_KIND_VALUES = ("nested", "attribute", "alone")
 
 # The matrix rows of docs/telemetry-plane.md section 4, in the order the doc prints them.
@@ -297,6 +302,11 @@ def prom_value(expr: str) -> float | None:
     return float(result[0]["value"][1]) if result else None
 
 
+# The one job this harness's synthetic series carry (`docs/otel-stack.md`, "Проба харнесса и её
+# след"). Named once: the probe reader and the positive selectors that exclude it both use it.
+PROBE_JOB = "otel-accept-probe"
+
+
 def prom_probe_values(label: str) -> set:
     """Values of `label` carried only by this harness's own synthetic probes.
 
@@ -310,11 +320,14 @@ def prom_probe_values(label: str) -> set:
     therefore invisible to `--session`'s disjointness check on purpose - if it were visible, the
     harness would fail on its own negative test.
 
+    The exclusion is a **selector** (`prom_label_values(..., exclude_probe=True)`), never a
+    subtraction on the values: subtracting a set removed a real collision too (blocker 3).
+
     Only a dead Prometheus is swallowed: `Unavailable` means "cannot tell", and a check that
     cannot read the probe set is reportable to the caller as unavailable rather than as an
     empty set - so it is re-raised. A rejected selector is a failed assertion.
     """
-    data = prom_get('/api/v1/series', {'match[]': '{job="otel-accept-probe"}'})
+    data = prom_get('/api/v1/series', {'match[]': '{job="%s"}' % PROBE_JOB})
     if data.get("status") != "success":
         raise Failed("/api/v1/series rejected the probe selector -> %s" % data.get("error"))
     return {(row or {}).get(label) for row in (data.get("data") or []) if (row or {}).get(label)}
@@ -333,11 +346,31 @@ def prom_probe_values_or_unavailable(label: str, caller: str) -> set:
         raise Unavailable("%s: cannot read the probe set for %r: %s" % (caller, label, exc))
 
 
-def prom_label_values(label: str) -> list[str]:
-    data = prom_get("/api/v1/label/%s/values" % label)
+def prom_label_values(label: str, exclude_probe: bool = False) -> list[str]:
+    """Values of `label`, read from the series that carry it.
+
+    Blocker 3 of the 4th round of otel-5: the probe exclusion belongs in the **selector**, not
+    on the result. `set(values) - probe_values` deletes a value from *both* sides, so a real
+    series and a probe series that happened to share a value removed a genuine collision - the
+    harness's own negative test could hide the defect it was written to find. Here the probe
+    job is dropped by the query itself (`{__name__=~".+", job!="otel-accept-probe"}`), and the
+    probe series stays exactly as it is: residue, never cleaned, no admin API.
+
+    Blocker 4: an empty answer is not a pass - zero values on both sides of a comparison prove
+    nothing, the same rule as the empty-Tempo fix below. `Unavailable` (a store that did not
+    answer) is raised by `prom_get` and propagates; the empty-answer verdict belongs to the
+    caller (`check_dispatch_invariants`), so this reader stays a reader.
+    """
+    if not exclude_probe:
+        data = prom_get("/api/v1/label/%s/values" % label)
+        if data.get("status") != "success":
+            raise Unavailable("Prometheus refused label %s: %s" % (label, data.get("error")))
+        return data["data"]
+    data = prom_get("/api/v1/series", {"match[]": '{__name__=~".+", job!="%s"}' % PROBE_JOB})
     if data.get("status") != "success":
-        raise Unavailable("Prometheus refused label %s: %s" % (label, data.get("error")))
-    return data["data"]
+        raise Failed("/api/v1/series rejected the %s selector -> %s" % (label, data.get("error")))
+    values = {(row or {}).get(label) for row in (data.get("data") or [])}
+    return sorted(value for value in values if value)
 
 
 def prom_metric_names() -> list[str]:
@@ -397,32 +430,65 @@ def tool_carries() -> dict:
     return predicates()["tool_span"].get("carries") or {}
 
 
+def attr_of(*names: str) -> str:
+    """The spelling of a shared attribute name, read from `predicates.json`.
+
+    Blocker 2: a name used in more than one place is restated nowhere. `dispatch_id_attr`
+    (`compute_link_kind`, the dispatch lookup of `--dispatch`, the two id-family readers) and
+    `exit_code_attr` (`check_dispatch_invariants`) are file entries; an entry the file does not
+    carry falls back to the name the Orca template writes, so a predicates file that loses the
+    key degrades to today's behaviour instead of raising `KeyError` mid-check.
+    """
+    table = predicates()
+    for name in names:
+        value = table.get(name)
+        if value:
+            return value
+    fallbacks = {"dispatch_id_attr": DEFAULT_DISPATCH_ID_ATTR,
+                 "exit_code_attr": DEFAULT_EXIT_CODE_ATTR}
+    return fallbacks.get(names[0] if names else "", DEFAULT_DISPATCH_ID_ATTR)
+
+
 # ----------------------------------------------------------------------- predicates
 
 
 def compute_link_kind(trace_spans: list[dict], dispatch_span_id: str,
-                      preds: dict | None = None) -> str:
+                      preds: dict | None = None,
+                      foreign_attrs: dict[str, list[str]] | None = None) -> str:
     """R4.4: the link of one dispatch trace, computed from its spans.
 
     The predicate is the spec's, and every part of it is read, never restated:
 
-    * `nested`   - at least one LLM span **and** at least one tool span, each whose
-      `parent_span_id` is the dispatch span's id. "LLM span" and "tool span" are the
+    * `nested`    - at least one LLM span **and** at least one tool span, each whose
+      `parentSpanId` is the dispatch span's id. "LLM span" and "tool span" are the
       `llm_span` / `tool_span` predicates of `ops/otel/predicates.json`, loaded here at run
       time and evaluated by `span_matches`; this function spells none of their attributes.
-    * `attribute` - at least one span of the trace carries the dispatch id as a **resource**
-      attribute (`harness.dispatch_id` next to `service.name`, as the Orca template writes
-      it), which is how a dispatch that joined a session elsewhere names the pairing.
-    * `alone`    - neither, so the dispatch trace is a container with nothing in it.
+    * `attribute` - **another** span of the trace carries the dispatch id as a **resource**
+      attribute, i.e. a runtime joined the dispatch by attribute. The dispatch span itself and
+      every span emitted under Orca's own resource (`service.name = orca-orch`, read from
+      `dispatch-span.template.json` into `DISPATCH_SERVICE`) are excluded: Orca's template writes
+      `harness.dispatch_id` into the dispatch span's own resource block, so counting that span
+      would make this the answer for **every** trace and `nested` unreachable (blocker 1 of the
+      4th round of otel-5 - the reason `PASS task6 nested` could never be produced).
+    * `alone`     - neither, so the dispatch trace is a container with nothing in it.
+
+    The order is `nested` first: a trace that has both the children and a foreign attribute is
+    `nested`, the stronger statement - the children prove the dispatch's own work sat in the
+    trace, while a foreign attribute only proves someone else named the pairing.
 
     The resource block is consulted for `attribute` and the span's own attributes are not:
     `harness.dispatch_id` on a span body would be a copy, while the container link is a
-    property of the resource the span was emitted under.
+    property of the resource the span was emitted under. A `resource` that is present but
+    `None` (OTLP sends it) reads as an empty one, never as an `AttributeError`.
+
+    `foreign_attrs` pins the trace context in a test: `{spanId: [resource attribute names
+    carried by the spans of that batch]}` replaces what `spans_of` attaches, because a raw span
+    list has no resource to read. It is a test seam, absent in a live run - one rule, one path.
     """
     rules = preds or predicates()
-    dispatch_id_attr = "harness.dispatch_id"
-    if any(span.get("resource", {}).get(dispatch_id_attr) for span in trace_spans):
-        return "attribute"
+    dispatch_id_attr = attr_of("dispatch_id_attr")
+    foreign_id = dispatch_span_id and _foreign_dispatch_id(trace_spans, dispatch_span_id,
+                                                           dispatch_id_attr, foreign_attrs)
     declared = {"llm_span": rules["llm_span"], "tool_span": rules["tool_span"]}
     for rule in declared.values():
         check_rule(rule)
@@ -435,7 +501,34 @@ def compute_link_kind(trace_spans: list[dict], dispatch_span_id: str,
                 matched[name] = True
         if all(matched.values()):
             return "nested"
-    return "alone"
+    return "attribute" if foreign_id else "alone"
+
+
+def _resource_tags(span: dict, foreign_attrs: dict[str, list[str]] | None) -> dict:
+    """The resource attributes of `span`: its batch's, or a test's pinned replacement."""
+    if foreign_attrs is None:
+        resource = span.get("resource")
+    else:
+        resource = {name: True for name in foreign_attrs.get(span.get("spanId") or "") or []}
+    if resource is None:
+        return {}
+    if isinstance(resource, dict):
+        return resource
+    return attrs_of(resource)
+
+
+def _foreign_dispatch_id(trace_spans: list[dict], dispatch_span_id: str, dispatch_id_attr: str,
+                         foreign_attrs: dict[str, list[str]] | None) -> bool:
+    """True when a span other than the dispatch span (or Orca's resource) names the dispatch id."""
+    for span in trace_spans:
+        if span.get("spanId") == dispatch_span_id:
+            continue
+        resource = _resource_tags(span, foreign_attrs)
+        if resource.get("service.name") == DISPATCH_SERVICE:
+            continue
+        if resource.get(dispatch_id_attr):
+            return True
+    return False
 
 
 def check_rule(rule: dict) -> None:
@@ -524,10 +617,15 @@ def attrs_of(node: dict) -> dict:
 
 def spans_of(detail: dict) -> list[dict]:
     """Every span of a Tempo trace: the span's own attributes, plus its resource tags
-    under `resource`, which is where the dispatch span keeps its identity."""
+    under `resource`, which is where the dispatch span keeps its identity.
+
+    A resource reaches this function in one of two shapes: OTLP attribute lists (what Tempo
+    returns) or a plain mapping (what a hand-built trace carries). Both flatten to the same
+    `key -> value` dict, because `compute_link_kind` reads a resource by key and nothing else.
+    """
     out = []
     for batch in detail.get("batches") or detail.get("resourceSpans") or []:
-        resource = attrs_of(batch.get("resource") or {})
+        resource = _flatten(batch.get("resource") or {})
         for scope in batch.get("scopeSpans") or batch.get("instrumentationLibrarySpans") or []:
             for span in scope.get("spans") or []:
                 merged = dict(span)
@@ -535,6 +633,13 @@ def spans_of(detail: dict) -> list[dict]:
                 merged["resource"] = resource
                 out.append(merged)
     return out
+
+
+def _flatten(node: dict) -> dict:
+    """`attrs_of`, except a mapping is taken as it is: an OTLP list flattens, a dict passes."""
+    if isinstance(node.get("attributes"), list):
+        return attrs_of(node)
+    return dict(node)
 
 
 def span_attrs(span: dict) -> dict:
@@ -911,20 +1016,32 @@ def check_dispatch_invariants(runtime: str, session_id: str, verbose: bool) -> l
     "two dispatches of one task -> at least two session ids".
 
     A dispatch span reaches Tempo only when Orca's POST succeeded: `spanStatus != sent`
-    leaves no span at all, so the missing `harness.exit_code` is the observable defect
-    here. The two-dispatch rule is only asserted where evidence can prove it (`nested`
-    links, or a session attribute on the dispatch span); while `link-kinds.json` is `{}`
-    the count of dispatch spans is reported instead of an invented pairing.
+    leaves no span at all, so the missing exit-code attribute (its name from
+    `predicates.json`) is the observable defect here. The two-dispatch rule is only asserted
+    where evidence can prove it (`nested` links, or a session attribute on the dispatch span);
+    while `link-kinds.json` is `{}` the count of dispatch spans is reported instead of an
+    invented pairing.
 
     An empty Tempo is a **failed assertion**, not a quiet pass: every dispatch span of this
     stack is missing, which is exactly the `lost-dispatch-span` defect the check exists for,
     and reporting it as a note let `--session` exit 0 while its own message said the spans
     were lost. A store that does not answer is `Unavailable` (exit 2) - the caller must be
     able to tell "nothing was sent" from "I cannot look".
+
+    The id families are compared **as series** (blocker 3 of the 4th round): the probe series
+    is excluded by its selector, never by subtracting value sets. A subtraction would delete a
+    real `session_id == harness_task_key` collision whenever the probe happened to carry the
+    same value, i.e. exactly when the negative check fired - the collision went unreported.
+
+    Comparing nothing is not a pass (blocker 4): Prometheus answering with no values at all on
+    either side is `Failed` (nothing was proved), and a Prometheus that does not answer is
+    `Unavailable` - the same rule as the empty-Tempo case above, applied to the label store.
     """
     lines: list[str] = []
-    task_attr = predicates()["task_attr"]
-    session_attr = predicates()["session_attr"]
+    preds = predicates()
+    task_attr = preds["task_attr"]
+    session_attr = preds["session_attr"]
+    exit_code_attr = attr_of("exit_code_attr")
     spans = dispatch_spans()
     if not spans:
         raise Failed("lost-dispatch-span: no dispatch span in Tempo - every dispatch of this "
@@ -938,9 +1055,8 @@ def check_dispatch_invariants(runtime: str, session_id: str, verbose: bool) -> l
         attrs = span_attrs(span)
         resource = span.get("resource") or {}
         task_key = resource.get(task_attr) or attrs.get(task_attr) or ""
-        if "harness.exit_code" not in attrs:
-            lost.append("trace %s (task %s) has no harness.exit_code"
-                        % (trace_id, task_key or "?"))
+        if exit_code_attr not in attrs:
+            lost.append("trace %s (task %s) has no %s" % (trace_id, task_key or "?", exit_code_attr))
             continue
         joined = resource.get(session_attr) or attrs.get(session_attr)
         children = child_session_of(trace_id)
@@ -950,16 +1066,19 @@ def check_dispatch_invariants(runtime: str, session_id: str, verbose: bool) -> l
             by_task.setdefault(task_key, set()).update(children)
     if lost:
         raise Failed("lost-dispatch-span: " + "; ".join(lost[:5]))
-    lines.append("DISPATCH_SPANS %d, each with harness.exit_code" % dispatch_count)
+    lines.append("DISPATCH_SPANS %d, each with %s" % (dispatch_count, exit_code_attr))
 
     # Disjointness: no value may be both a session id and a task key.
     # The negative test in this same file injects a synthetic series whose `session_id` deliberately
-    # equals a task key; it carries `job="otel-accept-probe"` and must not count as a real collision,
-    # or the positive assertion fails on the harness's own residue (measured: that is exactly what
-    # happened on 23 Nov, and the probe was left in the live store).
-    session_values = set(prom_label_values("session_id")) - prom_probe_values("session_id")
-    task_values = set(prom_label_values("harness_task_key")) - prom_probe_values("harness_task_key")
-    shared = session_values & task_values
+    # equals a task key; it carries `job="otel-accept-probe"` (measured 23 Nov: that is exactly what
+    # made the positive assertion fail on the harness's own residue, and the probe stays in the
+    # store). The probe is removed in the *selector*, so no real value can hide behind it.
+    session_values = prom_label_values(session_attr, exclude_probe=True)
+    task_values = prom_label_values(task_attr, exclude_probe=True)
+    if not session_values and not task_values:
+        raise Failed("disjointness unproven: %s has no value for %s and none for %s - an empty "
+                     "label store proves nothing" % ("Prometheus", session_attr, task_attr))
+    shared = set(session_values) & set(task_values)
     if shared:
         raise Failed("session_id and harness_task_key share values: %s" % sorted(shared)[:5])
     lines.append("DISJOINT session_ids=%d task_keys=%d shared=0"
@@ -1335,6 +1454,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def dispatch_id_of(span: dict) -> str | None:
+    """The dispatch id a dispatch span names: its resource's, else its body's.
+
+    One reader for every lookup, and the attribute's spelling comes from `predicates.json`
+    (`dispatch_id_attr`), so the two callers below cannot disagree about it.
+    """
+    name = attr_of("dispatch_id_attr")
+    resource = span.get("resource") or {}
+    return resource.get(name) or span_attrs(span).get(name)
+
+
 def resolve_session(args) -> str:
     """`--session` as given, else the session a `--dispatch` span's children name."""
     if args.session:
@@ -1342,9 +1472,7 @@ def resolve_session(args) -> str:
     if not args.dispatch:
         return ""
     for trace_id, span in dispatch_spans():
-        resource = span.get("resource") or {}
-        if (resource.get("harness.dispatch_id") or span_attrs(span).get("harness.dispatch_id")) \
-                == args.dispatch:
+        if dispatch_id_of(span) == args.dispatch:
             children = child_session_of(trace_id)
             if children:
                 return sorted(children)[0]
@@ -1352,11 +1480,9 @@ def resolve_session(args) -> str:
 
 
 def dispatch_trace_of(dispatch_id: str) -> str | None:
-    """The trace id of the dispatch span whose `harness.dispatch_id` is `dispatch_id`."""
+    """The trace id of the dispatch span whose `dispatch_id_attr` is `dispatch_id`."""
     for trace_id, span in dispatch_spans():
-        resource = span.get("resource") or {}
-        if (resource.get("harness.dispatch_id") or span_attrs(span).get("harness.dispatch_id")) \
-                == dispatch_id:
+        if dispatch_id_of(span) == dispatch_id:
             return trace_id
     return None
 
