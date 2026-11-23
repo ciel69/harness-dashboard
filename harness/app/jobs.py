@@ -33,6 +33,9 @@ import uuid
 
 from harness.app.realtime import protocol
 
+# How much of a run's output the terminal `job` frame carries, in UTF-8 bytes.
+OUTPUT_TAIL_BYTES = 2048
+
 # The lab script every allowed mode runs. The path is the absolute one the
 # carrier has always used; `cwd` for every spawn is its directory.
 EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
@@ -55,6 +58,20 @@ def kill_tree(pid):
                        capture_output=True, timeout=20)
     except Exception:  # noqa: BLE001 - best effort, the job is already gone
         pass
+
+
+def output_tail(text, limit=OUTPUT_TAIL_BYTES):
+    """The last `limit` UTF-8 bytes of `text`, cut on a character boundary.
+
+    A blind byte cut can split a multi-byte character; decoding the last `limit`
+    bytes with `ignore` drops that partial character instead.
+    """
+    if not text:
+        return ""
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    return raw[-limit:].decode("utf-8", "ignore")
 
 
 class EvalJobs:
@@ -94,7 +111,7 @@ class EvalJobs:
         with self._lock:
             self._publish = publish
 
-    def _publish_job(self, job_id, state, exit_code=None, ok=None):
+    def _publish_job(self, job_id, state, exit_code=None, ok=None, tail=None):
         """Send one `job` envelope; nothing a publisher does can reach the job.
 
         The envelope is built here so the protocol stays the only shape owner,
@@ -110,7 +127,8 @@ class EvalJobs:
         at = at[:-6] + "Z" if at.endswith("+00:00") else at
         try:
             publisher(protocol.job_envelope(
-                0, job_id, state, at, exit_code=exit_code, ok=ok))
+                0, job_id, state, at, exit_code=exit_code, ok=ok,
+                output_tail=tail))
         except Exception:  # noqa: BLE001 - a broken stream is not a failed eval
             pass
 
@@ -162,18 +180,18 @@ class EvalJobs:
         with self._lock:
             return dict(self._jobs.get(job_id) or {})
 
-    def _claim_terminal(self, job_id, state, exit_code=None, ok=None):
+    def _claim_terminal(self, job_id, state, exit_code=None, ok=None, tail=None):
         """Publish one terminal frame, the first for this job, and no other.
 
         Only `_run` calls this, so nothing races for the frame; the guard stays
         because the contract is one frame per job. The flag lives in `_terminal`
-        so `get()` never returns it.
+        so `get()` never returns it. `tail` is the run's output tail.
         """
         with self._lock:
             if job_id not in self._jobs or job_id in self._terminal:
                 return False
             self._terminal[job_id] = state
-        self._publish_job(job_id, state, exit_code=exit_code, ok=ok)
+        self._publish_job(job_id, state, exit_code=exit_code, ok=ok, tail=tail)
         return True
 
     def cancel_all(self):
@@ -312,17 +330,19 @@ class EvalJobs:
 
         The record is written first so a poller that sees `done` can already
         read the outcome the frame carries, and the frame comes from the same
-        read that built `update`: `cancelled` or `finished`, never both.
+        read that built `update`: `cancelled` or `finished`, never both. Both
+        carry `output_tail`, cut here from the record the poller reads.
         """
         with self._lock:
             record = self._jobs.get(job_id)
             if record is not None:
                 record.update(update)
+            tail = output_tail((record or {}).get("output"))
         if cancelled:
             return self._claim_terminal(job_id, protocol.JOB_CANCELLED,
-                                        exit_code=None, ok=False)
+                                        exit_code=None, ok=False, tail=tail)
         return self._claim_terminal(job_id, protocol.JOB_FINISHED,
-                                    exit_code=code, ok=update["ok"])
+                                    exit_code=code, ok=update["ok"], tail=tail)
 
     def get(self, job_id):
         with self._lock:

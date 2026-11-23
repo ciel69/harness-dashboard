@@ -181,13 +181,20 @@ def invalidate_envelope(revision, sections, at):
         return reload_envelope(revision, OVERSIZE, at)
 
 
-def job_envelope(revision, job_id, state, at, exit_code=None, ok=None):
+def job_envelope(revision, job_id, state, at, exit_code=None, ok=None,
+                 output_tail=None):
     """`job`: one run started, finished or was cancelled.
 
     `state` is one of `JOB_STATES`. `started` speaks before the run has an
     outcome, so `exitCode` and `ok` are `None` there; `finished` carries the
     process's own code and whether it counted as success; `cancelled` is the
     human stopping it, and a stopped run is never `ok`.
+
+    `output_tail` is the run's output and belongs to a terminal frame only: a
+    terminal state carries the key (an empty string when the run printed
+    nothing), and `started` carries no such key at all - absent, not `None`,
+    so a client that checks for output never draws an outcome that has not
+    happened.
 
     `revision` is the watcher revision the sender was at, or `0` with none: a
     job event is not a state-file change and never moves a revision, it only
@@ -202,6 +209,8 @@ def job_envelope(revision, job_id, state, at, exit_code=None, ok=None):
         "exitCode": None if exit_code is None else int(exit_code),
         "ok": None if ok is None else bool(ok),
     }
+    if state != JOB_STARTED:
+        payload["output_tail"] = "" if output_tail is None else str(output_tail)
     return envelope(JOB, revision=revision, at=at, payload=payload)
 
 

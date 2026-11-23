@@ -1,5 +1,52 @@
 # Questions for the coordinator
 
+## BLOCKING — otel-metrics task 13 (`rt-7b`, server half): `harness/app/jobs.py` over the 400-line module budget
+
+**Blocks:** the whole task. `tests/test_module_budget.py::test_real_package_is_within_budget`
+fails on my diff, and it cannot be satisfied inside the brief's file list.
+
+**Why it cannot be satisfied as written.** After the rebase, on `master`, `harness/app/jobs.py` is
+**395 lines** against a hard budget of 400, and `ALLOWED` is empty by design. Carrying `output_tail`
+needs, at minimum:
+
+* the `OUTPUT_TAIL_BYTES` constant (one line plus a short comment);
+* an `output_tail(text, limit)` helper — the character-boundary cut, the one piece of behaviour
+  worth its own name and its own test;
+* a `tail=None` parameter threaded through `_publish_job` -> `_claim_terminal` -> `_settle`, plus
+  the widened call sites.
+
+That is ~22 net lines, so the file lands at **417**. Trimming my own docstrings and comments took it
+from 439 to 417; the rest is plumbing, not prose. Every remaining alternative breaks the brief:
+
+* adding `app/jobs.py` to `ALLOWED` in `tests/test_module_budget.py` — that file is **not** in the
+  allowed list, and requirement 5.3 wants the entry shipped together with the wave that splits it;
+* splitting `jobs.py` into a second module — again outside the three named files;
+* rewriting the pre-existing module/class docstrings to buy lines — a drive-by refactor, forbidden.
+
+**Recommended answer.** Add `tests/test_module_budget.py` to the file list with one entry:
+
+```python
+ALLOWED = {
+    "app/jobs.py": "output_tail (otel-metrics 13) took it to 417; "
+                   "the split goes with the eval-runner wave",
+}
+```
+
+That is the mechanism the budget test already documents for exactly this case: one visible line in
+the acceptance diff, and the new behaviour stays in the file the brief names. I would equally accept
+permission to move the frame-assembly helpers out of `jobs.py` into `harness/app/job_frames.py` —
+cleaner, but a new file and a larger diff.
+
+**What is done and waiting.** The change itself is complete and green on its own test file: the
+terminal frames carry `output_tail` cut on a character boundary within the byte budget, a run with
+empty output carries `""`, `started` carries no key at all, and the `docs/backend-architecture.md`
+paragraph is written. `py -3 tests/test_jobs_events.py` -> 25 tests, OK. The only red is the
+module-budget test.
+
+---
+
+# Earlier questions (money / efficiency page)
+
 Task: money and tokens in the dashboard, plus an efficiency signal on the main page.
 
 ---
