@@ -1,0 +1,88 @@
+# otelcol-contrib 0.165.0 configuration.
+# Task 1 scope: receivers otlp; processors memory_limiter, batch, transform/redact; extension file_storage;
+# exporters prometheusremotewrite -> prometheus and otlp/tempo -> tempo; connector spanmetrics;
+# own telemetry on :8888. No signaltometrics and no logs pipeline yet (design D9, added by task 3).
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_mib: 512
+
+  # One processor, three levels: spans, span events, logs (R8.2). Anchor-regex keys.
+  transform/redact:
+    trace_statements:
+      - context: span
+        statements:
+          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output))$")'
+      - context: spanevent
+        statements:
+          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output))$")'
+    log_statements:
+      - context: log
+        statements:
+          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content)$")'
+          - 'set(body, "")'
+
+  batch:
+    timeout: 5s
+
+connectors:
+  spanmetrics:
+    histogram:
+      explicit:
+        buckets: [50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s, 30s, 120s]
+    dimensions:
+      - name: harness.runtime
+      - name: harness.agent
+      - name: gen_ai.request.model
+      - name: gen_ai.operation.name
+      - name: harness.link_kind
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+    sending_queue:
+      storage: file_storage
+      queue_size: 5000
+
+  # 0.165.0: prometheusremotewrite has no sending_queue knob (persistent queue is on the
+  # otlp/tempo exporter, where the file_storage-backed queue proves R6.2). See docs/otel-stack.md.
+  prometheusremotewrite:
+    endpoint: http://prometheus:9090/api/v1/write
+    resource_to_telemetry_conversion:
+      enabled: true
+
+service:
+  extensions: [file_storage]
+  telemetry:
+    metrics:
+      level: basic
+      # Own telemetry endpoint. 0.165.0 uses the stable readers[] form (no exporter{} wrapper).
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/redact, batch]
+      exporters: [otlp/tempo, spanmetrics]
+    metrics:
+      receivers: [otlp, spanmetrics]
+      processors: [memory_limiter, batch]
+      exporters: [prometheusremotewrite]

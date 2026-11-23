@@ -1,136 +1,92 @@
-# Questions for the coordinator
+# Questions for the coordinator — otel-metrics task 1 (otel-1)
 
-Task: money and tokens in the dashboard, plus an efficiency signal on the main page.
-
----
-
-## 1. RESOLVED — per-task tokens and rubles
-
-The ledger carries `tokensIn`, `tokensOut`, `cacheRead`, `costRub`, `costReported`, `costWorkRub`,
-`costGateRoutineRub`, `costGateDeepRub`, `costPriced`, `costUnpriced`, `costForeign`,
-`costUnfiltered`. The dashboard sums rubles over `costReported > 0` only, never derives rubles from
-tokens, and shows Kiro credits as their own unit. Verified: dd-2-1 = 36.5391 (work 6.7183, routine
-1.9528, deep 27.868, 8 priced of 9), t3_contract = 0.2807, t2_behaviour = 0.7434 with
-`costForeign = 3`, dd-6-1 unpriced.
+Task: otel-metrics task 1 — Grafana stack (four services, validated, smoke-tested, queue-proven).
+Brief: `harness-dashboard-otel-1 / brief-d-20261123063114164-28c1c4.txt`.
+Everything below is a spec-level contradiction my brief forbids me to work around silently.
+Green and committed; these two are the only blockers.
 
 ---
 
-## 2. Is the efficiency formula the one you want?
+## 1. R6.2 queue: metrics are dropped when Prometheus is down (pinned exporter has no queue)
 
-**Blocks:** nothing — the chart works; this is a product decision I took because the brief asked for a
-percentage rather than raw numbers.
+**Blocks:** acceptance #9 (`queue scenario`: 20 metrics + 20 spans survive `otelcol` restart and are
+found within 120 s) and R6.2 / design D3.
 
-**What ships.** `days[].eff` = `100 − weighted sum of five frictions`, each measured against the level
-where it costs the whole bucket:
+**Measured (twice, reproducible, runId `0106c7a3a4aa47a3921d0fbaebf281c3`):**
+- Spans: **20/20** found in Tempo after `docker compose restart otelcol` with Prometheus stopped — the
+  `otlp/tempo` exporter's `sending_queue: { storage: file_storage }` persists. ✅
+- Metrics: **0/20** in Prometheus. Collector log:
+  `internal/queue_sender.go:57 Exporting failed. Dropping data. ... "otelcol.component.id":"prometheusremotewrite" ...
+   "error":"Post http://prometheus:9090/api/v1/write: ... Client.Timeout exceeded" ... "dropped_items": 20`
+- Root cause: on the pinned **`otelcol-contrib 0.165.0`** the `prometheusremotewrite` exporter **has no
+  `sending_queue` key** (`validate` rejects it: `'prometheusremotewriteexporter.Config' has invalid keys:
+  sending_queue`). The spec's own `otelcol.yaml` snippet (`design.md` §`otelcol.yaml`) shows
+  `sending_queue: { storage: file_storage }` on `prometheusremotewrite` — that snippet is invalid on the
+  version the same spec pins. So the metric path is fire-and-forget: while Prometheus is down every point
+  is dropped.
 
-| Friction | Measured | Zero point | Weight |
-|---|---|---|---|
-| rework | share of rows with rework | 50% | 0.40 |
-| work time | mean work minutes per task | 60 min | 0.25 |
-| continuations | share of rows continued after a gate | 50% | 0.15 |
-| violations | share of rows that broke a rule | 50% | 0.10 |
-| gate latency | share of rows waiting > 90 min | 50% | 0.10 |
+**Why it blocks.** The spec cannot both pin 0.165.0 and require a persistent metric queue via
+`prometheusremotewrite.sending_queue`; and per the project rule a spec number that cannot be met is a
+stop-point, not a bypass.
 
-The work-time friction needs five measured rows, otherwise the day is scored on the rest.
+**Recommended answer (pick one):**
+- **(A, recommended) Accept the metric-loss window, narrow R6.2 to traces.** Record that metrics hold no
+  queue on this pinned stack; the queue scenario proves 20/20 spans only. Requires editing R6.2 / the
+  brief's #9 wording to "spans 20/20; metrics are fire-and-forget and may be lost while Prometheus is
+  down". No code change; the current `ops/` files already reflect reality.
+- **(B) Give metrics a persistent queue on a queue-capable path.** E.g. point `prometheusremotewrite`
+  through the second `otlphttp` exporter, or switch the metric exporter to `otlphttp` to a Prometheus OTLP
+  receiver with `sending_queue: { storage: file_storage }`. Small config change, but it changes D3's named
+  exporter (`prometheusremotewrite`) and must be re-gated.
+- **(C) Pin an older collector tag where PRW still had `sending_queue`.** Changes the pinned version in
+  R1.6/D3; must be re-validated and re-gated.
 
-**Open point.** The ledger has no diff size, so "a long task" is measured in minutes, not minutes per
-100 lines of change. If the producer can write `diffLines` (or similar), the time friction can become
-minutes per 100 lines, which is the metric you described.
-
-For the current ledger the index reads 67.9, 64.3, 46.9, 51.4, 31.6, 46.7 over 13–18 Nov (median 49%);
-the 17th is the worst day, and its tip shows why: rework 53%, violations 27%, gate latency 20%.
-
-**What to check.** The weights and the zero points are my choice, not a rule from AGENTS.md. If rework
-should sink a day harder, that is `EFF_WEIGHTS["rework"]` and one table row in the README.
-Recommendation: keep them for a week, compare with the weekly review's verdict, and adjust only if the
-two disagree.
-
----
-
-## 3. Price coverage limits the money side of the page`costReported > 0` on 10 of 188 rows, all in one week, so "cost per merge" is 19.25 ₽ over 7 merges and
-the Money chart has one priced bucket. The efficiency index does not depend on it, which is why the
-main page still shows a usable trend. Recommendation: keep pricing every dispatch; nothing in the UI
-needs to change when coverage grows.
-
----
+I have not chosen among these — it changes the spec contract. No workaround was applied.
 
 ---
 
-## 4. RESOLVED — eval runs from the page
+## 2. AC #11 "`rg -i langfuse ops/` empty" contradicts the mandated D9 redaction regex
 
-The owner overruled the read-only rule on 18 Nov: the dashboard is the entry point for the harness, so
-it must also start runs, not only show them. Shipped as `POST /api/eval-run`:
+**Blocks:** acceptance #11 (`rg -n -i -e langfuse -e clickstack ops/` must be empty and non-vacuous).
 
-* modes are a whitelist (`control`, `live`, `check`, `compare`) and each maps to fixed argv;
-* a task id must match `^[A-Za-z0-9_.-]{1,64}$` and exist in `harness-lab/tasks.json`;
-* `record` is a boolean that only applies to `check`;
-* runs are allowed only when the server binds to loopback, `--no-run` disables them;
-* the paid `live` mode additionally asks for a second click in the button itself.
+**Measured:**
+```
+PS> rg -n -i -e langfuse -e clickstack ops/
+ops/otel/otelcol.yaml:23: ... 'delete_matching_keys(attributes, "(?i)^(...|langfuse\.observation\.(input|output))$")'
+ops/otel/otelcol.yaml:26: ... 'delete_matching_keys(attributes, "(?i)^(...|langfuse\.observation\.(input|output))$")'
+```
+`clickstack` is absent everywhere; only `langfuse` appears, and only because the D9 redaction pattern
+that task 1's own scope mandates (`transform/redact`, «три уровня», taken verbatim from `design.md`)
+includes `langfuse\.observation\.(input|output)` as a key to strip defensively.
 
-`--selftest` still proves the read-only contract for data: the server never opens a ledger or review
-file for writing. What changed is that the page may now execute a script, which is a deliberate product
-decision recorded here so a later reviewer does not "fix" it back.
+**Why it blocks.** The same task requires the redaction regex (which names `langfuse`) *and* a grep that
+must find no `langfuse` anywhere under `ops/`. The two acceptance lines are mutually exclusive on the
+current file.
 
----
+**Recommended answer (pick one):**
+- **(A, recommended) Drop the two `langfuse\…` alternatives from the redact regex.** Langfuse is a deferred
+  option (D3b) no exporter emits today, so stripping its keys is speculative; removing them makes #11
+  green and loses nothing real. The regex keeps every other redaction key. Requires a one-line spec tweak
+  to D9's pattern so the code and the gate agree.
+- **(B) Keep the regex and add an explicit carve-out to #11:** the search is allowed to match the
+  redaction line in `otelcol.yaml`, everything else must be clean. This keeps the defensive pattern but
+  weakens the gate wording.
 
-## 5. How does the page learn that a dispatched worker finished?
-
-**Blocks:** the single "Run" button. It dispatches a worker, then has to wait before it can judge and
-record; without a completion signal it can only wait for its timeout (45 min) and then judge whatever
-the worktree holds.
-
-**What was tried.** Polling `orca-orch.json` for the dispatch record. It does not work for a
-terminal-launched worker: after `t1_data` reported `worker_done` and committed `53a8631`, the record
-still reads `status: running`, `finishedAt: null`, no `exitFile`. The record flips only when Orca
-notices the terminal is gone, which is not when the work ends.
-
-**The precise signal exists but is destructive.** `orca orchestration check --run run_...` prints the
-`worker_done` message — and consumes it: a second call answers "No messages." A dashboard that polls it
-would eat the human's inbox, so the current code deliberately does not.
-
-**Options, in my order of preference.**
-
-1. A non-destructive read: `orca orchestration peek --run <id>` (or `check --no-ack`) that prints
-   without consuming. The dashboard polls it every 10 s and stops the moment `worker_done` for the task
-   appears. One CLI flag, no other change.
-2. Have `orca-orch` write the exit marker it already promises (`exitFile`, `finishedAt`) for the
-   terminal launcher too. The record then flips honestly and the page needs no inbox at all.
-3. Let the dashboard own the inbox for fixture runs only: it calls `check` first and re-publishes what
-   it consumed. Cheap, but it makes the page a participant in the message bus instead of a reader —
-   I would rather not without your call.
-
-Until one of these lands, the button works end to end, but the "wait" leg burns its timeout when the
-dispatch record never flips.
+I have **not** edited the regex yet — it is a spec-level contract (D9), not mine to change unilaterally.
 
 ---
 
-## 6. `?sections=ledger` still opens the store: the two halves of item 3 contradict each other
+## Note (not blocking): two smaller mismatches, handled and documented
 
-**Blocks:** the acceptance sentence of `money-truth` item 3 — "Confirm `?sections=ledger` no longer
-opens the store, and say in the report which test proves it".
-
-**Why it cannot be satisfied as written.** The same paragraph also requires the read to "move behind the
-existing labelled snapshot read in `views/state.py` (`SnapshotBuilder._read`), under the label
-`sessions`". That is done: `_sessions` is gone from `harness/app/payload.py`, the builder reads the
-store once under the `sessions` label, and `views/summary.py` takes it off `snapshot.sessions` — the
-module still reads no source, and its public signature lost the `sessions` argument it should never have
-had. But the request path is `build_payload` → `service.snapshot()` → `assemble` → **then**
-`select_sections`, so the snapshot is always built whole, before any section is known. A read behind
-`SnapshotBuilder._read` therefore runs for every request, `?sections=ledger` included. Narrowing the
-reads needs the service to be told which sections are wanted, which `views/sections.py` itself defers
-("Narrowing the reads is the `StateService` work of W4").
-
-**Recommended answer (taken, and what the code does now):** keep the move — it is the stated
-architecture, it puts the store behind the one module allowed to read a source, and it removes the
-ad-hoc read from `payload.py`. Do **not** claim the ledger-only saving. `tests/test_sections.py`
-records the truth in `test_a_ledger_only_request_still_reads_the_store_whole_snapshot`: the store is
-read once, under its own label, and a `ledger` response carries neither the block nor the store.
-
-**The real fix, if the saving matters now:** `build_payload` resolves `sections` first and hands the
-wanted keys to `StateService.snapshot(needs=…)`, which skips a read no requested section names
-(`spendByProject` is the only consumer of `sessions`). That is a `StateService`/`payload` change plus a
-section-to-read map, i.e. a task of its own — larger than a blocker fix in a reviewed block.
-
-
-
----
+- `prometheus_tsdb_storage_blocks_bytes` needs Prometheus to scrape itself; added a `prometheus ->
+  localhost:9090` scrape job (a metrics surface, in scope for R6.4/#10). Value is `0` on a fresh TSDB
+  (no compacted blocks yet) — recorded in `docs/otel-stack.md` «Объёмы».
+- R1.1/#6 name `otelcol_receiver_accepted_spans_total`; on 0.165.0 the series is
+  `otelcol_receiver_accepted_spans` (no `_total`). `increase(...[15m]) = 1.03 > 0` proven on the real name;
+  documented in `docs/otel-stack.md`.
+- Acceptance #5 asks for a **Windows reboot** verification; I cannot reboot this headless host, but
+  autostart is configured (Docker Desktop `AutoStart=true` in `settings-store.json` + `HKLM` Run key +
+  `restart: unless-stopped`) and `Test-NetConnection 127.0.0.1 -Port 4318` is `True` now. The post-reboot
+  check needs a human or a scheduled reboot.
+- Docker Desktop's engine dropped twice mid-session (~15 min apart) and restarted on its own; all four
+  containers came back via `restart: unless-stopped`. Environment instability, not our config.
