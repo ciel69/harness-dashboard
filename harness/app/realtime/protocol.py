@@ -181,6 +181,37 @@ def invalidate_envelope(revision, sections, at):
         return reload_envelope(revision, OVERSIZE, at)
 
 
+def job_frame(revision, job_id, state, at, exit_code=None, ok=None,
+              output_tail=None):
+    """The `job` frame **without** the size check: `job_envelope` minus `envelope()`.
+
+    Same shape, same keys, same casting as `job_envelope` - one owner of the
+    payload, so a caller that has to measure a candidate before committing to it
+    (a tail being shrunk to the wire's budget, `harness/app/jobs.py`) measures
+    the real frame instead of a copy of it. It returns the dict unmeasured: it
+    does not raise `EnvelopeTooLarge`, the caller that wants the guarantee asks
+    `job_envelope` or compares `size()` itself.
+    """
+    if state not in JOB_STATES:
+        raise ValueError("unknown job state: %r (known: %s)"
+                         % (state, ", ".join(JOB_STATES)))
+    payload = {
+        "id": str(job_id),
+        "state": state,
+        "exitCode": None if exit_code is None else int(exit_code),
+        "ok": None if ok is None else bool(ok),
+    }
+    if state != JOB_STARTED:
+        payload["output_tail"] = "" if output_tail is None else str(output_tail)
+    return {
+        "v": PROTOCOL_VERSION,
+        "type": JOB,
+        "revision": revision,
+        "at": at,
+        "payload": payload,
+    }
+
+
 def job_envelope(revision, job_id, state, at, exit_code=None, ok=None,
                  output_tail=None):
     """`job`: one run started, finished or was cancelled.
@@ -194,24 +225,21 @@ def job_envelope(revision, job_id, state, at, exit_code=None, ok=None,
     terminal state carries the key (an empty string when the run printed
     nothing), and `started` carries no such key at all - absent, not `None`,
     so a client that checks for output never draws an outcome that has not
-    happened.
+    happened. The frame is refused above `MAX_BYTES` like every other one: the
+    tail fills a **serialized** budget, which escaping (`\n`, `\x1b`, `"`)
+    inflates far past the raw text, so a producer that cuts its tail in raw
+    bytes shrinks it until `size(job_frame(...))` fits (`harness/app/jobs.py`).
+    `job_frame` is this function's frame without that refusal, for that
+    measurement.
 
     `revision` is the watcher revision the sender was at, or `0` with none: a
-    job event is not a state-file change and never moves a revision, it only
-    lets a client tell which snapshot the outcome follows.
+    job event is not a state change and never moves a revision, it only lets a
+    client tell which snapshot the outcome follows.
     """
-    if state not in JOB_STATES:
-        raise ValueError("unknown job state: %r (known: %s)"
-                         % (state, ", ".join(JOB_STATES)))
-    payload = {
-        "id": str(job_id),
-        "state": state,
-        "exitCode": None if exit_code is None else int(exit_code),
-        "ok": None if ok is None else bool(ok),
-    }
-    if state != JOB_STARTED:
-        payload["output_tail"] = "" if output_tail is None else str(output_tail)
-    return envelope(JOB, revision=revision, at=at, payload=payload)
+    return envelope(JOB, revision=revision, at=at,
+                    payload=job_frame(revision, job_id, state, at,
+                                      exit_code=exit_code, ok=ok,
+                                      output_tail=output_tail)["payload"])
 
 
 def ping_envelope(revision, at):

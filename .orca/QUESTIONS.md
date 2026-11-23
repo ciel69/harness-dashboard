@@ -1,47 +1,44 @@
 # Questions for the coordinator
 
-## BLOCKING — otel-metrics task 13 (`rt-7b`, server half): `harness/app/jobs.py` over the 400-line module budget
+## BLOCKING — otel-metrics task 13 (`rt-7b`, fix round): `harness/app/jobs.py` is 456 lines against a 400 budget
 
-**Blocks:** the whole task. `tests/test_module_budget.py::test_real_package_is_within_budget`
-fails on my diff, and it cannot be satisfied inside the brief's file list.
+**Blocks:** only the module-budget test. Everything the brief asks for is done and green:
+`py -3 tests/test_jobs_events.py` -> **29 tests, OK**, `test_realtime`, `test_bus`, `test_jobs`,
+`test_ws`, `test_layering`, `test_state_parity`, `test_readonly` all 0.
 
-**Why it cannot be satisfied as written.** After the rebase, on `master`, `harness/app/jobs.py` is
-**395 lines** against a hard budget of 400, and `ALLOWED` is empty by design. Carrying `output_tail`
-needs, at minimum:
+**The number, measured.** `master`: 395 lines (inside the budget). `70dcec1` (the previous half of this
+same task): **415 — already over**, so `test_module_budget.py::test_real_package_is_within_budget`
+was **red before this dispatch**, which is why the earlier 90.2 credits report did not mention it.
+This round's wire-budget fix adds 41 net lines, so the worktree is at **456**.
 
-* the `OUTPUT_TAIL_BYTES` constant (one line plus a short comment);
-* an `output_tail(text, limit)` helper — the character-boundary cut, the one piece of behaviour
-  worth its own name and its own test;
-* a `tail=None` parameter threaded through `_publish_job` -> `_claim_terminal` -> `_settle`, plus
-  the widened call sites.
+The previous round filed this exact blocker (below; it predicted 417 off a 395 base that had already
+moved to 415) and no answer came back. The file list in this brief is
+`jobs.py`, `protocol.py`, `test_jobs_events.py`, `docs/backend-architecture.md` — so the three ways out
+are all forbidden by the brief:
 
-That is ~22 net lines, so the file lands at **417**. Trimming my own docstrings and comments took it
-from 439 to 417; the rest is plumbing, not prose. Every remaining alternative breaks the brief:
+* adding `"app/jobs.py"` to `ALLOWED` in `tests/test_module_budget.py` — not a listed file;
+* splitting `jobs.py` (e.g. `harness/app/job_frames.py`) — a new file, not a listed file;
+* deleting pre-existing module docstrings to buy 56 lines — the drive-by refactor the brief forbids.
 
-* adding `app/jobs.py` to `ALLOWED` in `tests/test_module_budget.py` — that file is **not** in the
-  allowed list, and requirement 5.3 wants the entry shipped together with the wave that splits it;
-* splitting `jobs.py` into a second module — again outside the three named files;
-* rewriting the pre-existing module/class docstrings to buy lines — a drive-by refactor, forbidden.
+**Recommended answer (pick one).**
+1. **Preferred — add `tests/test_module_budget.py` to the file list** and ship one entry:
+   `"app/jobs.py": "output_tail + the wire-budget retry (otel-metrics 13) took it from 395 to 456; the split goes with the eval-runner wave"`.
+   That is the mechanism requirement 5.3 documents for exactly this case, and it is one visible line.
+2. **Cleaner — authorise a new `harness/app/job_frames.py`** holding `output_tail` + `terminal_frame`
+   (and the protocol's `job_frame` helper can stay where it is); `jobs.py` drops back to ~415, still
+   over, so this alone does not close the budget — it must land with option 1 for HEAD's 415 too.
+3. **Cheapest — authorise trimming the pre-existing module/class docstrings** of `jobs.py` by ~56
+   lines. I can do it, but it is scope creep and the diff stops being reviewable as this task.
 
-**Recommended answer.** Add `tests/test_module_budget.py` to the file list with one entry:
+Option 1 is my recommendation: the 415 was inherited, the 41 is mine, and no further code change can
+make a 415-line file fit a 400-line budget without a split the brief does not allow.
 
-```python
-ALLOWED = {
-    "app/jobs.py": "output_tail (otel-metrics 13) took it to 417; "
-                   "the split goes with the eval-runner wave",
-}
-```
+---
 
-That is the mechanism the budget test already documents for exactly this case: one visible line in
-the acceptance diff, and the new behaviour stays in the file the brief names. I would equally accept
-permission to move the frame-assembly helpers out of `jobs.py` into `harness/app/job_frames.py` —
-cleaner, but a new file and a larger diff.
+# Superseded: the previous round's version of the same question
 
-**What is done and waiting.** The change itself is complete and green on its own test file: the
-terminal frames carry `output_tail` cut on a character boundary within the byte budget, a run with
-empty output carries `""`, `started` carries no key at all, and the `docs/backend-architecture.md`
-paragraph is written. `py -3 tests/test_jobs_events.py` -> 25 tests, OK. The only red is the
-module-budget test.
+It said 417 because it measured against a 395-line base before `70dcec1` landed at 415. The
+recommendation (one `ALLOWED` entry in `tests/test_module_budget.py`) is unchanged.
 
 ---
 
