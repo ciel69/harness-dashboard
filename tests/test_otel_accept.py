@@ -555,7 +555,13 @@ class PredicateTests(unittest.TestCase):
         self.assertIsNone(HARNESS.predicates()["llm_span"]["carries"]["ttft_ms"])
 
     def test_link_kind_comes_only_from_the_data_file(self) -> None:
-        self.assertEqual(HARNESS.link_kind_of("opencode"), "alone")
+        # The table is data, and it changes when a link is proven (opencode -> attribute on
+        # 2026-11-23). What must not change is the rule: every entry the file carries is
+        # answered from the file, and a runtime the file does not name is `alone`.
+        declared = json.loads(HARNESS.LINK_KINDS.read_text(encoding="utf-8"))
+        self.assertTrue(declared, "link-kinds.json is empty; the file's own entries are untested")
+        for runtime, kind in declared.items():
+            self.assertEqual(HARNESS.link_kind_of(runtime), kind)
         self.assertEqual(HARNESS.link_kind_of("a-runtime-nobody-listed"), "alone")
 
     def test_an_unknown_claim_is_rejected(self) -> None:
@@ -873,8 +879,9 @@ class ComputedLinkTests(unittest.TestCase):
                                      traced={"t1": dispatch_trace(spans)})
         with fake:
             lines = HARNESS.check_claim("opencode", "nested")
-        self.assertTrue(any("trace=nested" in line and "file=alone" in line for line in lines),
-                        lines)
+        declared = HARNESS.link_kind_of("opencode")
+        self.assertTrue(any("trace=nested" in line and ("file=" + declared) in line
+                            for line in lines), lines)
         self.assertTrue(any(line.startswith("FILE_DISAGREES") for line in lines), lines)
 
 
