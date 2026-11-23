@@ -17,8 +17,7 @@ Five decisions, and each is why the module is shaped the way it is:
   left *behind* the offset and re-read on the next pass, never parsed as
   garbage and never skipped.
 * **A malformed line is counted, not raised.** `problems` carries one entry per
-  bad line (`spool-line:<n>`), the pass goes on, and the offset still moves past
-  it: a line that will never parse must not pin the watermark forever.
+  bad line and the offset moves past it: a line that never parses must not pin.
 * **A missing, unreadable or truncated spool is an empty result.** No file, no
   spans; a file that shrank below the stored offset (rotated, recreated) is read
   from the beginning rather than from a byte that no longer exists.
@@ -28,9 +27,8 @@ Five decisions, and each is why the module is shaped the way it is:
   `span_id` upsert makes a repeated event rewrite one row. A tool's progress and
   its completion carry the same `tool_call_id` and therefore the same id.
 * **An unmatched `permission.asked` stays open, never silently closed.** Its
-  `status` is `"open"` until the matching `replied` line lands, so a screen can
-  tell a live prompt from a resolved one; the `timeout` close is the plugin's
-  own duty (requirement 8.3) and is written as a line, not invented here.
+  `status` is `"open"` until the matching `replied` line lands, and the `timeout`
+  close is the plugin's own duty (8.3), written as a line rather than invented.
 
 The pass never raises: a caller is a fifteen-minute timer, and a reader that
 throws on a race with a live writer would stop the plane.
@@ -55,6 +53,9 @@ EVENT_KINDS = {
     "session.next.tool.progress": "tool",
     "session.next.tool.result": "tool",
     "message.updated": "tool",       # only with `part.type == "tool"`
+    # OpenCode 2's native spelling: a tool call arrives as a part update, and the
+    # `part.type == "tool"` guard below applies to it unchanged.
+    "message.part.updated": "tool",
     "permission.asked": "interaction",
     "permission.replied": "interaction",
     "question.asked": "interaction",
@@ -141,9 +142,8 @@ def span_of(line, line_no=0):
 
     The mapping is data: `EVENT_KINDS` decides the `kind`, an unknown event is
     None (a spool line this build does not interpret is not an error), and a
-    `message.updated` that is not a tool part is None too. Ids, names, statuses
-    and durations are copied; never a body or a header (requirement 8: no
-    secrets), because the plugin does not write them and this does not read them.
+    `message.*` line that is not a tool part is None too. Ids, names, statuses and
+    durations are copied; never a body or a header (requirement 8: no secrets).
     """
     if not isinstance(line, dict):
         return None
@@ -152,7 +152,7 @@ def span_of(line, line_no=0):
     if kind is None:
         return None
     part = line.get("part") if isinstance(line.get("part"), dict) else {}
-    if event == "message.updated" and part:
+    if event in ("message.updated", "message.part.updated") and part:
         # A part-shaped line is a tool's identity too; a line without one is not.
         if part.get("type") != "tool":
             return None

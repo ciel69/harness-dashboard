@@ -219,7 +219,12 @@ function handle(event) {
     return;
   }
 
-  if (type === "message.updated") {
+  // The native OpenCode 2 stream carries a tool call as `message.part.updated`
+  // with `part.type === "tool"` - measured against the sibling plugin that
+  // works in this build (it subscribes to the same list). `session.next.tool.*`
+  // is the OpenCode 1 vocabulary and never fires here; keeping both costs one
+  // condition and means the line does not depend on which host it runs in.
+  if (type === "message.part.updated" || type === "message.updated") {
     // Only a tool part is a span; a text or reasoning part is not (requirement 8.1).
     const part = properties.part;
     if (part && part.type === "tool") {
@@ -229,7 +234,8 @@ function handle(event) {
     return;
   }
 
-  if (type === "permission.asked" || type === "question.asked") {
+  if (type === "permission.asked" || type === "question.asked" ||
+      type === "permission.v2.asked" || type === "question.v2.asked") {
     const line = interactionLine(type, properties);
     if (line) {
       append(line);
@@ -287,7 +293,12 @@ export const HarnessSpansPlugin = (_ctx) => ({
 async function setupHarnessSpans(ctx) {
   const noop = async () => {};
   try {
-    if (!ctx || typeof ctx.event?.subscribe !== "function") return noop;
+    if (!ctx || typeof ctx.event?.subscribe !== "function") {
+      // Silence here is how the live layer was dead for a day without a
+      // single line in any log: a host without the v2 event API must say so.
+      console.warn("[harness-spans] no ctx.event.subscribe - live spans disabled");
+      return noop;
+    }
     const controller = new AbortController();
     const consume = async () => {
       for await (const input of ctx.event.subscribe({ signal: controller.signal })) {
