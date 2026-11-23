@@ -148,10 +148,10 @@ PS> curl ... 'http://127.0.0.1:9090/api/v1/query?query=increase(otelcol_receiver
 Grafana health и оба datasource через прокси (без ручной настройки, R1.1c/R6.3):
 
 ```
-GET http://127.0.0.1:3000/api/health
+GET http://127.0.0.1:3300/api/health
 {"database":"ok","version":"13.2.6","commit":"c9c5a9ecc233aea7be9d25261012da7c9ddc8797"}
 
-GET http://127.0.0.1:3000/api/datasources                                   (admin + GF_SECURITY_ADMIN_PASSWORD)
+GET http://127.0.0.1:3300/api/datasources                                   (admin + GF_SECURITY_ADMIN_PASSWORD)
   prom   prometheus  http://prometheus:9090
   tempo  tempo       http://tempo:3200
 
@@ -273,7 +273,227 @@ Tempo `compactor.compaction.block_retention: 4320h` (180 дней).
   `Test-NetConnection 127.0.0.1 -Port 4318` → `TcpTestSucceeded : True`.
   (Healthcheck'ов в compose нет — «healthy» недостижимо и не требуется.)
 
+## Hermes: нативный OTLP-экспорт (слой 1, задача otel-metrics 20)
+
+Всё ниже снято с **живой** установки `%LOCALAPPDATA%\hermes` (Hermes Agent v0.23.1, `_config_version: 53`)
+2026-11-23: ключи — из исходников экспортёра, имена — из ответа Tempo, а не из документации.
+
+### Ключи, которые читает исходник
+
+Читает их `agent/monitoring/otlp_exporter.py` (`otlp_exporter.py:76-84`), а не какой-либо ключ из
+документации:
+
+```
+def _monitoring_section(config, *path):
+    node = (config or {}).get("monitoring") or {}
+    for key in path:
+        node = node.get(key) or {}
+    return node
+
+def _otlp_config(config):
+    return _monitoring_section(config, "export", "otlp")
+```
+
+Значит корень — `monitoring.export.otlp`, ровно как предполагала спека; подтверждение — первая строка
+модуля (`otlp_exporter.py:3-4`): «Maps gateway monitoring events to OTel spans for the operator-configured
+``monitoring.export.otlp`` endpoint (no default destination ships)». Второй блок — `monitoring.gateway_health_export`
+(`gateway_health_export.py:105-110`, `_gateway_health_config`), он включает сам экспортёр: без `enabled: true`
+там `otlp_exporter.start_streaming` никогда не вызывается.
+
+`event_filter` — не значение конфига, а **аргумент вызова**, и у Hermes он ровно один
+(`gateway_health_export.py:269-271`):
+
+```
+def _gateway_health_event(ev):
+    return ev.get("event") in {"gateway_health", "cron_execution"}
+```
+
+поэтому «записать настоящий `event_filter` в конфиг» нечем: этого ключа в конфиге нет, фильтр задан в
+коде. Диагностические события идут другим путём — `GatewayDiagnosticLogStreamer` отбрасывает всё, кроме`event == "gateway_diagnostic"` (`gateway_health_export.py:253-254`), и они уходят OTLP-**логами**, а не спанами.
+
+### Что записано в конфиг
+
+Блок дописан в конец `config.yaml` (копия до правки — `config.yaml.bak-before-otel`); ни одного
+существующего байта не тронуто. **Правка нужна в двух файлах**, потому что активный профиль —
+`conductor` (`~/AppData/Local/hermes/active_profile`), а host-gateway читает профильный конфиг:
+`profiles/conductor/config.yaml` (копия — `config.yaml.bak-before-otel`).
+
+```yaml
+monitoring:
+  export:
+    otlp:
+      enabled: true
+      # The signal path is written OUT: the bundled Python SDK (1.45.1) takes a non-empty
+      # `endpoint` as final and never appends `/v1/traces`, so the bare host answers 404
+      # (measured from the exporter object itself; docs/otel-stack.md, "Hermes").
+      endpoint: http://127.0.0.1:4318/v1/traces
+      headers_env: {}
+  gateway_health_export:
+    enabled: true
+    metrics_enabled: true
+    diagnostic_events_enabled: true
+    warning_error_events_enabled: true
+    export_interval_seconds: 60
+    logs_export_interval_seconds: 5
+    resource_attributes:
+      service.name: hermes-gateway
+      deployment.environment.name: production
+```
+
+`endpoint` записан **вместе с путём сигнала**. Причина измерена на объекте экспортёра, не угадана:
+SDK 1.45.1 из `hermes-agent[otlp]` считает непустой `endpoint` финальным и `/v1/traces` не дописывает
+(`OTLPSpanExporter(endpoint="http://127.0.0.1:4318")._client.export(b"")` → `404`; тот же вызов с
+`.../v1/traces` → `200`). С голым хостом gateway пишет в `profiles/conductor/logs/agent.log`
+`Failed to export spans batch code: 404, reason: Not Found` каждые ~5 с, и ни одного спана в Tempo нет.
+Адрес сигнала для метрик и логов Hermes строит сам: `_signal_endpoint` заменяет `/v1/traces` на
+`/v1/<signal>` (`otlp_exporter.py:99-108`), поэтому один и тот же `endpoint` работает для трёх сигналов.
+
+Проверка после правки — штатная команда Hermes (её видит оператор, и она читает тот же `load_config`):
+
+```
+PS> hermes monitoring status
+Gateway monitoring
+  Health export:  enabled (monitoring.gateway_health_export.enabled)
+    Metrics:            on (interval 60s)
+    Diagnostic events:  on
+    Warning/error logs: on (interval 5s)
+    Content safety:     always on (rendered messages are never exported; not configurable)
+  OTLP endpoint:  http://127.0.0.1:4318/v1/traces
+  OTel SDK:       installed (optional extra: hermes-agent[otlp])
+```
+
+Две ловушки на этом пути, обе измерены и обе стоили прогона:
+
+- **`hermes pm install --extra otlp` пишет SDK не туда, куда смотрит gateway.** Команда отвечает
+  `✓ venv +otlp`, а в `installs/<id>/environments/<hash>/venv/lib/site-packages` появляется только
+  `opentelemetry-api-1.45.1` (`import opentelemetry.exporter` → `ModuleNotFoundError`). Гарантированно
+  ставит SDK `hermes pm environment <имя> --extra otlp` — он печатает путь отдельного venv, в котором
+  `opentelemetry-sdk` и `opentelemetry-exporter-otlp-proto-http` действительно лежат.
+- **Hermes сам переписывает `config.yaml`.** `pm install` переставил `monitoring:` в конец файла и
+  уронил тудаже `install_id` — то есть `monitoring.install_id` последней строкой блока, и блок стал
+  читаться как `install_id` с чужими ключами. После такой правки `monitoring status` снова показывает
+  `disabled`; порядок ключей восстановлен, и итоговый блок — тот, что процитирован выше.
+
+### Что реально приходит в Tempo
+
+Спаны появились, когда gateway перезапустился с новым конфигом: `profiles/conductor/logs/gateway.log`
+`Gateway health OTLP export: enabled` (16:20:30), и Tempo сразу показал сервис `hermes-gateway`
+(`GET /api/search/tag/service.name/values`). Пример реального трейса (первая строка —
+`GET /api/traces/<id>`): **trace id `fb55703a4894ffa002824eb258986d9d`**:
+
+```
+RESOURCE {"deployment.environment.name":"production","service.instance.id":"sha256:a051fc368445f71326cbfb55",
+          "service.name":"hermes-gateway","telemetry.scope":"gateway_monitoring",
+          "telemetry.sdk.language":"python","telemetry.sdk.name":"opentelemetry","telemetry.sdk.version":"1.45.1"}
+  SCOPE {"name":"hermes.monitoring"}
+  SPAN hermes.gateway_health | parent None
+    ATTRS {"hermes.active_agents":"0","hermes.event":"gateway_health","hermes.fatal_platform_count":"0",
+           "hermes.gateway_busy":false,"hermes.gateway_drainable":true,"hermes.gateway_state":"running",
+           "hermes.name":"gateway.health_snapshot","hermes.pid":"612","hermes.platform_count":"0",
+           "hermes.supervision_mode":"manual","hermes.version":"0.23.1"}
+    EVENTS 0
+```
+
+- **Имя трейсера — `hermes.monitoring`** (`provider.get_tracer("hermes.monitoring")`, `otlp_exporter.py:204`),
+  а имя спана — `hermes.<event>` (`otlp_exporter.py:208`: `f"hermes.{ev.get('event', 'event')}"`).
+- **Все атрибуты — `hermes.<key>`**, по одному allowlist-списку на вид события (`_KEEP_BY_KIND`,
+  `otlp_exporter.py:174-191`); `hermes.event` есть всегда (`_span_attrs`, `otlp_exporter.py:194-199`).
+- **Наблюдённые значения по разным атрибутам** (все 29 трейсов сервиса): `hermes.event` = `gateway_health`;
+  `hermes.name` = `gateway.health_snapshot` | `gateway.lifecycle`; `hermes.gateway_state` = `running` | `starting`;
+  `hermes.old_state` = `starting`, `hermes.new_state` = `running`; `hermes.restart_requested` = `false`;
+  `hermes.gateway_busy` = `false`, `hermes.gateway_drainable` = `false` | `true`; `hermes.active_agents` = `0`;
+  `hermes.pid` = `612`; `hermes.version` = `0.23.1`; `hermes.supervision_mode` = `manual`;
+  `hermes.platform_count` = `0`, `hermes.fatal_platform_count` = `0`.
+- Сервис появляется с задержкой: первый трейс читается в Tempo через несколько секунд после
+  `Gateway health OTLP export: enabled`, не мгновенно.
+
+### Редакция: чего в этих спанах нет
+
+Allowlist вырезает всё, что «не про здоровье шлюза», ещё до отправки, а `transform/redact` коллектора —
+второй эшелон для чужих ключей. Измерено, а не обещано:
+
+1. **Проба через настоящий маппер** (`_span_attrs` из того же файла) с внедрёнными ключами
+   `gen_ai.prompt`, `content`, `text`, `input.value`, `llm.input_messages.0.content`,
+   `tool.parameters`, `tool.result` — в результате спана остались **только** allowlist-ключи, а
+   `dropped -> ['content', 'gen_ai.prompt', 'input.value', 'llm.input_messages.0.content', 'text',
+   'tool.parameters', 'tool.result']`.
+2. **Grep по всем реальным трейсам сервиса в Tempo** (31 спан на момент проверки): ключи атрибутов —
+   только четырнадцать `hermes.*`; ни одного имени из `REDACT_BODY_KEYS`, ни одного значения пробы —
+   `endangered keys found: []`, `probe payload values found: []`.
+3. **Ресурс спана собран по белому списку.** На сборку ресурса поставлен белый список
+   (`_safe_resource_attributes`, `otlp_exporter.py:126-147`): `service.name` ставится жёстко как
+   `hermes-gateway`, `resource_attributes` из конфига допускаются только по списку
+   `_RESOURCE_ATTRIBUTE_KEYS`, а `service.instance.id` — `sha256:` от install id.
+
+### Слой сессии: что мониторинг-плоскость Hermes не несёт
+
+Плоскость Hermes — это **не** LLM-спаны: ни промптов, ни истории сессии, ни использования. В `-`-ячейках
+матрицы `docs/telemetry-plane.md` (раздел «третий слой», колонка `hermes / новый`) править нечего:
+сессия Hermes не публикует ни одной из них, и вот чем это доказано:
+
+- Сессия `hermes chat -q "Reply with the single word: ok" --oneshot -Q --provider deepseek -m deepseek-flash`
+  (14:23:52, `session_id: local-3880961aaf4cfe7b67656aeef39a5796f8c3c6642114b1d7db27ae75c83b8ded`,
+  exit 0) **не дала ни одного спана**: в Tempo `hermes.event` остаётся `gateway_health`, `hermes.name`
+  по-прежнему только `gateway.health_snapshot` | `gateway.lifecycle`, и ни `turn_*`, ни `tool_*`, ни
+  `usage_summary` не появились. Это ожидаемо: `_KEEP_BY_KIND` знает три вида событий —
+  `gateway_health`, `gateway_diagnostic`, `cron_execution` (`otlp_exporter.py:174-181`), — а событий
+  сессии в мониторинг-плоскости нет вовсе.
+- Путь запроса — **одно** поле, а не адрес клиента: `gateway_health_export.py:113-115` `_exporter_kwargs`
+  берёт путь от `otlp.endpoint`, а ID сессии в сборе спана не участвует. Поэтому id сессии есть только
+  в stdout CLI (`session_id: local-…`), и в Tempo его нет ни на одном трейсе.
+- Токены, TTFT и стоимость в рублях эта плоскость не считает вовсе: её метрики — `hermes.gateway.up`,
+  `hermes.gateway.active_agents`, `hermes.cron.*` (`gateway_health_export.py:47-54`, `_OBSERVABLE_METRIC_NAMES`).
+
+### link_kind: `alone`, и вот почему он не `nested` и не `attribute`
+
+- **Инъекция есть, но не у сессии.** `OTEL_RESOURCE_ATTRIBUTES` **применяется**: сборщик ресурса —
+  `Resource.create(_runtime_resource_attributes(config))` (`otlp_exporter.py:166`, `gateway_health_export.py:211`
+  и `:242`), а `Resource.create` внутри SDK делает
+  `get_aggregated_resources(_build_resource_detectors(), _DEFAULT_RESOURCE).merge(Resource(attributes, schema_url))`
+  (`opentelemetry/sdk/resources/__init__.py:199`). Детектор `OTELResourceDetector.detect()` читает
+  `environ.get(OTEL_RESOURCE_ATTRIBUTES)` и раскладывает пары в словарь (`:333-348`), а `.merge()` даёт
+  **победу явному словарю** (`merged_attributes.update(other.attributes)`), поэтому переменные окружения
+  попадают в resource спана. Именно поэтому в живых трейсах Hermes
+  `6e6bdc90e4c1aee862209f1d8638471e` и `9d43911f78ff32071fa70e4b16715a45` resource несёт
+  `harness.runtime=opencode,harness.dispatch_id=d-20261123121647415-7bc9d3` — ключи, которые Orca
+  положила в запускавшую оболочку.
+- **`TRACEPARENT` не читается** — это верно и остаётся верным: ни один путь Hermes не разбирает
+  `TRACEPARENT`, поэтому идентификатор трейса от переменной не меняется. Инъекция ресурса и
+  инъекция контекста — разные вещи, и вторая у этого экспорта отсутствует.
+- **Почему проба на сессии ничего не увидела.** `hermes chat ...` не строит OTLP-провайдер:
+  `start_gateway_health_export` вызывается **только** из `gateway/run_startup.py:1020`, то есть в
+  процессе шлюза, а не в CLI-сессии. Сессия собирает её метрики из чистой `session_id` в stdout, и
+  в Tempo от неё спанов нет. Шлюз — другой процесс, унаследовавший окружение диспатча, и именно он
+  эмитит спаны `hermes.gateway_health`, чей ресурс и показывает инъекцию.
+- **Исправление атрибуции.** Значения из конфига `monitoring.gateway_health_export.resource_attributes`
+  до ресурса **не доходят**: `_safe_resource_attributes` пропускает только `_RESOURCE_ATTRIBUTE_KEYS`
+  (`otlp_exporter.py:111-114, 126-138`), а `harness.*` в этом списке нет — проверено на установленном
+  коде: `SAFE: {'service.name': 'x', 'deployment.environment.name': 'production'}`. Поэтому
+  `harness.runtime: hermes` в конфиг писать бессмысленно, он будет молча отброшен. Честное место —
+  лаунчер: `gateway-service/Hermes_Gateway.cmd` и `Hermes_Gateway.vbs` дописывают
+  `,harness.runtime=hermes` к `OTEL_RESOURCE_ATTRIBUTES`. В `detect()` **последнее вхождение ключа
+  побеждает** (`env_resource_map[key] = value`, `:348`), поэтому унаследованный `opencode`/`kiro`
+  перекрывается, а `harness.dispatch_id`/`task_key`/`agent` остаются унаследованными — они и должны
+  описывать реальный диспатч.
+- **Переизмерено.** Короткий прогон через `start_gateway_health_export` с окружением
+  `harness.dispatch_id=otel20-fix-round` дал трейсы `c8e2d0e8f87a3968dd0e9514d081b6d5`,
+  `33ab395fbd6f89d7049143b0ca31041e`, `a70d54d1ce8648ad148ed6d6759bb61e`, `f24926f76a5fd9ead9fb1ad05e874119`;
+  resource первого: `harness.runtime=hermes, harness.dispatch_id=otel20-fix-round,
+  harness.task_key=harness-dashboard/otel-20, harness.agent=backend, service.name=hermes-gateway,
+  deployment.environment.name=production, telemetry.scope=gateway_monitoring` — рантайм исправлен,
+  остальные ключи унаследованы, как и задумано.
+- **Харнесс считает то же самое.** `py -3 scripts/otel-accept.py --claim alone --runtime hermes` → `0`
+  (`CLAIM alone runtime=hermes file=alone trace=alone (24 dispatch span(s))`), а
+  `--claim attribute --runtime hermes` падает (`1`, `the trace computes alone`). Причина не в отсутствии
+  id, а в форме трейса: R4.4 засчитывает `attribute`, когда dispatch id несёт resource **чужого** спана
+  трейса (см. ниже, четвёртый круг задачи 5), а у Hermes в трейсе ровно один спан и его ресурс несёт
+  id **свой**. Поэтому `dispatch_id` в ресурсе теперь есть (и это настоящий id запускающего
+  диспатча при реальном запуске), но `alone` от этого не становится `attribute`.
+- `ops/otel/link-kinds.json` **не менялся** (там всё ещё `{}`): R4.4 не доказан на реальном трейсе Hermes —
+  у него нет второго спана с чужим `harness.dispatch_id` в resource, — а отсутствие ключа и означает `alone`.
+
 ## Имена, которые плагин реально шлёт
+
 
 Измерено на живой сессии OpenCode 2.3.0 с `@devtheops/opencode-plugin-otel` 2.1.0 (задача otel-metrics 2).
 Не из документации конвенций — из `GET /api/v1/label/__name__/values` и из `GET /api/traces/<id>`.
@@ -360,7 +580,7 @@ R4 и D5 спеки `otel-metrics`. Orca (`~/.config/opencode/scripts/orca-orch.
 | Файл | Роль |
 |---|---|
 | `dispatch-span.template.json` | **единственная** форма тела POST; её же читает `otel-accept.py --root-span`. Заменяемые поля — `{{trace_id}}`, `{{span_id}}`, `{{parent_span_id}}`, `{{span_name}}`, `{{start_ns}}`, `{{end_ns}}`, `{{runtime}}`, `{{task_key}}`, `{{dispatch_id}}`, `{{agent}}`, `{{repo}}`, `{{exit_code}}`, `{{duration_ms}}`, `{{link_kind}}`, `{{provider_name}}`, `{{model}}` |
-| `runtime-env.json` | какие переменные Orca пытается передать рантайму: `opencode` → `OPENCODE_TRACEPARENT`, `codex`/`claude`/`hermes` → `TRACEPARENT`, `kiro` → пусто (зонд задачи 8). Плюс `OTEL_RESOURCE_ATTRIBUTES` везде, где есть контекст |
+| `runtime-env.json` | какие переменные Orca пытается передать рантайму: `opencode` → `OPENCODE_TRACEPARENT`, `codex`/`claude`/`hermes` → `TRACEPARENT`, `kiro` → пусто (зонд задачи 8). opencode получает ещё и `OPENCODE_RESOURCE_ATTRIBUTES` — именно это имя читает плагин 2.1.0, а стандартное `OTEL_RESOURCE_ATTRIBUTES` он в CLI-сессии игнорирует (замерено 2026-11-23); `OTEL_RESOURCE_ATTRIBUTES` остаётся везде, где есть контекст |
 | `link-kinds.json` | **доказанные** связи `{runtime: nested\|attribute\|alone}`; начальное содержимое `{}` = всё `alone`. Обновляют только задачи 6, 7, 8, 20 после зелёного R4.4 |
 
 **На старте.** `start` генерирует `trace-id` (16 байт hex) и `span-id` (8 байт hex) и пишет их в
@@ -482,7 +702,7 @@ Prometheus на том же томе с `--web.enable-admin-api` и одним �
 
 | Проверка | Результат |
 |---|---|
-| `start -DryRun` (opencode) | `$env:OPENCODE_TRACEPARENT = '00-…-…-01'`, `$env:OTEL_RESOURCE_ATTRIBUTES=harness.dispatch_id=<id>,harness.task_key=…,harness.runtime=opencode,harness.agent=backend`; `session.id` в блоке нет |
+| `start -DryRun` (opencode) | `$env:OPENCODE_TRACEPARENT = '00-…-…-01'`, `$env:OPENCODE_RESOURCE_ATTRIBUTES=…` и `$env:OTEL_RESOURCE_ATTRIBUTES=harness.dispatch_id=<id>,harness.task_key=…,harness.runtime=opencode,harness.agent=backend`; `session.id` в блоке нет. Блок печатается, но до плагина не доходит: сессию исполняет общий сервис opencode — см. `docs/otel-proof.md`, раздел «Почему заявки по opencode до сих пор нет» |
 | `start -DryRun` (kiro) | блок пуст, ids записаны в запись |
 | `ORCA_ORCH_OTEL_DIR` → несуществующий каталог | `otel-dir-missing`, диспатч завершился, `spanStatus=otel-dir-missing` |
 | реальный диспатч `kiro` со stub-рантаймом | `spanStatus=sent`, `harness.exit_code=0`, `harness.link_kind=alone`, `harness.duration_ms=8340` |
@@ -786,6 +1006,320 @@ cancelled: 361, error: 87}`. Токенов нет ни в одном ключе
 `rg -n -i -e langfuse -e clickstack ops/otel/compose.yaml ops/grafana` — `otelcol.yaml` исключён намеренно,
 а не случайно: удаление альтернативы из списка ревдакции ничего не дало бы, кроме ложной тишины.
 
+## Матрица: фактическая
+
+Источник — вывод `py -3 scripts/otel-accept.py --print-matrix` на 23.11.2026 (16 полей × 5
+рантаймов = 80 строк, режим не сделал ни одного запроса к хранилищу). Таблица — та же матрица
+глазами (одна колонка на рантайм, одна строка на поле); код в блоке ниже — её дословный вывод.
+
+| поле (`--print-matrix`) | opencode | kiro | claude | codex | hermes / новый |
+|---|---|---|---|---|---|
+| `envelope` конверт | source:resource:harness.dispatch_id / harness.task_key | source:resource:harness.dispatch_id / harness.task_key | source:resource:harness.dispatch_id / harness.task_key | source:resource:harness.dispatch_id / harness.task_key | missing (doc says ✅) |
+| `turns` ходы | source:metric:claude_code_message_count_total | source:transcript:turn_start | source:transcript:assistant | source:transcript:token_count | missing |
+| `ttft` TTFT | missing (doc says ✅ `time.firstToken`) | source:estimated:turn_start->assistant | source:estimated:api-request->assistant | source:transcript:time_to_first_token_ms | missing |
+| `tokens_in_out` токены in/out | source:metric:claude_code_token_usage_tokens_total{type=input\|output} | missing (doc says — (только кредиты)) | source:transcript:usage.* | source:transcript:token_count.info | missing |
+| `cache` cache | source:metric:claude_code_token_usage_tokens_total{type=cacheRead\|cacheCreation} | missing | source:transcript:usage.cache_* | source:transcript:token_count.info.cached | missing |
+| `reasoning` reasoning | source:metric:claude_code_token_usage_tokens_total{type=reasoning} | missing | source:transcript:thinking_tokens | source:transcript:token_count.info.reasoning | missing |
+| `cost_rub` стоимость в рублях | missing (doc says ✅ `cost` (только там, где провайдер даёт цену)) | source:DD:ledger:cost_rub (doc says —) | source:DD:ledger:cost_rub (doc says —) | source:DD:ledger:cost_rub (doc says —) | missing |
+| `credits` кредиты | missing | source:transcript:usage_summary (final value, not the sum) | missing | missing (doc says — (есть `rate_limits` в %)) | missing |
+| `tools` инструменты | source:span:invoke_agent | source:transcript:tool_call/tool_result | source:transcript:content[].tool_use | source:transcript:custom_tool_call | missing |
+| `tool_duration` длительность инструмента | source:metric:claude_code_tool_duration_milliseconds_count | source:transcript:tool_result.durationMs | missing | missing | missing |
+| `tool_error` ошибка инструмента | source:metric:claude_code_tool_duration_milliseconds_count{success=false} | source:transcript:tool_result.success=false | source:transcript:tool_result.is_error (partial) | source:transcript:task_complete.error (partial) | missing |
+| `interventions` вмешательства | source:DD:transcript:session_inbox/permission | source:transcript:pending_interaction | source:transcript:queue-operation/permission-mode (partial) | source:transcript:approvals (partial) | missing |
+| `subagents` субагенты | source:DD:transcript:session.parent_id | source:transcript:sub_agent_start | source:transcript:isSidechain | missing (doc says ⚠) | missing |
+| `finish_reason` finish_reason | source:DD:span:finish_reason | source:transcript:turn_end.stopReason | source:transcript:stop_reason | source:transcript:task_complete.error | missing |
+| `idle_outcome` idle_outcome | source:DD:transcript:session_v2.idle_outcome | source:transcript:turn_end.stopReason | missing | missing | missing |
+| `skills` скиллы | source:DD:transcript:skill (no producer: 8 of 400 dispatches, P4) | missing | missing | missing | missing |
+
+```
+PS> py -3 scripts/otel-accept.py --print-matrix
+MATRIX runtime x field -> source|missing
+opencode  envelope         source:resource:harness.dispatch_id / harness.task_key
+opencode  turns            source:metric:claude_code_message_count_total
+opencode  ttft             missing (doc says ✅ `time.firstToken`)
+opencode  tokens_in_out    source:metric:claude_code_token_usage_tokens_total{type=input|output}
+opencode  cache            source:metric:claude_code_token_usage_tokens_total{type=cacheRead|cacheCreation}
+opencode  reasoning        source:metric:claude_code_token_usage_tokens_total{type=reasoning}
+opencode  cost_rub         missing (doc says ✅ `cost` (только там, где провайдер даёт цену))
+opencode  credits          missing
+opencode  tools            source:span:invoke_agent
+opencode  tool_duration    source:metric:claude_code_tool_duration_milliseconds_count
+opencode  tool_error       source:metric:claude_code_tool_duration_milliseconds_count{success=false}
+opencode  interventions    source:DD:transcript:session_inbox/permission
+opencode  subagents        source:DD:transcript:session.parent_id
+opencode  finish_reason    source:DD:span:finish_reason
+opencode  idle_outcome     source:DD:transcript:session_v2.idle_outcome
+opencode  skills           source:DD:transcript:skill (no producer: 8 of 400 dispatches, P4)
+kiro      envelope         source:resource:harness.dispatch_id / harness.task_key
+kiro      turns            source:transcript:turn_start
+kiro      ttft             source:estimated:turn_start->assistant
+kiro      tokens_in_out    missing (doc says — (только кредиты))
+kiro      cache            missing
+kiro      reasoning        missing
+kiro      cost_rub         source:DD:ledger:cost_rub (doc says —)
+kiro      credits          source:transcript:usage_summary (final value, not the sum)
+kiro      tools            source:transcript:tool_call/tool_result
+kiro      tool_duration    source:transcript:tool_result.durationMs
+kiro      tool_error       source:transcript:tool_result.success=false
+kiro      interventions    source:transcript:pending_interaction
+kiro      subagents        source:transcript:sub_agent_start
+kiro      finish_reason    source:transcript:turn_end.stopReason
+kiro      idle_outcome     source:transcript:turn_end.stopReason
+kiro      skills           missing
+claude    envelope         source:resource:harness.dispatch_id / harness.task_key
+claude    turns            source:transcript:assistant
+claude    ttft             source:estimated:api-request->assistant
+claude    tokens_in_out    source:transcript:usage.*
+claude    cache            source:transcript:usage.cache_*
+claude    reasoning        source:transcript:thinking_tokens
+claude    cost_rub         source:DD:ledger:cost_rub (doc says —)
+claude    credits          missing
+claude    tools            source:transcript:content[].tool_use
+claude    tool_duration    missing
+claude    tool_error       source:transcript:tool_result.is_error (partial)
+claude    interventions    source:transcript:queue-operation/permission-mode (partial)
+claude    subagents        source:transcript:isSidechain
+claude    finish_reason    source:transcript:stop_reason
+claude    idle_outcome     missing
+claude    skills           missing
+codex     envelope         source:resource:harness.dispatch_id / harness.task_key
+codex     turns            source:transcript:token_count
+codex     ttft             source:transcript:time_to_first_token_ms
+codex     tokens_in_out    source:transcript:token_count.info
+codex     cache            source:transcript:token_count.info.cached
+codex     reasoning        source:transcript:token_count.info.reasoning
+codex     cost_rub         source:DD:ledger:cost_rub (doc says —)
+codex     credits          missing (doc says — (есть `rate_limits` в %))
+codex     tools            source:transcript:custom_tool_call
+codex     tool_duration    missing
+codex     tool_error       source:transcript:task_complete.error (partial)
+codex     interventions    source:transcript:approvals (partial)
+codex     subagents        missing (doc says ⚠)
+codex     finish_reason    source:transcript:task_complete.error
+codex     idle_outcome     missing
+codex     skills           missing
+hermes    envelope         missing (doc says ✅)
+hermes    turns            missing
+hermes    ttft             missing
+hermes    tokens_in_out    missing
+hermes    cache            missing
+hermes    reasoning        missing
+hermes    cost_rub         missing
+hermes    credits          missing
+hermes    tools            missing
+hermes    tool_duration    missing
+hermes    tool_error       missing
+hermes    interventions    missing
+hermes    subagents        missing
+hermes    finish_reason    missing
+hermes    idle_outcome     missing
+hermes    skills           missing
+```
+
+**Строка Hermes — источник usage: `DD`.** Каждая ячейка Hermes в этой таблице печатается `missing`,
+потому что `--print-matrix` читает таблицу `MATRIX` в `scripts/otel-accept.py` (там у `hermes` все поля
+`None`), а не `state.db`. Токены и стоимость Hermes читает дашборд из `state.db` (`DD:` — dashboard-derived,
+число видно только в нашем дашборде, не в Grafana; R1.5 запасной путь, G3). В `--print-matrix` это
+`missing` с расхождением `(doc says ✅)` в строке `envelope` — то же место, где `docs/telemetry-plane.md`
+раздел 4 держало ожидание `D:` для обёртки. Строка печатается как есть, а не подгоняется: режим — приёмочный
+предикат, а не редактор.
+
+**Kiro.** `tokens_in_out`, `cache` и `reasoning` — `missing` по измерению задачи 8: `usage_summary.promptTurnSummaries[].usage`
+во всех 1718 непустых записях — `float` (`usage value types: {'float': 1718}`), это кредиты, а не токены
+(«Токены: гипотезы «токенов нет» хватает одной цитаты»). `credits` берётся из `usage_summary` как **конечное**
+значение хода, не как сумма по записям.
+
+**Opencode.** `ttft` и `cost_rub` печатаются `missing` с расхождением: плагин 2.1.0 не шлёт TTFT
+(«TTFT отсутствует» в разделе «Имена, которые плагин реально шлёт»), а его серия стоимости —
+`claude_code_cost_usage_USD_total`, то есть USD; рублёвая стоимость `cost_rub` живёт в леджере (`DD:`).
+`credits` — `missing`: opencode платит токенами, не кредитами.
+
+## Откуда числа
+
+По рантайму: продьюсер → имя серии в Prometheus / поверхность в Tempo или файле → единица. Единица —
+часть числа: рубль, кредит и доллар **не складываются между собой** ни в одной панели. Источник записи — тот,
+что печатает матрица выше; альтернативный путь к тому же числу выключен конфигурацией (R3.6).
+
+**opencode — community-плагин `@devtheops/opencode-plugin-otel` 2.1.0.** Слой 1, токены/стоимость/инструменты.
+Серия токенов: `claude_code_token_usage_tokens_total{type=input|output|reasoning|cacheRead|cacheCreation}`;
+счётчик ходов — `claude_code_message_count_total`; длительность инструмента — `claude_code_tool_duration_milliseconds_count`;
+стоимость — `claude_code_cost_usage_USD_total`; сессии — `claude_code_session_count_total`,
+`claude_code_session_duration_milliseconds_*`, `claude_code_session_token_total_tokens_*`,
+`claude_code_session_cost_total_USD_*`; ретраи — `claude_code_retry_count_total` (серии нет, пока ретрая не было).
+Обёртка (`envelope`) — resource dispatch-spana от Orca: `harness.dispatch_id`, `harness.task_key`. Единица:
+**токены** (счётчик кумулятивный), **USD** для серии стоимости (не рубли — «Стоимость плагина — в USD»),
+**миллисекунды** для гистограмм длительности. Инструменты (`tools`) — спан `invoke_agent` от Orca, не серия.
+`DD:`-ячейки (`interventions`, `subagents`, `finish_reason`, `idle_outcome`, `skills`) читаются из транскрипта
+и не имеют серии в Prometheus (R1.5: число видно только в нашем дашборде).
+
+**kiro — `kiro-cli` 3.5.0, слой 3 `filelog/kiro_cli` (задача 8).** Поверхность — `~/.kiro/sessions/<hash>/<sess_id>/messages.jsonl`,
+не OTLP: нативный экспорт kiro-cli по этому адресу несёт диагностику оболочки, а не спаны/метрики сессии
+(«Решение»). Серии Prometheus появляются из `signaltometrics.logs` только после того, как `body` разворачивается
+в атрибуты (задача 3), поэтому «серия» здесь — путь `transcript:` из файла. Кредиты:
+`usage_summary.promptTurnSummaries[].usage` (запись `unit: "credit"`, пример `2.8176283092205634`); **это кредиты
+подписки Kiro, а не рубли и не токены** — «Kiro платит кредитами подписки; рублёвая истина — в леджере».
+Рублёвая стоимость (`cost_rub`) — `DD:ledger:cost_rub`: строки леджера, а не файл Kiro. Ходы —
+`turn_start`; инструменты — `tool_call`/`tool_result`, длительность `tool_result.durationMs` (**мс**), успех
+`tool_result.success`; вмешательства — `pending_interaction`; подагенты — `sub_agent_start`; исход —
+`turn_end.stopReason`. TTFT — `estimated:turn_start->assistant` (оценка по меткам файла, не поле продьюсера).
+
+**claude — встроенный OTel Claude Code, слой 1.** Серии Prometheus и метки берутся из `~/.claude/settings.json`
+(`CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_*_EXPORTER=otlp`); поверхность матрицы — `transcript:usage.*`,
+`transcript:usage.cache_*`, `transcript:thinking_tokens`. Единица: токены; стоимость — **USD** (рублёвый
+`cost_rub` — `DD:ledger:cost_rub`). `tool_duration` и `idle_outcome` — `missing`; `tool_error` и `interventions`
+— `(partial)` по имени в матрице (частичное поле, а не полное).
+
+**codex — Codex `[otel]`, слой 1.** `~/.codex/config.toml`, секция `[otel]`, `log_user_prompt = false`;
+поверхность — `transcript:token_count.info` (`input_token_count`/`output_token_count`/`cached`/`reasoning`),
+`transcript:time_to_first_token_ms`, `transcript:custom_tool_call`. Единица: токены, **миллисекунды** для TTFT.
+`credits` — `missing` с расхождением `(doc says — (есть rate_limits в %))`: `rate_limits` — проценты лимита,
+а не кредиты. `subagents` — `missing` с расхождением `(doc says ⚠)`. Стоимость `cost_rub` — `DD:ledger:cost_rub`.
+
+**hermes — OTLP-экспортёр `monitoring.export.otlp` (жизненный цикл) + `state.db` (usage).** Поверхность
+жизненного цикла — спаны `hermes.<event>` в Tempo (tracer `hermes.monitoring`, атрибуты `hermes.<key>`); всё, что
+печатает матрица, — `missing`: нативный OTLP Hermes usage не несёт, а `state.db` — `DD:`-источник (G3). Кредиты —
+`missing` (у Hermes нет понятия кредитов); стоимость, если её читает дашборд, — **USD** (`estimated_cost_usd` /
+`actual_cost_usd`, R7.8). Ни токены, ни стоимость Hermes в Grafana не ходят — только в наш дашборд.
+
+**Почему `envelope` Hermes печатается `missing (doc says ✅)`.** Обёртку поставляет Orca (dispatch span), а не
+сам Hermes, и `--print-matrix` читает не полевую таблицу, а `MATRIX` в `scripts/otel-accept.py`, где у `hermes`
+все поля — `None`. Строка честно повторяет это расхождение: она не утверждает, что Hermes не получает
+`harness.dispatch_id` — она утверждает, что **полевой источник в коде для Hermes не назван**. Пока задача 21 не
+снимет `?21`, ячейка остаётся `missing` с расхождением, а не подгоняется.
+
+**Orca — dispatch span (слой 2), не продьюсер метрик.** Обёртка (`envelope`) у всех четырёх активных рантаймов
+приходит от неё, а не от самого рантайма: `harness.dispatch_id`/`harness.task_key` в resource спана.
+`gen_ai.usage.*` и стоимость диспатч-спан **не несёт** — иначе счётчик детей удвоился бы.
+
+**Кредиты ≠ рубли.** Kiro считает кредиты (число `usage` в `usage_summary`), PlusVibe и RouterAI — рубли
+(леджер), Claude и opencode — USD (серии продьюсера). Числа разных единиц не добавляются друг к другу и не
+пересчитываются курсом внутри сверки: `currency`-метка ставится `transform/currency` по таблице провайдеров
+(R7.5), строки разных валют сравниваются только между собой, а не суммой (R7.5).
+
+## Что делать при расхождении
+
+Порядок читателя, когда числа не сходятся — шаг за шагом, без пропусков:
+
+1. **`--reconcile` сообщает `disagree > 0`.** Это не повод двигать допуск: допуски — **замороженные числа
+   спеки** (R7.2), а не значения по умолчанию. Токены сверяются в пределах **max(1 %, 5 токенов)**; стоимость
+   — в пределах **max(2 %, 0,05 ₽)** для рублей и **max(2 %, 0,001 USD)** для долларов; по суткам — **1 %**.
+   Окно (параметр `--reconcile --since <дата> --until <дата>`) — то, что записано в доказательстве, а не
+   расширяется задним числом. Расхождение сверх допуска — **точка остановки с таблицей на стол владельцу**,
+   а не правка допуска (R7.3: «спека не принимает «расширим допуск»»). История расхождения — раздел
+   «Сверка и расхождения» с датой и диспатчем; правда — счёт `money-truth`, леджер из телеметрии не
+   переписывается.
+
+2. **Ячейка матрицы — `missing`.** Это значит «у рантайма нет такого поля», **не** ноль. Панель показывает
+   «нет данных», а не `0` и не `—` (R5.2). Подстановка нулевого вектора (`vector` с аргументом `0`) в запросы
+   не добавляется: она превращает отсутствие серии в правдоподобный ноль и рисует график там, где данных нет.
+   Панелей с такой подстановкой в репозитории нет — проверка приёмки задачи 19 (`rg` по `ops/grafana` и этому
+   файлу, код `1`) проходит.
+
+3. **Серия существует со значением `0`.** Это **`0`, а не отсутствие данных**: текст «значение ноль», а не
+   «нет данных». Два случая не путаются никогда — счётчик ретраев, который не срабатывал, даёт ноль, а TTFT,
+   которого рантайм не шлёт, даёт `missing` и подпись «нет данных». Проверка харнесса: `--reconcile`
+   возвращает `0` только если `compared ≥ 1` и `disagree = 0` (R7.10); пустое сравнение — `1`, не успех.
+
+4. **`--check-proof` падает.** Сказать, **какая именно строка** отсутствует или ложна и **что её пишет**:
+   - нет `PROOF sha=<40 hex>` — `--check-proof` не найдёт доказательства: `docs/otel-proof.md` не существует
+     или в нём нет первой строки. Её пишет тот, кто снимает доказательство (задача 23), а не харнесс;
+   - нет `PASS task6 <runtime> (nested|attribute) trace_id=<32 hex>` — нет трейса с диспатч-спаном этого
+     рантайма и выполненным предикатом R4.4; пишет его `otel-accept.py --claim`/`--dispatch` после зелёного
+     прогона (задача 6), а `--check-proof` перечитывает трейс из Tempo и проверяет содержимое, а не текст
+     (R9.1);
+   - нет `PASS task10 compared=<N> disagree=0 since=… until=…` (N ≥ 1) — нет сверки; `--reconcile` сейчас
+     **заглушка** (код `2`), поэтому строка пока не может быть записана честно (задача 10);
+   - `WARN archive-missing` — нет копии спула в `ops/otel/proof-archive/<spool>.jsonl`; её кладёт снимающий
+     доказательство;
+   - `WARN archive-stale` — SHA-256 архивной копии не совпадает с живым спулом; копию переписывают, а SHA-256
+     записывают заново;
+   - `WARN archive-expired` — `archive-expires=<дата>` в прошлом; архив удаляет владелец;
+   - `PROOF_SHA … is not an ancestor of HEAD` — `PROOF sha=` не предок `HEAD`; доказательство устарело
+     (снимается заново на текущем `HEAD`);
+   - код `2` (не `1`) — Tempo/Prometheus не отвечают: это недоступность, а не провал; на остановленном стеке
+     удаление не проходит (R9.1).
+
+Коды выхода одни и те же во всех режимах: `0` — прошло, `1` — утверждение не выполнено,
+`2` — проверить нельзя (хранилище лежит, нет пароля Grafana, `rg` нет).
+
+Текущий прогон 23.11.2026 — шаг 4 сразу, до строки архива:
+
+```
+PS> py -3 scripts/otel-accept.py --gates check-proof
+FAIL: missing docs/otel-proof.md: there is no proof to check
+exit=1
+```
+
+Сегодня `--reconcile` — заглушка с кодом `2` («reconcile is a stub until task 10: nothing is
+reconciled yet»), поэтому `disagree > 0` получить не от чего; шаг 1 пока не применим.
+
+## Что мы потеряли
+
+Записано по R11.3: что **нёс ручной конвейер и чего в OTel нет**. Список — не утешение, а учёт: «безвозвратно
+теряются» означает, что для **новых** сессий этого не будет, а замороженные `spans` лежат в `harness.db` (R6.5,
+R9.2).
+
+- **(a) KPI агентов по рубрике и матрица эффективности (`efficiency_v2`), считавшиеся из замороженных `spans`.**
+  Для новых сессий их нет и не будет. Колонка `efficiency` дашборда держится на `sessionFacts`/`ledger`/`journal`
+  (`harness/views/sections.py`: `SectionSpec("efficiency", ("sessionFacts", "ledger", "journal"), …)`), а не на
+  спанах; OTel-стек не заменяет рубрику `efficiency_v2` — она остаётся только для прошлого.
+- **(b) Единый экран «деньги + трейс» на одной странице.** Теперь два окна: деньги — наш дашборд (рубли леджера),
+  трейс — Grafana/Tempo. Сопоставлять приходится по `harness.dispatch_id`/`harness.task_key`, а не на одной странице.
+- **(c) Классификация логов провайдера (`logclass`) в дашборде.** Остаётся только в бандле аналитика; отдельного
+  экрана `logs` (`SectionSpec("logs", ("logs", "sessionFacts", "agents"), …)`) для неё не будет.
+- **(d) Offline-режим.** Без Docker нет и деталей агентов; деньги — есть. Экран «Агенты»
+  (`SectionSpec("agents", ("agents", "sessionFacts", "ledger", "journal"), …)`) читает `sessionFacts`/`ledger`,
+  а не трейсы, поэтому работает; детали спанов и трейсов — нет, без стека их хранить негде (R11.4: блок ссылок
+  показывает «трейсы недоступны», а `GET /api/state` остаётся `200`).
+
+Плюс то, что потеряно не панелью, а самим переносом и записано здесь же: **рубль как первый класс** (продьюсеры
+отдают USD, рубли — только в леджере); **единое поле сессии** (`session.id` продьюсера — не ключ задачи,
+Orca его в resource не пишет); **ручной ремонт спула** (`repair-span-session.py` и `repair_spans` уходят вместе
+с плагином, задача 17).
+
+## Отложенные варианты
+
+**Langfuse — отложен, не зависимость.** Причина в одну строку: он принимает только трейсы и отбрасывает OTLP-метрики
+(документированное ограничение), поэтому в одиночку контракт не покрывает. Ни одна задача этой спеки от Langfuse
+не зависит (`rg -n -i -e langfuse -e clickstack ops/otel/compose.yaml ops/grafana` → нет совпадений; в `otelcol.yaml`
+слово живёт только внутри regex ревдакции D9 — раздел «Почему `ops/otel/otelcol.yaml` не попадает под grep `langfuse`»).
+Если понадобится когда-нибудь: в pipeline `traces` добавляется второй экспортёр `otlphttp/langfuse` и один блок
+`transform` для атрибутов `langfuse.*`; агенты и остальные хранилища не меняются (D3b). Пересмотр — на P4
+(`docs/telemetry-plane.md`, 11.1), и тогда **по факту**, а не заранее.
+
+**Loki — отложен, причин две:** это пятый сервис (решение владельца) и логов-хранилища у стека нет по D3/G2 —
+`signaltometrics` выводит серии из логов, но сырой лог нигде не хранится. Ни одна ячейка матрицы от Loki
+не зависит.
+
+**Grafana-плагин SQLite — отложен** (G3): `sqlquery` не знает SQLite, формат `--usage-file` неизвестен, поэтому
+usage Hermes идёт запасным путём `DD:` — числом в нашем дашборде, без панели Grafana. Решение владельца: ставить
+внешний плагин или оставить `DD:`. **Ни один из трёх вариантов не является зависимостью ни одной задачи:**
+стек из четырёх сервисов (`otelcol`, `prometheus`, `tempo`, `grafana`) работает без них.
+
+## Архив
+
+R9.6 и задача 24. Удалённое при prove-then-delete сохраняется копией, а не читается заново: плагин и спул
+копируются в `~/.config/opencode/state/archive/otel-delete-<дата>/` с записанными SHA-256 каждого файла, и
+копия живёт **30 дней** от даты задачи 24, после чего удаляется владельцем.
+
+| Что | Значение |
+|---|---|
+| Путь архива | `~/.config/opencode/state/archive/otel-delete-<дата>/` (файлы: `harness-spans.js`, `harness-spans.jsonl`) |
+| SHA-256 копий | **записываются** при копировании (задача 24, затем задача 17 **перекопирует перед удалением** и запишет новые SHA-256 — плагин пишет в спул до задачи 17, и копия задачи 24 к тому моменту устаревает, поэтому `--check-proof` печатает `WARN archive-stale`) |
+| Срок | `archive-expires=2026-12-23` (30 дней от задачи 24, 2026-11-23) |
+| Владелец | `alex4` |
+| Состояние на 2026-11-23 (эта задача, стек и Docker не трогались) | архивных файлов **нет**: `Test-Path ~/.config/opencode/state/archive` → `False`; живой спул **есть** — `~/.config/opencode/state/harness-spans.jsonl`, 14 383 866 байт; живой плагин **есть** — `~/.config/opencode/plugins/harness-spans.js`, 14 218 байт; `docs/otel-proof.md` **отсутствует**; в `ops/otel/proof-archive/` лежит один `README.md`, его SHA-256 — `E894BB82E83B5219261339228BFEFE410A1E4C2AD2EFC40AAE2CDCFEB45E3101` |
+| `--check-proof` сейчас | `missing docs/otel-proof.md: there is no proof to check` — режим падает на первой строке доказательства, до проверки архива не доходит |
+
+SHA-256 **архивных копий** (`harness-spans.js`, `harness-spans.jsonl` в `state/archive/otel-delete-<дата>/`) в таблице не
+приводятся: архив задачи 24 ещё не создан (см. строку «Состояние»), и выдуманный хеш был бы худшим из возможных
+дефектов. Единственный хеш, который на сегодня реально измерим, — хеш `README.md` каталога `ops/otel/proof-archive/`
+(строка «Состояние»); это хеш **документации каталога**, а не копии спула, и за SHA-256 копии он не выдаётся. Копия
+спула, которую хеширует `--check-proof`, — `ops/otel/proof-archive/harness-spans.jsonl` (один файл на дату, плюс
+`proof.txt`); README каталога говорит то же: «One file per date, `<date>/harness-spans.jsonl`, plus a `proof.txt`
+with the run's own output».
+`archive-expires` — не заглушка: `--check-proof` печатает `WARN archive-expired`, когда дата в прошлом, и `WARN archive-stale`,
+когда архивная копия расходится с живым спулом.
 ## Сверка и расхождения (`--reconcile`)
 
 Сверка — единственный режим харнесса, который судит телеметрию не по ней самой, а по счёту,

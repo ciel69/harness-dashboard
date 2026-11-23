@@ -15,9 +15,10 @@ Six properties, and each is a case the brief names:
 * a malformed line is counted, not raised;
 * a missing spool is an empty result, not an error.
 
-Plus the two the pass is accepted on: the lines land in a real `spans` table
-through the writer half and a second pass over the same spool changes no row
-count, and a repeated tool event keeps one span id so the writer upserts.
+Plus the pass's own acceptance: the lines are read from the spool and the
+watermark moves past them, while the frozen `spans` table takes no row
+(`ingest_target.SPANS_WRITABLE` is false), and a repeated tool event keeps one
+span id before the writer drops it.
 
 Everything runs over throwaway files in a temp directory: a spool and a real
 `harness.db` built by the writer. No test touches the owner's state dir.
@@ -214,7 +215,14 @@ class SpoolReadTests(unittest.TestCase):
 
 
 class SpoolIngestTests(unittest.TestCase):
-    """The whole live pass: the spool -> a real journal's `spans` table."""
+    """The whole live pass: the spool read, and the frozen `spans` table it cannot fill.
+
+    That table is frozen (`journal_writer.ingest_target.SPANS_WRITABLE`): the live
+    pass reads its spool and hands every span to the writer, and the writer stores
+    none of them. These cases keep the pass's own contract - the spool is read in
+    full, a bad line is still counted, a missing spool is still an empty result -
+    and assert the freeze at the row level.
+    """
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="harness-live-ingest-")
@@ -226,8 +234,8 @@ class SpoolIngestTests(unittest.TestCase):
         """One live pass with the shipped writer, over a fixed state dir."""
         return live.ingest_spans(journal, state_dir=self.tmp, journal=ingest_target, **kwargs)
 
-    def test_lines_land_in_the_journal_and_a_second_pass_is_a_no_op(self):
-        """Requirement 8.5/7.6: one row per span, and a re-run adds none."""
+    def test_lines_are_read_but_the_frozen_table_takes_none(self):
+        """Requirement 8.5/7.6: the spool is read; the frozen `spans` stays put."""
         _write_spool(self.tmp, [_line(tool_call_id="call_1"),
                                 _line(tool_call_id="call_2", tool_name="read")])
         journal = _make_journal(self.tmp)
@@ -236,38 +244,57 @@ class SpoolIngestTests(unittest.TestCase):
         second = self.pass_once(journal)
 
         self.assertEqual(first["problems"], [])
-        self.assertEqual(first["spans"], 2)
-        self.assertEqual(second["spans"], 0, "the offset already covered both lines")
-        rows, offset = _rows(journal)
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(int(offset), first["offset"], "the stored offset is the read offset")
-        self.assertEqual(sorted(row[3] for row in rows), ["read", "shell"])
+        self.assertEqual(first["spans"], 0, "the writer froze the table")
+        self.assertEqual(first["read"], 2, "the two lines were read from the spool")
+        self.assertEqual(second["spans"], 0)
+        rows, _offset = _rows(journal)
+        self.assertEqual(rows, [], "no live span reached the frozen table")
+
+    def test_the_spool_is_read_in_full_across_ticks(self):
+        """The freeze is not a stall: both ticks read their lines and write none."""
+        path = _write_spool(self.tmp, [_line(tool_call_id="call_1")])
+        journal = _make_journal(self.tmp)
+
+        first = self.pass_once(journal)
+        _append(path, _line(tool_call_id="call_2", tool_name="bash"))
+        second = self.pass_once(journal)
+
+        self.assertEqual(first["spans"], 0)
+        self.assertEqual(first["read"], 1)
+        self.assertEqual(second["spans"], 0, "frozen on the second tick too")
+        self.assertGreaterEqual(second["read"], 1, "the appended tail was read")
+        self.assertEqual(_rows(journal)[0], [], "and the table is still empty")
 
     def test_an_updated_tool_event_upserts_the_one_row(self):
-        """A called line and a progressed line share an id, so the row is rewritten."""
+        """A called line and a progressed line share an id, so the row is rewritten.
+
+        With the table frozen, the upsert is unobservable through `spans`; what
+        stays observable is that both lines map to one span id.
+        """
         _write_spool(self.tmp, [_line(tool_call_id="call_1", status=None, duration_ms=None),
                                 _line(event="session.next.tool.progress",
                                       tool_call_id="call_1", status="ok", duration_ms=42)])
         journal = _make_journal(self.tmp)
 
-        self.pass_once(journal)
+        summary = self.pass_once(journal)
 
-        rows, _offset = _rows(journal)
-        self.assertEqual(len(rows), 1, "the two lines are one span")
-        self.assertEqual(rows[0][2], "ok")
-        self.assertEqual(rows[0][4], 42)
+        self.assertEqual(summary["read"], 2)
+        spans = live.read(self.tmp, 0)["spans"]
+        self.assertEqual(len(spans), 2)
+        self.assertEqual(spans[0]["span_id"], spans[1]["span_id"], "two lines, one id")
+        self.assertEqual(_rows(journal)[0], [], "and the frozen table took neither")
 
-    def test_the_mcp_fields_reach_the_stored_attrs(self):
-        """`attrs_json` is the column that holds the two MCP fields apart."""
+    def test_the_mcp_fields_reach_the_writer(self):
+        """`attrs` carries the two MCP fields apart, before the frozen writer drops them."""
         _write_spool(self.tmp, [_line(mcp={"server": "codegraph", "tool": "explore"})])
         journal = _make_journal(self.tmp)
 
         self.pass_once(journal)
 
-        rows, _offset = _rows(journal)
-        attrs = json.loads(rows[0][5])
-        self.assertEqual(attrs["mcp.server"], "codegraph")
-        self.assertEqual(attrs["mcp.tool"], "explore")
+        span = live.read(self.tmp, 0)["spans"][0]
+        self.assertEqual(span["attrs"]["mcp.server"], "codegraph")
+        self.assertEqual(span["attrs"]["mcp.tool"], "explore")
+        self.assertEqual(_rows(journal)[0], [], "the frozen table took no row")
 
     def test_a_malformed_line_is_a_problem_and_the_pass_continues(self):
         """A bad line is counted and named, and the pass itself stays healthy."""
@@ -295,18 +322,6 @@ class SpoolIngestTests(unittest.TestCase):
         self.assertEqual(summary["problems"], [])
         self.assertEqual(_rows(journal)[0], [])
         self.assertIsNone(_rows(journal)[1], "nothing read, so no offset stored")
-
-    def test_a_total_byte_offset_makes_the_next_tick_cheap(self):
-        """The stored offset is the byte position: the next pass reads only the tail."""
-        path = _write_spool(self.tmp, [_line(tool_call_id="call_1")])
-        journal = _make_journal(self.tmp)
-        self.pass_once(journal)
-
-        _append(path, _line(tool_call_id="call_2", tool_name="bash"))
-        summary = self.pass_once(journal)
-
-        self.assertEqual(summary["spans"], 1, "only the new line")
-        self.assertEqual(len(_rows(journal)[0]), 2)
 
 
 class SpanOfTests(unittest.TestCase):

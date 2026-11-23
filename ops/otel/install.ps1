@@ -37,7 +37,11 @@ $envLines = @(
     "GF_SECURITY_ADMIN_PASSWORD=$password",
     'GF_SECURITY_ADMIN_USER=admin'
 )
-Set-Content -Path $envFile -Value $envLines -Encoding utf8
+# UTF8 *without* BOM: `Set-Content -Encoding utf8` is UTF-8-with-BOM in PowerShell 5.1, and a BOM
+# inside an env file becomes part of the value - Grafana then rejects the admin password and every
+# `--panel` check returns 2 with "rejected the credentials" (measured 2026-11-23).
+$envUtf8 = New-Object System.Text.UTF8Encoding($false)
+[IO.File]::WriteAllLines($envFile, $envLines, $envUtf8)
 
 # 2. One-off chown of the collector volume so file_storage (uid 10001) can write to it.
 #    A named volume is created root-owned; without this the collector logs `permission denied`.

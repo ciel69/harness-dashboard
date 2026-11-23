@@ -1,5 +1,5 @@
 {
-  "opencode": { "vars": ["OPENCODE_TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"] },
+  "opencode": { "vars": ["OPENCODE_TRACEPARENT", "OPENCODE_RESOURCE_ATTRIBUTES", "OTEL_RESOURCE_ATTRIBUTES"] },
   "codex": { "vars": ["TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"] },
   "claude": { "vars": ["TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"] },
   "claude-code": { "vars": ["TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"] },

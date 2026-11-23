@@ -2,7 +2,7 @@
 """otel-accept.py - the acceptance harness for the OTel stack (`otel-metrics` task 5).
 
 The stack is four containers (`ops/otel/compose.yaml`): the collector on :4318, Prometheus
-on :9090, Tempo on :3200, Grafana on :3000. Every claim this harness checks is read from
+on :9090, Tempo on :3200, Grafana on :3300 (3000 belongs to another project on this host). Every claim this harness checks is read from
 those three stores or from the committed data files - nothing is restated in code:
 
 * `ops/otel/predicates.json` says what an "LLM span" and a "tool span" are and which
@@ -61,7 +61,7 @@ COLLECTOR_CONFIG = OTEL_DIR / "otelcol.yaml"
 
 PROM = "http://127.0.0.1:9090"
 TEMPO = "http://127.0.0.1:3200"
-GRAFANA = "http://127.0.0.1:3000"
+GRAFANA = "http://127.0.0.1:3300"
 COLLECTOR = "http://127.0.0.1:4318"
 
 # The producer's metric names are part of its contract, not of the predicates: Prometheus
