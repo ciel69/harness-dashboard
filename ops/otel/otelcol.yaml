@@ -24,10 +24,10 @@ processors:
     trace_statements:
       - context: span
         statements:
-          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output)|tool\\.parameters|tool\\.result|llm\\.(input|output)_messages(\\..*)?)$")'
+          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output)|tool\\.parameters|tool\\.result|llm\\.(input|output)_messages(\\..*)?|llm\\.(prompt|completion)(\\..*)?)$")'
       - context: spanevent
         statements:
-          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output)|tool\\.parameters|tool\\.result|llm\\.(input|output)_messages(\\..*)?)$")'
+          - 'delete_matching_keys(attributes, "(?i)^(gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|input\\.value|output\\.value|content|text|message(\\..*)?\\.content|langfuse\\.observation\\.(input|output)|tool\\.parameters|tool\\.result|llm\\.(input|output)_messages(\\..*)?|llm\\.(prompt|completion)(\\..*)?)$")'
     log_statements:
       - context: log
         statements:

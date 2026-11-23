@@ -72,5 +72,7 @@
     ]
   },
   "session_attr": "session_id",
-  "task_attr": "harness.task_key"
+  "task_attr": "harness.task_key",
+  "dispatch_id_attr": "harness.dispatch_id",
+  "exit_code_attr": "harness.exit_code"
 }

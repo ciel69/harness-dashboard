@@ -339,6 +339,10 @@ type="input|output|reasoning|cacheRead|cacheCreation"  project_id="eadbb80..."  
   `otelcol.yaml` и этот фрагмент (`transform/currency` вешает метку `currency` на точку).
 - `ops/otel/predicates.json` — определения «LLM-спан» и «tool-спан» по измеренным именам
   (`gen_ai.operation.name` в `chat`/`text_completion` и `execute_tool`).
+- `scripts/otel-accept.py` — приёмочный харнесс стека (задача otel-metrics 5): утверждения по
+  сессии и диспатчу, R4.4 для заявленной связи, корневой спан, панели Grafana, печать матрицы.
+  Коды: 0 — прошло, 1 — утверждение не выполнено, 2 — хранилище недоступно. Разбор и прогон —
+  «Корреляция: dispatch span от Orca», подраздел «Приёмка задачи 5».
 - Дашборд `tokens-by-type` (uid `otel-tokens`): токены по `type` для одной сессии, переменная
   `$session_id`; экспорт — `powershell -File ops/grafana/export.ps1 -Uid otel-tokens`, лежит в
   `ops/grafana/dashboards/tokens-by-type.json`.
@@ -385,6 +389,94 @@ R4 и D5 спеки `otel-metrics`. Orca (`~/.config/opencode/scripts/orca-orch.
 `no-trace-context`. Повторной отправки нет (R5.3), диспатч завершается нормально; харнесс задачи 5
 читает `spanStatus != sent` как `lost-dispatch-span`. Повторный `Sync-DispatchResult` второй спан не
 шлёт: запись уже не `pending`.
+
+**Приёмка задачи 5: `scripts/otel-accept.py`.**
+
+Одна stdlib-программа, которая проверяет стек по трём хранилищам и четырём файлам данных; чужих
+истин не повторяет — предикаты читает из `ops/otel/predicates.json`, форму тела — из
+`dispatch-span.template.json`, связь — из `link-kinds.json`, а `-`-ячейки — из
+`docs/telemetry-plane.md` (раздел 4). Коды выхода — часть контракта: `0` — прошло, `1` — не
+выполнилось утверждение, `2` — недоступно (хранилище лежит, нет пароля Grafana). Режимы:
+
+| Режим | Что доказывает |
+|---|---|
+| `--session <id> --runtime <rt>` | пять типов токенов по `type`; серия стоимости (USD, не суммируется с ₽); гистограмма длительности сессии; отсутствие TTFT, объявленное в предикатах; метка исхода инструмента; счётчик ретраев (ноль — это число, а не отсутствие); `link_kind`; что ревдакция вырезает промпты и `tool.parameters`; ни одной серии на каждой `-`-ячейке; `lost-dispatch-span` (спан без `harness.exit_code`); непересечение значений `session_id` и `harness_task_key` |
+| `--dispatch <id> --runtime <rt>` | то же, id сессии ищется в Tempo по `harness.dispatch_id` спана |
+| `--claim nested\|attribute\|alone` | предикат R4.4 для **заявленной** связи: `alone` проходит, пока `link-kinds.json` пуст, `nested`/`attribute` падают с названием ячейки (`cell runtime=… field=link_kind claim=…`), потому что доказательства нет |
+| `--root-span --runtime <rt>` | один POST корневого спана через тот же шаблон, что у Orca; печатает `traceparent` и ждёт трейс в Tempo |
+| `--panel <uid> --var k=v` | читает запросы из `ops/grafana/dashboards/*.json` (по полю `uid`), подставляет **только** переменные дашборда и запускает `POST /api/ds/query` с Basic auth; `$__range`/`$__rate_interval` раскрывает сам Grafana |
+| `--print-matrix` | `runtime x field -> source\|missing` без единого запроса; расхождение с разделом 4 печатается как `(doc says …)` |
+| `--reconcile` | заглушка: код `2` до задачи 10 |
+
+Найденное при приёмке (и учтённое кодом, чтобы проверки не врали):
+
+- **Диспатч-спан ищется по `service.name="orca-orch"`, а не по `gen_ai.operation.name="invoke_agent"`**:
+  ту же операцию носит проба `claude-code-probe` (`claude_code.interaction`), лежащая в Tempo.
+  `service.name` ставит только шаблон Orca.
+- **`attribute` — это чужой ресурс, а не собственный ресурс диспатч-спана** (4-й круг задачи 5):
+  шаблон Orca пишет `harness.dispatch_id` в resource-блок **самого** диспатч-спана, рядом с
+  `service.name`, поэтому «в трейсе есть спан, чей ресурс несёт dispatch id» выполнялось на каждом
+  трейсе Orca и `nested` был недостижим. Теперь `attribute` означает: **другой** спан трейса несёт
+  dispatch id в resource, а сам диспатч-спан и любой спан под ресурсом `service.name="orca-orch"`
+  (имя читается из `dispatch-span.template.json`) исключены. Порядок — сначала `nested`: трейс и с
+  детьми, и с чужим атрибутом — это `nested`, более сильное утверждение.
+- **Связь двух диспатчей одной задачи в Tempo пока не читается**: `link-kinds.json` пуст, детей у
+  диспатч-спана нет (`resource.session_id` не записан). Поэтому правило «два диспатча → ≥ двух
+  session id» **печатается**, а не утверждается; утверждается доказуемое: `harness.exit_code` у
+  каждого спана и непересечение значений двух id-семейств.
+- **Непересечение читается из серий, а не вычитанием множеств**: проба исключается **в селекторе**
+  (`{__name__=~".+", job!="otel-accept-probe"}`), иначе реальное и пробное значения с одним
+  значением вычитались из обеих сторон и настоящее совпадение `session_id == harness_task_key`
+  не репортилось — ровно тогда, когда отрицательная проверка срабатывала.
+- **Пустой ответ Prometheus — не «прошло»**: ноль значений с обеих сторон ничего не доказывает.
+  Prometheus ответил без единой серии — это `1` (утверждение не выполнено), не ответил вовсе —
+  `2` (недоступно). То же правило, что и для пустого Tempo.
+- **`--panel` при остановленном Prometheus — это `2`, а не `1`**: Grafana отвечает `400` с
+  `errorSource=downstream`, и это недоступность источника, а не провал утверждения.
+- **Исход инструмента — метка `success`, не `tool.success`**: Prometheus срезает префикс `tool.` у
+  атрибута datapoint (измерено). Код пробует оба написания и только потом падает.
+- **`--session` повторяет пустой мгновенный ответ range-селектором**: продьюсер перестаёт повторять
+  точку сессии, как только рантайм затих; такой сэмпл мгновенный `/query` уже не отдаёт, а
+  `last_over_time` отдаёт — но окно пришлось расширять (1 ч → 6 ч → 24 ч), потому что серия
+  остаётся «стухшей» для PromQL, пока не появится новая точка. Пустой ответ становится вердиктом
+  только после всех трёх окон.
+- **Стоимость в рублях — `-` у всех рантаймов**: продьюсер считает в USD, рублёвая истина в леджере.
+  Проверка — отсутствие `currency="RUB"` на любой серии стоимости для сессии.
+
+### Проба харнесса и её след (правило, измерено 2026-11-23)
+
+Каждая синтетическая серия, которую пишет `scripts/otel-accept.py`, несёт `job="otel-accept-probe"`;
+положительные утверждения эту job всегда исключают, а отрицательные — нет, ради них проба и нужна.
+Исключение стоит **в селекторе** (`{__name__=~".+", job!="otel-accept-probe"}`, читает
+`prom_probe_values` через `/api/v1/series?match[]=`), а не в результате: вычитание множеств
+удаляло бы значение из обеих сторон и скрывало настоящее совпадение. След **не убирается**:
+admin API у живого Prometheus выключен и включён не будет, аддитивный счётчик удалению не подлежит.
+Проба поэтому не видна проверке непересечения id-семейств намеренно: иначе харнесс падал бы
+на собственной отрицательной проверке. Измерено 2026-11-23.
+
+Прогон приёмки (2026-11-23, стек поднят):
+
+```
+py -3 scripts/otel-accept.py --runtime opencode --session ses_df87cbf4bffeEz5PtGeRrugjOj            # 0
+py -3 scripts/otel-accept.py --panel otel-tokens --var session_id=ses_df87cbf4bffeEz5PtGeRrugjOj    # 0
+py -3 scripts/otel-accept.py --root-span --runtime opencode                                         # 0, traceparent -> Tempo
+py -3 scripts/otel-accept.py --print-matrix                                                         # 0
+py -3 scripts/otel-accept.py --reconcile                                                            # 2 (заглушка)
+# при остановленном prometheus:            --session -> 2,  --panel -> 2
+# --claim nested --runtime opencode     -> 1 (cell runtime=opencode field=link_kind claim=nested)
+```
+
+**Оставленный след синтетической серии.** Отрицательная проверка 7 отправляет точку
+`claude_code.token.usage` с меткой `session_id="harness-dashboard/otel-2"` — значением из
+`harness_task_key`. Точка попадает в TSDB как серия
+`claude_code_token_usage_total{session_id=…,type="input"}` (измерено: `POST /v1/metrics` → 200,
+через 15 с значение видно в `/api/v1/label/session_id/values`), и аддитивный счётчик штатно не
+удаляется: admin API у живого Prometheus выключен (`{"error":"admin APIs disabled"}`). Пока метка
+лежит в TSDB, `--session` падает на
+`session_id and harness_task_key share values: ['harness-dashboard/otel-2']` — это доказательство
+проверки 7 и цена прогона одновременно. Убрать её можно только отдельным временным экземпляром
+Prometheus на том же томе с `--web.enable-admin-api` и одним удалением серии (делалось при приёмке;
+`compose.yaml` при этом не меняется).
 
 **Проверено 2026-11-23 (эта задача).**
 
