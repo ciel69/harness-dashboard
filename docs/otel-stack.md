@@ -444,21 +444,53 @@ Allowlist вырезает всё, что «не про здоровье шлю�
 - Токены, TTFT и стоимость в рублях эта плоскость не считает вовсе: её метрики — `hermes.gateway.up`,
   `hermes.gateway.active_agents`, `hermes.cron.*` (`gateway_health_export.py:47-54`, `_OBSERVABLE_METRIC_NAMES`).
 
-### link_kind: `alone`, и вот почему он не `nested`
+### link_kind: `alone`, и вот почему он не `nested` и не `attribute`
 
-- **Инъекции нет.** Триггер сессии ставит `TRACEPARENT` и `OTEL_RESOURCE_ATTRIBUTES`
-  (`harness.runtime=hermes,harness.task_key=harness-dashboard/otel-20,harness.dispatch_id=otel20-session-probe`)
-  в окружение процесса `hermes chat ...`; сессия завершилась `exit 0`, а в Tempo ровно те же трейсы, что и
-  без переменных. Ресурс спана тот же: в `hermes.monitoring` нет остальных ключей
-  (`harness.*`), и даже `traceparent` не меняет трейс — экспорт не подключает `OTEL_RESOURCE_ATTRIBUTES`
-  и не читает `TRACEPARENT` (ресурсы трейсов — тот же набор `service.*`/`telemetry.*`, что и без переменных).
-  Поэтому «точки инъекции» у этого экспорта нет, и `alone` — не выбор, а факт.
+- **Инъекция есть, но не у сессии.** `OTEL_RESOURCE_ATTRIBUTES` **применяется**: сборщик ресурса —
+  `Resource.create(_runtime_resource_attributes(config))` (`otlp_exporter.py:166`, `gateway_health_export.py:211`
+  и `:242`), а `Resource.create` внутри SDK делает
+  `get_aggregated_resources(_build_resource_detectors(), _DEFAULT_RESOURCE).merge(Resource(attributes, schema_url))`
+  (`opentelemetry/sdk/resources/__init__.py:199`). Детектор `OTELResourceDetector.detect()` читает
+  `environ.get(OTEL_RESOURCE_ATTRIBUTES)` и раскладывает пары в словарь (`:333-348`), а `.merge()` даёт
+  **победу явному словарю** (`merged_attributes.update(other.attributes)`), поэтому переменные окружения
+  попадают в resource спана. Именно поэтому в живых трейсах Hermes
+  `6e6bdc90e4c1aee862209f1d8638471e` и `9d43911f78ff32071fa70e4b16715a45` resource несёт
+  `harness.runtime=opencode,harness.dispatch_id=d-20261123121647415-7bc9d3` — ключи, которые Orca
+  положила в запускавшую оболочку.
+- **`TRACEPARENT` не читается** — это верно и остаётся верным: ни один путь Hermes не разбирает
+  `TRACEPARENT`, поэтому идентификатор трейса от переменной не меняется. Инъекция ресурса и
+  инъекция контекста — разные вещи, и вторая у этого экспорта отсутствует.
+- **Почему проба на сессии ничего не увидела.** `hermes chat ...` не строит OTLP-провайдер:
+  `start_gateway_health_export` вызывается **только** из `gateway/run_startup.py:1020`, то есть в
+  процессе шлюза, а не в CLI-сессии. Сессия собирает её метрики из чистой `session_id` в stdout, и
+  в Tempo от неё спанов нет. Шлюз — другой процесс, унаследовавший окружение диспатча, и именно он
+  эмитит спаны `hermes.gateway_health`, чей ресурс и показывает инъекцию.
+- **Исправление атрибуции.** Значения из конфига `monitoring.gateway_health_export.resource_attributes`
+  до ресурса **не доходят**: `_safe_resource_attributes` пропускает только `_RESOURCE_ATTRIBUTE_KEYS`
+  (`otlp_exporter.py:111-114, 126-138`), а `harness.*` в этом списке нет — проверено на установленном
+  коде: `SAFE: {'service.name': 'x', 'deployment.environment.name': 'production'}`. Поэтому
+  `harness.runtime: hermes` в конфиг писать бессмысленно, он будет молча отброшен. Честное место —
+  лаунчер: `gateway-service/Hermes_Gateway.cmd` и `Hermes_Gateway.vbs` дописывают
+  `,harness.runtime=hermes` к `OTEL_RESOURCE_ATTRIBUTES`. В `detect()` **последнее вхождение ключа
+  побеждает** (`env_resource_map[key] = value`, `:348`), поэтому унаследованный `opencode`/`kiro`
+  перекрывается, а `harness.dispatch_id`/`task_key`/`agent` остаются унаследованными — они и должны
+  описывать реальный диспатч.
+- **Переизмерено.** Короткий прогон через `start_gateway_health_export` с окружением
+  `harness.dispatch_id=otel20-fix-round` дал трейсы `c8e2d0e8f87a3968dd0e9514d081b6d5`,
+  `33ab395fbd6f89d7049143b0ca31041e`, `a70d54d1ce8648ad148ed6d6759bb61e`, `f24926f76a5fd9ead9fb1ad05e874119`;
+  resource первого: `harness.runtime=hermes, harness.dispatch_id=otel20-fix-round,
+  harness.task_key=harness-dashboard/otel-20, harness.agent=backend, service.name=hermes-gateway,
+  deployment.environment.name=production, telemetry.scope=gateway_monitoring` — рантайм исправлен,
+  остальные ключи унаследованы, как и задумано.
 - **Харнесс считает то же самое.** `py -3 scripts/otel-accept.py --claim alone --runtime hermes` → `0`
-  (`CLAIM alone runtime=hermes file=alone trace=alone (24 dispatch span(s))`), а `--claim nested` на тех же
-  данных падает (`1`): в трейсе Hermes нет ни диспатч-спана, ни дочерних спанов, а
-  внешнего `harness.dispatch_id` в ресурсе нет — экспорт его не принял.
-- `ops/otel/link-kinds.json` **не менялся** (там всё ещё `{}`): R4.4 не доказан на реальном трейсе Hermes,
-  а отсутствие ключа и означает `alone`.
+  (`CLAIM alone runtime=hermes file=alone trace=alone (24 dispatch span(s))`), а
+  `--claim attribute --runtime hermes` падает (`1`, `the trace computes alone`). Причина не в отсутствии
+  id, а в форме трейса: R4.4 засчитывает `attribute`, когда dispatch id несёт resource **чужого** спана
+  трейса (см. ниже, четвёртый круг задачи 5), а у Hermes в трейсе ровно один спан и его ресурс несёт
+  id **свой**. Поэтому `dispatch_id` в ресурсе теперь есть (и это настоящий id запускающего
+  диспатча при реальном запуске), но `alone` от этого не становится `attribute`.
+- `ops/otel/link-kinds.json` **не менялся** (там всё ещё `{}`): R4.4 не доказан на реальном трейсе Hermes —
+  у него нет второго спана с чужим `harness.dispatch_id` в resource, — а отсутствие ключа и означает `alone`.
 
 ## Имена, которые плагин реально шлёт
 
