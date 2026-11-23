@@ -1,5 +1,49 @@
 # Questions for the coordinator
 
+## BLOCKING — otel-metrics task 13 (`rt-7b`, fix round): `harness/app/jobs.py` is 456 lines against a 400 budget
+
+**Blocks:** only the module-budget test. Everything the brief asks for is done and green:
+`py -3 tests/test_jobs_events.py` -> **29 tests, OK**, `test_realtime`, `test_bus`, `test_jobs`,
+`test_ws`, `test_layering`, `test_state_parity`, `test_readonly` all 0.
+
+**The number, measured.** `master`: 395 lines (inside the budget). `70dcec1` (the previous half of this
+same task): **415 — already over**, so `test_module_budget.py::test_real_package_is_within_budget`
+was **red before this dispatch**, which is why the earlier 90.2 credits report did not mention it.
+This round's wire-budget fix adds 41 net lines, so the worktree is at **456**.
+
+The previous round filed this exact blocker (below; it predicted 417 off a 395 base that had already
+moved to 415) and no answer came back. The file list in this brief is
+`jobs.py`, `protocol.py`, `test_jobs_events.py`, `docs/backend-architecture.md` — so the three ways out
+are all forbidden by the brief:
+
+* adding `"app/jobs.py"` to `ALLOWED` in `tests/test_module_budget.py` — not a listed file;
+* splitting `jobs.py` (e.g. `harness/app/job_frames.py`) — a new file, not a listed file;
+* deleting pre-existing module docstrings to buy 56 lines — the drive-by refactor the brief forbids.
+
+**Recommended answer (pick one).**
+1. **Preferred — add `tests/test_module_budget.py` to the file list** and ship one entry:
+   `"app/jobs.py": "output_tail + the wire-budget retry (otel-metrics 13) took it from 395 to 456; the split goes with the eval-runner wave"`.
+   That is the mechanism requirement 5.3 documents for exactly this case, and it is one visible line.
+2. **Cleaner — authorise a new `harness/app/job_frames.py`** holding `output_tail` + `terminal_frame`
+   (and the protocol's `job_frame` helper can stay where it is); `jobs.py` drops back to ~415, still
+   over, so this alone does not close the budget — it must land with option 1 for HEAD's 415 too.
+3. **Cheapest — authorise trimming the pre-existing module/class docstrings** of `jobs.py` by ~56
+   lines. I can do it, but it is scope creep and the diff stops being reviewable as this task.
+
+Option 1 is my recommendation: the 415 was inherited, the 41 is mine, and no further code change can
+make a 415-line file fit a 400-line budget without a split the brief does not allow.
+
+---
+
+# Superseded: the previous round's version of the same question
+
+It said 417 because it measured against a 395-line base before `70dcec1` landed at 415. The
+recommendation (one `ALLOWED` entry in `tests/test_module_budget.py`) is unchanged.
+
+---
+
+# Earlier questions (money / efficiency page)
+
 Task: money and tokens in the dashboard, plus an efficiency signal on the main page.
 
 ---
@@ -134,90 +178,3 @@ section-to-read map, i.e. a task of its own — larger than a blocker fix in a r
 
 
 ---
-
-
-# otel-5 (acceptance harness): run log and the two things the owner must know
-
-State of the stand after the acceptance run, and two decisions that were taken because the
-evidence demanded them. Neither blocks the work in this branch.
-
-## 1. Negative check 7 left the label space collided, and that is the expected state now
-
-Proving "a session id equal to a task key is caught" needs such a series to exist: the check
-sent one OTLP point (`claude_code.token.usage`, `session_id="harness-dashboard/otel-2"`,
-`type="input"`) straight into the collector. Measured: `POST /v1/metrics` -> 200, and 15 s
-later the value is a `session_id` label (`/api/v1/label/session_id/values`). It cannot be
-deleted through the stack: the admin API is off (`{"error":"admin APIs disabled"}`), the
-admin API cannot be enabled without editing the owner's `compose.yaml`, and a temporary
-Prometheus attached to the same volume with `--web.enable-admin-api` **cannot start** while
-the real one holds the TSDB lock (`opening storage failed: lock DB directory`; deleting
-through it matched nothing because a second process does not see the live head).
-
-Consequence: `--session` now fails on `session_id and harness_task_key share values:
-['harness-dashboard/otel-2']`, which is the assertion working, not a regression. To get a
-green `--session` back, the series has to go: either the owner enables the admin API for one
-restart (`--web.enable-admin-api`, then `POST /api/v1/admin/tsdb/delete_series` +
-`clean_tombstones`), or the stand is shipped as it is. Recommendation: leave it; a fresh
-stack loses it anyway.
-
-## 2. Fixed: a dead datasource is exit 2, not exit 1
-
-`--panel` with Prometheus stopped returns exit **2** now. Grafana reports a dead downstream as
-HTTP 400 with `{"errorSource":"downstream","status":502}` in the body - so the status code
-alone made "the store is down" look like "the assertion failed". The body is read before the
-status now.
-
-## Run log (2026-11-23, stack up)
-
-| Check | Command | Exit |
-|---|---|---|
-| 1 | `--runtime opencode --session ses_df87cbf4bffeEz5PtGeRrugjOj` | 0 before 7, 1 after it (see 1) |
-| 2 | `--panel otel-tokens --var session_id=ses_df87cbf4bffeEz5PtGeRrugjOj` | 0 |
-| 3 | `--root-span --runtime opencode` | 0 (`00-1253d065…-d461213c…-01`, found in Tempo) |
-| 4 | containers stopped -> `--session` / `--panel` | 2 / 2 |
-| 5 | field removed from the matrix -> `--print-matrix` exit 1 | proved by unit test, not by editing the doc |
-| 6 | `--claim nested --runtime opencode` | 1 (`cell runtime=opencode field=link_kind claim=nested`) |
-| 7 | synthetic series with a task-key value as `session_id` | 1 (`session_id and harness_task_key share values`) |
-
----
-
-## 3. The stand went down after the negative checks, and that is outside this task
-
-Timeline (all measured, 2026-11-23):
-
-- the owner's Docker Desktop answered until ~14:10;
-- negative check 4 was run and restored (`docker stop/start otel-prometheus-1`, both back up);
-- negative check 7 left the synthetic series (`claude_code_token_usage_total` with
-  `session_id="harness-dashboard/otel-2"`) as documented above;
-- the cleanup attempt with a temporary admin-enabled Prometheus on the same volume worked
-  (`delete_series` + `clean_tombstones` -> 200, the series gone from a query), and the owner's
-  `otel-prometheus-1` was started again;
-- **then the whole Docker Desktop engine went down on its own**: `com.docker.service` is
-  `Stopped`, no `Docker Desktop`/`com.docker.backend` process exists, `docker ps` cannot reach
-  the named pipe, and `127.0.0.1:9090` refuses connections. Nothing in this task stops Docker
-  Desktop - it is the owner's, and the brief forbids touching it - so it was not restarted by a
-  worker. Every container is currently gone; the stack has to be brought up with
-  `ops/otel/install.ps1` (or `docker compose -f ops/otel/compose.yaml up -d`) by whoever owns
-  the machine.
-
-Consequence for the acceptance table: checks 1-3 (green run) were executed and are quoted with
-their output, and checks 4, 6, 7 were executed and are quoted too. The one check that cannot
-be re-run now is any that needs Prometheus; after the restart `--session` will exit **2**
-(`UNAVAILABLE: 127.0.0.1:9090 is not answering`), which is the contract working, not a defect.
-
-## 4. Run log, final (commands and exit codes)
-
-Before the outage, with the stack up:
-
-| # | Command | Exit | Output |
-|---|---|---|---|
-| 1 | `--runtime opencode --session ses_df87cbf4bffeEz5PtGeRrugjOj` | 0 | `TOKENS input=21988 … reasoning=5915`, `COST 0.026967`, `TOOLS true=4`, `DISPATCH_SPANS 11`, `DISJOINT session_ids=12 task_keys=6 shared=0`, `PASS` |
-| 2 | `--panel otel-tokens --var session_id=<same>` | 0 | 2 panels, `series=5` each, `PANEL OK` |
-| 3 | `--root-span --runtime opencode` | 0 | `00-1253d065…-d461213c…-01`, `FOUND trace 1253d065… in Tempo` |
-| 4 | containers stopped -> `--session`, `--panel` | 2, 2 | `UNAVAILABLE: 127.0.0.1:9090 is not answering`; `otel-tokens A: datasource is down` |
-| 5 | a field removed from the matrix -> `--print-matrix` | 1 | `opencode ttft missing (doc says ✅ …)`; the REDACT half exits 1 as `no redact pattern deletes …` |
-| 6 | `--claim nested --runtime opencode` (and `kiro`) | 1 | `cell runtime=opencode field=link_kind claim=nested: link-kinds.json records 'alone', so the claim has no evidence` |
-| 7 | synthetic series with a task-key value as `session_id` | 1 | `session_id and harness_task_key share values: ['harness-dashboard/otel-2']` |
-
-After the outage: `--print-matrix` still exits 0 (it queries nothing), `--reconcile` still
-exits 2, and every store-touching mode exits 2.
