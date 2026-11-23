@@ -1,0 +1,41 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "orca-orch" } },
+          { "key": "harness.runtime", "value": { "stringValue": "{{runtime}}" } },
+          { "key": "harness.task_key", "value": { "stringValue": "{{task_key}}" } },
+          { "key": "harness.dispatch_id", "value": { "stringValue": "{{dispatch_id}}" } },
+          { "key": "harness.agent", "value": { "stringValue": "{{agent}}" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": { "name": "orca-orch" },
+          "spans": [
+            {
+              "traceId": "{{trace_id}}",
+              "spanId": "{{span_id}}",
+              "parentSpanId": "{{parent_span_id}}",
+              "name": "{{span_name}}",
+              "kind": 1,
+              "startTimeUnixNano": "{{start_ns}}",
+              "endTimeUnixNano": "{{end_ns}}",
+              "status": { "code": 1 },
+              "attributes": [
+                { "key": "gen_ai.operation.name", "value": { "stringValue": "invoke_agent" } },
+                { "key": "gen_ai.provider.name", "value": { "stringValue": "{{provider_name}}" } },
+                { "key": "gen_ai.request.model", "value": { "stringValue": "{{model}}" } },
+                { "key": "harness.repo", "value": { "stringValue": "{{repo}}" } },
+                { "key": "harness.exit_code", "value": { "intValue": "{{exit_code}}" } },
+                { "key": "harness.duration_ms", "value": { "intValue": "{{duration_ms}}" } },
+                { "key": "harness.link_kind", "value": { "stringValue": "{{link_kind}}" } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

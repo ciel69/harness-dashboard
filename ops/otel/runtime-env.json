@@ -1,0 +1,9 @@
+{
+  "opencode": { "vars": ["OPENCODE_TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"] },
+  "codex": { "vars": ["TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"] },
+  "claude": { "vars": ["TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"] },
+  "claude-code": { "vars": ["TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"] },
+  "hermes": { "vars": ["TRACEPARENT", "OTEL_RESOURCE_ATTRIBUTES"] },
+  "kiro": { "vars": [] },
+  "kiro-cli": { "vars": [] }
+}
