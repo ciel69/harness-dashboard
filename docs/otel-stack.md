@@ -580,7 +580,7 @@ R4 и D5 спеки `otel-metrics`. Orca (`~/.config/opencode/scripts/orca-orch.
 | Файл | Роль |
 |---|---|
 | `dispatch-span.template.json` | **единственная** форма тела POST; её же читает `otel-accept.py --root-span`. Заменяемые поля — `{{trace_id}}`, `{{span_id}}`, `{{parent_span_id}}`, `{{span_name}}`, `{{start_ns}}`, `{{end_ns}}`, `{{runtime}}`, `{{task_key}}`, `{{dispatch_id}}`, `{{agent}}`, `{{repo}}`, `{{exit_code}}`, `{{duration_ms}}`, `{{link_kind}}`, `{{provider_name}}`, `{{model}}` |
-| `runtime-env.json` | какие переменные Orca пытается передать рантайму: `opencode` → `OPENCODE_TRACEPARENT`, `codex`/`claude`/`hermes` → `TRACEPARENT`, `kiro` → пусто (зонд задачи 8). Плюс `OTEL_RESOURCE_ATTRIBUTES` везде, где есть контекст |
+| `runtime-env.json` | какие переменные Orca пытается передать рантайму: `opencode` → `OPENCODE_TRACEPARENT`, `codex`/`claude`/`hermes` → `TRACEPARENT`, `kiro` → пусто (зонд задачи 8). opencode получает ещё и `OPENCODE_RESOURCE_ATTRIBUTES` — именно это имя читает плагин 2.1.0, а стандартное `OTEL_RESOURCE_ATTRIBUTES` он в CLI-сессии игнорирует (замерено 2026-11-23); `OTEL_RESOURCE_ATTRIBUTES` остаётся везде, где есть контекст |
 | `link-kinds.json` | **доказанные** связи `{runtime: nested\|attribute\|alone}`; начальное содержимое `{}` = всё `alone`. Обновляют только задачи 6, 7, 8, 20 после зелёного R4.4 |
 
 **На старте.** `start` генерирует `trace-id` (16 байт hex) и `span-id` (8 байт hex) и пишет их в
@@ -702,7 +702,7 @@ Prometheus на том же томе с `--web.enable-admin-api` и одним �
 
 | Проверка | Результат |
 |---|---|
-| `start -DryRun` (opencode) | `$env:OPENCODE_TRACEPARENT = '00-…-…-01'`, `$env:OTEL_RESOURCE_ATTRIBUTES=harness.dispatch_id=<id>,harness.task_key=…,harness.runtime=opencode,harness.agent=backend`; `session.id` в блоке нет |
+| `start -DryRun` (opencode) | `$env:OPENCODE_TRACEPARENT = '00-…-…-01'`, `$env:OPENCODE_RESOURCE_ATTRIBUTES=…` и `$env:OTEL_RESOURCE_ATTRIBUTES=harness.dispatch_id=<id>,harness.task_key=…,harness.runtime=opencode,harness.agent=backend`; `session.id` в блоке нет. Блок печатается, но до плагина не доходит: сессию исполняет общий сервис opencode — см. `docs/otel-proof.md`, раздел «Почему заявки по opencode до сих пор нет» |
 | `start -DryRun` (kiro) | блок пуст, ids записаны в запись |
 | `ORCA_ORCH_OTEL_DIR` → несуществующий каталог | `otel-dir-missing`, диспатч завершился, `spanStatus=otel-dir-missing` |
 | реальный диспатч `kiro` со stub-рантаймом | `spanStatus=sent`, `harness.exit_code=0`, `harness.link_kind=alone`, `harness.duration_ms=8340` |
