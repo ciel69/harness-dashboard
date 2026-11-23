@@ -259,6 +259,62 @@ Tempo `compactor.compaction.block_retention: 4320h` (180 дней).
   `Test-NetConnection 127.0.0.1 -Port 4318` → `TcpTestSucceeded : True`.
   (Healthcheck'ов в compose нет — «healthy» недостижимо и не требуется.)
 
+## Корреляция: dispatch span от Orca (слой 2)
+
+R4 и D5 спеки `otel-metrics`. Orca (`~/.config/opencode/scripts/orca-orch.ps1`) — единственный, кто
+знает всё про диспатч, поэтому она генерирует контекст и эмитит один спан на завершённый диспатч.
+
+**Каталог данных.** Абсолютный путь по умолчанию `E:\my-projects\harness-dashboard\ops\otel\`
+(переопределяется `$env:ORCA_ORCH_OTEL_DIR`), потому что Orca запускается и из других репозиториев.
+Нет каталога — `otel-dir-missing` в stderr, контекст не инжектируется, спан не эмитится, диспатч
+завершается нормально. Три файла данных:
+
+| Файл | Роль |
+|---|---|
+| `dispatch-span.template.json` | **единственная** форма тела POST; её же читает `otel-accept.py --root-span`. Заменяемые поля — `{{trace_id}}`, `{{span_id}}`, `{{parent_span_id}}`, `{{span_name}}`, `{{start_ns}}`, `{{end_ns}}`, `{{runtime}}`, `{{task_key}}`, `{{dispatch_id}}`, `{{agent}}`, `{{repo}}`, `{{exit_code}}`, `{{duration_ms}}`, `{{link_kind}}`, `{{provider_name}}`, `{{model}}` |
+| `runtime-env.json` | какие переменные Orca пытается передать рантайму: `opencode` → `OPENCODE_TRACEPARENT`, `codex`/`claude`/`hermes` → `TRACEPARENT`, `kiro` → пусто (зонд задачи 8). Плюс `OTEL_RESOURCE_ATTRIBUTES` везде, где есть контекст |
+| `link-kinds.json` | **доказанные** связи `{runtime: nested\|attribute\|alone}`; начальное содержимое `{}` = всё `alone`. Обновляют только задачи 6, 7, 8, 20 после зелёного R4.4 |
+
+**На старте.** `start` генерирует `trace-id` (16 байт hex) и `span-id` (8 байт hex) и пишет их в
+запись диспатча (`traceId`, `spanId`) **до** запуска воркера. `harness.link_kind` на старте **не**
+пишется — значение берётся из `link-kinds.json` только при эмиссии. `-ParentTrace <traceparent>`
+делает dispatch span дочерним чужого контекста (тогда `traceId` берётся из него, а `parentSpanId`
+записывается); форма параметра проверяется, неверная — предупреждение и корневой спан.
+
+**Переменные воркера** (R4.2, R4.3): `OTEL_RESOURCE_ATTRIBUTES` несёт
+`harness.dispatch_id,harness.task_key,harness.runtime,harness.agent` и **никогда** `session.id` —
+этот ключ принадлежит собственной сессии продьюсера, и после `resource_to_telemetry_conversion`
+метка `session_id` склеила бы все диспатчи задачи в одну серию. `start -DryRun` печатает блок
+(`envBlock`) до платного диспатча; для kiro-cli блок пуст — только ids в записи.
+
+**На завершении** (любой исход: `exited`, `crashed`, убитый watchdog-ом) `Sync-DispatchResult`
+отправляет **один** `Invoke-WebRequest` POST OTLP/JSON на `http://127.0.0.1:4318/v1/traces`:
+`Invoke-RestMethod` не даёт прочитать статус-код не-2xx, а он нужен для решения «спан есть/нет».
+Атрибуты спана — `gen_ai.operation.name=invoke_agent`, `harness.repo`, `harness.exit_code` (int),
+`harness.duration_ms` (int), `harness.link_kind`, а `gen_ai.provider.name` и `gen_ai.request.model`
+**только** когда провайдер следует из префикса id модели (`plusvibe/<модель>`) либо передан явно
+`-Provider`, а модель была у диспатча; иначе этих атрибутов **нет** (R3.6), а не пустая строка.
+`gen_ai.usage.*` и стоимость dispatch span **не несёт** (двойной счёт с детьми).
+
+**Отметка в записи.** `spanStatus` — `sent` (тогда ещё и `spanSentAt`) либо причина отсутствия:
+`otel-dir-missing`, `collector-error` (коллектор недоступен или ответил не-2xx), `otel-template-missing`,
+`no-trace-context`. Повторной отправки нет (R5.3), диспатч завершается нормально; харнесс задачи 5
+читает `spanStatus != sent` как `lost-dispatch-span`. Повторный `Sync-DispatchResult` второй спан не
+шлёт: запись уже не `pending`.
+
+**Проверено 2026-11-23 (эта задача).**
+
+| Проверка | Результат |
+|---|---|
+| `start -DryRun` (opencode) | `$env:OPENCODE_TRACEPARENT = '00-…-…-01'`, `$env:OTEL_RESOURCE_ATTRIBUTES=harness.dispatch_id=<id>,harness.task_key=…,harness.runtime=opencode,harness.agent=backend`; `session.id` в блоке нет |
+| `start -DryRun` (kiro) | блок пуст, ids записаны в запись |
+| `ORCA_ORCH_OTEL_DIR` → несуществующий каталог | `otel-dir-missing`, диспатч завершился, `spanStatus=otel-dir-missing` |
+| реальный диспатч `kiro` со stub-рантаймом | `spanStatus=sent`, `harness.exit_code=0`, `harness.link_kind=alone`, `harness.duration_ms=8340` |
+| убитый воркер (`exit 137`) | спан есть, `harness.exit_code=137` |
+| коллектор остановлен | `spanStatus=collector-error`, диспатч завершился нормально |
+| `-ParentTrace` | `traceId` взят из параметра, `parentSpanId` спана равен его span-id |
+| одиночный `invoke_agent` в Tempo | `{ span.gen_ai.operation.name = "invoke_agent" }` находит диспатч; `traces_span_metrics_calls_total{harness_runtime="opencode"}` — одна серия с `harness_link_kind="alone"` |
+
 ## Почему `ops/otel/otelcol.yaml` не попадает под grep `langfuse`
 
 Запрет на Langfuse — это запрет на **зависимость**: образ, endpoint, экспортёр. В `otelcol.yaml` слово
