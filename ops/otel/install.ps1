@@ -62,7 +62,7 @@ Write-Step "Smoke test"
 $runId = [guid]::NewGuid().ToString('N')                     # 32 hex chars
 $traceId = $runId
 $spanId = $runId.Substring(0, 16)
-$metricName = 'smoke.metric.value'
+$metricName = 'smoke.metric.' + $runId.Substring(0, 12)   # per-run name: the series must be this run's
 $metricValue = Get-Random -Minimum 1 -Maximum 1000000
 $nowNs = [string]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() * 1000000L)
 $serviceName = 'otel-smoke'
@@ -136,11 +136,12 @@ function Wait-Span([string]$id, [int]$timeoutSec) {
 function Wait-Metric([string]$name, [int]$timeoutSec) {
     $deadline = (Get-Date).AddSeconds($timeoutSec)
     # Prometheus normalizes OTLP names: dots/other separators -> `_`, and a monotonic sum gains `_total`.
+    # Resource attributes (service.name, harness.smoke.id) do NOT become labels on the OTLP path, so the
+    # series is matched by name only; uniqueness comes from a per-run metric name below.
     $seriesName = ($name -replace '[^a-zA-Z0-9_]', '_') + '_total'
     while ((Get-Date) -lt $deadline) {
         try {
-            $q = $seriesName + '{harness_smoke_id="' + $runId + '"}'
-            $r = Invoke-RestMethod -Uri ('http://127.0.0.1:9090/api/v1/query?query=' + [uri]::EscapeDataString($q))
+            $r = Invoke-RestMethod -Uri ('http://127.0.0.1:9090/api/v1/query?query=' + [uri]::EscapeDataString($seriesName))
             if ($r.data.result -and $r.data.result.Count -gt 0) { return $r }
         } catch { }
         Start-Sleep -Seconds 3
@@ -156,7 +157,7 @@ $prom = Wait-Metric $metricName 90
 $failed = $false
 if ($tempo) { Write-Host "    span found: $($tempo.traces.Count) trace(s)" -ForegroundColor Green }
 else { Write-Host "    FAIL: span not found in Tempo within 60 s" -ForegroundColor Red; $failed = $true }
-if ($prom) { Write-Host "    metric found: $($prom.data.result.Count) series" -ForegroundColor Green }
+if ($prom) { Write-Host "    metric found: $($prom.data.result.Count) series ($metricName)" -ForegroundColor Green }
 else { Write-Host "    FAIL: metric not found in Prometheus within 90 s" -ForegroundColor Red; $failed = $true }
 
 if ($failed) { exit 1 }

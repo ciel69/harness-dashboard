@@ -1,7 +1,11 @@
 # otelcol-contrib 0.165.0 configuration.
 # Task 1 scope: receivers otlp; processors memory_limiter, batch, transform/redact; extension file_storage;
-# exporters prometheusremotewrite -> prometheus and otlp/tempo -> tempo; connector spanmetrics;
+# exporters otlphttp/prometheus -> Prometheus OTLP receiver and otlp/tempo -> tempo; connector spanmetrics;
 # own telemetry on :8888. No signaltometrics and no logs pipeline yet (design D9, added by task 3).
+#
+# Metrics travel over OTLP, not remote-write: on this pin `prometheusremotewrite` has no `sending_queue`,
+# so every point was dropped while Prometheus was down (dropped_items: 20). Prometheus 3.16 accepts OTLP
+# natively (`--web.enable-otlp-receiver`), and `otlphttp` does have a disk-backed `sending_queue`.
 receivers:
   otlp:
     protocols:
@@ -58,11 +62,18 @@ exporters:
       storage: file_storage
       queue_size: 5000
 
-  # 0.165.0: prometheusremotewrite has no sending_queue knob (persistent queue is on the
-  # otlp/tempo exporter, where the file_storage-backed queue proves R6.2). See docs/otel-stack.md.
-  prometheusremotewrite:
-    endpoint: http://prometheus:9090/api/v1/write
-    resource_to_telemetry_conversion:
+  # Metrics go to Prometheus' native OTLP receiver (v3.16, --web.enable-otlp-receiver in compose.yaml).
+  # Unlike prometheusremotewrite on 0.165.0, otlphttp has a real sending_queue. It must be disk-backed:
+  # an in-memory queue is flushed on collector shutdown (`interrupted due to shutdown`, dropped_items: 20),
+  # so only `storage: file_storage` makes points survive both a Prometheus outage and a collector restart.
+  # See docs/otel-stack.md "Сценарий очереди".
+  otlphttp/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+    sending_queue:
+      storage: file_storage
+      num_consumers: 4
+      queue_size: 2000
+    retry_on_failure:
       enabled: true
 
 service:
@@ -85,4 +96,4 @@ service:
     metrics:
       receivers: [otlp, spanmetrics]
       processors: [memory_limiter, batch]
-      exporters: [prometheusremotewrite]
+      exporters: [otlphttp/prometheus]
