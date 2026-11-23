@@ -267,6 +267,19 @@ def prom_value(expr: str) -> float | None:
     return float(result[0]["value"][1]) if result else None
 
 
+def prom_probe_values(label: str) -> set:
+    """Values of `label` carried only by this harness's own synthetic probes.
+
+    Read from the series selector rather than the label index, because the label index cannot be
+    filtered: everything with `job="otel-accept-probe"` is test residue, never producer data.
+    """
+    try:
+        data = prom_get('/api/v1/series', {'match[]': '{job="otel-accept-probe"}'})
+    except Exception:
+        return set()
+    return {(row or {}).get(label) for row in (data.get("data") or []) if (row or {}).get(label)}
+
+
 def prom_label_values(label: str) -> list[str]:
     data = prom_get("/api/v1/label/%s/values" % label)
     if data.get("status") != "success":
@@ -649,8 +662,12 @@ def check_dispatch_invariants(runtime: str, session_id: str, verbose: bool) -> l
     lines.append("DISPATCH_SPANS %d, each with harness.exit_code" % dispatch_count)
 
     # Disjointness: no value may be both a session id and a task key.
-    session_values = set(prom_label_values("session_id"))
-    task_values = set(prom_label_values("harness_task_key"))
+    # The negative test in this same file injects a synthetic series whose `session_id` deliberately
+    # equals a task key; it carries `job="otel-accept-probe"` and must not count as a real collision,
+    # or the positive assertion fails on the harness's own residue (measured: that is exactly what
+    # happened on 23 Nov, and the probe was left in the live store).
+    session_values = set(prom_label_values("session_id")) - prom_probe_values("session_id")
+    task_values = set(prom_label_values("harness_task_key")) - prom_probe_values("harness_task_key")
     shared = session_values & task_values
     if shared:
         raise Failed("session_id and harness_task_key share values: %s" % sorted(shared)[:5])
