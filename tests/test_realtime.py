@@ -345,6 +345,80 @@ class EndpointTests(unittest.TestCase):
         self.assertFalse(thread.is_alive(), "closing a connection left its reader blocked")
         self.assertEqual(answers, [CLOSED])
 
+    # -- 10.2: every subscriber sees every change ---------------------------- #
+
+    def test_two_subscribers_each_see_one_change_once(self):
+        """Requirement 10.2: a shared watcher, two streams, one change each.
+
+        The bug this pins: the watcher's `changed` flag is *shared*, so the first
+        subscriber to poll clears it and the second one polling the same tick
+        sees `changed` False and misses the change. The fix is a per-subscriber
+        revision - the watcher's `revision` is monotonic and each stream compares
+        it against its own `last_revision`, so the second stream's comparison
+        still sees a revision above what it last sent.
+
+        The proof is two real streams, one change, and counting `invalidate`
+        frames per stream: both must arrive, and each exactly once. Then a second
+        period with no change must produce *no* `invalidate` on either - the
+        per-subscriber revision does not re-announce the change it already sent.
+        `hold`'s own `last_revision` is what fails here if the shared flag is
+        restored (it would drop the second stream's frame), so the assertion is
+        about the second stream's `invalidate`, not about a private counter.
+        """
+        first = self.open()
+        second = self.open()
+        self.assertEqual(first.frame()["type"], protocol.HELLO)
+        self.assertEqual(second.frame()["type"], protocol.HELLO)
+        self.assertEqual(self.bus.count(), 2)
+
+        # One change after both opened: the shared flag moves and the first
+        # stream to open a poll clears it.
+        touch(self.paths["ledger"])
+        first_seen = first.until(protocol.INVALIDATE)
+        second_seen = second.until(protocol.INVALIDATE)
+        self.assertIn(protocol.INVALIDATE, [m["type"] for m in first_seen],
+                      "the first subscriber saw no invalidate")
+        self.assertIn(protocol.INVALIDATE, [m["type"] for m in second_seen],
+                      "the second subscriber missed the change (shared flag)")
+
+        # Neither re-announces it: one change, one notification each.
+        idle_first = first.until(protocol.INVALIDATE, timeout=2.0)
+        idle_second = second.until(protocol.INVALIDATE, timeout=2.0)
+        self.assertEqual([m for m in idle_first if m["type"] == protocol.INVALIDATE], [],
+                         "the first subscriber re-announced an unchanged tick")
+        self.assertEqual([m for m in idle_second if m["type"] == protocol.INVALIDATE], [],
+                         "the second subscriber re-announced an unchanged tick")
+
+    def test_a_late_subscriber_gets_the_change_it_missed(self):
+        """Requirement 10.2, mid-stream: a stream that joins learns the current revision.
+
+        A subscriber that opened *before* a change must be told about it; a
+        subscriber that opens *after* the change never saw the tick and must not
+        be told (its `hello` already carries the new revision, so a reload of the
+        same state would be the "wake-up that is not a change" requirement 2.4
+        forbids). So the behaviour implemented here is: the per-subscriber
+        `last_revision` is seeded from the `hello` the stream opened on, and only
+        a later, higher revision is announced to that stream. The late subscriber
+        is shown to be current by its `hello` revision being the watcher's, and
+        by the next poll not repeating the older change.
+        """
+        early = self.open()
+        self.assertEqual(early.frame()["type"], protocol.HELLO)
+
+        touch(self.paths["ledger"])
+        early_seen = early.until(protocol.INVALIDATE)
+        self.assertIn(protocol.INVALIDATE, [m["type"] for m in early_seen])
+
+        late = self.open()
+        hello = late.frame()
+        self.assertEqual(hello["type"], protocol.HELLO)
+        self.assertEqual(hello["revision"], self.watcher.revision,
+                         "a late subscriber's hello did not carry the current revision")
+        # The change already happened before it arrived: no invalidate for it.
+        stale = late.until(protocol.INVALIDATE, timeout=2.0)
+        self.assertEqual([m for m in stale if m["type"] == protocol.INVALIDATE], [],
+                         "a late subscriber was re-told a change its hello already named")
+
     def test_an_idle_stream_sends_a_ping_within_the_period(self):
         """Requirement 1.4: an idle stream is pinged, not dropped.
 

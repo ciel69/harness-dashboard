@@ -156,6 +156,13 @@ class Watcher:
         `stamps` map that names the files and their `(mtime_ns, size)` - enough
         for a caller to log what moved without a second read. Safe from several
         threads at once: see the class's "Thread safety".
+
+        `changed` is about the watcher, not about a reader: it says the revision
+        moved on **this** tick, and a second caller polling after it will see
+        `changed` False with the same revision. A stream must therefore compare
+        the revision against its own (see `sse.hold`'s `last_revision`), never
+        trust the shared flag - one reader clearing it must not hide the change
+        from the next.
         """
         current = fingerprint(self.db, self.paths)
         with self._lock:

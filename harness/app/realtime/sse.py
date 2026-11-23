@@ -137,22 +137,30 @@ def hello_of(state, stamp=None):
                                    state.get("journal", False), now_iso(stamp))
 
 
-def change_of(state, stamp=None):
+def change_of(state, stamp=None, seen=None):
     """The `invalidate` for a tick that reported a change, or `None`.
 
     `protocol.sections_for` owns the map from a producer's file name to the
-    registry's section keys. A tick with `changed` false sends nothing
-    (requirement 2.4), and so does a change that names no section: an
-    `invalidate` with an empty list is a wake-up the client cannot act on, and a
-    first tick over unchanged state is exactly that case.
+    registry's section keys. A tick that reports no change *for this reader*
+    sends nothing (requirement 2.4), and so does a change that names no section:
+    an `invalidate` with an empty list is a wake-up the client cannot act on, and
+    a first tick over unchanged state is exactly that case.
+
+    `seen` is the revision this reader has already been told about (its own
+    `last_revision`, requirement 10.2). When the tick's `revision` is not above
+    it, the tick is not a change for this reader and nothing is sent - the shared
+    `changed` flag is deliberately not read here: the first subscriber to poll
+    clears it and the second would then miss the tick.
     """
-    if not state.get("changed"):
+    revision = state.get("revision") or 0
+    if seen is not None and revision <= seen:
+        return None
+    if seen is None and not state.get("changed"):
         return None
     sections = protocol.sections_for(state.get("stamps") or {})
     if not sections:
         return None
-    return protocol.invalidate_envelope(state.get("revision") or 0, sections,
-                                        now_iso(stamp))
+    return protocol.invalidate_envelope(revision, sections, now_iso(stamp))
 
 
 def ping_of(state, stamp=None):
@@ -182,11 +190,22 @@ def hold(stream, subscriber, watch, first, stamp=None, clock=None,
     `handlers/events.py`). Nothing else in this loop knows the transport, so one
     loop serves both and they cannot drift apart. Cleanup is not this function's:
     call `finish(bus, subscriber)` in a `finally`.
+
+    **Every subscriber sees every change (requirement 10.2).** The loop keeps its
+    own `last_revision`, seeded from the `hello` tick the caller already made
+    (`first` carries the revision this stream opened at), and a tick is a change
+    *for this stream* exactly when `state["revision"]` is greater than it. The
+    shared `changed` flag is never read here: the first stream to poll clears it,
+    and a second stream would then never see that tick. After an `invalidate` is
+    written, `last_revision` folds forward to that tick's revision - only once
+    the frame is out, so a broken socket leaves it where it was and the change is
+    re-offered on the next tick instead of vanishing.
     """
     sending = writer or write
     clock = clock or dt.datetime.now
     if not sending(stream, first):
         return True
+    last_revision = first.get("revision") or 0
     announced = set()
     last_ping = clock()
     while True:
@@ -206,11 +225,12 @@ def hold(stream, subscriber, watch, first, stamp=None, clock=None,
         # announced here once and remembered, so the next poll does not repeat
         # it; then liveness, which the same tick stamps with its revision.
         state = watch()
-        change = change_of(state, stamp)
+        change = change_of(state, stamp, seen=last_revision)
         if change is not None and _key(change) not in announced:
             announced.add(_key(change))
             if not sending(stream, change):
                 return True
+            last_revision = max(last_revision, state.get("revision") or 0)
         if _due(last_ping, clock(), ping_every):
             if not sending(stream, ping_of(state, stamp)):
                 return True
