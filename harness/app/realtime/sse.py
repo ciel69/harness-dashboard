@@ -197,9 +197,12 @@ def hold(stream, subscriber, watch, first, stamp=None, clock=None,
     *for this stream* exactly when `state["revision"]` is greater than it. The
     shared `changed` flag is never read here: the first stream to poll clears it,
     and a second stream would then never see that tick. After an `invalidate` is
-    written, `last_revision` folds forward to that tick's revision - only once
-    the frame is out, so a broken socket leaves it where it was and the change is
-    re-offered on the next tick instead of vanishing.
+    written, `last_revision` folds forward to that tick's revision - and only once
+    the frame is out, because the ordering is what makes the sent revision mean
+    "delivered", not merely "attempted". A failed write ends the stream (this
+    function returns `True`), so nothing is re-sent inside this loop; a stream
+    that is opened later starts from its own `hello` revision, not from where this
+    one stopped.
     """
     sending = writer or write
     clock = clock or dt.datetime.now
