@@ -197,7 +197,7 @@ class StateService:
     clock that jumps backwards must not keep a stale memo alive.
     """
 
-    def __init__(self, builder, paths, cache=None, ttl_sec=2.0, now=None, clock=None):
+    def __init__(self, builder, paths, cache=None, ttl_sec=None, now=None, clock=None):
         self.builder = builder
         self.paths = paths
         self.cache = cache
@@ -207,6 +207,11 @@ class StateService:
         self._lock = threading.Lock()
         self._built_at = None      # the clock reading of the memoised build
         self._snapshot = None
+        # The stamps the memoised build was made from. A time bound alone could never
+        # work here: one build takes ~19 s and the old TTL was 2 s, so the memo expired
+        # before the next request and every request paid the full rebuild (measured
+        # 2026-11-23: two consecutive requests, same revision, 20.8 s then 19.5 s).
+        self._stamps = None
 
     # -- the read ----------------------------------------------------------- #
 
@@ -219,16 +224,55 @@ class StateService:
         fresh memo and returns it without calling the builder.
         """
         with self._lock:
-            if self._snapshot is not None and self._is_fresh():
+            stamps = self._content_stamps()
+            if self._snapshot is not None and stamps is not None and stamps == self._stamps:
                 return self._snapshot
             self._snapshot = self.builder.build(self.paths, self.cache)
+            self._stamps = stamps
             self._built_at = self._clock()
             return self._snapshot
+
+    def _content_stamps(self):
+        """`{name: (mtime_ns, size)}` over the state dir a build reads, or `None`.
+
+        The snapshot is built from the state directory: the ledger, the account, the
+        Orca record, the journal database and the few files beside them. Their stamps are
+        enough to tell "nothing changed" from "something did", and they cost one `stat`
+        each - two orders of magnitude cheaper than the build they guard.
+
+        `None` means "cannot tell": a cache must never break the endpoint, so a
+        directory that vanishes mid-walk gives one rebuild where raising would give a
+        500 on every request.
+        """
+        try:
+            state_dir = (self.paths or {}).get("state_dir")
+            if not state_dir or not os.path.isdir(state_dir):
+                return None
+            stamps = {}
+            for name in sorted(os.listdir(state_dir)):
+                full = os.path.join(state_dir, name)
+                if not os.path.isfile(full):
+                    continue
+                try:
+                    info = os.stat(full)
+                except OSError:
+                    continue
+                stamps[name] = (info.st_mtime_ns, info.st_size)
+            return stamps
+        except Exception:
+            return None
 
     # -- freshness ---------------------------------------------------------- #
 
     def _is_fresh(self):
-        """True when the memoised build is still inside its TTL."""
+        """True when the optional time ceiling, if one was given, still allows the memo.
+
+        Content decides freshness now (`_content_stamps` in `snapshot`); this answers
+        the older question for a caller that passes `ttl_sec` explicitly. The default is
+        `None`: no time bound, the memo lives until a stamp moves.
+        """
         if self._built_at is None:
             return False
+        if self.ttl_sec is None:
+            return True
         return (self._clock() - self._built_at) < self.ttl_sec

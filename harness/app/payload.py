@@ -38,6 +38,7 @@ module's own - they read the `Snapshot` and nothing else.
 from __future__ import annotations
 
 import os
+import threading
 
 from harness.app.container import build_service
 from harness.app.service import revision_of
@@ -70,9 +71,69 @@ def build_payload(ctx, sections=None):
     db_path = paths.get("db") or os.path.join(state_dir, DB_FILE)
     resolved = dict(paths, pricing=pricing_path, account=account_path, db=db_path)
 
+    # `build_service` builds a service for this request alone, so a memo inside it can
+    # never be reused: the object dies with the response. That is why the old 2-second
+    # TTL never helped - and why one build costs ~19 s on every single request (measured
+    # 2026-11-23: 20.8 s, then 19.5 s on the unchanged state). The memo therefore lives
+    # here, keyed by the stamps of the state directory a build reads.
+    stamps = _content_stamps(state_dir)
+    if stamps is not None:
+        with _MEMO_LOCK:
+            cached = _MEMO.get("entry")
+            if cached is not None and cached[0] == stamps:
+                payload = cached[1]
+                return select_sections(payload, sections)
     service = build_service(resolved, now=ctx.now, cache=ctx.cache)
     payload = assemble(service.snapshot(), resolved, ctx, state_dir)
+    if stamps is not None:
+        with _MEMO_LOCK:
+            _MEMO["entry"] = (stamps, payload)
     return select_sections(payload, sections)
+
+
+# One build behind one lock, reused while the state directory is unchanged. `None` as a
+# key means "cannot tell" and is never stored, so an unreadable state dir costs a rebuild
+# rather than a 500 - a cache must not be able to break the endpoint.
+_MEMO = {"entry": None}
+_MEMO_LOCK = threading.Lock()
+
+
+def _content_stamps(state_dir):
+    """`{name: (mtime_ns, size)}` over the files a build reads, or `None`.
+
+    The snapshot is built from the state directory - the ledger, the account, the Orca
+    record, the journal database and the files beside them - so their stamps are enough
+    to tell "nothing changed" from "something did", at one `stat` each.
+    """
+    try:
+        if not state_dir or not os.path.isdir(state_dir):
+            return None
+        stamps = {}
+        for name in sorted(os.listdir(state_dir)):
+            # A SQLite WAL and its shm file change on *every* read, so stamping them
+            # would defeat the cache exactly when it should hit: measured 2026-11-23,
+            # three requests over unchanged content took 17.7 / 17.5 / 17.7 s with the
+            # wal in the key. Offsets and locks are the same kind of noise.
+            if name.endswith(("-wal", "-shm", ".offset", ".lock")):
+                continue
+            # The spool is appended to *by the build itself* (`telemetry/live.py` reads
+            # it as the pass runs), so stamping it would defeat the cache by
+            # construction: measured 2026-11-23, this single file moved on every
+            # request and kept the memo from ever hitting. Its content still reaches
+            # the payload through the journal database, which IS in the key.
+            if name == "harness-spans.jsonl":
+                continue
+            full = os.path.join(state_dir, name)
+            if not os.path.isfile(full):
+                continue
+            try:
+                info = os.stat(full)
+            except OSError:
+                continue
+            stamps[name] = (info.st_mtime_ns, info.st_size)
+        return stamps or None
+    except Exception:
+        return None
 
 
 def rows_of(snapshot):
