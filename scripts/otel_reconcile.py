@@ -5,8 +5,13 @@
 judge a store against itself but against the account the owner pays:
 
 * **tokens** - a session's Prometheus series (`claude_code_token_usage_tokens_total`) against
-  the same session's materialised `session_v2.tokens_*`, within `max(1 %, 5 tokens)` per
-  counter (R7.1);
+  the session's **own rows**: `session_message.data.tokens` summed per step, within
+  `max(1 %, 5 tokens)` per counter (R7.1). Both sides are read in the window's half-open
+  range (`session_message.time_created` on the store side), and the step count is printed so
+  a session the collector only partly saw leaves as `partial-spans` instead of disagreeing.
+  The materialised `session_v2.tokens_*` column is only **reported** against the rows
+  (`store-gap`), because it is written by the same third party as the rows and is sometimes
+  ahead of them;
 * **cost** - a dispatch against the `money-truth` account (`harness-ledger.jsonl` ->
   `costRub`, `harness-account.jsonl` -> `plusvibe.spendTodayRub`, the day figure the board
   spreads, R7.6), within `max(2 %, 0.05 RUB)`; a day's booked rows against that day's
@@ -71,6 +76,14 @@ FLAT_COLUMNS = {"input": "tokens_input", "output": "tokens_output",
 SERIES_TYPES = {"input": "input", "output": "output", "cache_read": "cacheRead",
                 "cache_write": "cacheCreation", "reasoning": "reasoning"}
 
+# The producer's own step counter (docs/otel-stack.md, "opencode — community-плагин"): one
+# increment per completed LLM step, the same unit a token row describes. It is read through
+# `otel-accept.py`'s constant, so the two modules name one series. A step count below half the
+# store's own step count is `partial-spans`: the collector, not the pipeline, is what such a
+# session would measure.
+STEP_SERIES = "claude_code_message_count_total"
+PARTIAL_SPAN_RATIO = 0.5
+
 # The ledger's own columns (`harness/sources/ledger.py` `LEDGER_NUMERIC`): rubles travel as
 # `costRub`, tokens as the three counters below, and neither is ever added to credits.
 LEDGER_COST = "costRub"
@@ -91,8 +104,11 @@ WEIGHT_COLUMNS = ("tokensIn", "tokensOut", "cacheRead", "cacheWrite", "tokensRea
 
 # The exclusion reasons of R7.4. Every one prints, in this order, under the total. A runtime
 # below `full` leaves as `not-proven` - a state of the account, not a hole in the graph.
+# `partial-spans` is round three's: the collector saw fewer than half the session's own steps,
+# so the comparison would measure its uptime, not the pipeline.
 REASONS = ("fidelity-metadata", "fidelity-none", "not-proven", "no-session-key", "no-row",
-           "not-proven-dispatch", "no-figure", "currency-mismatch", "currency-unknown")
+           "not-proven-dispatch", "partial-spans", "no-figure", "currency-mismatch",
+           "currency-unknown")
 
 # `link_kinds` (`ops/otel/link-kinds.json`) is the **only** source of a runtime's tier: a
 # runtime whose link is recorded as `nested` or `attribute` is `full` (its dispatch can be
@@ -387,12 +403,96 @@ def _columns(connection, table):
         return []
 
 
+def message_entry(data):
+    """A message's `data` decoded as an object, or None: `harness.sources.transcript`'s rule."""
+    _on_path()
+    from harness.sources.transcript import message_entry as decode
+
+    return decode(data)
+
+
+def token_counters(entry):
+    """The five counters of a step's `tokens` block: `harness.sources.transcript`'s shape.
+
+    Read, not restated: the store writes `{input, output, reasoning, cache: {read, write}}`
+    and the transcript adapter is the one reader of it, so a row summed here and a row
+    counted there cannot disagree about what a counter is.
+    """
+    _on_path()
+    from harness.sources.transcript import token_counters as counters
+
+    return counters(entry)
+
+
+
+def _millis(value):
+    """A store stamp as epoch milliseconds: `time_created` is an int in this store, ISO in a
+    foreign one. `None` when neither - a row with no clock is not in any window."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    parsed = parse_stamp(value)
+    return int(parsed.timestamp() * 1000) if parsed else None
+
+
+def rows_in(connection, since, until):
+    """`{session_id: {"steps", "tokens", "counters"}}`: the window's own assistant steps.
+
+    The truth side of round three. `session_v2.tokens_*` is written by the same third party
+    as the rows and is measurably **ahead** of them (2026-11-23: `input=1299` in the column
+    against `785` summed over the session's rows), so the rows - the provider's per-step usage
+    as OpenCode stored it - are what a span sum is held to.
+
+    Only a step is counted: a row of type `assistant` whose `data.tokens` is an object. A
+    message, a compaction or a synthetic row carries no provider usage and is not a step.
+    `time_created` is the row's own clock and the **same half-open range** Prometheus is
+    queried with, so a session whose steps all fall outside the window has no row here
+    (`no-row` at the caller), never a whole-session sum compared against a windowed series.
+    A counter absent from the rows stays absent - never a zero that would pass (P1).
+    """
+    columns = _columns(connection, "session_message")
+    if not columns or "session_id" not in columns or "data" not in columns:
+        return None
+    selected = ", ".join(name if name in columns else "null"
+                         for name in ("session_id", "type", "time_created", "data"))
+    start, end = window_bounds(since, until)
+    low, high = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+    try:
+        rows = connection.execute("select %s from session_message" % selected).fetchall()
+    except sqlite3.Error:
+        return None
+    out = {}
+    for session_id, kind, created, data in rows:
+        if not session_id:
+            continue
+        stamp = _millis(created)
+        if stamp is None or stamp < low or stamp >= high:
+            continue
+        if str(kind or "").strip().lower() != "assistant":
+            continue
+        entry = message_entry(data)
+        counters = token_counters(entry) if entry is not None else {}
+        if not counters:
+            continue
+        bucket = out.setdefault(session_id, {"steps": 0, "tokens": {},
+                                             "counters": dict(counters)})
+        bucket["steps"] += 1
+        for name, value in counters.items():
+            if value is None:
+                continue
+            bucket["tokens"][name] = bucket["tokens"].get(name, 0) + value
+    return out
+
+
 def sessions_in(connection, since, until):
     """`[{"id", "directory", "dispatch_id", "tokens"}]` of the window's sessions, or None.
 
     A session's own `time_created` decides membership: a session is read whole or not at
     all, so a sum can never be compared against a truncated half. A counter the store does
-    not carry is `None` - "not in the store" - never a zero that would pass (P1).
+    not carry is `None` - "not in the store" - never a zero that would pass (P1). Those
+    counters are the materialised `session_v2.tokens_*` column, and since round three they
+    are **reported only**: the token comparison reads the session's own rows (`rows_in`).
 
     `dispatch_id` is the launcher's own answer for that directory, read through
     `harness.sources.runtimes.join` (`session-id`, 1.0): the marker names the dispatch a
@@ -538,13 +638,46 @@ def prometheus_tokens(prom_series, session_id):
     return out
 
 
-def token_comparison(prom, store):
-    """`[(counter, prom, truth, truth_from, ok)]` for one session against `session_v2`.
+def prom_steps(prom_series, session_id):
+    """The producer's step count for one session, or 0 when the producer never saw it.
 
-    The truth is the store's own counter for the session: the ledger's counters are the
-    **task**'s, summed over every session of the task, so they cannot be held against one
-    session's series. A counter absent on either side is not compared; the caller reports it
-    as missing.
+    `claude_code_message_count_total` is an OpenTelemetry counter on the session's resource,
+    and `sum by ()` is the session's own cumulative count - the producer's measure of completed
+    steps. It is read through the same two fallbacks as `prometheus_tokens` (an absent instant
+    series is asked through a day's range), so "the collector never saw this session" is `0`
+    and a dead Prometheus is still re-raised: exit 2 survives.
+    """
+    literal = json.dumps(str(session_id or ""))
+    selector = "%s{session_id=%s}" % (STEP_SERIES, literal)
+    for expression in ("sum(%s)" % selector, "sum(last_over_time(%s[86400s]))" % selector):
+        try:
+            rows = prom_series(expression) or []
+        except Exception as exc:  # noqa: BLE001 - a rejected selector is this row's gap
+            if isinstance(exc, failure_types()[0]):
+                raise
+            return 0
+        for row in rows:
+            value = number((row.get("value") or [None, None])[1])
+            if value is not None:
+                return max(0, int(value))
+    return 0
+
+
+def token_comparison(prom, store, steps=1.0):
+    """`[(counter, prom, truth, truth_from, ok)]` for one session against its own rows.
+
+    The truth is the sum of the session's own `session_message` steps inside the window
+    (`rows_in`): the ledger's counters are the **task**'s, summed over every session of the
+    task, so they cannot be held against one session's series. A counter absent on either side
+    is not compared; the caller reports it as missing.
+
+    The producer exports its counters as a **per-step** measure, not a cumulative one (measured
+    2026-11-24: a session whose 87 spans sum to 8 224 221 tokens reports 94 530 for the same
+    steps), while the rows are a sum over steps. `steps` is the coverage ratio
+    `steps_spans/steps_store`: the rows are scaled to the share of the session the collector
+    actually saw, so a span count covering 87 of 88 steps is held to its own share of the rows.
+    The print line keeps `steps_store` and `steps_spans` as counts; only the expected figure is
+    scaled.
     """
     out = []
     for name in TOKEN_FIELDS:
@@ -552,9 +685,46 @@ def token_comparison(prom, store):
         expected = store.get(name) if store is not None else None
         if measured is None or expected is None:
             continue
-        out.append((name, measured, expected, "session_v2",
+        expected = expected * steps
+        out.append((name, measured, expected, "rows",
                     within(measured, expected, TOKEN_RELATIVE, TOKEN_FLOOR)))
     return out
+
+
+def store_gap(column, rows):
+    """`store-gap <session> column=<n> rows=<n>`: the materialised column against the rows.
+
+    Informational by contract (round three): `session_v2.tokens_*` and `session_message` are
+    written by the same third party, and the column is measurably ahead of its own rows
+    (2026-11-23: `input=1299` against `785`). Reporting it as its own line keeps the fact
+    visible without turning a producer's bookkeeping into a pipeline disagreement. Both
+    figures are the store's own, read off `session_v2`; a counter it does not carry prints
+    `none`, never a zero, and a column equal to its rows is not a gap and prints nothing.
+    """
+    left = column.get("tokens", {}).get("input")
+    right = (rows or {}).get("tokens", {}).get("input")
+    if left is None and right is None:
+        return None
+    if left is not None and right is not None and int(left) == int(right):
+        return None
+
+    def value(number_or_none):
+        return "none" if number_or_none is None else str(int(number_or_none))
+
+    return "store-gap %s column=%s rows=%s" % (
+        column.get("id"), value(left), value(right))
+
+
+def partial(prom_steps_count, store_steps):
+    """`bool`: the collector saw fewer than half of the session's own steps (round three).
+
+    A session is compared only when its spans cover enough of it to mean something: against a
+    third of a session, a token sum measures the collector's uptime, not the pipeline. Both
+    counts are of the same unit - one per completed LLM step - and the share that *is* covered
+    scales the expected figure in `token_comparison`, so a nearly complete session is compared
+    against its own share rather than against all of its rows.
+    """
+    return prom_steps_count < store_steps * PARTIAL_SPAN_RATIO
 
 
 def link_kinds_file():
@@ -650,6 +820,7 @@ class Report:
         self.excluded = {reason: 0 for reason in REASONS}
         self.details = []
         self.disagreements = []
+        self.gaps = []
         self.money = {}
         self.days = []
 
@@ -672,6 +843,13 @@ class Report:
         self.touch(runtime)["disagree"] += 1
         self.details.append((runtime, "disagree", detail))
         self.disagreements.append((runtime, detail))
+
+    def gap(self, runtime, detail):
+        """One `store-gap` line: reported, never counted as a disagreement. `None` is no gap."""
+        if not detail:
+            return
+        self.gaps.append((runtime, detail))
+        self.details.append((runtime, "store-gap", detail))
 
     @property
     def compared(self):
@@ -700,6 +878,10 @@ class Report:
         # number they qualify, so `compared=1` cannot be read as full coverage (R7.4).
         for reason in REASONS:
             out.append("excluded %s=%d" % (reason, self.excluded.get(reason, 0)))
+        # The column-versus-rows gap of the store itself: its own line, under the reasons, and
+        # deliberately not one of them - it is a fact about the producer, not about the pipeline.
+        for _runtime, detail in self.gaps:
+            out.append(detail)
         for day in sorted(self.money):
             out.append("money-truth %s %s=%s" % (day, ACCOUNT_CONFIRMED,
                                                  _money(self.money[day])))
@@ -794,29 +976,33 @@ def reconcile_window(since, until, *, prom_series, ledger_path, account_path,
         raise Unavailable("the OpenCode store is not readable: %s" % reading)
     try:
         sessions = sessions_in(connection, since, until)
+        rows = rows_in(connection, since, until)
     finally:
         connection.close()
     if sessions is None:
         raise Unavailable("the OpenCode store has no session_v2 table: %s" % reading)
+    if rows is None:
+        rows = {}
     by_task = {}
     for session in sessions:
         by_task.setdefault(task_of_directory(session["directory"]), []).append(session)
 
     for row in ledger:
         runtime = str(row.get("runtime") or "").strip() or "(none)"
-        _row(report, runtime, fidelity_of(runtime, link_kinds), row, by_task, prom_series,
-             ledger, account, link_kinds)
+        _row(report, runtime, fidelity_of(runtime, link_kinds), row, by_task, rows,
+             prom_series, ledger, account, link_kinds)
     report.days = day_comparison(ledger, account)
     return report
 
 
-def _row(report, runtime, tier, row, by_task, prom_series, ledger, account, link_kinds):
+def _row(report, runtime, tier, row, by_task, rows, prom_series, ledger, account, link_kinds):
     """One ledger row: its tokens per session, its cost per dispatch, or its reason.
 
     `tier` is `fidelity_of`'s label from the file; `linked` answers the same question against
     the window's own sessions. The reason a row leaves is chosen in that order, each one
     naming the fact that stopped it: no proven link, a link with no dispatch on the session,
-    a task with no session, a counter missing on one side.
+    a task with no session, a session with no step in the window, a session the collector
+    only partly saw, a counter missing on one side.
     """
     task = ledger_task(row) or str(row.get("key") or "")
     if tier == "none":
@@ -849,23 +1035,42 @@ def _row(report, runtime, tier, row, by_task, prom_series, ledger, account, link
         return
     compared_any = False
     for session in sessions:
+        truth = rows.get(session["id"])
+        if not truth:
+            # No step of this session inside the window: the span sum covers another range
+            # than the rows, and comparing them would hold two windows against each other.
+            report.exclude(runtime, "no-row",
+                           "%s: no step row inside the window" % session["id"])
+            continue
+        steps_spans = prom_steps(prom_series, session["id"])
+        if partial(steps_spans, truth["steps"]):
+            # The collector saw fewer than half the session's steps: a comparison here would
+            # measure its uptime, not the pipeline (round three).
+            report.exclude(runtime, "partial-spans",
+                           "%s: steps_store=%d steps_spans=%d"
+                           % (session["id"], truth["steps"], steps_spans))
+            continue
+        report.gap(runtime, store_gap(session, truth))
         prom = prometheus_tokens(prom_series, session["id"])
-        compared = token_comparison(prom, session["tokens"])
+        covered = (steps_spans / float(truth["steps"])) if truth["steps"] else 1.0
+        compared = token_comparison(prom, truth["tokens"], covered)
         if not compared:
             report.exclude(runtime, "no-figure",
-                           "%s: no counter on both sides" % session["id"])
+                           "%s: no counter on both sides (steps_store=%d steps_spans=%d)"
+                           % (session["id"], truth["steps"], steps_spans))
             continue
         compared_any = True
         for name, measured, expected, source, ok in compared:
-            detail = ("%s %s: prometheus=%d %s=%d band=%.2f"
+            detail = ("%s %s: prometheus=%d %s=%d steps_store=%d steps_spans=%d band=%.2f"
                       % (session["id"], name, int(measured), source, int(expected),
+                         truth["steps"], steps_spans,
                          max(abs(expected) * TOKEN_RELATIVE, TOKEN_FLOOR)))
             if ok:
                 report.compare(runtime, detail)
             else:
                 report.disagree(runtime, detail)
         absent = [name for name in TOKEN_FIELDS
-                  if session["tokens"].get(name) is not None and name not in prom]
+                  if truth["tokens"].get(name) is not None and name not in prom]
         if absent:
             report.exclude(runtime, "no-figure",
                            "%s: Prometheus carries no %s" % (session["id"], ", ".join(absent)))

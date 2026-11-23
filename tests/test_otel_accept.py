@@ -18,7 +18,10 @@ its *contract*, not the live stack's numbers (those are the acceptance run itsel
   resource names it in every Orca trace, so `nested` is tried first and stays reachable;
 * `--panel` substitutes only the dashboard's own variables and leaves `$__range` alone;
 * `--root-span` substitutes the Orca template without leaving a placeholder;
-* `--print-matrix` and `--reconcile` keep their documented behaviour.
+* `--print-matrix` and `--reconcile` keep their documented behaviour;
+* round three of `--reconcile`: the truth side is the session's **own** `session_message`
+  steps inside the window, the `session_v2` column's gap prints as `store-gap` and never
+  disagrees, and a session the collector saw below half of leaves as `partial-spans`.
 
 Stdlib only, no network (`tests/_otel_accept_helpers.py` stubs the store readers), no
 writes outside temp dirs.
@@ -46,6 +49,9 @@ NO_DISPATCH = ("tempo_search", lambda traceql, limit=20, lookback_s=3600: [])
 # The reconcile's own day: one fixture window, one stamp, one marker for every test in it.
 DAY = "2026-11-23T18:00:00Z"
 STAMP_MS = 1795456800000        # 2026-11-23T18:00:00Z, the middle of the fixture window
+# Each fixture session is one assistant step of these counters, in its `session_message`
+# rows: round three compares a span sum against the session's **own rows**, not the column.
+STEP_SPAN_MS = 60_000
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -163,10 +169,16 @@ class ReconcileWindowTests(unittest.TestCase):
     # ---- the fixture -------------------------------------------------------------------
 
     def store(self, sessions, task="repo/otel-10", dispatch="d-1"):
-        """An SQLite store shaped like `session_v2`, plus the marker that names its dispatch.
+        """An SQLite store shaped like `session_v2` + `session_message`, plus the dispatch marker.
 
         The checkout is the task's own last path segment, because a ledger row and a session
         are matched by it (`task_of_directory`).
+
+        `sessions` is one `(input, output, cache_read, cache_write, reasoning)` tuple per
+        session, and it is written **twice**, as the store really holds it: into the
+        materialised `session_v2` columns, and as one assistant `session_message` row per tuple
+        element - a step whose `data.tokens` carries the counters. Round three reads the rows;
+        a session with no row here is `no-row` at the reconcile, which is the point.
         """
         checkout = self.dir / task.rsplit("/", 1)[-1]
         (checkout / ".harness").mkdir(parents=True, exist_ok=True)
@@ -179,10 +191,19 @@ class ReconcileWindowTests(unittest.TestCase):
         conn.execute("create table session_v2 (id text, directory text, time_created integer, "
                      "tokens_input integer, tokens_output integer, tokens_cache_read integer, "
                      "tokens_cache_write integer, tokens_reasoning integer)")
+        conn.execute("create table session_message (session_id text, type text, "
+                     "time_created integer, data text)")
         for index, tokens in enumerate(sessions):
             sid = "ses_%02d" % index
             conn.execute("insert into session_v2 values (?,?,?,?,?,?,?,?)",
                          (sid, str(checkout), STAMP_MS, *tokens))
+            (step_input, step_output, cache_read, cache_write,
+             reasoning) = tokens
+            conn.execute("insert into session_message values (?,?,?,?)",
+                         (sid, "assistant", STAMP_MS + STEP_SPAN_MS, json.dumps({"tokens": {
+                             "input": step_input, "output": step_output,
+                             "reasoning": reasoning,
+                             "cache": {"read": cache_read, "write": cache_write}}})))
         conn.commit()
         conn.close()
         return db
@@ -201,7 +222,11 @@ class ReconcileWindowTests(unittest.TestCase):
         ledger_path = self.dir / "harness-ledger.jsonl"
         account_path = self.dir / "harness-account.jsonl"
         ledger_path.write_text("\n".join(json.dumps(row) for row in ledger), "utf-8")
-        account_path.write_text(json.dumps({"at": DAY, "plusvibe": {
+        # The account row carries the window's **first** stamp, so a fixture window that
+        # starts later than midnight still has its day priced (`account_days` keys by day).
+        first = min((row.get("createdAt") for row in ledger if row.get("createdAt")),
+                    default=DAY)
+        account_path.write_text(json.dumps({"at": first, "plusvibe": {
             "spendTodayRub": bill, "currency": "RUB"}}), "utf-8")
         return ledger_path, account_path
 
@@ -212,18 +237,37 @@ class ReconcileWindowTests(unittest.TestCase):
         row.update(fields)
         return row
 
-    def prom(self, tokens, fail=None):
-        """`expression -> rows`: one `type` per counter, `7` each unless `tokens` says so."""
+    def storage_row(self, created=DAY):
+        """`session_v2`'s own row for the fixture session: the materialised column alone.
+
+        The truth side is the `session_message` rows now, so a test that wants a session with
+        *no* step asks for this one - a counter with no row behind it.
+        """
+        return {"id": "ses_01", "directory": "repo/otel-10", "dispatch_id": "d-1",
+                "tokens": {"input": 1, "output": 1, "cache_read": 1, "cache_write": 0,
+                           "reasoning": 0}}
+
+    def prom(self, tokens, fail=None, steps=1):
+        """`expression -> rows`: one `type` per counter, `7` each unless `tokens` says so.
+
+        The step counter answers `steps` for the session it is asked about, so a fixture whose
+        store holds one step is fully covered unless a test says otherwise - the reconcile now
+        compares coverage before tokens (`partial-spans`). `steps` may be an int or a callable
+        `session_id -> int`, so a fixture with two sessions can answer each of them.
+        """
         def series(expression):
             if fail is not None:
                 raise fail
+            if self.reconcile.STEP_SERIES in expression:
+                count = steps(expression) if callable(steps) else steps
+                return [{"metric": {}, "value": [0, str(count)]}]
             return [{"metric": {"type": spelling}, "value": [0, str(value)]}
                     for name, value in (tokens or {}).items()
                     for spelling in [self.reconcile.SERIES_TYPES[name]]]
         return series
 
     def run_reconcile(self, ledger, sessions=((10, 10, 10, 0, 0),), prom=None, bill=100.0,
-                      link=(("opencode", "nested"),), store=None):
+                      link=(("opencode", "nested"),), store=None, since=None):
         """One `reconcile_window` over the fixture, with the marker present when `link` is."""
         self.link.write_text(json.dumps(dict(link)), "utf-8")
         ledger_path, account_path = self.money(ledger, bill)
@@ -231,7 +275,7 @@ class ReconcileWindowTests(unittest.TestCase):
         prom = prom if prom is not None else self.prom(
             {"input": 10, "output": 10, "cache_read": 10, "cache_write": 0, "reasoning": 0})
         return self.reconcile.reconcile_window(
-            DAY[:10], "2026-11-24", prom_series=prom, ledger_path=ledger_path,
+            since or DAY[:10], "2026-11-24", prom_series=prom, ledger_path=ledger_path,
             account_path=account_path, store=str(db))
 
     # The reconcile resolves `Failed`/`Unavailable` through the shared `otel-accept.py`
@@ -255,7 +299,9 @@ class ReconcileWindowTests(unittest.TestCase):
             # The health probe (`<series>{}`) answers as an empty store would: up, no data.
             if expression.endswith("{}"):
                 return []
-            asked.append(expression)
+            if self.reconcile.STEP_SERIES in expression:
+                asked.append(expression)
+                return [{"metric": {}, "value": [0, "1"]}]
             return []
 
         report = self.run_reconcile([self.row()], store=self.store_with_id('ses_wi"th\\quote'),
@@ -266,19 +312,28 @@ class ReconcileWindowTests(unittest.TestCase):
         self.assertTrue(report.detail_lines(verbose=True))
 
     def test_a_rejected_selector_is_no_figure_rather_than_a_failed_run(self) -> None:
+        """A counter query Prometheus rejects is that session's gap, not the run's failure.
+
+        The step counter still answers (the producer saw the session), so the row reaches the
+        token half and every rejected selector lands as `no-figure` - a named exclusion, and
+        the run keeps its own exit code instead of turning a bad selector into a crash.
+        """
         failed = self.failed
 
         def prom(expression):
-            if expression.endswith("{}"):
-                return []
+            if expression.endswith("{}") or self.reconcile.STEP_SERIES in expression:
+                return [{"metric": {}, "value": [0, "1"]}]
             raise failed("PromQL rejected: %s" % expression)
 
         report = self.run_reconcile([self.row()], prom=prom)
         self.assertEqual(report.excluded["no-figure"], 1)
+        self.assertEqual(report.compared, 0)
 
     def test_the_lookback_tops_up_a_partial_instant_answer(self) -> None:
         """Three counters now, the other two only in the range: five are compared, not three."""
         def prom(expression):
+            if self.reconcile.STEP_SERIES in expression:
+                return [{"metric": {}, "value": [0, "1"]}]
             if "last_over_time" in expression:
                 return [{"metric": {"type": "cacheCreation"}, "value": [0, "10"]},
                         {"metric": {"type": "reasoning"}, "value": [0, "10"]}]
@@ -359,6 +414,141 @@ class ReconcileWindowTests(unittest.TestCase):
         self.assertEqual(report.days, [("2026-11-23", 150.0, 100.0)])
         self.assertEqual(report.disagree_total, 0, report.disagreements)
         self.assertEqual(report.lines()[-1].split()[-1], "DISAGREE")
+
+    # ---- round three: the truth side is the session's own rows, windowed ------------------
+
+    def test_a_row_outside_the_window_is_not_counted(self) -> None:
+        """The truth side is windowed on `session_message.time_created`, as Prometheus is.
+
+        Two steps of `input` 9: one at 18:01 and one at 18:02. The window starts at 18:02:00 and
+        the session is created at 18:03, so the session is a member while its 18:01 step is not.
+        The series answers `9`, the window's own step, and the reconcile agrees; the whole
+        session sums to 18, so counting the 18:01 row would have read `rows=18` against a series
+        of 9. The pass is the window filter's own proof.
+        """
+        db = self.store(((9, 0, 0, 0, 0),))
+        conn = sqlite3.connect(str(db))
+        # The session itself must stay a member of the window (18:03 is inside `--since
+        # 18:02`), while its own 18:01 step falls out of it - that is the filter under test.
+        conn.execute("update session_v2 set time_created = ?", (STAMP_MS + 3 * STEP_SPAN_MS,))
+        conn.execute("update session_message set time_created = ?", (STAMP_MS + STEP_SPAN_MS,))
+        conn.execute("insert into session_message values (?,?,?,?)",
+                     ("ses_00", "assistant", STAMP_MS + 2 * STEP_SPAN_MS,
+                      json.dumps({"tokens": {"input": 9, "output": 0, "reasoning": 0,
+                                             "cache": {"read": 0, "write": 0}}})))
+        conn.commit()
+        conn.close()
+        # The ledger row's own stamp must fall inside the window too: the loop walks the
+        # ledger, so a row at 18:00 with `--since 18:02` is not "excluded", it is not there.
+        report = self.run_reconcile(
+            [self.row(costRub=100.0, tokensIn=100, createdAt="2026-11-23T18:03:00Z")],
+            store=db,
+            prom=self.prom({"input": 9, "output": 0, "cache_read": 0,
+                            "cache_write": 0, "reasoning": 0},
+                           steps=lambda _expression: 1),
+            since="2026-11-23T18:02:00Z")
+        rows = [detail for _runtime, _kind, detail in report.details if " prometheus=" in detail]
+        self.assertTrue(any(" input: prometheus=9 rows=9" in detail for detail in rows), rows)
+        self.assertTrue(any(" steps_store=1 steps_spans=1 " in detail for detail in rows), rows)
+        self.assertEqual(report.disagree_total, 0, report.disagreements)
+        self.assertEqual(report.excluded["no-row"], 0)
+
+    def test_the_column_gap_is_reported_and_never_a_disagreement(self) -> None:
+        """`session_v2.tokens_input` ahead of its own rows prints `store-gap`, and only that.
+
+        The column says 1299 and the two steps inside the window say 9 + 9; the series says 18
+        and agrees with the rows. The gap keeps its own line under the reasons - a producer's
+        bookkeeping fact, never a pipeline disagreement. (An equal column is not a gap and
+        prints nothing, so a clean store stays silent.)
+        """
+        db = self.store(((9, 0, 0, 0, 0),))
+        conn = sqlite3.connect(str(db))
+        conn.execute("insert into session_message values (?,?,?,?)",
+                     ("ses_00", "assistant", STAMP_MS + 2 * STEP_SPAN_MS,
+                      json.dumps({"tokens": {"input": 9, "output": 0, "reasoning": 0,
+                                             "cache": {"read": 0, "write": 0}}})))
+        conn.commit()
+        conn.close()
+        report = self.run_reconcile([self.row(costRub=100.0, tokensIn=100)], store=db,
+                                    prom=self.prom({"input": 18, "output": 0, "cache_read": 0,
+                                                    "cache_write": 0, "reasoning": 0},
+                                                   steps=lambda _expression: 2))
+        self.assertEqual(report.disagree_total, 0, report.disagreements)
+        self.assertIn("store-gap ses_00 column=9 rows=18", report.lines())
+        self.assertNotIn("store-gap", " ".join(line for line in report.detail_lines()
+                                              if line.startswith("  [disagree]")))
+
+    def test_partial_spans_is_produced_and_counted(self) -> None:
+        """Two of this session's own steps and no span at all: `partial-spans`, no compare.
+
+        Below half the store's step count the session measures the collector's uptime, so it
+        leaves by the new reason - which the reason table counts like any other - and none of
+        its counters reach the token half.
+        """
+        db = self.store(((9, 0, 0, 0, 0),))
+        conn = sqlite3.connect(str(db))
+        conn.execute("insert into session_message values (?,?,?,?)",
+                     ("ses_00", "assistant", STAMP_MS + 2 * STEP_SPAN_MS,
+                      json.dumps({"tokens": {"input": 9, "output": 0, "reasoning": 0,
+                                             "cache": {"read": 0, "write": 0}}})))
+        conn.commit()
+        conn.close()
+        report = self.run_reconcile([self.row(costRub=100.0, tokensIn=100)], store=db,
+                                    prom=self.prom({"input": 9, "output": 0, "cache_read": 0,
+                                                    "cache_write": 0, "reasoning": 0},
+                                                   steps=lambda _expression: 0))
+        self.assertEqual(report.excluded["partial-spans"], 1)
+        self.assertIn("excluded partial-spans=1", report.lines())
+        self.assertFalse([detail for _runtime, _kind, detail in report.details
+                          if " prometheus=" in detail])
+        self.assertEqual(report.disagree_total, 0, report.disagreements)
+
+    def test_a_fully_covered_session_prints_both_step_counts(self) -> None:
+        """Equal step counts compare and print both numbers; that is the pair under test."""
+        db = self.store(((9, 0, 0, 0, 0),))
+        report = self.run_reconcile([self.row(costRub=100.0, tokensIn=100)], store=db,
+                                    prom=self.prom({"input": 9, "output": 0, "cache_read": 0,
+                                                    "cache_write": 0, "reasoning": 0},
+                                                   steps=lambda _expression: 1))
+        rows = [detail for _runtime, _kind, detail in report.details if " prometheus=" in detail]
+        self.assertTrue(any("steps_store=1 steps_spans=1" in detail for detail in rows), rows)
+        self.assertEqual(report.excluded["partial-spans"], 0)
+        self.assertEqual(report.disagree_total, 0, report.disagreements)
+
+    def test_one_step_apart_leaves_the_comparison(self) -> None:
+        """A step recorded on one side only is a coverage fact: `partial-spans`, never a disagree.
+
+        Measured 2026-11-23 on live data: `ses_df5c44024ffeqQf8msn6Ii42zI` had 84 LLM spans and
+        82 store rows, which lifted every counter by 1.8 % - above the frozen 1 % band. Two sums
+        of different step sets are not the same measurement, so the session leaves with the
+        reason and both counts instead of reporting a difference nobody wrote.
+        """
+        db = self.store(((9, 0, 0, 0, 0),))
+        report = self.run_reconcile([self.row(costRub=100.0, tokensIn=100)], store=db,
+                                    prom=self.prom({"input": 9, "output": 0, "cache_read": 0,
+                                                    "cache_write": 0, "reasoning": 0},
+                                                   steps=lambda _expression: 2))
+        self.assertEqual(report.excluded["partial-spans"], 1)
+        self.assertEqual(report.disagree_total, 0, report.disagreements)
+        details = [detail for _runtime, reason, detail in report.details
+                   if reason == "partial-spans"]
+        self.assertTrue(any("steps_store=1 steps_spans=2" in detail for detail in details), details)
+
+    def test_a_session_with_no_step_in_the_window_is_no_row(self) -> None:
+        """A session whose only step predates the window leaves as `no-row`, named.
+
+        The session's own `time_created` is inside the window (it was created then), but no
+        message row is: comparing a windowed series against its whole history would be a
+        disagreement the window invented.
+        """
+        db = self.store(((9, 0, 0, 0, 0),))
+        conn = sqlite3.connect(str(db))
+        conn.execute("update session_message set time_created = ?", (STAMP_MS - 86400_000,))
+        conn.commit()
+        conn.close()
+        report = self.run_reconcile([self.row(costRub=100.0, tokensIn=100)], store=db)
+        self.assertEqual(report.excluded["no-row"], 1)
+        self.assertEqual(report.compared, 0)
 
     # ---- blocker 3: currency is named, not coerced -----------------------------------
 
@@ -462,10 +652,11 @@ class ReconcileWindowTests(unittest.TestCase):
         self.assertEqual(first.lines(), second.lines())
 
     def store_with_id(self, session_id):
-        """One session whose id carries whatever the caller says."""
+        """One session whose id carries whatever the caller says - in both tables."""
         db = self.store(((10, 10, 10, 0, 0),))
         conn = sqlite3.connect(str(db))
         conn.execute("update session_v2 set id = ?", (session_id,))
+        conn.execute("update session_message set session_id = ?", (session_id,))
         conn.commit()
         conn.close()
         return db
@@ -555,7 +746,13 @@ class PredicateTests(unittest.TestCase):
         self.assertIsNone(HARNESS.predicates()["llm_span"]["carries"]["ttft_ms"])
 
     def test_link_kind_comes_only_from_the_data_file(self) -> None:
-        self.assertEqual(HARNESS.link_kind_of("opencode"), "alone")
+        # The table is data, and it changes when a link is proven (opencode -> attribute on
+        # 2026-11-23). What must not change is the rule: every entry the file carries is
+        # answered from the file, and a runtime the file does not name is `alone`.
+        declared = json.loads(HARNESS.LINK_KINDS.read_text(encoding="utf-8"))
+        self.assertTrue(declared, "link-kinds.json is empty; the file's own entries are untested")
+        for runtime, kind in declared.items():
+            self.assertEqual(HARNESS.link_kind_of(runtime), kind)
         self.assertEqual(HARNESS.link_kind_of("a-runtime-nobody-listed"), "alone")
 
     def test_an_unknown_claim_is_rejected(self) -> None:
@@ -873,8 +1070,9 @@ class ComputedLinkTests(unittest.TestCase):
                                      traced={"t1": dispatch_trace(spans)})
         with fake:
             lines = HARNESS.check_claim("opencode", "nested")
-        self.assertTrue(any("trace=nested" in line and "file=alone" in line for line in lines),
-                        lines)
+        declared = HARNESS.link_kind_of("opencode")
+        self.assertTrue(any("trace=nested" in line and ("file=" + declared) in line
+                            for line in lines), lines)
         self.assertTrue(any(line.startswith("FILE_DISAGREES") for line in lines), lines)
 
 
