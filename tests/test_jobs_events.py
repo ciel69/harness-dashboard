@@ -22,7 +22,14 @@ read it. One owner test per behaviour:
 4. a publisher that raises does not stop the run: it still finishes and `get()`
    still answers;
 5. the envelope and its payload have exactly the keys the contract names, and
-   `get()` carries no `terminal` bookkeeping key.
+   `get()` carries no `terminal` bookkeeping key;
+6. the terminal frame carries `output_tail` - the tail of the run's output,
+   `""` for a run that printed nothing - and `started` carries no `output_tail`
+   key at all. The budget is measured on the **wire**: `OUTPUT_TAIL_BYTES` (2048)
+   is raw text, `protocol.MAX_BYTES` (4096) is the serialized frame, and escaping
+   inflates the second far past the first, so the tail is shrunk until the frame
+   fits and the terminal frame is published every time (worst case: `\n` and
+   ANSI only); no terminal state is recorded without a frame that went out.
 
 The commands the jobs spawn are python one-liners chosen here, so nothing calls
 the lab script and nothing touches the harness. Stdlib only.
@@ -51,6 +58,13 @@ from harness.app.realtime import protocol  # noqa: E402
 # interpreter invocation and `start` records only the tail.
 FAST_OK = [sys.executable, "-c", "import sys; sys.exit(0)"]
 FAST_FAIL = [sys.executable, "-c", "import sys; sys.exit(4)"]
+# A run that prints and exits 0: the terminal frame's `output_tail` is this
+# text, so the test can say what the tail must be instead of only its size.
+PRINTS = [sys.executable, "-c", "print('line one\\nline two')"]
+# A run whose output is far past the frame's budget: `'a' * BIG` is one line,
+# so the tail is unambiguous - the last `OUTPUT_TAIL_BYTES` characters of it.
+BIG = 30000
+PRINTS_BIG = [sys.executable, "-c", "print('a' * %d)" % BIG]
 # A long-running job the test kills. It is python written to a temp file rather
 # than `python -c`: a command line that itself contains `sleep(300)` would match
 # `taskkill /T`'s filter and take the test process down with it.
@@ -442,9 +456,10 @@ class WireTests(unittest.TestCase):
         self.assertEqual(message["revision"], 42)
         self.assertEqual(message["at"], at)
         self.assertEqual(set(message["payload"]),
-                         {"id", "state", "exitCode", "ok"})
+                         {"id", "state", "exitCode", "ok", "output_tail"})
         self.assertEqual(message["payload"], {"id": "abc123", "state": "finished",
-                                              "exitCode": 1, "ok": False})
+                                              "exitCode": 1, "ok": False,
+                                              "output_tail": ""})
         self.assertTrue(protocol.is_valid(message), "a job frame passes the read check")
 
     def test_get_has_no_terminal_bookkeeping_key(self):
@@ -465,6 +480,209 @@ class WireTests(unittest.TestCase):
         self.assertIsNone(message["payload"]["exitCode"])
         self.assertIsNone(message["payload"]["ok"])
         self.assertEqual(message["revision"], 0, "no watcher is no revision, not an error")
+
+
+class OutputTailTests(unittest.TestCase):
+    """6. The terminal frame carries the tail of the run's output, and nothing more.
+
+    The `started` frame must not carry the key at all, which is why one test
+    reads its payload's key set rather than a value: an `output_tail` present
+    as `None` or `""` on a start would still be a contract break.
+    """
+
+    def _terminal_payload(self, command):
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        record = runner.start(command, 30, {"mode": "control", "task": ""})
+        self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
+        done = [m for m in recorder.envelopes
+                if m["payload"]["state"] == "finished" and m["payload"]["id"] == record["id"]]
+        self.assertEqual(len(done), 1, "a run publishes exactly one finished")
+        return done[0]["payload"], runner.get(record["id"])
+
+    def test_a_finished_frame_carries_the_tail_of_the_output(self):
+        payload, job = self._terminal_payload(PRINTS)
+        self.assertIn("output_tail", payload, "a finished frame carries its output")
+        self.assertEqual(payload["output_tail"], job["output"],
+                         "a short output is carried whole - it is already the tail")
+        self.assertIn("line two", payload["output_tail"],
+                      "the end of the output is what a human reads")
+
+    def test_a_big_output_is_cut_to_the_tail_within_the_byte_budget(self):
+        payload, _job = self._terminal_payload(PRINTS_BIG)
+        tail = payload["output_tail"]
+        self.assertLessEqual(len(tail.encode("utf-8")), jobs.OUTPUT_TAIL_BYTES,
+                             "output_tail must fit the byte budget")
+        self.assertEqual(tail, "a" * len(tail), "the tail is the run's own characters")
+        self.assertEqual(len(tail), jobs.OUTPUT_TAIL_BYTES,
+                         "a long ASCII output gives a full byte budget of tail")
+
+    def test_the_cut_lands_on_a_character_boundary(self):
+        """A byte cut through a multi-byte character would not be valid UTF-8.
+
+        Driven on `output_tail` directly with real non-ASCII text: the job
+        pipeline decodes a child's stdout with the parent's locale codec, so a
+        run that prints UTF-8 bytes is mangled before `output_tail` ever sees
+        it - that mangling is the console encoding, not this function - and the
+        boundary rule must be pinned on the text this function is handed.
+        """
+        wide = "\u00e9" * 5000          # two UTF-8 bytes each: a cut can leave a partial one
+        tail = jobs.output_tail(wide, limit=101)
+        self.assertLessEqual(len(tail.encode("utf-8")), 101, "the budget is bytes")
+        self.assertTrue(tail, "the wide output has a tail")
+        self.assertEqual(set(tail), {"\u00e9"},
+                         "no character was split: only whole characters survive")
+        self.assertEqual(tail.encode("utf-8").decode("utf-8"), tail, "valid UTF-8 text")
+        self.assertEqual(len(tail.encode("utf-8")), 100,
+                         "100 bytes fit 50 characters; the 51st is not split")
+        self.assertTrue(wide.endswith(tail), "the answer is the true tail of the input")
+
+    def test_a_limit_inside_a_by_word_is_not_split(self):
+        """A two-byte character straddling the cut is dropped whole, not halved."""
+        self.assertEqual(jobs.output_tail("\u00e9" * 10, limit=5), "\u00e9" * 2)
+        self.assertEqual(jobs.output_tail("ab\u00e9", limit=3), "b\u00e9")
+
+    def test_a_full_ascii_tail_frame_passes_the_protocol_read_check(self):
+        """An ASCII tail has nothing for JSON to escape, so it fits as it is.
+
+        This is the *easy* case on purpose: `b` needs no escaping, so a full raw
+        budget serializes to little more than itself. The worst case - output
+        made of `\\n` and ANSI escapes - is
+        `test_worst_case_escaping_tail_is_measured_on_the_wire`.
+        """
+        tail = jobs.output_tail("b" * 20000)
+        message = protocol.job_envelope(0, "abc123", protocol.JOB_FINISHED,
+                                        "2026-11-23T10:00:00Z", exit_code=0, ok=True,
+                                        output_tail=tail)
+        self.assertTrue(protocol.is_valid(message),
+                        "output_tail must not push the frame past MAX_BYTES")
+        self.assertEqual(len(message["payload"]["output_tail"].encode("utf-8")),
+                         jobs.OUTPUT_TAIL_BYTES)
+
+    def test_worst_case_escaping_tail_is_measured_on_the_wire(self):
+        """The worst case: a full raw tail of `\\n` and ANSI, serialized size < MAX_BYTES.
+
+        `OUTPUT_TAIL_BYTES` is raw UTF-8, but the frame's limit is the
+        serialized envelope: `\\n` becomes 2 bytes and `\\x1b` becomes 6. A
+        full raw budget of nothing but those serializes to roughly 12 KB, so a
+        frame built from it used to raise `EnvelopeTooLarge` - and the terminal
+        frame was lost. The tail that goes out must be shrunk until the frame's
+        own `protocol.size()` fits, and the frame must still be published.
+        """
+        escaping = "\n\x1b" * (jobs.OUTPUT_TAIL_BYTES // 2)
+        tail = jobs.output_tail(escaping)
+        self.assertEqual(len(tail.encode("utf-8")), jobs.OUTPUT_TAIL_BYTES,
+                         "the raw budget is full - this is the worst case")
+        with self.assertRaises(protocol.EnvelopeTooLarge,
+                               msg="the raw tail alone must not fit the wire"):
+            protocol.job_envelope(0, "abc123", protocol.JOB_FINISHED,
+                                  "2026-11-23T10:00:00Z", exit_code=0, ok=True,
+                                  output_tail=tail)
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        published = runner._publish_job("abc123", protocol.JOB_FINISHED,
+                                        exit_code=0, ok=True, tail=escaping)
+        self.assertTrue(published, "the terminal frame must still be published")
+        self.assertEqual(len(recorder.envelopes), 1, "exactly one frame")
+        frame = recorder.envelopes[0]
+        self.assertLess(protocol.size(frame), protocol.MAX_BYTES,
+                        "the published frame's serialized size is under the limit")
+        sent = frame["payload"]["output_tail"]
+        self.assertTrue(escaping.endswith(sent), "what went out is the tail")
+        self.assertEqual(sent, ("\n\x1b" * (len(sent) // 2))[:len(sent)],
+                         "cut on a character boundary, no escape half-written")
+
+    def test_a_job_whose_output_inflates_past_the_limit_still_publishes_one_terminal_frame(self):
+        """The guarantee: no terminal state is ever recorded without its frame.
+
+        A run whose output serializes past `MAX_BYTES` (every line is an escape,
+        every line an ANSI sequence) must publish exactly one terminal frame,
+        under the limit, carrying a tail of that output - and the job must not
+        carry a terminal record that was never announced.
+        """
+        inflating = [sys.executable, "-c",
+                     "import sys\n"
+                     "sys.stdout.write('\\n\\x1b' * %d)\n"
+                     "sys.stdout.flush()" % (jobs.OUTPUT_TAIL_BYTES // 2)]
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        record = runner.start(inflating, 60, {"mode": "control", "task": ""})
+        job = wait_for(lambda: finished(runner, record["id"]))
+        self.assertIsNotNone(job, "the run settles")
+        terminal = [m for m in recorder.envelopes
+                    if m["type"] == protocol.JOB and m["payload"]["state"] == "finished"
+                    and m["payload"]["id"] == record["id"]]
+        self.assertEqual(len(terminal), 1,
+                         "exactly one terminal frame, however inflated the output")
+        frame = terminal[0]
+        self.assertLess(protocol.size(frame), protocol.MAX_BYTES,
+                        "the frame that went out fits the wire")
+        self.assertEqual(runner._terminal.get(record["id"]), "finished",
+                         "the terminal state is recorded - and its frame went out")
+        self.assertTrue(frame["payload"]["output_tail"],
+                        "an inflated run still sends the tail it could carry")
+
+    def test_a_refused_terminal_frame_is_not_a_recorded_terminal_state(self):
+        """A publish that never landed must not claim the job was announced."""
+        recorder = Recorder(raises=RuntimeError("stream is gone"))
+        runner = jobs.EvalJobs(publish=recorder)
+        claimed = runner._claim_terminal("abc123", protocol.JOB_FINISHED,
+                                         exit_code=0, ok=True, tail="")
+        self.assertFalse(claimed, "a dropped frame is not a claim")
+        self.assertEqual(runner._terminal.get("abc123"), None,
+                         "no terminal state without a frame that went out")
+
+    def test_an_unpublishable_frame_does_not_claim_the_job(self):
+        """Even `""` too large is not the tail's fault - and still no claim."""
+        runner = jobs.EvalJobs(publish=Recorder())
+        claimed = runner._publish_job("x" * protocol.MAX_BYTES, protocol.JOB_FINISHED,
+                                      exit_code=0, ok=True, tail="")
+        self.assertFalse(claimed, "the id alone is past the limit: no frame, no claim")
+
+    def test_a_frame_that_cannot_be_built_returns_false_instead_of_raising(self):
+        """A bad `exit_code` is not the tail's fault, and it must not escape.
+
+        `job_envelope` calls `int(exit_code)`; a non-numeric code raises before
+        any frame exists. That exception used to sit inside the blanket `except`,
+        and once the tail path narrowed it to `EnvelopeTooLarge` it reached `_run`
+        (and `start()` on the caller's thread) and took the job down with no frame
+        at all - the very loss this round removes. It must be `False`, and
+        `_claim_terminal` must therefore never record a state for it.
+        """
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        self.assertFalse(
+            runner._publish_job("abc123", protocol.JOB_FINISHED,
+                                exit_code="not-a-number", ok=True, tail="some output"),
+            "an unbuildable frame is a refusal, not an exception")
+        self.assertEqual(recorder.envelopes, [], "nothing reached the publisher")
+
+    def test_an_empty_output_carries_an_empty_tail_not_a_missing_key(self):
+        """Decided: `""` and present. A client reads `output_tail` unconditionally."""
+        payload, job = self._terminal_payload(FAST_OK)
+        self.assertIn("output_tail", payload, "the key is present even with no output")
+        self.assertEqual(payload["output_tail"], "")
+        self.assertEqual(job["output"], "")
+
+    def test_started_carries_no_output_tail_key(self):
+        recorder = Recorder()
+        runner = jobs.EvalJobs(publish=recorder)
+        record = runner.start(PRINTS, 30, {"mode": "control", "task": ""})
+        started = [m for m in recorder.envelopes
+                   if m["payload"]["state"] == "started"]
+        self.assertEqual(len(started), 1)
+        self.assertNotIn("output_tail", started[0]["payload"],
+                         "output_tail belongs to a terminal frame only")
+        self.assertEqual(set(started[0]["payload"]),
+                         {"id", "state", "exitCode", "ok"})
+        self.assertIsNotNone(wait_for(lambda: finished(runner, record["id"])))
+
+    def test_the_cancelled_frame_carries_a_tail_too(self):
+        """Every terminal state carries the key; `cancelled` gets the `""` one."""
+        message = protocol.job_envelope(0, "abc123", protocol.JOB_CANCELLED,
+                                        "2026-11-23T10:00:00Z")
+        self.assertIn("output_tail", message["payload"])
+        self.assertEqual(message["payload"]["output_tail"], "")
 
 
 if __name__ == "__main__":
