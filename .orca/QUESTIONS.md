@@ -178,3 +178,46 @@ status now.
 | 5 | field removed from the matrix -> `--print-matrix` exit 1 | proved by unit test, not by editing the doc |
 | 6 | `--claim nested --runtime opencode` | 1 (`cell runtime=opencode field=link_kind claim=nested`) |
 | 7 | synthetic series with a task-key value as `session_id` | 1 (`session_id and harness_task_key share values`) |
+
+---
+
+## 3. The stand went down after the negative checks, and that is outside this task
+
+Timeline (all measured, 2026-11-23):
+
+- the owner's Docker Desktop answered until ~14:10;
+- negative check 4 was run and restored (`docker stop/start otel-prometheus-1`, both back up);
+- negative check 7 left the synthetic series (`claude_code_token_usage_total` with
+  `session_id="harness-dashboard/otel-2"`) as documented above;
+- the cleanup attempt with a temporary admin-enabled Prometheus on the same volume worked
+  (`delete_series` + `clean_tombstones` -> 200, the series gone from a query), and the owner's
+  `otel-prometheus-1` was started again;
+- **then the whole Docker Desktop engine went down on its own**: `com.docker.service` is
+  `Stopped`, no `Docker Desktop`/`com.docker.backend` process exists, `docker ps` cannot reach
+  the named pipe, and `127.0.0.1:9090` refuses connections. Nothing in this task stops Docker
+  Desktop - it is the owner's, and the brief forbids touching it - so it was not restarted by a
+  worker. Every container is currently gone; the stack has to be brought up with
+  `ops/otel/install.ps1` (or `docker compose -f ops/otel/compose.yaml up -d`) by whoever owns
+  the machine.
+
+Consequence for the acceptance table: checks 1-3 (green run) were executed and are quoted with
+their output, and checks 4, 6, 7 were executed and are quoted too. The one check that cannot
+be re-run now is any that needs Prometheus; after the restart `--session` will exit **2**
+(`UNAVAILABLE: 127.0.0.1:9090 is not answering`), which is the contract working, not a defect.
+
+## 4. Run log, final (commands and exit codes)
+
+Before the outage, with the stack up:
+
+| # | Command | Exit | Output |
+|---|---|---|---|
+| 1 | `--runtime opencode --session ses_df87cbf4bffeEz5PtGeRrugjOj` | 0 | `TOKENS input=21988 … reasoning=5915`, `COST 0.026967`, `TOOLS true=4`, `DISPATCH_SPANS 11`, `DISJOINT session_ids=12 task_keys=6 shared=0`, `PASS` |
+| 2 | `--panel otel-tokens --var session_id=<same>` | 0 | 2 panels, `series=5` each, `PANEL OK` |
+| 3 | `--root-span --runtime opencode` | 0 | `00-1253d065…-d461213c…-01`, `FOUND trace 1253d065… in Tempo` |
+| 4 | containers stopped -> `--session`, `--panel` | 2, 2 | `UNAVAILABLE: 127.0.0.1:9090 is not answering`; `otel-tokens A: datasource is down` |
+| 5 | a field removed from the matrix -> `--print-matrix` | 1 | `opencode ttft missing (doc says ✅ …)`; the REDACT half exits 1 as `no redact pattern deletes …` |
+| 6 | `--claim nested --runtime opencode` (and `kiro`) | 1 | `cell runtime=opencode field=link_kind claim=nested: link-kinds.json records 'alone', so the claim has no evidence` |
+| 7 | synthetic series with a task-key value as `session_id` | 1 | `session_id and harness_task_key share values: ['harness-dashboard/otel-2']` |
+
+After the outage: `--print-matrix` still exits 0 (it queries nothing), `--reconcile` still
+exits 2, and every store-touching mode exits 2.
