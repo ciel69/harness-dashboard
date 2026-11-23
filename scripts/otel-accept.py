@@ -368,7 +368,9 @@ def prom_label_values(label: str, exclude_probe: bool = False) -> list[str]:
         return data["data"]
     data = prom_get("/api/v1/series", {"match[]": '{__name__=~".+", job!="%s"}' % PROBE_JOB})
     if data.get("status") != "success":
-        raise Failed("/api/v1/series rejected the %s selector -> %s" % (label, data.get("error")))
+        # A store that refuses the request is "cannot tell" (2), the same code the label
+        # branch above returns for the same failure - not a failed assertion about the data.
+        raise Unavailable("/api/v1/series refused the %s selector -> %s" % (label, data.get("error")))
     values = {(row or {}).get(label) for row in (data.get("data") or [])}
     return sorted(value for value in values if value)
 
