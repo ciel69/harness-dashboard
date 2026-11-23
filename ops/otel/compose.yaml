@@ -5,6 +5,8 @@ name: otel
 services:
   otelcol:
     image: otel/opentelemetry-collector-contrib:0.165.0
+    mem_limit: 512m
+    cpus: "1.0"
     command: ["--config=/etc/otelcol/otelcol.yaml"]
     ports:
       - "127.0.0.1:4317:4317"
@@ -15,10 +17,12 @@ services:
     depends_on:
       - prometheus
       - tempo
-    restart: unless-stopped
+    restart: "no"
 
   prometheus:
     image: prom/prometheus:v3.16.0
+    mem_limit: 1g
+    cpus: "1.0"
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --web.enable-remote-write-receiver
@@ -31,20 +35,24 @@ services:
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - otel-prometheus:/prometheus
-    restart: unless-stopped
+    restart: "no"
 
   tempo:
     image: grafana/tempo:2.10.10
+    mem_limit: 512m
+    cpus: "0.5"
     command: ["-config.file=/etc/tempo/tempo.yaml"]
     ports:
       - "127.0.0.1:3200:3200"
     volumes:
       - ./tempo.yaml:/etc/tempo/tempo.yaml:ro
       - otel-tempo:/var/tempo
-    restart: unless-stopped
+    restart: "no"
 
   grafana:
     image: grafana/grafana:13.2.6
+    mem_limit: 512m
+    cpus: "0.5"
     env_file:
       - .env
     environment:
@@ -58,7 +66,7 @@ services:
     depends_on:
       - prometheus
       - tempo
-    restart: unless-stopped
+    restart: "no"
 
 volumes:
   otel-collector: {}

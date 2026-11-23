@@ -214,6 +214,18 @@ RESULT runId=a4f536bd07eb40a48b29c3d32cc42124 spans=20/20 metrics=20/20
 не имеет очереди, и 20 метрик были отброшены при недоступном Prometheus (`dropped_items: 20`). Этот путь
 больше не используется.
 
+### Прогон 2026-11-23 11:26 (после перевода метрик на OTLP-приёмник)
+
+- `docker compose stop prometheus`; отправлено 20 спанов и 20 метрик (уникальные значения, `service.name=queue-probe`);
+- коллектор принял **20/20 и 20/20** при остановленном Prometheus (код 200 на каждый POST);
+- `docker compose restart otelcol`; `docker compose start prometheus`;
+- через 5–15 секунд в Tempo **20/20** спанов (`/api/search?tags=service.name=queue-probe`), в Prometheus **20/20**
+  серий (`count(otel_probe_queue)`).
+
+Причина, по которой это стало возможно: метрики уходят через `otlphttp/prometheus` в OTLP-приёмник Prometheus
+(`--web.enable-otlp-receiver`), у которого есть `sending_queue` на диске и `retry_on_failure`. Прежний
+`prometheusremotewrite` на `0.165.0` очереди не имел и терял те же 20 метрик (`dropped_items: 20`).
+
 ## Объёмы
 
 Бюджет диска стека — 20 ГБ, предупреждение на 16 ГБ (R6.4). На свежем стеке значения малы.
