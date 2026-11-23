@@ -15,8 +15,8 @@ what is pinned here is the *contract* of the six modes, not the live stack's num
   path outside `efficiency`/`agents`;
 * `--scenario redaction` judges the span and event levels on their own payloads;
 * `--require-tag` needs the tag to exist and to be an ancestor;
-* the dispatch line: `otel-accept.py --gates <mode>` forwards, and `check_reconcile` is the
-  stub that makes task10's half "unavailable" rather than silently green.
+* the dispatch line: `otel-accept.py --gates <mode>` forwards, and `--reconcile` is wired to
+  `scripts/otel_reconcile.py` (task 10), no longer the stub that answered `Unavailable`.
 
 Everything runs with `TEMP_ROOT` pointing at a throwaway git repository: no live store, no
 network, no write outside a temp dir. The test file is stdlib only.
@@ -562,15 +562,68 @@ class DispatchLineTests(unittest.TestCase):
         self.assertTrue(callable(module.forward_gates))
         self.assertIn("--gates", (ROOT / "scripts" / "otel-accept.py").read_text(encoding="utf-8"))
 
-    def test_reconcile_is_unavailable_not_green(self):
+    def test_reconcile_is_wired_not_green(self):
+        """Task 10 landed: `check_reconcile` re-runs a window through `otel_reconcile.py`.
+
+        What is pinned here is the *wiring*, not a live number: the function exists, needs a
+        window, and is no longer the stub that answered `Unavailable` for every input.
+        """
         import importlib.util
 
         spec = importlib.util.spec_from_file_location("otel_accept_test2",
                                                      ROOT / "scripts" / "otel-accept.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        with self.assertRaises(module.Unavailable):
-            module.check_reconcile("a", "b")
+        self.assertTrue(callable(module.check_reconcile))
+        self.assertTrue(callable(module.run_reconcile))
+        self.assertTrue((ROOT / "scripts" / "otel_reconcile.py").is_file())
+        source = (ROOT / "scripts" / "otel-accept.py").read_text(encoding="utf-8")
+        self.assertIn("--since", source)
+        self.assertNotIn("reconcile is a stub", source)
+
+    def test_a_dead_prometheus_is_code_two_through_the_harness(self):
+        """Blocker 4: `run_reconcile` classifies a dead backend as 2, not 1.
+
+        The reconcile raises `Unavailable` (its own copy, resolved through the shared
+        `otel-accept.py`), and `otel-accept.py --reconcile` has to map it to exit 2 - the
+        code R7.10 reserves for an unreachable store. A test that only called the module
+        would pass while the mode answered 1.
+        """
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("otel_accept_test3",
+                                                      ROOT / "scripts" / "otel-accept.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        reconcile = module.reconcile_module()
+        original = reconcile.reconcile_window
+
+        def dead(*_args, **_kwargs):
+            raise reconcile.failure_types()[0]("127.0.0.1:9090 is not answering: refused")
+
+        reconcile.reconcile_window = dead
+        try:
+            self.assertEqual(module.run_reconcile("2026-11-23", "2026-11-24"), 2)
+        finally:
+            reconcile.reconcile_window = original
+
+    def test_a_dead_store_is_code_two_through_the_harness(self):
+        """Blocker 4, the store half: an unreadable store is 2, not a raised exception."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("otel_accept_test4",
+                                                      ROOT / "scripts" / "otel-accept.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        reconcile = module.reconcile_module()
+        saved = reconcile.store_path
+        reconcile.store_path = lambda: str(ROOT / "no-such-store.db")
+        try:
+            self.assertEqual(module.run_reconcile("2026-11-23", "2026-11-24"), 2)
+            with self.assertRaises(module.Unavailable):
+                module.check_reconcile("2026-11-23", "2026-11-24")
+        finally:
+            reconcile.store_path = saved
 
     def test_the_six_modes_are_the_contract(self):
         source = GATES.read_text(encoding="utf-8")
