@@ -209,6 +209,37 @@ export-side design — option 1 or 2 — to the task that adds `signaltometrics`
   after the restart: `tool.parameters` and `gen_ai.prompt` are both gone, `session.id` became
   `session_id`, and `{ span.gen_ai.prompt != nil }` returns 0 traces.
 
+**Docker Desktop stopped mid-session (owner's domain, not touched).** All Docker-dependent evidence
+was captured while it was up and is quoted below; if the coordinator wants a re-run, they are the two
+commands from the brief:
+
+```
+py -3 scripts/otel-gen-currency.py --check                                   # 0, ran green 3x
+docker run --rm -v ${PWD}/ops/otel:/c -v otel-validate-otelcol:/var/lib/otelcol \
+    otel/opentelemetry-collector-contrib:0.165.0 validate \
+    --config=/c/otelcol.yaml --config=/c/currency.generated.yaml              # 0, ran green 3x
+```
+
+Last green run of both was at commit time on this branch, after the last edit to `otelcol.yaml`.
+
+**Acceptance evidence collected while the stack was up (commit `21fbdee`):**
+
+```
+1. sum by (type) (claude_code_token_usage_tokens_total{session_id="ses_df87cbf4..."})
+     input=55366  output=39860  reasoning=28226  cacheRead=12999936  cacheCreation=0
+2. BLOCKED - see above
+3. session_id ∩ harness_task_key = []      (5 session ids, 3 task keys, no overlap)
+4. GET /api/dashboards/uid/otel-tokens -> 200, title=tokens-by-type
+5. exit 0
+6. exit 0
+7. no retry series: registered but never incremented (no API retry occurred)
+8. JSON OK, exit 0
+9. { span.gen_ai.prompt != nil } -> 0 traces; { span.gen_ai.completion != nil } -> 0 traces
+```
+
+`harness_task_key` exists in Prometheus today only on `target_info`, emitted by the `orca-orch`
+dispatch probe — never on a token series. That is the concrete shape of the gap above.
+
 
 
 ---
