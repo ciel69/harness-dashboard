@@ -1452,6 +1452,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="print runtime x field -> source|missing without querying anything")
     parser.add_argument("--reconcile", action="store_true",
                         help="STUB: exits 2 until task 10 implements reconciliation")
+    parser.add_argument("--gates", metavar="MODE",
+                        help="forward to scripts/otel_gates.py (check-proof, golden-diff, "
+                             "scenario redaction, require-tag, deletion-baseline <g>, "
+                             "deletion-proof <g>); exit codes are the same")
     parser.add_argument("-v", "--verbose", action="store_true")
     return parser.parse_args(argv)
 
@@ -1508,9 +1512,49 @@ def check_dispatch(dispatch_id: str, runtime: str, verbose: bool) -> list[str]:
     return lines
 
 
+def forward_gates(mode: str) -> int:
+    """`--gates <mode>`: hand the mode to `scripts/otel_gates.py` unchanged (task 23).
+
+    One dispatch line, not a second copy of the gate machine: the sibling script owns the
+    six modes, their exit codes and their reports. `deletion-baseline <group>` is one
+    argument value with a space in it, so the group travels as `<mode>:<group>`.
+    """
+    name, _, argument = mode.partition(":")
+    # The sibling script, found from the module's own source (`otel_accept_file` below), not
+    # from `__file__`: under `exec(compile(<text>))` that is the caller's path.
+    gates = Path(otel_accept_file()).parent / "otel_gates.py"
+    if not gates.is_file():
+        raise Unavailable("missing %s" % gates)
+    argv = [sys.executable, str(gates), "--" + name]
+    if argument:
+        argv.append(argument)
+    result = subprocess.run(argv, cwd=str(ROOT))
+    return result.returncode
+
+
+def otel_accept_file() -> Path:
+    """The path this module was loaded from (`inspect`, so a by-path load still knows)."""
+    import inspect  # noqa: PLC0415 - only the forwarder needs it
+
+    return Path(inspect.getfile(otel_accept_file))
+
+
+def check_reconcile(since: str, until: str) -> dict:
+    """`--reconcile` for a window: a stub, so task10 cannot be re-run - `Unavailable`.
+
+    Task 10 owns reconciliation; until it lands, a proof that quotes its numbers cannot be
+    re-checked, and "cannot tell" (2) is the honest answer for that half of `--check-proof`.
+    """
+    del since, until
+    raise Unavailable("reconcile is a stub until task 10: the task10 numbers cannot be "
+                      "re-run yet")
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     try:
+        if args.gates:
+            return forward_gates(args.gates)
         if args.reconcile:
             print("reconcile is a stub until task 10: nothing is reconciled yet", file=sys.stderr)
             return 2
