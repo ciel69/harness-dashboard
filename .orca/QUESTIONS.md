@@ -1,0 +1,136 @@
+# Questions for the coordinator
+
+Task: money and tokens in the dashboard, plus an efficiency signal on the main page.
+
+---
+
+## 1. RESOLVED — per-task tokens and rubles
+
+The ledger carries `tokensIn`, `tokensOut`, `cacheRead`, `costRub`, `costReported`, `costWorkRub`,
+`costGateRoutineRub`, `costGateDeepRub`, `costPriced`, `costUnpriced`, `costForeign`,
+`costUnfiltered`. The dashboard sums rubles over `costReported > 0` only, never derives rubles from
+tokens, and shows Kiro credits as their own unit. Verified: dd-2-1 = 36.5391 (work 6.7183, routine
+1.9528, deep 27.868, 8 priced of 9), t3_contract = 0.2807, t2_behaviour = 0.7434 with
+`costForeign = 3`, dd-6-1 unpriced.
+
+---
+
+## 2. Is the efficiency formula the one you want?
+
+**Blocks:** nothing — the chart works; this is a product decision I took because the brief asked for a
+percentage rather than raw numbers.
+
+**What ships.** `days[].eff` = `100 − weighted sum of five frictions`, each measured against the level
+where it costs the whole bucket:
+
+| Friction | Measured | Zero point | Weight |
+|---|---|---|---|
+| rework | share of rows with rework | 50% | 0.40 |
+| work time | mean work minutes per task | 60 min | 0.25 |
+| continuations | share of rows continued after a gate | 50% | 0.15 |
+| violations | share of rows that broke a rule | 50% | 0.10 |
+| gate latency | share of rows waiting > 90 min | 50% | 0.10 |
+
+The work-time friction needs five measured rows, otherwise the day is scored on the rest.
+
+**Open point.** The ledger has no diff size, so "a long task" is measured in minutes, not minutes per
+100 lines of change. If the producer can write `diffLines` (or similar), the time friction can become
+minutes per 100 lines, which is the metric you described.
+
+For the current ledger the index reads 67.9, 64.3, 46.9, 51.4, 31.6, 46.7 over 13–18 Nov (median 49%);
+the 17th is the worst day, and its tip shows why: rework 53%, violations 27%, gate latency 20%.
+
+**What to check.** The weights and the zero points are my choice, not a rule from AGENTS.md. If rework
+should sink a day harder, that is `EFF_WEIGHTS["rework"]` and one table row in the README.
+Recommendation: keep them for a week, compare with the weekly review's verdict, and adjust only if the
+two disagree.
+
+---
+
+## 3. Price coverage limits the money side of the page`costReported > 0` on 10 of 188 rows, all in one week, so "cost per merge" is 19.25 ₽ over 7 merges and
+the Money chart has one priced bucket. The efficiency index does not depend on it, which is why the
+main page still shows a usable trend. Recommendation: keep pricing every dispatch; nothing in the UI
+needs to change when coverage grows.
+
+---
+
+---
+
+## 4. RESOLVED — eval runs from the page
+
+The owner overruled the read-only rule on 18 Nov: the dashboard is the entry point for the harness, so
+it must also start runs, not only show them. Shipped as `POST /api/eval-run`:
+
+* modes are a whitelist (`control`, `live`, `check`, `compare`) and each maps to fixed argv;
+* a task id must match `^[A-Za-z0-9_.-]{1,64}$` and exist in `harness-lab/tasks.json`;
+* `record` is a boolean that only applies to `check`;
+* runs are allowed only when the server binds to loopback, `--no-run` disables them;
+* the paid `live` mode additionally asks for a second click in the button itself.
+
+`--selftest` still proves the read-only contract for data: the server never opens a ledger or review
+file for writing. What changed is that the page may now execute a script, which is a deliberate product
+decision recorded here so a later reviewer does not "fix" it back.
+
+---
+
+## 5. How does the page learn that a dispatched worker finished?
+
+**Blocks:** the single "Run" button. It dispatches a worker, then has to wait before it can judge and
+record; without a completion signal it can only wait for its timeout (45 min) and then judge whatever
+the worktree holds.
+
+**What was tried.** Polling `orca-orch.json` for the dispatch record. It does not work for a
+terminal-launched worker: after `t1_data` reported `worker_done` and committed `53a8631`, the record
+still reads `status: running`, `finishedAt: null`, no `exitFile`. The record flips only when Orca
+notices the terminal is gone, which is not when the work ends.
+
+**The precise signal exists but is destructive.** `orca orchestration check --run run_...` prints the
+`worker_done` message — and consumes it: a second call answers "No messages." A dashboard that polls it
+would eat the human's inbox, so the current code deliberately does not.
+
+**Options, in my order of preference.**
+
+1. A non-destructive read: `orca orchestration peek --run <id>` (or `check --no-ack`) that prints
+   without consuming. The dashboard polls it every 10 s and stops the moment `worker_done` for the task
+   appears. One CLI flag, no other change.
+2. Have `orca-orch` write the exit marker it already promises (`exitFile`, `finishedAt`) for the
+   terminal launcher too. The record then flips honestly and the page needs no inbox at all.
+3. Let the dashboard own the inbox for fixture runs only: it calls `check` first and re-publishes what
+   it consumed. Cheap, but it makes the page a participant in the message bus instead of a reader —
+   I would rather not without your call.
+
+Until one of these lands, the button works end to end, but the "wait" leg burns its timeout when the
+dispatch record never flips.
+
+---
+
+## 6. `?sections=ledger` still opens the store: the two halves of item 3 contradict each other
+
+**Blocks:** the acceptance sentence of `money-truth` item 3 — "Confirm `?sections=ledger` no longer
+opens the store, and say in the report which test proves it".
+
+**Why it cannot be satisfied as written.** The same paragraph also requires the read to "move behind the
+existing labelled snapshot read in `views/state.py` (`SnapshotBuilder._read`), under the label
+`sessions`". That is done: `_sessions` is gone from `harness/app/payload.py`, the builder reads the
+store once under the `sessions` label, and `views/summary.py` takes it off `snapshot.sessions` — the
+module still reads no source, and its public signature lost the `sessions` argument it should never have
+had. But the request path is `build_payload` → `service.snapshot()` → `assemble` → **then**
+`select_sections`, so the snapshot is always built whole, before any section is known. A read behind
+`SnapshotBuilder._read` therefore runs for every request, `?sections=ledger` included. Narrowing the
+reads needs the service to be told which sections are wanted, which `views/sections.py` itself defers
+("Narrowing the reads is the `StateService` work of W4").
+
+**Recommended answer (taken, and what the code does now):** keep the move — it is the stated
+architecture, it puts the store behind the one module allowed to read a source, and it removes the
+ad-hoc read from `payload.py`. Do **not** claim the ledger-only saving. `tests/test_sections.py`
+records the truth in `test_a_ledger_only_request_still_reads_the_store_whole_snapshot`: the store is
+read once, under its own label, and a `ledger` response carries neither the block nor the store.
+
+**The real fix, if the saving matters now:** `build_payload` resolves `sections` first and hands the
+wanted keys to `StateService.snapshot(needs=…)`, which skips a read no requested section names
+(`spendByProject` is the only consumer of `sessions`). That is a `StateService`/`payload` change plus a
+section-to-read map, i.e. a task of its own — larger than a blocker fix in a reviewed block.
+
+
+
+---
