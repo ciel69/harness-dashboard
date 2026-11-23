@@ -51,6 +51,7 @@ const MCP_PREFIX = "mcp__";
 
 const OPEN = new Map();      // span key -> { line, at, timer } for open interactions
 const STARTED = new Map();   // tool call id -> epoch ms the call was first seen
+const NAMES = new Map();     // tool call id -> tool name, learned at `input.started`
 
 function stateDir() {
   return (
@@ -111,12 +112,17 @@ function toolLine(event, properties) {
   const part = properties.part && typeof properties.part === "object" ? properties.part : {};
   const state = part.state && typeof part.state === "object" ? part.state : {};
   const callID = text(part.callID) || text(part.call_id) || text(part.id) ||
-    text(properties.callID) || text(properties.toolCallID) || text(properties.call_id);
+    text(properties.callID) || text(properties.toolCallID) || text(properties.call_id) ||
+    text(properties.id);   // OpenCode 2.3.0: the call id is `properties.id`
   const sessionID = text(properties.sessionID) || text(part.sessionID);
   if (!callID || !sessionID) return null;
 
-  const name = text(part.tool) || text(properties.tool) || text(properties.toolName);
-  const rawStatus = text(state.status) || text(properties.status);
+  const name = text(part.tool) || text(properties.tool) || text(properties.toolName) ||
+    text(properties.name) ||   // native: `session.tool.input.started` names the tool
+    NAMES.get(callID);         // ...and the outcome event carries no name: remember it
+  const rawStatus = text(state.status) || text(properties.status) ||
+    (event === "session.tool.success" ? "completed" :
+     event === "session.tool.failed" ? "error" : undefined);
   const status = rawStatus === "completed" ? "ok" : rawStatus === "error" ? "error" : rawStatus;
 
   let durationMs = num(properties.durationMs) || num(properties.duration_ms) ||
@@ -124,6 +130,8 @@ function toolLine(event, properties) {
   if (durationMs === undefined && STARTED.has(callID)) {
     durationMs = Math.max(0, Date.now() - STARTED.get(callID));
   }
+  if (name && !NAMES.has(callID)) NAMES.set(callID, name);
+  if (NAMES.size > 2048) NAMES.delete(NAMES.keys().next().value);
   if (!STARTED.has(callID)) STARTED.set(callID, Date.now());
   if (STARTED.size > 2048) STARTED.delete(STARTED.keys().next().value);
 
@@ -212,7 +220,16 @@ function handle(event) {
     ? event.properties : {};
   const type = event.type;
 
-  if (type === "session.next.tool.called" || type === "session.next.tool.progress" ||
+  // OpenCode 2.3.0's native tool vocabulary, measured from a live session:
+  // `session.tool.input.started` names the tool (`properties.name`),
+  // `session.tool.called`/`progress` mark it running, `session.tool.success` and
+  // `session.tool.failed` are the outcomes - and every one of them names the call
+  // as `properties.id`. The `session.next.tool.*` names are OpenCode 1 and never
+  // fire here; keeping both costs one condition.
+  if (type === "session.tool.input.started" || type === "session.tool.called" ||
+      type === "session.tool.progress" || type === "session.tool.success" ||
+      type === "session.tool.failed" ||
+      type === "session.next.tool.called" || type === "session.next.tool.progress" ||
       type === "session.next.tool.result") {
     const line = toolLine(type, properties);
     if (line) append(line);

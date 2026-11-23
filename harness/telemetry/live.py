@@ -48,21 +48,18 @@ SPOOL_FILE = "harness-spans.jsonl"
 # The event each line was written for -> the span `kind` it becomes. The live
 # layer supplies tools and interactions (requirement 8.2/8.3); a session event
 # closes what it sees and never creates a phantom span.
-EVENT_KINDS = {
-    "session.next.tool.called": "tool",
-    "session.next.tool.progress": "tool",
-    "session.next.tool.result": "tool",
-    "message.updated": "tool",       # only with `part.type == "tool"`
-    # OpenCode 2's native spelling: a tool call arrives as a part update, and the
-    # `part.type == "tool"` guard below applies to it unchanged.
-    "message.part.updated": "tool",
-    "permission.asked": "interaction",
-    "permission.replied": "interaction",
-    "question.asked": "interaction",
-    "question.replied": "interaction",
-    "question.rejected": "interaction",
-    "session.idle": "session",
-}
+TOOL_EVENTS = ("session.next.tool.called", "session.next.tool.progress",
+               "session.next.tool.result", "session.tool.input.started",
+               "session.tool.called", "session.tool.progress",
+               "session.tool.success", "session.tool.failed")
+# `session.next.tool.*` is OpenCode 1; `session.tool.*` is 2.3.0's native stream, measured live.
+EVENT_KINDS = dict({name: "tool" for name in TOOL_EVENTS})
+EVENT_KINDS.update({
+    "message.updated": "tool", "message.part.updated": "tool",   # part.type=="tool" only
+    "permission.asked": "interaction", "permission.replied": "interaction",
+    "question.asked": "interaction", "question.replied": "interaction",
+    "question.rejected": "interaction", "session.idle": "session",
+})
 
 # The statuses that mean "this span is not finished yet".
 OPEN_STATUSES = frozenset({"open", "pending", "asked", "running"})
