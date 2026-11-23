@@ -577,6 +577,18 @@ class BlockedTraceTests(unittest.TestCase):
         listed, dispatch_id = self.template_trace(("chat", {}))
         self.assertEqual(HARNESS.compute_link_kind(listed, dispatch_id), "alone")
 
+    def test_3b_a_child_pair_wins_over_a_foreign_id(self) -> None:
+        """`nested` is the stronger statement, so it is decided first.
+
+        The children prove the dispatch's own work sat in this trace; a foreign resource
+        carrying the id only proves someone else named the pairing. With both present the
+        answer is `nested` - swap the two returns in `compute_link_kind` and this fails.
+        """
+        listed, dispatch_id = self.template_trace(("chat", {}), ("execute_tool", {}),
+                                                 ("chat", {self.DISPATCH_ID_ATTR: "d-1"}))
+        self.assertEqual(HARNESS.compute_link_kind(listed, dispatch_id), "nested",
+                         "a foreign id must not demote a trace whose own children prove the link")
+
     def test_a_resource_present_but_none_reads_as_empty(self) -> None:
         """OTLP sends `resource: None`; `.get` on it raised before, turning a check into a crash."""
         listed, dispatch_id = self.template_trace(("chat", {"harness.dispatch_id": "d-1"}))
