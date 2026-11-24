@@ -150,7 +150,8 @@ class SnapshotBuilderTests(unittest.TestCase):
                 # The runtime log grows while the suite runs (the very sessions
                 # these tests spawn write to it), so a live read is a read of a
                 # moving file, not a clock-dependent field. `sources/logs` is
-                # proved clock-free by its own owner test (`test_logs.py`).
+                # proved clock-free by the analyst bundle's owner test
+                # (`test_bundle.py`), the reader that outlived the deleted panel.
                 continue
             self.assertEqual(getattr(early, field.name), getattr(late, field.name),
                              "%s must not read the clock" % field.name)
@@ -259,8 +260,8 @@ class SnapshotBuilderTests(unittest.TestCase):
         self.assertEqual(len(named), 1,
                          "the failure must be named once in warnings: %r" % (snapshot.problems,))
         self.assertIn("collector exploded", named[0], "the problem names the exception")
-        # The empty report is still a state the block can score: `retry` falls
-        # back to the spans, and nothing else in the build was lost.
+        # The empty report is still a state a reader can scope: no error is
+        # invented, and nothing else in the build was lost.
         self.assertEqual(snapshot.problems.count(named[0]), 1)
         self.assertTrue(snapshot.ledger, "one failed read did not empty the rest")
 
