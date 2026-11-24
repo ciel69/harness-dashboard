@@ -52,7 +52,11 @@ function linkRows() {
     {
       label: 'tele.trace',
       note: 'tele.trace.note',
-      href: dispatchId ? tempoExploreUrl(`{ span.harness.dispatch_id = "${dispatchId}" }`) : null,
+      /* The id goes into a TraceQL string literal, so it is escaped the way the
+         query language expects rather than interpolated raw: an id carrying a
+         quote or a backslash would otherwise end the literal early and turn the
+         whole link into a syntax error instead of a search. */
+      href: dispatchId ? tempoExploreUrl(`{ span.harness.dispatch_id = "${dispatchId.replace(/[\\"]/g, '\\$&')}" }`) : null,
       fallback: 'tele.trace.none',
     },
   ].map(rowHtml).join('');

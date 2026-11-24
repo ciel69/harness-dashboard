@@ -5,6 +5,8 @@ one place a caller looks for "which directory, which file":
 
 * `DEFAULT_STATE_DIR` is the real state directory, and `DEFAULT_EVALS` /
   `EVAL_SCRIPT` point at the harness lab;
+* `GRAFANA_BASE` is the stack's address, read once by `scripts/build.mjs` and
+  inlined into the client bundle, so `src/` carries no copy of it;
 * `PRICING_FILE`, `LEDGER_FILE`, `RULES_FILE`, `REVIEWS_DIR`, `OVERHEAD_FILE`,
   `ORCA_FILE`, `ACCOUNT_FILE` and `DB_FILE` are the names of the files inside
   it, re-exported from `harness/sources/` so a reader never spells one twice;
@@ -29,6 +31,13 @@ from harness.sources.rules import RULES_FILE
 DEFAULT_STATE_DIR = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state")
 DEFAULT_EVALS = r"E:\my-projects\harness-lab\evals.jsonl"
 EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
+
+# Where the owner's Grafana answers. The one spelling of it: `scripts/build.mjs`
+# reads this assignment at build time and inlines the value into `dist/app.js`,
+# so the static page and any Python caller cannot disagree about the address.
+# Port 3300, not Grafana's default 3000: 3000 on this host belongs to an
+# unrelated `nestjs-app` project, and a link to 3000 would reach that instead.
+GRAFANA_BASE = os.environ.get("GRAFANA_BASE", "http://127.0.0.1:3300")
 
 # The repository root: `config.py` sits one level down, so this is the directory
 # `serve.py` itself lives in. It is exactly what `dirname(abspath(__file__))`
