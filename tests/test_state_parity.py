@@ -391,67 +391,32 @@ class StateParityTest(unittest.TestCase):
         empty = [spec for spec, count in replaced_counts(self.state).items() if not count]
         self.assertEqual(empty, [], "volatile paths replaced nothing: %s" % empty)
 
-    def test_the_agents_block_is_aggregated_from_the_dumped_sessions(self):
-        """tp-10a: the contract and the KPIs come through the real pipeline.
+    def test_the_sessions_block_counts_the_dumped_facts(self):
+        """The store's own read reaches the payload: `summary.sessions` is built off it.
 
-        Not a hand-built dict: the block is read off `--dump-state`, so the facts
-        it aggregates are the ones `read_session_facts` produced from the fixture
-        store. Three things have to hold for the KPI path to be reachable at all:
-        the contract is found, at least one dispatch session joins strongly, and
-        its cells are computed (or say why not) rather than every one being an
-        empty sample.
+        The two tests this replaces read `summary.agents` (`tp-10a`), which is
+        deleted with `views/agents.py` (otel-metrics item 18). What the payload
+        still carries from the same `read_session_facts` read is
+        `summary.sessions`: not a hand-built dict, but the pipeline's own answer,
+        and it names exactly the sessions the fixture store holds - nobody
+        invented, nobody dropped, and the dispatch session among them.
 
-        Round three: `ttft` has two states, and the fixture is pinned on both.
-        OpenCode holds the stamp (`time.firstToken`) and no read captures it yet,
-        so its cell says `not-captured` - not "the runtime cannot"; a runtime
-        nobody publishes a capability for gets `not-runtime`. Sharing one word
-        for the two was the blocker this pins shut.
+        The figures are pinned on the **fixture's** store, so a read that broke
+        would fail here rather than only moving the golden.
         """
-        block = self.state["summary"]["agents"]
-        self.assertNotIn("agents-contract-missing", block["warnings"],
-                         "the fixture ships no contract, so the KPI path is untested")
-        self.assertGreaterEqual(len(block["agents"]), 1)
-        self.assertGreaterEqual(block["samples"]["counted"], 1,
-                                "no dispatch session was counted in the raw dump")
-        reviewer = next(row for row in block["agents"] if row["agent"] == "reviewer")
-        self.assertEqual(reviewer["dispatches"], 1)
-        cells = {cell["id"]: cell for cell in reviewer["kpis"]}
-        self.assertEqual(cells["turns"]["state"], "partial",
-                         "one session is under MIN_SAMPLE and must say so")
-        self.assertEqual(cells["turns"]["n"], 1)
-        self.assertEqual(cells["ttft"]["state"], "not-captured",
-                         "opencode holds time.firstToken; our missing read is not a runtime gap")
-        self.assertEqual(cells["ttft"]["word"], "not captured yet")
-        # One word per state, and the two are different words: a screen that
-        # printed "not in runtime" for our own missing read was the lie.
-        self.assertNotEqual(cells["ttft"]["state"], "not-in-runtime")
-
-    def test_a_task_the_journal_closes_without_merging_is_not_merged(self):
-        """`merged` is the ledger's fact, joined to the marker's task key.
-
-        The fixture's dispatched session names `demo-showcase/mt-sessions`, and
-        neither the ledger nor the journal names that task, so the fact carries
-        no outcome at all and is not merged - the rule for a task that was closed
-        without merging, and for one nobody recorded. It is a dispatch all the
-        same, and `agents/samples.cancelled` reports it, so the difference
-        between "merged" and "not merged" is visible rather than assumed.
-        """
-        block = self.state["summary"]["agents"]
-        reviewer = next(row for row in block["agents"] if row["agent"] == "reviewer")
-        self.assertEqual(reviewer["dispatches"], 1)
-        self.assertEqual(reviewer["merged"], 0,
-                         "a dispatch with no merge record is not a merge")
-        self.assertEqual(block["samples"]["cancelled"], 1,
-                         "a dispatch that did not merge must be visible, not silently merged")
-        # The reviewer declares turns and ttft, not a cost KPI, and its one
-        # dispatch's price is not on the row: on this pipeline the row's
-        # `totalRub` comes only from merged, priced dispatches, and this one is
-        # neither. What matters for the round-three rule is that the two figures
-        # are consistent - a sum with no unpriced left out, or no sum at all.
-        self.assertIn(reviewer["unpriced"], (0, 1))
-        if reviewer["totalRub"] is None:
-            self.assertEqual(reviewer["unpriced"], 0,
-                             "no sum, so no priced dispatch was left out of one")
+        block = self.state["summary"]["sessions"]
+        self.assertEqual(block["count"], 6, "the store's six sessions")
+        self.assertEqual(sum(block["byOrigin"].values()), block["count"],
+                         "the origins do not add up to the sessions")
+        self.assertEqual(block["byOrigin"]["dispatch"], 1,
+                         "the dispatched session is the one the store's own id names")
+        self.assertEqual(block["byOrigin"]["interactive"], 5)
+        self.assertEqual(sum(row["sessions"] for row in block["byRepo"]), block["count"],
+                         "the per-repository rows do not add up to the sessions")
+        self.assertEqual(sorted(block["capability"]), ["envelope"],
+                         "no adapter read these facts with a capability, so all are envelopes")
+        self.assertNotIn("detail", block,
+                         "the drill-down left with `views/session_detail.py` (item 18)")
 
     def test_a_regenerated_store_equals_the_committed_one(self):
         """Item 5: the refresher and the committed store agree, row for row.
