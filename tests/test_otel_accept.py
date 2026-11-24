@@ -496,6 +496,29 @@ class ReconcileWindowTests(unittest.TestCase):
                             for _runtime, kind, detail in report.details if kind == "disagree"),
                         report.details)
 
+    def test_the_instant_answer_wins_over_increase_for_a_covered_session(self) -> None:
+        """The order is pinned: `increase()` is the fallback, and it is measurably worse here.
+
+        A session that lies wholly inside the window has its cumulative counter equal to the
+        windowed sum, while `increase()` estimates the first sample's delta and reported 346
+        steps against the store's 348 on this stand. The fixture answers 9 to the instant form
+        and 7 to `increase(...)`; the comparison must use the 9, and must not silently prefer
+        the smaller number.
+        """
+        db = self.store(((9, 0, 0, 0, 0),))
+        inner = self.prom({"input": 9, "output": 0, "cache_read": 0, "cache_write": 0,
+                           "reasoning": 0}, steps=lambda _expression: 1)
+
+        def prom(expression):
+            if "increase(" in expression:
+                return inner(expression.replace("increase(", "").replace("[", "["))
+            return inner(expression)
+
+        report = self.run_reconcile([self.row(costRub=100.0, tokensIn=100)], store=db, prom=prom)
+        rows = [detail for _runtime, _kind, detail in report.details if " prometheus=" in detail]
+        self.assertTrue(any(" input: prometheus=9 rows=9" in detail for detail in rows), rows)
+        self.assertEqual(report.disagree_total, 0, report.disagreements)
+
     def test_partial_spans_is_produced_and_counted(self) -> None:
         """Two of this session's own steps and no span at all: `partial-spans`, no compare.
 

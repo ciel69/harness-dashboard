@@ -82,7 +82,6 @@ SERIES_TYPES = {"input": "input", "output": "output", "cache_read": "cacheRead",
 # store's own step count is `partial-spans`: the collector, not the pipeline, is what such a
 # session would measure.
 STEP_SERIES = "claude_code_message_count_total"
-PARTIAL_SPAN_RATIO = 0.5
 
 # The ledger's own columns (`harness/sources/ledger.py` `LEDGER_NUMERIC`): rubles travel as
 # `costRub`, tokens as the three counters below, and neither is ever added to credits.
@@ -632,6 +631,12 @@ def prometheus_tokens(prom_series, session_id, window_seconds=86400):
     # would report a slice against a lifetime (measured 2026-11-24: 223 rows against a
     # cumulative 348). The instant and lookback forms stay as fallbacks for a series whose
     # counter was created before the range starts.
+    # The instant form is first **because** the window is aligned, not despite it: a session
+    # is only compared when its whole life lies inside the window (`partial-spans` otherwise),
+    # so its cumulative counter IS the windowed sum. `increase()` is the fallback and is
+    # measurably worse at a boundary - it estimates the first sample's delta, and on this stand
+    # it reported 346 steps against the store's 348 for the same session. `last_over_time` stays
+    # for a series that has gone quiet.
     for expression in ("sum by (type) (%s)" % selector,
                        "sum by (type) (increase(%s[%ds]))" % (selector, window_seconds),
                        "sum by (type) (last_over_time(%s[86400s]))" % selector):
@@ -698,8 +703,7 @@ def token_comparison(prom, store):
     Nothing is scaled: a coverage ratio applied to either side would compute its factor from
     the very rows it is judging. A session whose two step counts differ never reaches this
     function - `partial()` sends it out as `partial-spans` first.
-    The print line keeps `steps_store` and `steps_spans` as counts; only the expected figure is
-    scaled.
+    The print line keeps `steps_store` and `steps_spans` as counts.
     """
     out = []
     for name in TOKEN_FIELDS:
@@ -1006,7 +1010,10 @@ def reconcile_window(since, until, *, prom_series, ledger_path, account_path,
     if sessions is None:
         raise Unavailable("the OpenCode store has no session_v2 table: %s" % reading)
     if rows is None:
-        rows = {}
+        # The store answered for its sessions but not for its steps: that is a store this run
+        # cannot read, not a window with nothing in it. Exit 2, never a `no-row` that would
+        # read as "we looked and found nothing".
+        raise Unavailable("the OpenCode store has no readable session_message table: %s" % reading)
     by_task = {}
     for session in sessions:
         by_task.setdefault(task_of_directory(session["directory"]), []).append(session)
