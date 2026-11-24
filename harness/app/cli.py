@@ -56,6 +56,7 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 STATIC_FILES = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": (os.path.join("dist", "app.js"), "text/javascript; charset=utf-8"),
+    "/app.css": (os.path.join("dist", "app.css"), "text/css; charset=utf-8"),
     "/app.js.map": (os.path.join("dist", "app.js.map"), "application/json; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/README.md": ("README.md", "text/plain; charset=utf-8"),

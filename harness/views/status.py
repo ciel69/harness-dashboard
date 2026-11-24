@@ -6,6 +6,10 @@ the bundle is absent (`missing`) or older than an input (`stale`). W3b1 moves
 and adds `build_status_block(root)`: the bundle's root is the request's, not a
 `Snapshot` field.
 
+Which manifest entries are judged by walking a directory depends on `entry`: a
+`web/src/` entry (the Vite client) is judged by `files[]` alone, a `src/` one
+(the legacy esbuild tree) keeps the directory walk.
+
 A manifest that cannot be trusted is `missing`, never `ok`: a quiet "fresh" over
 a broken build.json is the one lie this block exists to prevent.
 """
@@ -21,6 +25,8 @@ from harness.views.state import stamp_text
 BUILD_MANIFEST = "build.json"
 BUILD_BUNDLE = "app.js"
 BUILD_COMMAND = "npm run build"
+# The client under `web/`: its manifest lists the build graph, so no walking.
+CLIENT_PREFIX = "web/"
 BUILD_MTIME_TOLERANCE_MS = 2000.0   # file systems round mtimes; 2 s covers it
 
 
@@ -99,18 +105,26 @@ def build_status(repo_root=None):
     if broken:
         return result("missing", ["dist/%s" % BUILD_MANIFEST], built_at)
 
-    # A module that was never built is stale too, not absent from the contract:
-    # add src/foo.js, forget to rebuild, and the status still says `ok`.
-    src_root = os.path.join(root, "src")
-    if os.path.isdir(src_root):
-        for dirpath, _dirnames, filenames in os.walk(src_root):
-            for filename in filenames:
-                if not filename.endswith(".js"):
-                    continue
-                rel = os.path.relpath(os.path.join(dirpath, filename), root)
-                rel = rel.replace("\\", "/")
-                if rel not in listed:
-                    changed.append(rel)
+    # Which entries are judged by walking a directory depends on what was built.
+    # The Vue client lives under `web/src/` and its manifest lists every module of
+    # the build graph; a directory walk there would call the bundle stale right
+    # after a build, because `vite-env.d.ts`, `*.test.ts` and files outside the
+    # graph are never in it. So `web/**` is judged by `files[]` alone: a module
+    # that is genuinely new cannot appear without an edit to an import that is
+    # already listed, and that edit is what makes the status stale. The legacy
+    # tree (`src/*.js`, the esbuild entry) keeps the walk it has always had.
+    entry = str(manifest.get("entry") or "").replace("\\", "/")
+    if not entry.startswith(CLIENT_PREFIX):
+        src_root = os.path.join(root, "src")
+        if os.path.isdir(src_root):
+            for dirpath, _dirnames, filenames in os.walk(src_root):
+                for filename in filenames:
+                    if not filename.endswith(".js"):
+                        continue
+                    rel = os.path.relpath(os.path.join(dirpath, filename), root)
+                    rel = rel.replace("\\", "/")
+                    if rel not in listed:
+                        changed.append(rel)
 
     if changed:
         return result("stale", changed, built_at)

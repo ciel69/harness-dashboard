@@ -2,9 +2,28 @@
   "name": "harness-dashboard",
   "private": true,
   "version": "1.0.0",
+  "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "watch": "node scripts/build.mjs --watch"
+    "watch": "node scripts/build.mjs --watch",
+    "test": "vitest run --config web/vitest.config.ts",
+    "typecheck": "vue-tsc --noEmit -p web/tsconfig.json",
+    "check:fsd": "node scripts/check-fsd.mjs"
   },
-  "devDependencies": { "esbuild": "^0.28.2" }
+  "dependencies": {
+    "echarts": "6.1.0",
+    "pinia": "4.1.0",
+    "vue": "3.5.46",
+    "vue-router": "5.5.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.0.11",
+    "@vue/test-utils": "2.6.0",
+    "esbuild": "0.28.2",
+    "jsdom": "31.0.1",
+    "typescript": "6.0.3",
+    "vite": "8.3.8",
+    "vitest": "5.1.1",
+    "vue-tsc": "3.3.14"
+  }
 }

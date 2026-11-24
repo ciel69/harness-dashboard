@@ -7,9 +7,10 @@ from inside the root the table was built for.
 
 Two details are the page's own contract and stay as they were:
 
-* the client is a bundle, so `/app.js` answers **503** with the build command
-  while `dist/app.js` is missing - the page tells the owner what to run instead
-  of a 404 that looks like a broken link;
+* the client is a bundle, so `/app.js` **and** `/app.css` answer **503** with the
+  build command while the artefact is missing - the page tells the owner what
+  to run instead of a 404 that looks like a broken link. `/app.js.map` is not
+  part of that: a missing source map is a 404 like any other absent file;
 * everything that is not in the table is a 404, answered by the router, so a
   path traversal attempt has nothing to match rather than a rule to defeat.
 
@@ -28,9 +29,9 @@ INDEX_ROUTES = ("/", "/index.html")
 BUILD_MISSING_STATUS = 503
 BUILD_MISSING_BODY = "app.js is not built: run npm run build\n"
 
-# The bundle route and the two ways a build can be checked.
-BUNDLE_ROUTE = "/app.js"
-BUILD_BUNDLE = "app.js"
+# The two routes that *are* the build: absent, they answer with the command
+# above instead of a 404. The source map is deliberately not one of them.
+BUNDLE_ROUTES = ("/app.js", "/app.css")
 BUILD_MANIFEST = "build.json"
 
 
@@ -79,7 +80,7 @@ def handle(request, ctx, route):
     # A route can name a prefix mode (`/dist/*`): the tail is resolved under the
     # root and never above it, because `read_file` joins and the caller's route
     # has already been stripped of its leading slash.
-    if route == BUNDLE_ROUTE and not os.path.isfile(os.path.join(ctx.build_root, name)):
+    if route in BUNDLE_ROUTES and not os.path.isfile(os.path.join(ctx.build_root, name)):
         request.send_body(BUILD_MISSING_STATUS, BUILD_MISSING_BODY,
                           "text/plain; charset=utf-8")
         return True
