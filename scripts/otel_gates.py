@@ -529,19 +529,21 @@ def archive_dir() -> Path:
     return OTEL_DIR / "proof-archive"
 
 
+# The spool's name, as a constant of this module. It used to be imported from
+# `harness.telemetry.live`, which tasks 16/17 delete - and the `except` made the gate look
+# green over a dead import, which the deep gate caught. The name is not a judgement this
+# script makes; it is the file the retired plugin wrote and the archive copy carries.
+SPOOL = "harness-spans.jsonl"
+
+
 def spool_file() -> str:
-    """The spool's own name, read from the module that owns it (`live.SPOOL_FILE`).
+    """The spool's own name: one literal, owned here since the live pass was deleted.
 
-    One source of truth in the disk sense too: `live.py` names the file the plugin writes,
-    and the archive copy this module hashes is that name. The literal is the fallback for a
-    checkout that has no `harness/` (this script is also run beside a bare ops/ tree).
+    `harness.telemetry.live.SPOOL_FILE` was the historical source; with the module gone the
+    gate reads the same name from this constant, and the archive table in `docs/otel-stack.md`
+    is what carries the file's identity now.
     """
-    try:
-        import harness.telemetry.live as live
-
-        return live.SPOOL_FILE
-    except Exception:  # noqa: BLE001 - the name is a fallback, not a judgement
-        return "harness-spans.jsonl"
+    return SPOOL
 
 
 def default_state_dir() -> Path | None:
