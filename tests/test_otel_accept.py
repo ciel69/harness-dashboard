@@ -477,6 +477,25 @@ class ReconcileWindowTests(unittest.TestCase):
         self.assertNotIn("store-gap", " ".join(line for line in report.detail_lines()
                                               if line.startswith("  [disagree]")))
 
+    def test_a_real_token_gap_inside_a_covered_window_still_disagrees(self) -> None:
+        """The positive path: equal steps, series 20 % high, the frozen band is 1 % -> `disagree`.
+
+        This is the assertion the round exists for. A session wholly inside the window has the
+        same five steps on both sides; the producer reports 108 input where the session's own
+        rows say 90 - beyond `max(1 %, 5)`. The comparison must say so, the run must exit 1,
+        and the figure must appear as a disagreement rather than as an exclusion.
+        """
+        db = self.store(((9, 0, 0, 0, 0),))
+        report = self.run_reconcile([self.row(costRub=100.0, tokensIn=100)], store=db,
+                                    prom=self.prom({"input": 108, "output": 0, "cache_read": 0,
+                                                    "cache_write": 0, "reasoning": 0},
+                                                   steps=lambda _expression: 1))
+        self.assertEqual(report.disagree_total, 1, report.details)
+        self.assertEqual(self.reconcile.exit_code(report), 1)
+        self.assertTrue(any(" input: prometheus=108 rows=9" in detail
+                            for _runtime, kind, detail in report.details if kind == "disagree"),
+                        report.details)
+
     def test_partial_spans_is_produced_and_counted(self) -> None:
         """Two of this session's own steps and no span at all: `partial-spans`, no compare.
 

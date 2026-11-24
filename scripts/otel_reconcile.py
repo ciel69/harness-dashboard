@@ -104,7 +104,7 @@ WEIGHT_COLUMNS = ("tokensIn", "tokensOut", "cacheRead", "cacheWrite", "tokensRea
 
 # The exclusion reasons of R7.4. Every one prints, in this order, under the total. A runtime
 # below `full` leaves as `not-proven` - a state of the account, not a hole in the graph.
-# `partial-spans` is round three's: the collector saw fewer than half the session's own steps,
+# `partial-spans` is round three's: the two sides did not record the same steps at all,
 # so the comparison would measure its uptime, not the pipeline.
 REASONS = ("fidelity-metadata", "fidelity-none", "not-proven", "no-session-key", "no-row",
            "not-proven-dispatch", "partial-spans", "no-figure", "currency-mismatch",
@@ -695,8 +695,9 @@ def token_comparison(prom, store):
     The producer exports its counters as a **per-step** measure, not a cumulative one (measured
     2026-11-24: a session whose 87 spans sum to 8 224 221 tokens reports 94 530 for the same
     steps), while the rows are a sum over steps. `steps` is the coverage ratio
-    `steps_spans/steps_store`: the rows are scaled to the share of the session the collector
-    actually saw, so a span count covering 87 of 88 steps is held to its own share of the rows.
+    Nothing is scaled: a coverage ratio applied to either side would compute its factor from
+    the very rows it is judging. A session whose two step counts differ never reaches this
+    function - `partial()` sends it out as `partial-spans` first.
     The print line keeps `steps_store` and `steps_spans` as counts; only the expected figure is
     scaled.
     """
@@ -738,11 +739,11 @@ def store_gap(column, rows):
 def partial(prom_steps_count, store_steps):
     """`bool`: the collector saw fewer than half of the session's own steps (round three).
 
-    A session is compared only when its spans cover enough of it to mean something: against a
-    third of a session, a token sum measures the collector's uptime, not the pipeline. Both
-    counts are of the same unit - one per completed LLM step - and the share that *is* covered
-    scales the expected figure in `token_comparison`, so a nearly complete session is compared
-    against its own share rather than against all of its rows.
+    Two sums can only be held against each other when they add up the same events. Measured
+    2026-11-23 on live data: one session showed 84 LLM spans against 82 store rows, which lifted
+    every counter by 1.8 % - above the frozen 1 % band - and that is a step recorded on one side
+    only, not a token anybody was billed twice. The rule is therefore equality, and a session
+    whose counts differ leaves as `partial-spans` with both numbers printed.
     """
     return prom_steps_count != store_steps
 
@@ -1078,8 +1079,8 @@ def _row(report, runtime, tier, row, by_task, rows, prom_series, ledger, account
             continue
         steps_spans = prom_steps(prom_series, session["id"], window_seconds)
         if partial(steps_spans, truth["steps"]):
-            # The collector saw fewer than half the session's steps: a comparison here would
-            # measure its uptime, not the pipeline (round three).
+            # The two sides did not record the same steps: their sums are not the same
+            # measurement, whatever the band says (round three).
             report.exclude(runtime, "partial-spans",
                            "%s: steps_store=%d steps_spans=%d"
                            % (session["id"], truth["steps"], steps_spans))
