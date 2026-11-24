@@ -9,6 +9,7 @@ four reasons to change in one place, so the routing stays in `app/server.py`
 * `static.py`    - `GET /`, `/index.html`, `/styles.css`, `/dist/*`, `/src/*`;
 * `health.py`    - `GET /health`;
 * `events.py`    - `GET /api/events`, the SSE stream (realtime task 3);
+* `otel.py`      - `GET /api/otel/<upstream>/<rest>`, one prefix onto the stack;
 * `eval_runs.py` - `POST /api/eval-run`, `GET /api/eval-job/<id>`.
 
 Every handler receives the request (the `BaseHTTPRequestHandler` instance) and
