@@ -16,18 +16,33 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 
-/* `src/config.js` reads `__GRAFANA_BASE__`, which only the build substitutes.
+/* The value `harness/config.py` declares, asked of Python itself - not a regex
+ * over the source, which could agree with the source while the interpreter
+ * would not. This is also the answer the build uses: Vite's `define` and the
+ * manifest's `defines` both come from `scripts/grafana-base.mjs`, which runs
+ * exactly this import. */
+function pythonDeclared() {
+  return execFileSync('py', ['-3', '-c', 'import harness.config as c; print(c.GRAFANA_BASE)'],
+    { cwd: new URL('..', import.meta.url), encoding: 'utf8' }).trim();
+}
+
+/* What the build says it inlined: `defines` in the manifest it writes. It is
+ * a summary, not the proof - the shipped bytes are asserted below - but a
+ * manifest that forgets the key is a check that has nothing to read. */
+const manifest = JSON.parse(readFileSync(new URL('../dist/build.json', import.meta.url), 'utf8'));
+const recordedBase = (manifest.defines || {}).__GRAFANA_BASE__;
+assert.ok(recordedBase, 'dist/build.json records no inlined GRAFANA_BASE: run npm run build');
+
+/* `src/config.js` reads `__GRAFANA_BASE__`, which only the bundler substitutes.
  * A bare `node` import would leave it undeclared and the module would answer
  * `null` to every link question - correct for an unbuilt page, useless as a
- * test of the built one. The test therefore stands in for esbuild: it declares
- * the identifier to the same value the build inlined, so every check below runs
- * against the module as it ships. The first real check then proves that value
- * is the one `harness/config.py` declares. */
-const manifest = JSON.parse(readFileSync(new URL('../dist/build.json', import.meta.url), 'utf8'));
-const inlinedBase = (manifest.defines || {}).__GRAFANA_BASE__;
-assert.ok(inlinedBase, 'dist/build.json records no inlined GRAFANA_BASE: run npm run build');
-globalThis.__GRAFANA_BASE__ = inlinedBase;
+ * test of the built one. The test therefore stands in for the bundler: it
+ * declares the identifier to the manifest's value, so every check below runs
+ * against the module as it ships. The checks then prove both that this value is
+ * the one `harness/config.py` declares and that it is the one in `dist/app.js`. */
+globalThis.__GRAFANA_BASE__ = recordedBase;
 
 const { GRAFANA_BASE, dashboardUrl, tempoExploreUrl } = await import('../src/config.js');
 const { state } = await import('../src/state.js');
@@ -36,31 +51,93 @@ const { renderTelemetry } = await import('../src/views/telemetry.js');
 let checks = 0;
 const check = (fn, name) => { fn(); checks += 1; console.log('ok   ' + name); };
 
-/* The value `harness/config.py` declares, asked of Python itself - not a regex
- * over the source, which could agree with the source while the interpreter
- * would not. */
-function pythonDeclared() {
-  return execFileSync('py', ['-3', '-c', 'import harness.config as c; print(c.GRAFANA_BASE)'],
-    { cwd: new URL('..', import.meta.url), encoding: 'utf8' }).trim();
+/* What the bundle really carries, read from `dist/app.js` - the build this
+ * repository now writes (Vite, `web/vite.config.ts`), not the esbuild bundle it
+ * used to write. */
+function bundle() {
+  return readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
 }
 
-/* What the build actually shipped: recorded in the manifest it writes. */
-function inlinedValue() {
-  return (JSON.parse(readFileSync(new URL('../dist/build.json', import.meta.url), 'utf8')).defines || {}).__GRAFANA_BASE__;
+/* The Grafana links the shipped bundle produces, found by running it.
+ *
+ * The bundle is an IIFE that mounts into `#app`, so the honest way to ask what
+ * it carries is to give it a page and read the result: the base URL is
+ * inlined, the links are assembled from it at runtime, and only an executed
+ * bundle shows both halves. `jsdom` is already a dev dependency (vitest's
+ * environment); a bundle built without the define mounts, but renders the
+ * "unreachable" sentence instead of links, which is what makes this check fail
+ * rather than pass over a missing inline. */
+function shippedLinks() {
+  const { JSDOM } = createRequire(import.meta.url)('jsdom');
+  // The ids the panel binds, the way the page can provide them before the store
+  // exists (task 12): attributes on the mount element. Without them the rows
+  // say "no id" and there is nothing to link - so a bundle that lost the inline
+  // and a bundle that only skipped the ids are distinguishable here.
+  const dom = new JSDOM('<!doctype html><div id="app" data-session-id="ses_test" data-dispatch-id="d-test"></div>',
+    { runScripts: 'dangerously' });
+  // Run the bundle in the page's own realm: `window.eval` from outside would
+  // evaluate in Node's, where there is no `document`. A `<script>` is how the
+  // page actually loads it (`<script src="/app.js">`), so the IIFE finds the
+  // globals a browser gives it and nothing else - a bundle that leaned on
+  // `process` or on a bundler global would throw here exactly as it would in
+  // the browser.
+  const script = dom.window.document.createElement('script');
+  script.textContent = bundle();
+  dom.window.document.body.append(script);
+  script.remove();
+  const anchors = [...dom.window.document.querySelectorAll('a[href]')];
+  const links = anchors.map((anchor) => ({
+    href: anchor.getAttribute('href') || '',
+    target: anchor.getAttribute('target'),
+    rel: anchor.getAttribute('rel'),
+  }));
+  const text = (dom.window.document.body.textContent || '').replace(/\s+/g, ' ').trim();
+  dom.window.close();
+  return { links, text };
 }
 
 check(() => {
   const declared = pythonDeclared();
-  assert.equal(inlinedValue(), declared, 'the bundle inlines a different base URL than harness/config.py declares');
+  assert.equal(recordedBase, declared, 'dist/build.json records a different base URL than harness/config.py declares');
   assert.equal(GRAFANA_BASE, declared, 'src/config.js resolves to a different base URL than harness/config.py declares');
-}, 'the inlined bundle value equals what harness/config.py declares');
+}, 'the recorded define equals what harness/config.py declares');
 
 check(() => {
-  // And the value is really in the shipped bytes, not only in the manifest.
-  const bundle = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
-  assert.ok(bundle.includes(pythonDeclared()), 'the declared base URL is absent from dist/app.js');
-  assert.ok(!bundle.includes('__GRAFANA_BASE__'), 'the placeholder survived into the bundle unsubstituted');
-}, 'the placeholder is substituted in dist/app.js');
+  // The value is really in the shipped bytes, as the links the page renders:
+  // with a session and a dispatch bound, both rows are Grafana URLs under the
+  // inlined address. This runs the bundle in a page, so it proves the inline
+  // reached the client and survives execution - a bundle built without it
+  // renders "unreachable" and no links at all.
+  const { links, text } = shippedLinks();
+  assert.ok(text.includes(`Grafana: ${pythonDeclared()}`),
+    'the bundle does not show the base URL it was built with: ' + text.slice(0, 200));
+  assert.ok(!text.includes('unreachable'),
+    'the bundle was built without the define - the client would have no Grafana links at all');
+  assert.equal(links.length, 2, 'the panel renders two rows: ' + text.slice(0, 200));
+  const token = links.find((link) => /\/d\/[^/]+\?var-/.test(link.href));
+  const trace = links.find((link) => link.href.includes('/explore?'));
+  assert.ok(token, 'the token dashboard link is missing: ' + JSON.stringify(links));
+  assert.ok(trace, 'the trace link is missing: ' + JSON.stringify(links));
+  assert.ok(token.href.startsWith(pythonDeclared() + '/d/'), 'the token link is not under the declared base');
+  assert.ok(trace.href.startsWith(pythonDeclared() + '/explore?'), 'the trace link is not under the declared base');
+  for (const link of links) {
+    assert.equal(link.target, '_blank', 'a Grafana link opens a new tab: ' + link.href);
+    assert.equal(link.rel, 'noopener', 'a Grafana link cannot reach back: ' + link.href);
+  }
+  assert.ok(!bundle().includes('__GRAFANA_BASE__'), 'the placeholder survived into dist/app.js unsubstituted');
+}, 'the define reaches dist/app.js as links, and the base URL is no placeholder');
+
+check(() => {
+  // And the build that drops it is red: the guard is all a bundle carries when
+  // the define is absent, so the shipped-bytes check above cannot pass over a
+  // missing inline. This is the regression the move from esbuild to Vite caused
+  // once already, so it is asserted rather than only measured once - the module
+  // loaded outside the bundler answers `null` to every link question.
+  assert.equal(typeof __GRAFANA_BASE__, 'string', 'the test stands in for the bundler with a string define');
+  const guard = readFileSync(new URL('../src/config.js', import.meta.url), 'utf8');
+  assert.match(guard, /typeof __GRAFANA_BASE__ === 'undefined' \? null : __GRAFANA_BASE__/,
+    'src/config.js takes the value from the define behind a typeof guard');
+}, 'the client reads the define through a typeof guard, null without a bundler');
 
 check(() => {
   assert.equal(GRAFANA_BASE, pythonDeclared(), 'the module agrees with harness/config.py');

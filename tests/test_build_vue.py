@@ -13,9 +13,11 @@ just named in the contract:
 * `dist/` holds all three artefacts on disk **and** `files[]` carries all three
   as build outputs; the deletion proof is a case of its own - a manifest and a
   directory differing by one product must go red and name that product;
-* the manifest has the shape `{builtAt, entry, bundler, files[]}` - no
-  `esbuild` key; a `files[]` row is either a module of the build graph under
-  `web/` or one of the three `dist/` products, POSIX, without a query and
+* the manifest has the shape `{builtAt, entry, bundler, defines, files[]}` - no
+  `esbuild` key; `defines` is what the bundler substituted into the client
+  (`__GRAFANA_BASE__`, R11.2 of otel-metrics), recorded so a check need not
+  parse minified source; a `files[]` row is either a module of the build graph
+  under `web/` or one of the three `dist/` products, POSIX, without a query and
   without `node_modules`;
 * `build_status()` says `ok` after a build, and **adding** a type declaration
   or a test file next to the entry does not make it `stale` - those are not in
@@ -167,11 +169,25 @@ class ManifestContractTests(unittest.TestCase):
             manifest_names_products({"files": without_css}, dist)
 
     def test_manifest_has_exactly_the_contract_keys(self):
-        """No `esbuild` key: the bundler is named once, as `vite@<version>`."""
-        self.assertEqual(set(self.manifest), {"builtAt", "entry", "bundler", "files"})
+        """No `esbuild` key: the bundler is named once, as `vite@<version>`.
+
+        `defines` is part of the shape and not an extra: it is where the build
+        says which values it substituted into the client, so "the base URL
+        reached the bundle" is answerable from the manifest instead of from
+        minified source. It was `defines` under the esbuild wrapper and it kept
+        the key when the bundler changed; the one entry is R11.2's address.
+        """
+        self.assertEqual(set(self.manifest), {"builtAt", "entry", "bundler", "defines", "files"})
         self.assertEqual(self.manifest["entry"], ENTRY)
         self.assertRegex(self.manifest["bundler"], r"^vite@\d")
         self.assertIsInstance(self.manifest["builtAt"], str)
+        declares = subprocess.run(
+            ["py", "-3", "-c", "import harness.config as c; print(c.GRAFANA_BASE)"],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=60)
+        self.assertEqual(declares.returncode, 0, declares.stderr)
+        self.assertEqual(self.manifest["defines"],
+                         {"__GRAFANA_BASE__": declares.stdout.strip()},
+                         "the recorded define is not what harness/config.py declares")
 
     def test_every_listed_path_is_a_web_source(self):
         """`files[]` is `web/**` sources plus `dist/**` products, nothing else.
@@ -268,14 +284,25 @@ class ExitCodeTests(unittest.TestCase):
     """The two failure exits, each in its own copy of the repository."""
 
     def copy_build(self, *, with_modules):
-        """A temp repository holding `scripts/build.mjs`, and modules only if asked."""
+        """A temp repository holding `scripts/build.mjs`, and modules only if asked.
+
+        The address the build inlines is asked of `harness/config.py` through
+        `scripts/grafana-base.mjs`, so both go in as well: a copy missing them
+        would fail on the address before it ever reached the case under test.
+        """
         holder = tempfile.TemporaryDirectory(prefix="build-vue-exit-")
         self.addCleanup(holder.cleanup)
         root = Path(holder.name)
         (root / "scripts").mkdir()
         shutil.copy2(BUILD, root / "scripts" / "build.mjs")
+        shutil.copy2(BUILD.parent / "grafana-base.mjs", root / "scripts" / "grafana-base.mjs")
         (root / "web").mkdir()
         shutil.copy2(ROOT / "web" / "vite.config.ts", root / "web" / "vite.config.ts")
+        # `harness/config.py` imports names from `harness/sources/`, so the
+        # package goes in whole: a copy that pruned it would fail on the import
+        # before it reached the case under test.
+        shutil.copytree(ROOT / "harness", root / "harness",
+                        ignore=shutil.ignore_patterns("__pycache__"))
         if with_modules:
             self.link_modules(root)
         return root
@@ -322,6 +349,24 @@ class ExitCodeTests(unittest.TestCase):
         code, _out, err = node("scripts/build.mjs", cwd=root)
         self.assertEqual(code, 1, err)
         self.assertEqual((root / "dist" / "build.json").read_bytes(), previous)
+
+    def test_missing_address_is_exit_two_naming_the_file_and_constant(self):
+        """No `GRAFANA_BASE` is a setup failure (2), and it names the source.
+
+        The address is inlined, so a build that cannot learn it must not invent
+        one - a bundle with a guessed base URL links into whatever owns that
+        port. The config module is removed from the copy, and the failure has to
+        name `harness/config.py` and the constant rather than a bare traceback.
+        """
+        root = self.copy_build(with_modules=True)
+        (root / ENTRY).parent.mkdir(parents=True)
+        (root / ENTRY).write_text((ROOT / ENTRY).read_text(encoding="utf-8"), encoding="utf-8")
+        (root / "harness" / "config.py").unlink()
+
+        code, _out, err = node("scripts/build.mjs", cwd=root)
+        self.assertEqual(code, 2, err)
+        self.assertIn("GRAFANA_BASE", err)
+        self.assertIn("harness/config.py", err)
 
 
 if __name__ == "__main__":
