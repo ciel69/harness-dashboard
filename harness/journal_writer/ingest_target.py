@@ -103,10 +103,9 @@ def write_facts(conn, facts, problems):
 # a snapshot that reads it gets the rows it already had, and nothing downstream
 # that only reads `spans` changes behaviour.
 #
-# This switch is the one place both writers pass through: `telemetry/ingest.py`
-# calls `write_spans` itself (`SPAN_SHAPE`), and `telemetry/live.py` hands it a
-# live span (`LIVE_SHAPE`). Freezing here freezes both, and neither can write
-# the table behind the other's back.
+# This switch is the one place the ingest's span writer passes through:
+# `telemetry/ingest.py` calls `write_spans` for every span it reads, so freezing
+# here freezes the table, and it cannot move behind the reader's back.
 SPANS_WRITABLE = False
 
 
@@ -121,14 +120,14 @@ def write_spans(conn, fact, problems):
     Two shapes reach here, and both upsert on `span_id`, so a repeated write
     rewrites one row:
 
-    * a **session fact** (`telemetry/ingest.py`) carries an `id` and its
+    * one **span record** (`telemetry/ingest.py` reads a session's spans and hands
+      them over one at a time): `span_id`, `session_id`, `kind`, `status`,
+      `duration_ms`, the tool fields and `attrs`.
+    * a **session fact** (the shape `write_facts` writes) carries an `id` and its
       transcript spans under `spans`; an envelope fact has none, by contract
       (P1: an envelope session has no spans, and no metric is invented for it).
-    * a **live span** (`telemetry/live.py`) is itself the record: `span_id`,
-      `session_id`, `kind`, `status`, `duration_ms`, the tool fields and `attrs`
-      - the live layer's lines, which the plugin wrote.
 
-    A live span is recognised by carrying its own `span_id` and no `id`; a
+    A span record is recognised by carrying its own `span_id` and no `id`; a
     session record never does, because its key is `runtime:session_id`.
     """
     if not SPANS_WRITABLE:
@@ -215,10 +214,8 @@ class _SessionArgs:
 class _SpanArgs:
     """`cmd_span`'s `args`, filled from one span dict, or from a fact's span.
 
-    A live span names its own session; a transcript span (`Span` record) comes
-    from an adapter and its session is the fact. Both give the same attribute
-    names, so one class serves them: `session_id` is explicit first, the fact's
-    own `id` second.
+    A transcript span (`Span` record) comes from an adapter and its session is
+    the fact; `session_id` is explicit first, the fact's own `id` second.
     """
 
     def __init__(self, span, fact=None):

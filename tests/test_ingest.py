@@ -18,13 +18,12 @@ Five properties of the pass, and each is a case the brief names:
 
 And the `spans` write-freeze, one test per clause: a pass leaves `SELECT count(*)
 FROM spans` exactly as it found it, `sessions` is still written by that same pass,
-a second pass moves neither, a read of `spans` after the freeze still returns the
-frozen rows, and the one switch freezes the live writer too. The freeze is *one*
-mechanism - `ingest.py` calls `write_spans`, `SPANS_WRITABLE = False` makes it a
-no-op - so `FlippedSwitchTests` forces the switch on and shows the same four
-clauses failing: the count grows, the second pass rewrites, the read sees the new
-row, and the live pass writes. A freeze pinned only by the frozen run is a freeze
-nobody tests.
+a second pass moves neither, and a read of `spans` after the freeze still returns
+the frozen rows. The freeze is *one* mechanism - `ingest.py` calls `write_spans`,
+`SPANS_WRITABLE = False` makes it a no-op - so `FlippedSwitchTests` forces the
+switch on and shows the same clauses failing the other way: the count grows, the
+second pass rewrites, and the read sees the new row. A freeze pinned only by the
+frozen run is a freeze nobody tests.
 
 The pass is exercised over throwaway SQLite fixtures in a temp directory: a
 minimal `session_v2` / `session_message` store, and a real `harness.db` built by
@@ -442,24 +441,6 @@ class SpansFreezeTests(unittest.TestCase):
         self.assertEqual(_kind_counts(journal).get("turn"), 1,
                          "the frozen turn is still what a read returns")
 
-    def test_a_live_pass_through_the_same_writer_writes_no_span_either(self):
-        """The one switch freezes both: `live.ingest_spans` writes nothing."""
-        from harness.telemetry import live
-
-        journal = self.setUp_journal()
-        spool = os.path.join(self.tmp, "harness-spans.jsonl")
-        with open(spool, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"event": "session.created", "session_id": "ses_z",
-                                     "span_id": "opencode:ses_z:turn:0",
-                                     "kind": "turn"}) + "\n")
-        before = _counts(journal)[1]
-
-        summary = live.ingest_spans(journal, state_dir=self.tmp, journal=ingest_target,
-                                    spool=spool)
-
-        self.assertEqual(summary["spans"], 0, "the live writer is frozen too")
-        self.assertEqual(_counts(journal)[1], before, "no live span landed")
-
     def test_a_new_record_advances_the_byte_offset_and_not_the_session(self):
         """The offset invariant that outlived the removed spans test.
 
@@ -585,24 +566,6 @@ class FlippedSwitchTests(unittest.TestCase):
         self.assertGreater(len(after), len(before),
                            "the pass stored a span the frozen table never would")
         self.assertTrue(set(before) <= set(after), "and left the frozen row alone")
-
-    def test_the_live_pass_writes_when_the_switch_is_on(self):
-        """The one writer is the one switch: `live.ingest_spans` lands its span too."""
-        from harness.telemetry import live
-
-        journal = _make_journal(self.tmp)
-        spool = os.path.join(self.tmp, "harness-spans.jsonl")
-        with open(spool, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"event": "session.next.tool.called",
-                                     "session_id": "ses_z", "runtime": "opencode",
-                                     "tool_call_id": "call_z", "tool_name": "shell",
-                                     "status": "ok"}) + "\n")
-
-        summary = live.ingest_spans(journal, state_dir=self.tmp, journal=ingest_target,
-                                    spool=spool)
-
-        self.assertEqual(summary["spans"], 1, "the live writer wrote through the switch")
-        self.assertEqual(_counts(journal)[1], 1, "the live span reached the table")
 
 
 def _bound(store, state_dir):

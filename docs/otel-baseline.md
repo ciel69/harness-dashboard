@@ -75,14 +75,24 @@ counted them could never reach zero.
 `--deletion-baseline` rewrites only its own `
 
 ## group: live
-sha: c3a80b2bf5a5fb9f2a5e6ed5ebf6fd7b97376c5d
-taken: 2026-11-23T13:16:35Z
-- harness-spans-spool: matches (4 match(es), 0 excluded) pattern `harness-spans`
-- run-live-entry-point: matches (2 match(es), 0 excluded) pattern `run_live`
+sha: a257511e82d46bcf36ec17e0b3daec9791b1cf1e
+taken: 2026-11-24T19:01:00Z
+- telemetry.live: matches (1 match(es), 0 excluded) pattern `\btelemetry\.live\b`
+- from-harness-telemetry-live: vacuous (0 match(es), 0 excluded) pattern `from harness\.telemetry import [^#\n]*\blive\b`
+- from-dot-live: vacuous (0 match(es), 0 excluded) pattern `from \. import [^#\n]*\blive\b`
+- from-dotlive-import: vacuous (0 match(es), 0 excluded) pattern `from \.live import`
+- ingest_spans: matches (4 match(es), 0 excluded) pattern `\bingest_spans\b`
+- run_live: matches (2 match(es), 0 excluded) pattern `\brun_live\b`
+- SPOOL_FILE: matches (3 match(es), 0 excluded) pattern `\bSPOOL_FILE\b`
+- EVENT_KINDS: matches (5 match(es), 0 excluded) pattern `\bEVENT_KINDS\b`
 - must-not-exist harness/telemetry/live.py: PRESENT
-- size harness/telemetry_wiring.py: 2463 bytes (must fall below 2000)
+- must-not-exist tests/test_live_spans.py: PRESENT
+
 ## group: plugin
-sha: c3a80b2bf5a5fb9f2a5e6ed5ebf6fd7b97376c5d
-taken: 2026-11-23T13:16:35Z
-- ccusage-reader: matches (6 match(es), 0 excluded) pattern `ccusage`
-- currency-generator: matches (6 match(es), 0 excluded) pattern `otel-gen-currency`
+sha: a257511e82d46bcf36ec17e0b3daec9791b1cf1e
+taken: 2026-11-24T19:01:00Z
+- repair-span-session: matches (7 match(es), 0 excluded) pattern `repair-span-session`
+- repair_spans: vacuous (0 match(es), 0 excluded) pattern `repair_spans`
+- must-not-exist scripts/repair-span-session.py: PRESENT
+- must-not-exist tests/test_repair_spans.py: PRESENT
+- must-not-exist .opencode/specs/telemetry-plane/opencode-plugin-snippet.js: PRESENT
