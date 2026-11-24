@@ -88,6 +88,33 @@ taken: 2026-11-24T19:01:00Z
 - must-not-exist harness/telemetry/live.py: PRESENT
 - must-not-exist tests/test_live_spans.py: PRESENT
 
+## group: readers
+sha: 558432619a45b5e6028816fd4e3a4197407adc4a
+taken: 2026-11-24T20:15:00Z
+- views.efficiency: matches (1 match(es), 0 excluded) pattern `\bviews\.(efficiency|efficiency_[a-z0-9_]+)\b`
+- build_efficiency_block: matches (3 match(es), 0 excluded) pattern `\bbuild_efficiency_block\b`
+- build_efficiency_view: matches (3 match(es), 0 excluded) pattern `\bbuild_efficiency_view\b`
+- build_agents_block: matches (4 match(es), 0 excluded) pattern `\bbuild_agents_block\b`
+- build_panels: matches (2 match(es), 0 excluded) pattern `\bbuild_panels\b`
+- from_snapshot: matches (2 match(es), 0 excluded) pattern `\bfrom_snapshot\b`
+- must-not-exist harness/views/efficiency.py: PRESENT
+- must-not-exist harness/views/efficiency_buckets.py: PRESENT
+- must-not-exist harness/views/efficiency_groups.py: PRESENT
+- must-not-exist harness/views/efficiency_matrix.py: PRESENT
+- must-not-exist harness/views/efficiency_rubric.py: PRESENT
+- must-not-exist harness/views/efficiency_v2.py: PRESENT
+- must-not-exist harness/views/efficiency_versions.py: PRESENT
+- must-not-exist harness/views/agents.py: PRESENT
+- must-not-exist harness/views/agents_vocab.py: PRESENT
+- must-not-exist harness/views/session_detail.py: PRESENT
+- must-not-exist harness/views/logs.py: PRESENT
+- must-not-exist tests/test_efficiency_group.py: PRESENT
+- must-not-exist tests/test_efficiency_matrix.py: PRESENT
+- must-not-exist tests/test_efficiency_v2.py: PRESENT
+- must-not-exist tests/test_agents.py: PRESENT
+- must-not-exist tests/test_session_detail.py: PRESENT
+- must-not-exist tests/test_logs.py: PRESENT
+
 ## group: plugin
 sha: a257511e82d46bcf36ec17e0b3daec9791b1cf1e
 taken: 2026-11-24T19:01:00Z
@@ -96,6 +123,33 @@ taken: 2026-11-24T19:01:00Z
 - must-not-exist scripts/repair-span-session.py: PRESENT
 - must-not-exist tests/test_repair_spans.py: PRESENT
 - must-not-exist .opencode/specs/telemetry-plane/opencode-plugin-snippet.js: PRESENT
+
+## The golden after the item-18 deletion
+
+otel-metrics item 18 deletes four readers and regenerates the golden with
+`py -3 tests/fixtures/refresh_golden.py`. Measured against `pre-otel-delete`
+(`5584326` on this branch's base) the file moves on **six top-level paths**, every
+one of them a block the item names; nothing else in the payload changed:
+
+| path | changed leaves | why |
+|---|---|---|
+| `revision` | 1 | the payload's own hash over the content that moved |
+| `summary.agents` | 122 | the block is gone with `views/agents.py` |
+| `summary.efficiency` | 342 | the block is gone with `views/efficiency_matrix.py` |
+| `summary.logs` | 359 | gone; `build_panels` came from `views/logs.py` |
+| `summary.proposals` | 52 | the proposals list was `build_panels`'s second half |
+| `summary.sessions` | 161 | `detail` is gone with the drill-down (`views/session_detail.py`) |
+
+The list is the measured difference, not a sample: before 7742 leaves, after 6519, changed 1037.
+
+`--gates golden-diff` is **red on this branch on purpose**. Its allowed set is
+`efficiency`/`agents` - exactly the two blocks item 18 deletes - and the two other
+blocks that go with them (`logs`, `proposals`, both `build_panels`'s) are not in it
+either, because the task whose brief owns that pair does not list them. A gate
+narrowed to `efficiency`/`agents`/`logs`/`proposals`, or one widened by that task, is
+green on this file; nothing else in the payload moved. The deletion machine's own
+acceptance for item 18 - `check-proof`, `require-tag`, `deletion-baseline` and
+`deletion-proof` for group `readers` - is green.
 
 ## group: ui
 sha: a257511e82d46bcf36ec17e0b3daec9791b1cf1e

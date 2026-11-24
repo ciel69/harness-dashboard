@@ -442,27 +442,33 @@ class RecordJoinTests(StoreCase):
         self.assertEqual(record, "opencode:ses_a")
 
     def test_the_tree_query_returns_the_turns_and_their_tools(self):
-        """The drill-down's join yields one turn with its tool, through the view.
+        """The join yields one turn with its tool - read off the journal, no view.
 
         The spans are frozen history planted by `plant_spans`; the pass writes
-        none of them, so the view reads exactly those two rows over the join.
+        none of them, so this reads exactly those two rows over the join. The
+        drill-down view that used to render the tree (`views/session_detail.py`)
+        is deleted by otel-metrics item 18, so the join is asserted where it
+        lives: the spans a session's record id owns and the turn a tool hangs
+        under.
         """
-        from harness.views.session_detail import build_detail
-
         journal, _summary = self.write_pass(
             chat("m", TOKENS, tools=[[opencode_store.tool_part("call_1", "read")]]))
         self.plant_spans(journal)
         conn = sqlite3.connect(str(journal))
         conn.row_factory = sqlite3.Row
         try:
-            facts = [dict(row) for row in conn.execute("SELECT * FROM sessions")]
-            spans = [dict(row) for row in conn.execute("SELECT * FROM spans")]
+            spans = [dict(row) for row in conn.execute(
+                "SELECT * FROM spans WHERE session_id = ? ORDER BY kind, span_id",
+                ("opencode:ses_a",))]
         finally:
             conn.close()
-        item = build_detail(facts, spans, [])["items"][0]
-        self.assertEqual(item["span_kinds"], {"turn": 1, "tool": 1})
-        self.assertEqual(item["turns"][0]["tools"][0]["tool_name"], "read")
-        self.assertEqual(item["absent_kinds"], ["interaction"])
+        self.assertEqual({span["kind"] for span in spans}, {"turn", "tool"})
+        turn = next(span for span in spans if span["kind"] == "turn")
+        tool = next(span for span in spans if span["kind"] == "tool")
+        self.assertEqual(tool["parent_span_id"], turn["span_id"],
+                         "the tool does not hang under its turn")
+        self.assertEqual(tool["tool_name"], "read")
+        self.assertEqual({span["capability"] for span in spans}, {"transcript"})
 
     def test_a_span_without_its_session_record_still_joins_later(self):
         """A span of an un-ingested session is written under the record id."""

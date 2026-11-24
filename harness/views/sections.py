@@ -128,30 +128,22 @@ _TOP_LEVEL = (
 # The blocks of `summary` the client renders separately. The order is the one
 # `views/summary.py` assembles them in, so a reader can compare the two lists.
 _SUMMARY = (
-    # One row per agent off the owner's contract and the session facts (task 10),
-    # cut to `build_frame`'s window - which counts the rows of the ledger and the
-    # journal. Without them the block is a different block: its window is empty
-    # and every agent's counts read zero.
-    SectionSpec("agents", ("agents", "sessionFacts", "ledger", "journal"), "cheap", False),
     SectionSpec("activity", ("ledger", "journal", "overhead", "spend"), "expensive", True),
     SectionSpec("build", ("build-root",), "cheap", True),
     SectionSpec("cost", ("ledger", "journal", "overhead", "pricing"), "cheap", False),
     SectionSpec("counts", ("ledger", "journal"), "cheap", False),
     SectionSpec("credits", ("ledger", "journal", "pricing"), "cheap", False),
     SectionSpec("days", ("ledger", "journal"), "cheap", False),
-    # One row per agent, and the agent x project matrix with its sessions (task 12).
-    SectionSpec("efficiency", ("sessionFacts", "ledger", "journal"), "cheap", False),
     SectionSpec("evals", ("evals",), "cheap", False),
     SectionSpec("fixShare", ("ledger", "journal"), "cheap", False),
     SectionSpec("freshness", ("ledger", "orca"), "cheap", True),
     SectionSpec(ALWAYS, ("clock",), "cheap", False),
     SectionSpec("limits", ("policy",), "cheap", False),
-    # Counts per error_class off the runtime logs, and the analyst's proposals (task 19).
-    SectionSpec("logs", ("logs", "sessionFacts", "agents"), "cheap", False),
+    # `logs` and `proposals` left the registry with `views/logs.py` (otel-metrics item 18);
+    # the `proposals` read is still taken, and the warnings count off it.
     SectionSpec("money", ("ledger", "overhead", "pricing", "account"), "cheap", False),
     SectionSpec("overhead", ("overhead",), "expensive", True),
     SectionSpec("projects", ("ledger", "journal", "overhead", "pricing"), "cheap", False),
-    SectionSpec("proposals", ("proposals",), "cheap", False),
     SectionSpec("specs", ("ledger", "journal", "pricing"), "expensive", True),
     SectionSpec("specsOnDisk", ("repos", "specs", "journal", "ledger"), "cheap", False),
     # One row per session off the store's `sessionFacts` read: the origin and

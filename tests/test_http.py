@@ -205,8 +205,7 @@ class HttpTests(unittest.TestCase):
         """
         from harness.views import volatile
 
-        for path in ("?sections=summary.logs", "?sections=logs",
-                     "?sections=summary", "?sections=summary.sync",
+        for path in ("?sections=summary.sync", "?sections=summary",
                      "?sections=ledger", "?sections=tasks"):
             with parity.stamped_fixture():
                 status, headers, _body = self.get("/api/state" + path)

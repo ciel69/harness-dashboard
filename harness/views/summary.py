@@ -21,8 +21,10 @@ The assignment is:
     build       -> views/status.build_status_block
     freshness   -> views/freshness.build_freshness_block
     money.warnings -> views/reconcile.warnings (the four codes)
-    agents      -> views/agents.build_agents_block (`snapshot.agents`, task 10)
-    efficiency  -> views/efficiency_matrix.build_efficiency_view (facts + rows, task 12)
+
+`agents`, `efficiency` and `logs` used to be blocks here, built by `views/agents.py`,
+`views/efficiency_matrix.py` and `views/logs.py`; item 18 deleted those readers with the
+session drill-down, so `sessions` is `build_sessions_block` alone.
 
 Nothing is renamed, reordered within a block or recomputed: the numbers are the
 carrier's, and `tests/test_state_parity.py` holds the golden byte for byte.
@@ -39,10 +41,10 @@ from harness.util.numbers import percentile, round2, round4
 # the helpers the activity side already owns; nothing is copied a second time.
 from harness.views.activity_buckets import add_bucket_cost, add_bucket_tokens, \
     bucket_efficiency, token_block
-from harness.views import activity as activity_view, agents as agents_view, money as money_view, \
+from harness.views import activity as activity_view, money as money_view, \
     overhead as overhead_view, projects as projects_view, specs as specs_view, \
-    project_spend as spend_project_view, reconcile as reconcile_view, sessions as sessions_view, session_detail as detail_view, \
-    spend as spend_view, spend_days as spend_days_view, status as status_view, sync as sync_view, efficiency_matrix as efficiency_view, logs as logs_view
+    project_spend as spend_project_view, reconcile as reconcile_view, sessions as sessions_view, \
+    spend as spend_view, spend_days as spend_days_view, status as status_view, sync as sync_view
 from harness.views.freshness import build_freshness_block
 
 # Limits are the ones the repo policy states, so the status chips and the
@@ -129,10 +131,7 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
             snapshot, spend, [bucket["start"] for bucket in state["days"]], now,
             rows=rows),
         "tokens": state["tokens"],
-        "sessions": dict(sessions_view.build_sessions_block(snapshot.session_facts), detail=detail_view.from_snapshot(snapshot)),
-        "agents": agents_view.build_agents_block(snapshot.agents, snapshot.session_facts, state["window"]),  # per agent, + owner
-        "efficiency": efficiency_view.build_efficiency_view(snapshot.session_facts, rows, state["window"], (snapshot.journal or {}).get("spans") or (), snapshot.logs),
-        **logs_view.build_panels(snapshot, now),  # logs per agent and window, and the proposals
+        "sessions": sessions_view.build_sessions_block(snapshot.session_facts),
         # Per project off the snapshot; `account` and `ccusage` are its reads (2.3).
         "spendByProject": spend_project_view.build_block(
             session_rows, money.get("confirmedRub"),

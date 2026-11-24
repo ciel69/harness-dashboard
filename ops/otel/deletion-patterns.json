@@ -67,13 +67,36 @@
       "size_guard": []
     },
     "readers": {
-      "comment": "Task 17: the source readers that only fed the deleted views.",
+      "comment": "Task 18: the `spans` readers that have no consumer left - the efficiency views, the agents screen, the session drill-down, the log panels and their wiring, all superseded by the stream's own surfaces.",
       "scope": "harness",
-      "exclude_paths": ["sources/__init__.py"],
+      "exclude_paths": [],
       "alternatives": [
-        { "name": "session-facts-reader", "pattern": "session_facts", "note": "the transcript fact reader" }
+        { "name": "views.efficiency", "pattern": "\\bviews\\.(efficiency|efficiency_[a-z0-9_]+)\\b", "note": "the efficiency views' import path" },
+        { "name": "build_efficiency_block", "pattern": "\\bbuild_efficiency_block\\b", "note": "the per-agent efficiency block" },
+        { "name": "build_efficiency_view", "pattern": "\\bbuild_efficiency_view\\b", "note": "the agent x project matrix" },
+        { "name": "build_agents_block", "pattern": "\\bbuild_agents_block\\b", "note": "the `summary.agents` block" },
+        { "name": "build_panels", "pattern": "\\bbuild_panels\\b", "note": "the `summary.logs` panels builder" },
+        { "name": "from_snapshot", "pattern": "\\bfrom_snapshot\\b", "note": "the session drill-down's snapshot reader" }
       ],
-      "must_not_exist": [],
+      "must_not_exist": [
+        "harness/views/efficiency.py",
+        "harness/views/efficiency_buckets.py",
+        "harness/views/efficiency_groups.py",
+        "harness/views/efficiency_matrix.py",
+        "harness/views/efficiency_rubric.py",
+        "harness/views/efficiency_v2.py",
+        "harness/views/efficiency_versions.py",
+        "harness/views/agents.py",
+        "harness/views/agents_vocab.py",
+        "harness/views/session_detail.py",
+        "harness/views/logs.py",
+        "tests/test_efficiency_group.py",
+        "tests/test_efficiency_matrix.py",
+        "tests/test_efficiency_v2.py",
+        "tests/test_agents.py",
+        "tests/test_session_detail.py",
+        "tests/test_logs.py"
+      ],
       "size_guard": []
     },
     "live": {
