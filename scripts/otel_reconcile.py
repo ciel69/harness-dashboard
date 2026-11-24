@@ -524,6 +524,19 @@ def sessions_in(connection, since, until):
                   for name, value in zip(TOKEN_FIELDS, row[3:])}
         out.append({"id": row[0], "directory": directory,
                     "dispatch_id": markers[directory], "tokens": tokens})
+    # A session's own first and last step: a session that began before the window or is still
+    # running has a series that covers more than the window, and holding it against windowed
+    # rows is the alignment bug this round exists to remove.
+    bounds = {}
+    try:
+        for session_id, first, last in connection.execute(
+                "select session_id, min(time_created), max(time_created) "
+                "from session_message group by session_id"):
+            bounds[session_id] = (_millis(first), _millis(last))
+    except sqlite3.Error:
+        bounds = {}
+    for entry in out:
+        entry["first_step"], entry["last_step"] = bounds.get(entry["id"], (None, None))
     return out
 
 
@@ -619,8 +632,8 @@ def prometheus_tokens(prom_series, session_id, window_seconds=86400):
     # would report a slice against a lifetime (measured 2026-11-24: 223 rows against a
     # cumulative 348). The instant and lookback forms stay as fallbacks for a series whose
     # counter was created before the range starts.
-    for expression in ("sum by (type) (increase(%s[%ds]))" % (selector, window_seconds),
-                       "sum by (type) (%s)" % selector,
+    for expression in ("sum by (type) (%s)" % selector,
+                       "sum by (type) (increase(%s[%ds]))" % (selector, window_seconds),
                        "sum by (type) (last_over_time(%s[86400s]))" % selector):
         try:
             rows = prom_series(expression) or []
@@ -655,8 +668,9 @@ def prom_steps(prom_series, session_id, window_seconds=86400):
     """
     literal = json.dumps(str(session_id or ""))
     selector = "%s{session_id=%s}" % (STEP_SERIES, literal)
-    for expression in ("sum(increase(%s[%ds]))" % (selector, window_seconds),
-                       "sum(%s)" % selector, "sum(last_over_time(%s[86400s]))" % selector):
+    for expression in ("sum(%s)" % selector,
+                       "sum(increase(%s[%ds]))" % (selector, window_seconds),
+                       "sum(last_over_time(%s[86400s]))" % selector):
         try:
             rows = prom_series(expression) or []
         except Exception as exc:  # noqa: BLE001 - a rejected selector is this row's gap
@@ -1051,6 +1065,16 @@ def _row(report, runtime, tier, row, by_task, rows, prom_series, ledger, account
             # than the rows, and comparing them would hold two windows against each other.
             report.exclude(runtime, "no-row",
                            "%s: no step row inside the window" % session["id"])
+            continue
+        start, end = window_bounds(report.since, report.until)
+        low, high = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+        first, last = session.get("first_step"), session.get("last_step")
+        if first is None or last is None or first < low or last >= high:
+            # The session is not wholly inside the window: its series covers a longer life
+            # than the rows do, and comparing them measures the window, not the pipeline.
+            report.exclude(runtime, "partial-spans",
+                           "%s: the session straddles the window (first=%s last=%s)"
+                           % (session["id"], first, last))
             continue
         steps_spans = prom_steps(prom_series, session["id"], window_seconds)
         if partial(steps_spans, truth["steps"]):

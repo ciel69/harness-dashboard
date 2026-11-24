@@ -417,29 +417,28 @@ class ReconcileWindowTests(unittest.TestCase):
 
     # ---- round three: the truth side is the session's own rows, windowed ------------------
 
-    def test_a_row_outside_the_window_is_not_counted(self) -> None:
-        """The truth side is windowed on `session_message.time_created`, as Prometheus is.
+    def test_a_session_that_straddles_the_window_is_not_compared(self) -> None:
+        """A session whose steps predate the window leaves as `partial-spans`, named.
 
-        Two steps of `input` 9: one at 18:01 and one at 18:02. The window starts at 18:02:00 and
-        the session is created at 18:03, so the session is a member while its 18:01 step is not.
-        The series answers `9`, the window's own step, and the reconcile agrees; the whole
-        session sums to 18, so counting the 18:01 row would have read `rows=18` against a series
-        of 9. The pass is the window filter's own proof.
+        The producer's counter is cumulative, so a session that began before `--since` has a
+        series covering a longer life than the rows inside the window; holding one against the
+        other is the alignment bug round three removes. The session is reported with the reason
+        and both step counts rather than compared against a slice of itself.
         """
-        db = self.store(((9, 0, 0, 0, 0),))
+        db = self.store(((59, 0, 0, 0, 0),))
         conn = sqlite3.connect(str(db))
-        # The session itself must stay a member of the window (18:03 is inside `--since
-        # 18:02`), while its own 18:01 step falls out of it - that is the filter under test.
+        # The session is created inside the window, but its only step was written before it:
+        # that is the shape a session started before `--since` and still running has.
         conn.execute("update session_v2 set time_created = ?", (STAMP_MS + 3 * STEP_SPAN_MS,))
         conn.execute("update session_message set time_created = ?", (STAMP_MS + STEP_SPAN_MS,))
+        # One step inside the window, so the session is a member and the straddle is the only
+        # reason it leaves the comparison.
         conn.execute("insert into session_message values (?,?,?,?)",
-                     ("ses_00", "assistant", STAMP_MS + 2 * STEP_SPAN_MS,
+                     ("ses_00", "assistant", STAMP_MS + 5 * STEP_SPAN_MS,
                       json.dumps({"tokens": {"input": 9, "output": 0, "reasoning": 0,
                                              "cache": {"read": 0, "write": 0}}})))
         conn.commit()
         conn.close()
-        # The ledger row's own stamp must fall inside the window too: the loop walks the
-        # ledger, so a row at 18:00 with `--since 18:02` is not "excluded", it is not there.
         report = self.run_reconcile(
             [self.row(costRub=100.0, tokensIn=100, createdAt="2026-11-23T18:03:00Z")],
             store=db,
@@ -447,11 +446,11 @@ class ReconcileWindowTests(unittest.TestCase):
                             "cache_write": 0, "reasoning": 0},
                            steps=lambda _expression: 1),
             since="2026-11-23T18:02:00Z")
-        rows = [detail for _runtime, _kind, detail in report.details if " prometheus=" in detail]
-        self.assertTrue(any(" input: prometheus=9 rows=9" in detail for detail in rows), rows)
-        self.assertTrue(any(" steps_store=1 steps_spans=1 " in detail for detail in rows), rows)
+        self.assertEqual(report.excluded["partial-spans"], 1, report.details)
         self.assertEqual(report.disagree_total, 0, report.disagreements)
-        self.assertEqual(report.excluded["no-row"], 0)
+        details = [detail for _runtime, reason, detail in report.details
+                   if reason == "partial-spans"]
+        self.assertTrue(any("straddles the window" in detail for detail in details), details)
 
     def test_the_column_gap_is_reported_and_never_a_disagreement(self) -> None:
         """`session_v2.tokens_input` ahead of its own rows prints `store-gap`, and only that.
