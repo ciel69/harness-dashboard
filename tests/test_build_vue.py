@@ -4,13 +4,19 @@
     py -3 tests/test_build_vue.py
 
 `.opencode/specs/frontend-vue` task 1. The build is `scripts/build.mjs` over the
-Vite JS API; its product is `dist/app.js` plus `dist/build.json`, and the
-manifest is the only thing `build_status()` reads. So each case pins one clause
-of that contract:
+Vite JS API; its product is three names in `dist/` - `app.js`, `app.css` and
+`app.js.map` - plus `dist/build.json`, and the manifest is the only thing
+`build_status()` reads. So each case pins one clause of that contract, and the
+first of them is the one that was missing: the stylesheet is really emitted, not
+just named in the contract:
 
+* `dist/` holds all three artefacts on disk **and** `files[]` carries all three
+  as build outputs; the deletion proof is a case of its own - a manifest and a
+  directory differing by one product must go red and name that product;
 * the manifest has the shape `{builtAt, entry, bundler, files[]}` - no
-  `esbuild` key, and every `files[]` path is a real source under `web/`, POSIX,
-  without a query and without `node_modules`;
+  `esbuild` key; a `files[]` row is either a module of the build graph under
+  `web/` or one of the three `dist/` products, POSIX, without a query and
+  without `node_modules`;
 * `build_status()` says `ok` after a build, and **adding** a type declaration
   or a test file next to the entry does not make it `stale` - those are not in
   the build graph;
@@ -44,6 +50,37 @@ BUILD = ROOT / "scripts" / "build.mjs"
 MANIFEST = ROOT / "dist" / "build.json"
 DIST_APP = ROOT / "dist" / "app.js"
 ENTRY = "web/src/app/main.ts"
+
+# The three names task 1's contract puts in `dist/`: the bundle, the stylesheet
+# the entry imports, and the source map. All of them are build products, so the
+# manifest lists them in `files[]` and the build leaves them on disk; the
+# server's routes (`/app.js`, `/app.css`, `/app.js.map`) are those names.
+DIST_NAMES = ("app.js", "app.css", "app.js.map")
+
+
+def manifest_names_products(manifest, dist_dir):
+    """The `dist/` rows of a manifest whose file is really on disk, in contract order.
+
+    This is the assertion the blocker lacked. It reads a manifest and a
+    directory and nothing else, so it can be handed a manifest that names an
+    artefact the build never emitted - which is exactly the state task 1 was in
+    while it looked green: `dist/app.css` in the contract and in no directory.
+    A product that is absent from `files[]` or from disk raises with its name.
+    """
+    listed = {row["path"] for row in manifest.get("files", [])}
+    found = []
+    for name in DIST_NAMES:
+        artefact = Path(dist_dir) / name
+        if not artefact.is_file():
+            raise AssertionError("%s is part of the contract and is not on disk" % artefact)
+        if artefact.stat().st_size == 0:
+            raise AssertionError("%s is empty" % artefact)
+        path = "dist/%s" % name
+        if path not in listed:
+            raise AssertionError("%s is on disk but files[] does not name it: %s"
+                                 % (path, sorted(listed)))
+        found.append(path)
+    return found
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -88,6 +125,47 @@ class ManifestContractTests(unittest.TestCase):
         self.assertTrue(DIST_APP.is_file(), "dist/app.js was not written")
         self.assertTrue(MANIFEST.is_file(), "dist/build.json was not written")
 
+    def test_the_three_contract_names_are_on_disk_and_in_the_manifest(self):
+        """`app.js`, `app.css` and `app.js.map` are emitted *and* listed.
+
+        Both halves matter and each was missing in turn: a stylesheet nobody
+        imports never reaches `dist/` (the blocker this case was written for),
+        while a file on disk that `files[]` does not name is not something
+        `build_status()` can judge - so each name is checked on disk and against
+        the manifest, and a missing one names itself in the failure.
+        """
+        self.assertEqual(self.build_code, 0, self.build_err)
+        self.assertEqual(manifest_names_products(self.manifest, ROOT / "dist"),
+                         ["dist/%s" % name for name in DIST_NAMES])
+
+    def test_deleting_a_contract_artefact_turns_the_check_red(self):
+        """The stylesheet deleted from `dist/` is a failure that names `app.css`.
+
+        This is the proof the blocker asked for, kept as a case rather than a
+        one-off run: the same manifest, the same directory, one product removed
+        must fail - and name the product - instead of passing over what the
+        contract lost. `app.css` is the one that was missing in the first place.
+        """
+        holder = tempfile.TemporaryDirectory(prefix="build-vue-artefacts-")
+        self.addCleanup(holder.cleanup)
+        dist = Path(holder.name)
+        for name in DIST_NAMES:
+            (dist / name).write_text("/*%s*/\n" % name, encoding="utf-8")
+        manifest = {"files": [{"path": "dist/%s" % name, "size": 1, "mtimeMs": 0.0}
+                              for name in DIST_NAMES]}
+        self.assertEqual(len(manifest_names_products(manifest, dist)), 3)
+
+        (dist / "app.css").unlink()
+        with self.assertRaisesRegex(AssertionError, r"app\.css is part of the contract"):
+            manifest_names_products(manifest, dist)
+
+        # A product the manifest forgets is equally red, and equally named.
+        (dist / "app.css").write_text("/*css*/\n", encoding="utf-8")
+        without_css = [row for row in manifest["files"] if row["path"] != "dist/app.css"]
+        with self.assertRaisesRegex(AssertionError,
+                                    r"dist/app\.css is on disk but files\[\] does not name it"):
+            manifest_names_products({"files": without_css}, dist)
+
     def test_manifest_has_exactly_the_contract_keys(self):
         """No `esbuild` key: the bundler is named once, as `vite@<version>`."""
         self.assertEqual(set(self.manifest), {"builtAt", "entry", "bundler", "files"})
@@ -96,7 +174,12 @@ class ManifestContractTests(unittest.TestCase):
         self.assertIsInstance(self.manifest["builtAt"], str)
 
     def test_every_listed_path_is_a_web_source(self):
-        """`files[]` is `web/**`: POSIX, no query, no virtual id, no dependency."""
+        """`files[]` is `web/**` sources plus `dist/**` products, nothing else.
+
+        A row is either a module of the build graph under `web/` or one of the
+        artefacts the build writes into `dist/`; everything else - a dependency,
+        a virtual id, the same file under a query - stays out. Paths are POSIX.
+        """
         files = self.manifest["files"]
         self.assertTrue(files, "the build listed no inputs at all")
         paths = [row["path"] for row in files]
@@ -104,7 +187,12 @@ class ManifestContractTests(unittest.TestCase):
         for row in files:
             self.assertEqual(set(row), {"path", "size", "mtimeMs"}, row)
             path = row["path"]
-            self.assertTrue(path.startswith("web/"), "%s is not under web/" % path)
+            if path.startswith("dist/"):
+                self.assertIn(path, {"dist/%s" % name for name in DIST_NAMES},
+                              "%s is not one of the built artefacts" % path)
+            else:
+                self.assertTrue(path.startswith("web/"),
+                                "%s is neither under web/ nor a dist/ product" % path)
             self.assertNotIn("\\", path, "%s is not POSIX" % path)
             self.assertNotIn("?query", path)
             self.assertNotIn("\0", path)

@@ -8,4 +8,9 @@
 
 import { createApp } from "vue";
 
+// The client's stylesheet rides with the entry: Vite pulls it out into
+// `dist/app.css` (the name is pinned by `build.lib.cssFileName`), which is the
+// third artefact the server contract names next to `app.js` and its map.
+import "./app.css";
+
 createApp({ render: () => null }).mount("#app");

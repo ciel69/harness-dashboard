@@ -38,6 +38,9 @@ export default defineConfig({
       name: "HarnessDashboard",
       formats: ["iife"],
       fileName: () => "app.js",
+      // Vite 8 names a library's extracted stylesheet from this option (the
+      // installed `vite@8.3.8` `LibraryOptions.cssFileName`), emitted as
+      // `app.css` next to `app.js` - the third name in the server contract.
       cssFileName: "app",
     },
   },

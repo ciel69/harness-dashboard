@@ -87,6 +87,8 @@ class StaticRouteTests(unittest.TestCase):
         status, headers, body = request(port, "/app.css")
         self.assertEqual(status, 200)
         self.assertEqual(headers["content-type"], "text/css; charset=utf-8")
+        # The page must not be served from a cache that outlives a rebuild.
+        self.assertEqual(headers["cache-control"], "no-store")
         self.assertEqual(body, APP_CSS)
 
     def test_js_and_map_are_served(self):

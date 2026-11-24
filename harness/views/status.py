@@ -25,8 +25,10 @@ from harness.views.state import stamp_text
 BUILD_MANIFEST = "build.json"
 BUILD_BUNDLE = "app.js"
 BUILD_COMMAND = "npm run build"
-# The client under `web/`: its manifest lists the build graph, so no walking.
-CLIENT_PREFIX = "web/"
+# The Vue client: its entry lives under `web/src/` and its manifest lists the
+# build graph, so no directory walk. Narrow on purpose: `web/x.js` is not the
+# client entry and must not inherit the client's rule.
+CLIENT_PREFIX = "web/src/"
 BUILD_MTIME_TOLERANCE_MS = 2000.0   # file systems round mtimes; 2 s covers it
 
 

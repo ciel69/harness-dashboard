@@ -2,9 +2,10 @@
 // into it.
 //
 // `dist/build.json` is the server's only source of truth for "is the bundle
-// current": it lists every module the build pulled in with its size and mtime,
-// so `serve.py` can compare that against the files on disk without running the
-// bundler. The bundler is Vite, called through its JS API rather than its CLI,
+// current": it lists every product of the build (`dist/app.js`, `dist/app.css`,
+// `dist/app.js.map`) and every module the build pulled in, each with its size and
+// mtime, so `serve.py` can compare that against the files on disk without running
+// the bundler. The bundler is Vite, called through its JS API rather than its CLI,
 // because the manifest has to be written from the same run that produced the
 // bundle - a second `vite build` invocation would describe a different graph.
 //
@@ -89,12 +90,58 @@ function inputFiles(output) {
   return files;
 }
 
+/**
+ * The artefacts one build left in `dist/`, as `files[]` rows.
+ *
+ * The contract names three names in `dist/` (`app.js`, `app.css`,
+ * `app.js.map`), and naming them is not the same as emitting them: a stylesheet
+ * no module imports is a name with no file behind it. So the outputs Vite
+ * reports are turned into rows too, and a product whose file is absent from the
+ * manifest - a bundle that simply never carried CSS - fails the build instead of
+ * leaving a manifest that describes a bundle the server cannot serve.
+ */
+function outputFiles(output, dist) {
+  const files = [];
+  const seen = new Set();
+  for (const chunk of output) {
+    const name = chunk && chunk.fileName;
+    if (typeof name !== "string") continue;
+    const absolute = path.join(dist, name);
+    if (!path.resolve(absolute).startsWith(dist + path.sep)) continue;
+    const rel = manifestPath(absolute);
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    let stat;
+    try {
+      stat = fs.statSync(absolute);
+    } catch (error) {
+      throw new Error(`the build reported ${rel} but it is not on disk: ${error.message}`);
+    }
+    files.push({ path: rel, size: stat.size, mtimeMs: stat.mtimeMs });
+  }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return files;
+}
+
+/** Inputs and products of one build, deduplicated: each path appears once. */
+function manifestFiles(output) {
+  const files = [];
+  const seen = new Set();
+  for (const row of [...outputFiles(output, DIST), ...inputFiles(output)]) {
+    if (seen.has(row.path)) continue;
+    seen.add(row.path);
+    files.push(row);
+  }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return files;
+}
+
 function writeManifest(output) {
   const manifest = {
     builtAt: new Date().toISOString(),
     entry: ENTRY,
     bundler: `vite@${viteVersion}`,
-    files: inputFiles(output),
+    files: manifestFiles(output),
   };
   const body = JSON.stringify(manifest, null, 2) + "\n";
   // Written whole, after the bundle is on disk: a manifest that describes a
