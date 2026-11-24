@@ -33,7 +33,7 @@
   <button type="button" role="tab" id="tab-overview" data-view="overview" aria-controls="view-overview" aria-selected="true" data-i18n="tab.overview">Overview</button>
   <button type="button" role="tab" id="tab-tasks" data-view="tasks" aria-controls="view-tasks" aria-selected="false" data-i18n="tab.tasks">Tasks</button>
   <button type="button" role="tab" id="tab-money" data-view="money" aria-controls="view-money" aria-selected="false" data-i18n="tab.money">Money</button>
-  <button type="button" role="tab" id="tab-agents" data-view="agents" aria-controls="view-agents" aria-selected="false" data-i18n="tab.agents">Agents</button>
+  <button type="button" role="tab" id="tab-telemetry" data-view="telemetry" aria-controls="view-telemetry" aria-selected="false" data-i18n="tab.telemetry">Telemetry</button>
   <button type="button" role="tab" id="tab-projects" data-view="projects" aria-controls="view-projects" aria-selected="false" data-i18n="tab.projects">Projects</button>
   <button type="button" role="tab" id="tab-rules" data-view="rules" aria-controls="view-rules" aria-selected="false" data-i18n="tab.rules">Rules</button>
   <button type="button" role="tab" id="tab-evals" data-view="evals" aria-controls="view-evals" aria-selected="false" data-i18n="tab.evals">Evals</button>
@@ -201,51 +201,14 @@
     </div>
   </section>
 
-  <section class="view" id="view-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
-      <div class="panel" id="eff-panel">
-        <div class="panel-head">
-          <h2 data-i18n="effm.title">Efficiency</h2>
-          <div class="seg" id="eff-mode" role="group" data-i18n-aria="effm.modeAria" aria-label="Efficiency view">
-            <button type="button" data-mode="total" class="on" aria-pressed="true" data-i18n="effm.modeTotal">Overall</button>
-            <button type="button" data-mode="projects" aria-pressed="false" data-i18n="effm.modeProjects">By project</button>
-          </div>
-        </div>
-        <p class="caption" id="eff-caption"></p>
-        <div id="eff-body"></div>
-        <div class="eff-sessions" id="eff-sessions" hidden></div>
-      </div>
+  <section class="view" id="view-telemetry" role="tabpanel" aria-labelledby="tab-telemetry" hidden>
     <div class="panel">
       <div class="panel-head">
-        <h2 data-i18n="agents.title">Agents</h2>
-        <span class="muted" id="agents-meta"></span>
+        <h2 data-i18n="tele.title">Telemetry</h2>
+        <span class="muted" data-i18n="tele.subtitle">spans and metrics live in Grafana</span>
       </div>
-      <p class="caption" data-i18n="agents.caption">KPIs of the agents declared in the contract file.</p>
-      <div id="agents-body"></div>
-    </div>
-    <div class="panel" id="logs-panel">
-      <div class="panel-head">
-        <h2 data-i18n="logs.title">Runtime logs</h2>
-        <span class="muted" id="logs-meta"></span>
-      </div>
-      <p class="caption" data-i18n="logs.caption">Errors counted in the runtime logs, by class.</p>
-      <div class="filters" id="logs-controls"></div>
-      <div id="logs-body"></div>
-    </div>
-    <div class="panel" id="props-panel">
-      <div class="panel-head">
-        <h2 data-i18n="props.title">Analyst proposals</h2>
-        <span class="muted" id="props-meta"></span>
-      </div>
-      <p class="caption" data-i18n="props.caption">Proposals from the analyst.</p>
-      <div id="props-body"></div>
-    </div>
-  </section>
-
-  <section class="view" id="view-session" role="tabpanel" hidden>
-    <div class="panel">
-      <div class="panel-head"><h2 data-i18n="sess.title">Session</h2>
-        <a class="back-link" href="#agents" data-i18n="sess.back">Back to agents</a></div>
-      <div id="session-body"></div>
+      <p class="caption" data-i18n="tele.caption">This page used to draw the agents, efficiency, logs and session screens from the transcript store. The stack carries the same numbers beside the spans that produced them, so the screens are links now.</p>
+      <div id="telemetry-body"></div>
     </div>
   </section>
 

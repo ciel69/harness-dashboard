@@ -27,24 +27,26 @@ export function initialLang() {
   return browser.indexOf('ru') === 0 ? 'ru' : 'en';
 }
 
-export const VIEWS = ['overview', 'tasks', 'money', 'agents', 'projects', 'rules', 'evals', 'review', 'session'];
+/* The four transcript-era views are gone (otel-metrics task 11): `telemetry`
+ * is where their links live now. */
+export const VIEWS = ['overview', 'tasks', 'money', 'telemetry', 'projects', 'rules', 'evals', 'review'];
 
 export const state = {
   data: null,
   view: 'overview',
   grain: 'week',
   costGrain: 'day',
-  effMode: 'total',
-  effPair: null,
   lang: initialLang(),
   density: readStored(DENSITY_KEY, ['compact', 'full']) || 'compact',
   filters: { q: '', repo: '', outcome: '', mode: '', runtime: '', spec: '', minMax: '', maxMax: '' },
   sort: { key: 'createdAtParsed', dir: -1 },
   selected: null,
   pendingTask: null,
+  /* The two ids a Grafana link can be addressed with: a session (`#session/<id>`
+   * used to be the drill-down screen) and a dispatch (`?dispatch=<id>`). Null
+   * means "no link" - never a link to an empty dashboard. */
   sessionId: null,
-  logsAgent: '*',
-  logsWindow: 'all',
+  dispatchId: null,
   loading: false,
 };
 

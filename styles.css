@@ -1052,82 +1052,30 @@ tbody tr:nth-child(even):hover td:first-child { background: #16222f; }
 
 .agents-group { margin: 16px 0 8px; }
 .agents-group:first-of-type { margin-top: 6px; }
-.agents-table td { white-space: normal; vertical-align: top; }
-.agents-table .agent-name { white-space: nowrap; }
-.agent-cell { min-width: 120px; }
-.agent-value { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--text); }
 .agent-note { color: var(--dim); font-size: 11px; margin-top: 2px; }
 .agent-note-warn { color: var(--yellow); }
-.agent-marker { color: var(--dim); font-size: 10.5px; margin-top: 3px; font-family: var(--mono); opacity: .8; }
-.agent-cell-undeclared { color: var(--dim); font-size: 11.5px; }
-/* not-runtime is a wall (dashed, flat); not-captured is a gap we can close (solid blue). */
-.agent-state-not-runtime .chip { border-style: dashed; background: transparent; }
-.agent-state-not-captured .chip { border-style: solid; }
-.agents-owner { margin-top: 26px; background: var(--bg-soft); border-style: dashed; }
-.agents-owner-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 18px; margin: 0; }
-.agents-owner-facts dt { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; }
-.agents-owner-facts dd { margin: 2px 0 0; color: var(--text); }
 
-/* ---------- efficiency matrix (agents screen) ---------- */
+/* The index-version badge (`dom.js` versionBadge). It outlived the efficiency
+   matrix that introduced it: every number that carries an index version still
+   prints one, wherever it is drawn. */
 .ver {
   display: inline-block; margin-left: 5px; padding: 0 4px; border: 1px solid var(--line-2); border-radius: 4px;
   color: var(--dim); font: 9.5px/1.5 var(--mono); letter-spacing: .02em; vertical-align: middle; text-transform: lowercase;
 }
-.eff-table td, .eff-table th { white-space: normal; vertical-align: top; }
-.eff-table th.num, .eff-table td.num { text-align: right; }
-.eff-line { margin-bottom: 2px; }
-.eff-score { color: var(--text); font-size: 15px; }
-.eff-few { color: var(--yellow); font-size: 11.5px; }
-.eff-dash { color: var(--dim); }
-.eff-cell { min-width: 150px; padding: 0; }
-.eff-matrix td.eff-total, .eff-matrix td.eff-empty { padding: 6px 10px; }
-.eff-matrix .eff-total { background: var(--bg-soft); }
-.eff-cell-btn {
-  display: block; width: 100%; padding: 6px 10px; border: 0; background: transparent; color: inherit;
-  font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms var(--ease-out);
-}
-.eff-cell-btn[aria-pressed="true"] { background: rgba(77, 179, 255, .14); box-shadow: inset 0 0 0 1px var(--accent); }
-.eff-cell-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
-@media (hover: hover) and (pointer: fine) { .eff-cell-btn:hover { background: rgba(232, 238, 246, .05); } }
-.eff-totals td { border-top: 1px solid var(--line-2); }
-.eff-owner td { border-top: 1px dashed var(--line-2); }
-.eff-owner .agent-name { color: var(--muted); }
-.eff-sessions { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line-2); }
-.eff-sessions-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
-.eff-sessions-head h3 { margin: 0; text-transform: none; }
-.eff-sessions-head .copy-btn { margin-left: auto; }
-/* Session drill-down (telemetry-plane 15): claimed and measured side by side, never merged. */
-.sess-claim { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
-.sess-claim section { border: 1px solid var(--line, #3a3f4b); border-radius: 6px; padding: 8px 12px; }
-.sess-claimed { border-style: dashed !important; }
-.sess-claim dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; }
-.sess-tree .sess-tool td { color: var(--muted, #8b93a1); }
-.sess-tree .sess-tool td:nth-child(2) { padding-left: 20px; }
-.sess-tree .sess-tool-fail td { color: var(--red, #e5534b); }
-.agent-sessions summary { cursor: pointer; font-size: 12px; color: var(--muted, #8b93a1); }
-@media (max-width: 700px) { .sess-claim { grid-template-columns: 1fr; } }
 
-/* ---------- runtime logs and analyst proposals (agents screen) ---------- */
-.logs-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 4px 20px; align-items: start; }
-@media (max-width: 960px) { .logs-grid { grid-template-columns: minmax(0, 1fr); } }
-.logs-table td, .logs-table th, .prop-table td, .prop-table th { white-space: normal; vertical-align: top; }
-.logs-table th.num, .logs-table td.num { text-align: right; }
-.logs-grid h3.agents-group { margin-top: 0; }
-.logs-zero td { color: var(--dim); }
-.logs-zero .mono.strong { color: var(--muted); font-weight: 400; }
-.logs-zero td.num { color: var(--muted); }
-.logs-dominant td { background: rgba(77, 179, 255, .07); }
-.logs-dominant td.num { color: var(--text); }
-.logs-bar-cell { width: 34%; min-width: 80px; vertical-align: middle; }
-.logs-bar { display: block; height: 6px; border-radius: 3px; background: var(--line-soft); overflow: hidden; }
-.logs-bar i { display: block; height: 100%; border-radius: 3px; background: var(--dim); }
-.logs-dominant .logs-bar i { background: var(--accent); }
-.logs-addr { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap !important; }
-.logs-nosession td { border-bottom: 1px solid var(--line-2); background: var(--bg-soft); }
-.prop-table td { min-width: 110px; }
-.prop-table td:nth-child(2) { min-width: 220px; }
-.prop-numbers { margin: 0; padding: 0; list-style: none; }
-.prop-numbers li { color: var(--text); }
-.prop-nonum { color: #ffc9c9; font-size: 11.5px; }
-.prop-rejected td:not(.prop-nonum) { color: var(--dim); }
-.prop-rejected .strong { color: var(--muted); }
+/* ---------- telemetry: links into Grafana ---------- */
+/* The block that stands where the four transcript-era screens were. It only
+   ever draws a table of links and a list of retired panels, so it borrows
+   .panel/.table-wrap/.agent-note and adds nothing but the link treatment. */
+.tele-table td { white-space: normal; vertical-align: top; }
+.tele-table td:first-child { width: 34%; }
+.tele-link {
+  color: var(--blue); text-decoration: none; overflow-wrap: anywhere;
+}
+.tele-link:hover, .tele-link:focus-visible { text-decoration: underline; }
+.tele-link:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 3px; }
+/* No id to bind: the row says so in the page's own quiet voice, not in a
+   link colour, because there is nowhere for it to go. */
+.tele-off { color: var(--muted); font-style: italic; }
+.tele-retired { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+.tele-retired li { margin-bottom: 4px; }

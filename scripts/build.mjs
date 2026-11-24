@@ -16,10 +16,40 @@ const OUT = path.join(ROOT, "dist", "app.js");
 const MANIFEST = path.join(ROOT, "dist", "build.json");
 const WATCH = process.argv.includes("--watch");
 
+// `GRAFANA_BASE` is declared once, in `harness/config.py`, and inlined here.
+// The page is static, so a Python constant cannot reach it at runtime - the
+// build is the only place the two can meet. Reading the assignment out of the
+// source (rather than importing Python) keeps the build free of a Python
+// process and its environment: the value that ships is the value in the file.
+const CONFIG_PY = path.join(ROOT, "harness", "config.py");
+const GRAFANA_DEFINE = "__GRAFANA_BASE__";
+
+function readGrafanaBase() {
+  let source;
+  try {
+    source = fs.readFileSync(CONFIG_PY, "utf8");
+  } catch (error) {
+    fail(`cannot read ${path.relative(ROOT, CONFIG_PY)}: ${error.message}`, 1);
+  }
+  // The assignment line only: `GRAFANA_BASE = os.environ.get("GRAFANA_BASE", "<default>")`
+  // or a plain `GRAFANA_BASE = "<value>"`. The default branch is what ships.
+  const assignment = source.match(/^GRAFANA_BASE\s*=\s*(.+)$/m);
+  if (!assignment) {
+    fail(`harness/config.py has no GRAFANA_BASE assignment at the start of a line`, 1);
+  }
+  const value = assignment[1].match(/["']([^"']+)["']\s*\)?\s*$/);
+  if (!value) {
+    fail(`harness/config.py: cannot read a string out of GRAFANA_BASE = ${assignment[1]}`, 1);
+  }
+  return value[1];
+}
+
 function fail(message, code) {
   console.error(message);
   process.exit(code);
 }
+
+const GRAFANA_BASE = readGrafanaBase();
 
 let esbuild;
 try {
@@ -54,6 +84,9 @@ function writeManifest(metafile) {
     builtAt: new Date().toISOString(),
     entry: ENTRY,
     esbuild: esbuildVersion,
+    // What the build inlined, so the check that the Python constant and the
+    // bundle agree does not have to guess at minified source.
+    defines: { [GRAFANA_DEFINE]: GRAFANA_BASE },
     files: inputFiles(metafile),
   };
   fs.writeFileSync(MANIFEST, JSON.stringify(manifest, null, 2) + "\n", "utf8");
@@ -72,6 +105,9 @@ const options = {
   metafile: true,
   logLevel: "info",
   absWorkingDir: ROOT,
+  // The client reads `GRAFANA_BASE` from here; the literal is built from the
+  // Python source, so no `src/` file carries a copy of the address.
+  define: { [GRAFANA_DEFINE]: JSON.stringify(GRAFANA_BASE) },
 };
 
 if (!WATCH) {
