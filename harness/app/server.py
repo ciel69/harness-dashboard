@@ -15,7 +15,8 @@ class:
 
 `DashboardHandler` only routes: `/api/eval-job*` and `/api/eval-run` to
 `handlers/eval_runs.py`, `/api/state` to `handlers/state.py`, `/health` to
-`handlers/health.py`, everything else to `handlers/static.py` or a 404. The
+`handlers/health.py`, `/api/otel/*` to `handlers/otel.py`, everything else to
+`handlers/static.py` or a 404. The
 response helpers and the exception boundary live here so every route answers in
 one shape.
 
@@ -33,6 +34,7 @@ from urllib.parse import urlparse
 from harness.app.handlers import eval_runs as eval_runs_handler
 from harness.app.handlers import events as events_handler
 from harness.app.handlers import health as health_handler
+from harness.app.handlers import otel as otel_handler
 from harness.app.handlers import static as static_handler
 from harness.app.handlers import state as state_handler
 from harness.app.realtime import sse as ssemod
@@ -47,7 +49,8 @@ SERVER_NAME = "HarnessDashboard"
 # stream (`/api/events`, realtime task 3) is deliberately absent - it never
 # 404s and it is opened by the page, not typed by a visitor.
 ROUTES = ["/", "/api/state", "/health", "/styles.css", "/app.js", "/app.js.map",
-          "/README.md"]
+          "/README.md", "/api/otel/prometheus/*", "/api/otel/tempo/*",
+          "/api/otel/grafana/*"]
 
 
 @dataclass
@@ -90,6 +93,11 @@ class ServerContext:
     # (20 s) unless a test lowers it so the ping is proved in a second rather than
     # in the time the real period would take to run.
     ping_every: float = ssemod.PING_SECONDS
+    # Address overrides for the `/api/otel/*` proxy (`handlers/otel.py`), keyed
+    # by upstream name. Empty is the normal case - the handler then reads
+    # `harness.config`. The CLI's `--prometheus-url` / `--tempo-url` fill this,
+    # so an override belongs to one server and never to a module global.
+    otel_bases: dict = field(default_factory=dict)
 
     def started(self):
         """The moment the process started, or now when nobody recorded one."""
@@ -245,7 +253,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         the GET's, and only the body is dropped - so a HEAD never takes a
         different path through this table than the request it mirrors.
         """
-        if method == "POST":
+        # The OTEL prefix is checked first and for every method: a POST there
+        # is the proxy's 405 ("only GET is proxied"), not the eval runner's 404,
+        # and that is what keeps an upstream's write API shut.
+        if otel_handler.handles(route):
+            otel_handler.handle(self, ctx, self.path, method=method)
+        elif method == "POST":
             eval_runs_handler.handle_post(self, ctx, route)
         elif eval_runs_handler.handles(route):
             eval_runs_handler.handle_get(self, ctx, route)
@@ -261,7 +274,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
                 static=None, build_root="", evals=None, started_at=None, now=None,
-                cache=None, watcher=None, bus=None):
+                cache=None, watcher=None, bus=None, otel_bases=None):
     """The `ServerContext` for one process, out of what the CLI decided.
 
     `static` defaults to an empty table, so a caller that only exercises the API
@@ -283,6 +296,7 @@ def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
         now=now,
         watcher=watcher,
         bus=bus,
+        otel_bases=dict(otel_bases or {}),
     )
 
 

@@ -7,6 +7,9 @@ one place a caller looks for "which directory, which file":
   `EVAL_SCRIPT` point at the harness lab;
 * `GRAFANA_BASE` is the stack's address, read once by `scripts/build.mjs` and
   inlined into the client bundle, so `src/` carries no copy of it;
+* `PROMETHEUS_BASE` and `TEMPO_BASE` are the other two stack addresses, read by
+  `handlers/otel.py` to answer `/api/otel/*` - the page reaches all three
+  upstreams through that one prefix instead of three ports;
 * `PRICING_FILE`, `LEDGER_FILE`, `RULES_FILE`, `REVIEWS_DIR`, `OVERHEAD_FILE`,
   `ORCA_FILE`, `ACCOUNT_FILE` and `DB_FILE` are the names of the files inside
   it, re-exported from `harness/sources/` so a reader never spells one twice;
@@ -38,6 +41,14 @@ EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
 # Port 3300, not Grafana's default 3000: 3000 on this host belongs to an
 # unrelated `nestjs-app` project, and a link to 3000 would reach that instead.
 GRAFANA_BASE = os.environ.get("GRAFANA_BASE", "http://127.0.0.1:3300")
+
+# The other two upstreams behind `/api/otel/*` (item 4 of the frontend spec): the
+# page never talks to three ports itself, so the proxy needs all three addresses
+# spelled once, here. Ports match `ops/otel/compose.yaml`: Prometheus 9090,
+# Tempo 3200. `GRAFANA_BASE` above stays the one spelling of Grafana's address,
+# and the proxy reads it rather than carrying a fourth copy.
+PROMETHEUS_BASE = os.environ.get("PROMETHEUS_BASE", "http://127.0.0.1:9090")
+TEMPO_BASE = os.environ.get("TEMPO_BASE", "http://127.0.0.1:3200")
 
 # The repository root: `config.py` sits one level down, so this is the directory
 # `serve.py` itself lives in. It is exactly what `dirname(abspath(__file__))`

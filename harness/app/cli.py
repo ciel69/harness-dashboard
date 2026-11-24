@@ -36,8 +36,8 @@ from harness.app.jobs import EvalJobs
 from harness.app.payload import _revision_roots, build_payload
 from harness.app.realtime.bus import Bus
 from harness.app.realtime.watcher import Watcher, watched
-from harness.config import (BASE_DIR, DEFAULT_EVALS, DEFAULT_STATE_DIR, PRICING_FILE,
-                            resolve_paths)
+from harness.config import (BASE_DIR, DEFAULT_EVALS, DEFAULT_STATE_DIR, GRAFANA_BASE,
+                            PRICING_FILE, PROMETHEUS_BASE, TEMPO_BASE, resolve_paths)
 from harness import selftest as selftest_package
 
 # The read-only banner's version, spelled once for the package.
@@ -105,7 +105,22 @@ def dump_state(state_dir, evals, pricing, now, sections=None):
     return 0
 
 
-def server_context(paths, host, allow_run, now=None, evals=None):
+def otel_bases(prometheus=None, tempo=None):
+    """The `/api/otel/*` overrides the CLI's flags name: `{name: url}`, or `{}`.
+
+    Only a flag that was actually given lands in the map, so the handler falls
+    back to `harness/config.py` for the other upstreams instead of this function
+    repeating the defaults.
+    """
+    overrides = {}
+    if prometheus:
+        overrides["prometheus"] = prometheus
+    if tempo:
+        overrides["tempo"] = tempo
+    return overrides
+
+
+def server_context(paths, host, allow_run, now=None, evals=None, otel=None):
     """The `ServerContext` one serving process runs on.
 
     `paths` is the resolved path map, `host` the bind address (`allow_run` was
@@ -137,6 +152,7 @@ def server_context(paths, host, allow_run, now=None, evals=None):
         now=now,
         watcher=Watcher(paths["db"], watched(paths["state_dir"])),
         bus=bus,
+        otel_bases=otel,
     )
 
 
@@ -156,6 +172,17 @@ def main(argv=None):
                              "(default <state-dir>/%s)" % PRICING_FILE)
     parser.add_argument("--no-run", action="store_true",
                         help="disable eval runs from the page (POST /api/eval-run)")
+    # The `/api/otel/*` proxy's two movable upstreams. Grafana's address is the
+    # build's `GRAFANA_BASE` and does not move at serve time; Prometheus and
+    # Tempo can, so they get a flag each. Absent, the defaults in
+    # `harness/config.py` are used - the same addresses `scripts/otel-accept.py`
+    # talks to.
+    parser.add_argument("--prometheus-url", metavar="URL",
+                        help="Prometheus the /api/otel/prometheus/* proxy forwards to "
+                             "(default %s)" % PROMETHEUS_BASE)
+    parser.add_argument("--tempo-url", metavar="URL",
+                        help="Tempo the /api/otel/tempo/* proxy forwards to "
+                             "(default %s)" % TEMPO_BASE)
     parser.add_argument("--selftest", action="store_true",
                         help="parse every source, print counts, exit non-zero on a problem")
     parser.add_argument("--selftest-overhead", metavar="FIXTURE",
@@ -211,7 +238,8 @@ def main(argv=None):
     # only while they can happen: a closed server that swapped it for a fresh
     # runner would leave `cancel_all` in the `finally` with nothing to stop.
     ctx = server_context(paths, args.host, allow_run,
-                         evals=EVAL_JOBS if allow_run else None)
+                         evals=EVAL_JOBS if allow_run else None,
+                         otel=otel_bases(args.prometheus_url, args.tempo_url))
     try:
         server = web.make_server(args.host, args.port, ctx)
     except OSError as exc:
@@ -226,6 +254,9 @@ def main(argv=None):
     print("  evals   %s%s" % (paths["evals"],
                               "" if os.path.exists(paths["evals"])
                               else "  (missing, empty state)"))
+    print("  otel    /api/otel/* -> prometheus %s, tempo %s, grafana %s"
+          % (ctx.otel_bases.get("prometheus", PROMETHEUS_BASE),
+             ctx.otel_bases.get("tempo", TEMPO_BASE), GRAFANA_BASE))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
