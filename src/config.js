@@ -3,17 +3,19 @@
 /* Where the owner's Grafana lives.
  *
  * It is NOT spelled here. `harness/config.py` declares `GRAFANA_BASE` once, and
- * `scripts/build.mjs` reads that assignment and inlines it as `__GRAFANA_BASE__`
- * - esbuild replaces the identifier below with the string literal at bundle
- * time. So there is one written address in the repository, in Python, and the
- * static page cannot drift from it.
+ * the build asks Python for it (`scripts/grafana-base.mjs`) and passes it to
+ * Vite's `define` in `web/vite.config.ts` - the bundler replaces the identifier
+ * below with that string literal at bundle time. So there is one written address
+ * in the repository, in Python, and the page cannot drift from it. Which
+ * bundler does the substitution is an implementation detail; that it happens is
+ * R11.2 of otel-metrics.
  *
  * Built outside the bundler (a bare `node` import of this file, as the owner
- * test does), the identifier is undeclared and `typeof` keeps that from being a
- * ReferenceError; the value is then `null` and `dashboardUrl`/`tempoExploreUrl`
- * return no link rather than inventing an address. A page served without a
- * build is a page whose links are simply not formed - not a page that quietly
- * points somewhere unverified.
+ * test does before it sets the global), the identifier is undeclared and
+ * `typeof` keeps that from being a ReferenceError; the value is then `null` and
+ * `dashboardUrl`/`tempoExploreUrl` return no link rather than inventing an
+ * address. A page served without a build is a page whose links are simply not
+ * formed - not a page that quietly points somewhere unverified.
  *
  * Port **3300**, not Grafana's default 3000: that is the Python default, and it
  * is 3300 because 3000 on this host belongs to an unrelated `nestjs-app`.
