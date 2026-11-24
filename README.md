@@ -107,8 +107,33 @@ Default sources:
 | Spec directories | `<repo>\.kiro\specs\<name>\tasks.md` and `<repo>\.opencode\specs\<name>\tasks.md` for every repository in `%USERPROFILE%\.config\opencode\state\orca-orch.json` | no - read-only and derived, nothing is written (see *Spec directories on disk*) |
 | Journal | `%USERPROFILE%\.config\opencode\state\harness.db` (SQLite, opened `mode=ro`) | no - absent means `summary.sync.source = "files"`, the ledger is then the task source |
 
-Endpoints: `GET /`, `/index.html`, `/app.js` (the bundle in `dist/`), `/app.js.map`, `/styles.css`, `/README.md`, `/api/state`, `/health`.
+Endpoints: `GET /`, `/index.html`, `/app.js` (the bundle in `dist/`), `/app.js.map`, `/styles.css`, `/README.md`, `/api/state`, `/health`, `/api/otel/*`.
 `/api/state` caches each file by `(mtime_ns, size)`, so pressing **Refresh** re-parses only what moved.
+
+### The OTEL stack proxy - `/api/otel/*`
+
+The page shows Grafana, Prometheus and Tempo numbers, and those three answer on
+three ports. Rather than let the browser talk to three origins, one prefix
+forwards to them: `/api/otel/prometheus/<rest>`, `/api/otel/tempo/<rest>` and
+`/api/otel/grafana/<rest>` reach the upstream named by the first segment, with
+everything after it as the upstream's own path and query. The addresses are
+`PROMETHEUS_BASE`, `TEMPO_BASE` and `GRAFANA_BASE` in `harness/config.py`
+(`--prometheus-url` / `--tempo-url` move the first two for one process).
+
+Only `GET` is proxied (`HEAD` mirrors it); anything else is `405`. The error
+contract never pretends the stack is empty:
+
+| Situation | Status | `code` |
+|---|---|---|
+| upstream refuses the connection | `502` | `upstream_unreachable` |
+| upstream accepts but does not answer in 10 s | `504` | `upstream_timeout` |
+| first segment is not `prometheus` / `tempo` / `grafana` | `404` | `unknown_upstream` |
+| a `..` segment, before any request is built | `400` | `bad_path` |
+| method other than `GET`/`HEAD` | `405` | `method_not_allowed` |
+
+Every error body is JSON with `error` (a message) and `kind: "upstream"`, so a
+page can tell a dead stack from a switched-off panel. An upstream's own `4xx` /
+`5xx` is forwarded as that upstream's answer, body and status unchanged.
 
 ## Read-only by construction
 
