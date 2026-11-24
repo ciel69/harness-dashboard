@@ -96,3 +96,19 @@ taken: 2026-11-24T19:01:00Z
 - must-not-exist scripts/repair-span-session.py: PRESENT
 - must-not-exist tests/test_repair_spans.py: PRESENT
 - must-not-exist .opencode/specs/telemetry-plane/opencode-plugin-snippet.js: PRESENT
+
+## group: ui
+sha: a257511e82d46bcf36ec17e0b3daec9791b1cf1e
+taken: 2026-11-24T19:25:51Z
+- initEffMatrix: matches (3 match(es), 0 excluded) pattern `\binitEffMatrix\b`
+- renderEffMatrix: matches (4 match(es), 0 excluded) pattern `\brenderEffMatrix\b`
+- effBodyHtml: matches (2 match(es), 0 excluded) pattern `\beffBodyHtml\b`
+- sessionsHtml: matches (2 match(es), 0 excluded) pattern `\bsessionsHtml\b`
+- renderAgents: matches (4 match(es), 0 excluded) pattern `\brenderAgents\b`
+- bindLogs: matches (3 match(es), 0 excluded) pattern `\bbindLogs\b`
+- renderSession: matches (3 match(es), 0 excluded) pattern `\brenderSession\b`
+- renderLogs: matches (3 match(es), 0 excluded) pattern `\brenderLogs\b`
+- must-not-exist src/views/agents.js: PRESENT
+- must-not-exist src/views/effmatrix.js: PRESENT
+- must-not-exist src/views/logs.js: PRESENT
+- must-not-exist src/views/session.js: PRESENT

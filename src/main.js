@@ -11,10 +11,7 @@ import { svgEl, niceStep, hostWidth, visibleBuckets } from './charts/svg.js';
 import { factorValue, medianOf, dayTipHtml, tipCard, priceTipCard, chartBand, openChartTip, placeChartTip, closeChartTip, scheduleChartTipClose, cancelChartTipClose, FACTOR_LABEL } from './tips.js';
 import { renderSpendChart } from './charts/spend.js';
 import { renderHeatmap } from './views/heatmap.js';
-import { renderAgents } from './views/agents.js';
-import { bindLogs } from './views/logs.js';
-import { renderSession, sessionIdFromHash } from './views/session.js';
-import { initEffMatrix } from './views/effmatrix.js';
+import { renderTelemetry } from './views/telemetry.js';
 import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
 
 /* Tip close is deferred so the pointer can travel from a chart band into the
@@ -34,9 +31,22 @@ import { registerCursor, setCursorDay, getCursorDay } from './charts/cursor.js';
 const JOB_FRAME_GRACE_MS = 10000; // a running job with no frame this long is checked with one GET
 const TRANSPORT = 'sse'; // 'poll' brings the 15 s timer and the job polling back
 
+/* `#session/<id>` used to be the drill-down screen. The screen is gone; the
+ * hash now only supplies the session id that the Telemetry view's token link
+ * points at, so an old bookmark still leads somewhere useful. */
+const SESSION_HASH_PREFIX = 'session/';
+
+function idFromHash(hash, prefix) {
+  const raw = String(hash || '').replace(/^#/, '');
+  if (!raw.startsWith(prefix)) return null;
+  /* A hash is a path, not a query string: stop at `?`/`&` so an id never
+     swallows whatever a hand-edited URL appended after it. */
+  const id = raw.slice(prefix.length).split(/[?&\s]/)[0];
+  try { return decodeURIComponent(id) || null; } catch (error) { return null; }
+}
+
 function init() {
   applyStaticLang();
-  initEffMatrix();
 
   document.querySelectorAll('.tabs button').forEach((button) => {
     button.addEventListener('click', () => setView(button.dataset.view));
@@ -65,7 +75,6 @@ function init() {
     if (button) setLang(button.dataset.lang);
   });
 
-  bindLogs();
   $('chart-grain').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-grain]');
     if (!button) return;
@@ -229,8 +238,14 @@ function init() {
   syncCostGrain();
   $('generated').textContent = t('app.loading');
 
-  state.sessionId = sessionIdFromHash(location.hash);
-  const initial = state.sessionId ? 'session' : (location.hash || '').replace('#', '');
+  /* The two ids a Grafana link in the Telemetry view can be addressed with.
+     They used to route to the session drill-down screen, which is gone: the
+     hash and the query string are read here only to fill those links. */
+  state.sessionId = idFromHash(location.hash, SESSION_HASH_PREFIX);
+  state.dispatchId = new URLSearchParams(location.search).get('dispatch') || null;
+  /* `#session/<id>` no longer names a screen of its own: an old bookmark opens
+     the Telemetry view, which is where the session's token link lives. */
+  const initial = state.sessionId ? 'telemetry' : (location.hash || '').replace('#', '');
   const [initialView, ...rest] = initial.split('/');
   if (initialView === 'tasks' && rest.length) {
     state.pendingTask = decodeURIComponent(rest.join('/'));
@@ -247,8 +262,14 @@ function init() {
      the view instead of silently doing nothing. `#projects/<repo>` opens that
      project's page. */
   window.addEventListener('hashchange', () => {
-    const sid = sessionIdFromHash(location.hash);
-    if (sid) { state.sessionId = sid; setView('session', false); return; }
+    /* `#session/<id>` is no longer a screen; it now only sets the session the
+       token link points at, and lands on the Telemetry view that holds it. */
+    const sid = idFromHash(location.hash, SESSION_HASH_PREFIX);
+    if (sid) {
+      state.sessionId = sid;
+      setView('telemetry', false);
+      return;
+    }
     const raw = (location.hash || '').replace('#', '');
     const [view, ...parts] = raw.split('/');
     if (!VIEWS.includes(view)) return;
@@ -406,8 +427,7 @@ const VIEW_RENDERERS = {
   overview: renderOverview,
   tasks: renderTasks,
   money: renderMoney,
-  agents: renderAgents,
-  session: renderSession,
+  telemetry: renderTelemetry,
   projects: renderProjects,
   rules: renderRules,
   evals: renderEvals,
@@ -766,7 +786,7 @@ function renderAll() {
   guard(t('tab.overview'), renderOverview);
   guard(t('tab.tasks'), renderTasks);
   guard(t('tab.money'), renderMoney);
-  guard(t('tab.agents'), renderAgents);
+  guard(t('tab.telemetry'), renderTelemetry);
   guard(t('tab.projects'), renderProjects);
   guard(t('tab.rules'), renderRules);
   guard(t('tab.evals'), renderEvals);

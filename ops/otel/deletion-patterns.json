@@ -30,13 +30,25 @@
   ],
   "groups": {
     "ui": {
-      "comment": "Task 15-18: transcript-derived views replaced by the spans the stack carries.",
+      "comment": "Task 11: the four transcript-derived screens (agents, efficiency matrix, logs, session drill-down) replaced by links into Grafana. Whatever calls them has to go with them, so the patterns name the entry points and the whole paths, not a word that only the copy of a comment would also match.",
       "scope": "src",
       "exclude_paths": [],
       "alternatives": [
-        { "name": "transcript-chart", "pattern": "transcript", "note": "the charts that read the transcript API" }
+        { "name": "initEffMatrix", "pattern": "\\binitEffMatrix\\b", "note": "the efficiency matrix's boot listener" },
+        { "name": "renderEffMatrix", "pattern": "\\brenderEffMatrix\\b", "note": "the matrix's renderer" },
+        { "name": "effBodyHtml", "pattern": "\\beffBodyHtml\\b", "note": "the matrix's body builder, named by its owner test" },
+        { "name": "sessionsHtml", "pattern": "\\bsessionsHtml\\b", "note": "the session list under the matrix" },
+        { "name": "renderAgents", "pattern": "\\brenderAgents\\b", "note": "the agents screen's renderer" },
+        { "name": "bindLogs", "pattern": "\\bbindLogs\\b", "note": "the runtime-logs selectors' binding" },
+        { "name": "renderSession", "pattern": "\\brenderSession\\b", "note": "the session drill-down's renderer" },
+        { "name": "renderLogs", "pattern": "\\brenderLogs\\b", "note": "the runtime-logs renderer" }
       ],
-      "must_not_exist": [],
+      "must_not_exist": [
+        "src/views/agents.js",
+        "src/views/effmatrix.js",
+        "src/views/logs.js",
+        "src/views/session.js"
+      ],
       "size_guard": []
     },
     "plugin": {
