@@ -19,8 +19,14 @@
     "the measured size and the proof fails while the file is still that big or bigger.",
     "",
     "The patterns name the pre-stack surfaces the four dependent tasks replace: the",
-    "transcript-era views and readers (task 15-17), the plugin's cost/token hooks (19), and",
-    "the live spool reader (14)."
+    "transcript-era views and readers (tasks 11 and 18), the live spool reader (16), and",
+    "the own plugin, its spool and the repair script (17).",
+    "",
+    "One gap the machine cannot close: a group has exactly ONE `scope`, and the plugin",
+    "group of `design.md` spans two roots (`S_home` for `harness-spans`, `S_repo` for the",
+    "repair script). Group `plugin` therefore searches `scripts/` here and proves the",
+    "other paths with `must_not_exist`; the home half is proven by `Test-Path` in the",
+    "task 17 report and recorded in `docs/otel-stack.md`."
   ],
   "groups": {
     "ui": {
@@ -34,14 +40,18 @@
       "size_guard": []
     },
     "plugin": {
-      "comment": "Task 19: the opencode plugin's cost/token hooks replaced by the collector's series.",
+      "comment": "Task 17: the own plugin, its snippet, the spool and the repair script, superseded by the stack's plugin and spans.",
       "scope": "scripts",
-      "exclude_paths": ["otel_gates.py"],
+      "exclude_paths": ["scripts/otel_gates.py"],
       "alternatives": [
-        { "name": "ccusage-reader", "pattern": "ccusage", "note": "the ccusage cost reader" },
-        { "name": "currency-generator", "pattern": "otel-gen-currency", "note": "the generated currency fragment and its writer" }
+        { "name": "repair-span-session", "pattern": "repair-span-session", "note": "the one-off repair script and its references" },
+        { "name": "repair_spans", "pattern": "repair_spans", "note": "the repair script's owner test" }
       ],
-      "must_not_exist": [],
+      "must_not_exist": [
+        "scripts/repair-span-session.py",
+        "tests/test_repair_spans.py",
+        ".opencode/specs/telemetry-plane/opencode-plugin-snippet.js"
+      ],
       "size_guard": []
     },
     "readers": {
@@ -55,15 +65,24 @@
       "size_guard": []
     },
     "live": {
-      "comment": "Task 14: the live spool reader and its wiring, superseded by the stack's spans.",
+      "comment": "Task 16: the live spool reader and its wiring, superseded by the stack's spans.",
       "scope": "harness",
       "exclude_paths": [],
       "alternatives": [
-        { "name": "harness-spans-spool", "pattern": "harness-spans", "note": "the spool path and its readers" },
-        { "name": "run-live-entry-point", "pattern": "run_live", "note": "the importer's live pass" }
+        { "name": "telemetry.live", "pattern": "\\btelemetry\\.live\\b", "note": "the module's import path" },
+        { "name": "from-harness-telemetry-live", "pattern": "from harness\\.telemetry import [^#\\n]*\\blive\\b", "note": "the live reader imported beside the core" },
+        { "name": "from-dot-live", "pattern": "from \\. import [^#\\n]*\\blive\\b", "note": "a package-relative import of the live reader" },
+        { "name": "from-dotlive-import", "pattern": "from \\.live import", "note": "the direct module import" },
+        { "name": "ingest_spans", "pattern": "\\bingest_spans\\b", "note": "the live pass itself" },
+        { "name": "run_live", "pattern": "\\brun_live\\b", "note": "the wiring's live entry point" },
+        { "name": "SPOOL_FILE", "pattern": "\\bSPOOL_FILE\\b", "note": "the spool file name constant" },
+        { "name": "EVENT_KINDS", "pattern": "\\bEVENT_KINDS\\b", "note": "the event-to-kind mapping" }
       ],
-      "must_not_exist": ["harness/telemetry/live.py"],
-      "size_guard": [{ "path": "harness/telemetry_wiring.py", "min_bytes": 2000 }]
+      "must_not_exist": [
+        "harness/telemetry/live.py",
+        "tests/test_live_spans.py"
+      ],
+      "size_guard": []
     }
   }
 }
