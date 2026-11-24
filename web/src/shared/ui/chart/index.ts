@@ -4,7 +4,11 @@
 // about who draws, not as a prohibition the module itself smuggles around.
 
 export { default as BaseChart } from "./BaseChart.vue";
-export type { BaseChartProps } from "./BaseChart.vue";
+
+export { DEFAULT_UPDATE_OPTIONS } from "./contract";
+// The contract's props and types come from `echarts/core`; a page imports them
+// here, because `echarts` may only be named in this folder.
+export type { BaseChartProps, ChartSize, ChartState } from "./contract";
 
 export { default as EmptyState } from "./EmptyState.vue";
 export type { EmptyStateProps } from "./EmptyState.vue";
@@ -19,4 +23,4 @@ export {
   replaceSeries,
   resizeChart,
 } from "./echarts-setup";
-export type { EChartsType } from "./echarts-setup";
+export type { EChartsOption, EChartsType, SetOptionOpts } from "./echarts-setup";

@@ -19,8 +19,11 @@
 export interface EmptyStateProps {
   /** The reason, in the page's own words. */
   text: string;
-  /** `empty` = there is nothing; `unavailable` = the source could not answer. */
-  kind?: "empty" | "unavailable";
+  /**
+   * `empty` = there is nothing; `unavailable` = the source could not answer;
+   * `loading` = the answer has not arrived yet.
+   */
+  kind?: "empty" | "unavailable" | "loading";
 }
 
 withDefaults(defineProps<EmptyStateProps>(), { kind: "empty" });

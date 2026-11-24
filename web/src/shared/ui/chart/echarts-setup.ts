@@ -24,9 +24,15 @@ import {
   TooltipComponent,
 } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
-import type { EChartsType } from "echarts/core";
+import type { EChartsType, SetOptionOpts } from "echarts/core";
+// `EChartsOption` lives on the type-only entry, not on `echarts/core`; see
+// `contract.ts`. `import type` means the full build is not pulled in.
+import type { EChartsOption } from "echarts/types/dist/echarts";
 
-export type { EChartsType };
+// The contract's two types plus the instance, all from `echarts/core`: a page
+// that writes `const option: EChartsOption = …` imports the name from this
+// folder and never from the package.
+export type { EChartsOption, EChartsType, SetOptionOpts };
 
 /* The registration list, in one place and in contract order. `use()` is called
  * with it below; the test reads this array and asserts it equals the contract's
@@ -77,15 +83,17 @@ export function ensureChart(el: HTMLElement, group?: string): EChartsType {
 }
 
 /**
- * Feed a new option to `chart`. The contract's call: series are replaced
- * wholesale so a shorter series list really is shorter, and everything else
- * merges into what is already there.
+ * Feed a new option to `chart`. The default call is the contract's: series are
+ * replaced wholesale so a shorter series list really is shorter, and
+ * everything else merges into what is already there. `options` lets the caller
+ * override that (the `updateOptions` prop); omitting it keeps the default.
  */
-export function replaceSeries(chart: EChartsType, option: unknown): void {
-  chart.setOption(option as Parameters<EChartsType["setOption"]>[0], {
-    notMerge: false,
-    replaceMerge: ["series"],
-  });
+export function replaceSeries(
+  chart: EChartsType,
+  option: EChartsOption,
+  options: SetOptionOpts = { notMerge: false, replaceMerge: ["series"] },
+): void {
+  chart.setOption(option, options);
 }
 
 /** Re-layout after a box change; a disposed chart is ignored, not resurrected. */

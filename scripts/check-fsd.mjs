@@ -190,6 +190,14 @@ function sliceRule(fromTreePath, targetTreePath) {
     // A shared module's public API is some `…/index.ts` under `shared`; that is
     // the only file another layer may reach. `shared/ui/chart` resolves to its
     // `index.ts` and is legal; `shared/ui/chart/echarts-setup.ts` is deep.
+    //
+    // Inside one segment, though, its parts import each other directly: that is
+    // what a segment is, and the alternative (everything through its own
+    // `index.ts`) would be a cycle. The design's single road to ECharts is
+    // exactly this shape - `BaseChart.vue` imports `./echarts-setup`, and the
+    // segment's `index.ts` re-exports both.
+    const insideSegment = from.layer === "shared" && from.rest[0] === target.rest[0];
+    if (insideSegment) return null;
     const isEntry = target.rest.length > 0 && target.rest[target.rest.length - 1] === "index.ts";
     return isEntry ? null : "DEEP-IMPORT";
   }

@@ -1,21 +1,24 @@
-ï»¿// Owner test for item 7: `BaseChart` and `EmptyState`, the only road to ECharts.
+// Owner test for item 7: `BaseChart` and `EmptyState`, the only road to ECharts.
 //
-// The behaviours under test are the item's acceptance, one `it` per sentence:
-// a new option reference is fed to the *same* instance exactly once; the same
-// reference is not fed at all; a shorter series list really is shorter; `empty`
-// draws a reason and no axes; unmounting disposes (seen on the instance, not
-// inferred from the absence of an error); two charts in a group share the
-// echarts connection; and the registered component list is the contract's list,
-// no more and no less. The last one is what keeps a page from paying for every
-// chart type in the library by accident.
+// The behaviours under test are the item's acceptance and the `BaseChartProps`
+// contract in `design.md`, one `it` per sentence: a new option reference is fed
+// to the *same* instance exactly once; the same reference is not fed at all; a
+// shorter series list really is shorter; each of the four states renders what
+// it says and no chart; `size` pins the box; `updateOptions` reaches
+// `setOption` unchanged; `getInstance()` returns the live instance; unmounting
+// disposes (seen on the instance, not inferred from the absence of an error);
+// two charts in a group share the echarts connection; and the registered
+// component list is the contract's list, no more and no less. The last one is
+// what keeps a page from paying for every chart type in the library by accident.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
 
 import BaseChart from "./BaseChart.vue";
-import EmptyState from "./EmptyState.vue";
+import { DEFAULT_UPDATE_OPTIONS } from "./contract";
 import { REGISTERED, REGISTERED_NAMES, echarts, instanceOf } from "./echarts-setup";
+import type { EChartsOption } from "./echarts-setup";
 
 beforeEach(() => {
   document.body.innerHTML = "";
@@ -27,11 +30,21 @@ afterEach(() => {
 });
 
 /** A minimal option: one series whose data length is visible in `getOption()`. */
-function lineOption(...series: string[]) {
+function lineOption(...series: string[]): EChartsOption {
   return {
     xAxis: { type: "category", data: ["a", "b"] },
     yAxis: { type: "value" },
-    series: series.map((name) => ({ name, type: "line", data: [1, 2] })),
+    series: series.map((name) => ({ name, type: "line" as const, data: [1, 2] })),
+  };
+}
+
+/** A zoomable option, for the `echarts.connect` cases. */
+function zoomOption(): EChartsOption {
+  return {
+    xAxis: { type: "category", data: ["a", "b"] },
+    yAxis: { type: "value" },
+    dataZoom: [{ type: "inside" }],
+    series: [{ type: "line", data: [1, 2] }],
   };
 }
 
@@ -146,40 +159,148 @@ describe("BaseChart: the one road to ECharts", () => {
     wrapper.unmount();
   });
 
-  it("renders the reason and no axes when the state is empty", async () => {
+  it("renders the reason and no chart at all when the state is empty", async () => {
     const wrapper = mount(BaseChart, {
       props: {
         option: null,
         state: "empty",
-        emptyText: "Ð â€”Ð Â° Ð¡ÐŒÐ¡â€šÐ Ñ•Ð¡â€š Ð Ò‘Ð ÂµÐ Ð…Ð¡ÐŠ Ð Â·Ð Â°Ð Ò‘Ð Â°Ð¡â€¡ Ð Ð…Ð ÂµÐ¡â€š",
-        unavailableText: "Ð â€ºÐ ÂµÐ Ò‘Ð Â¶Ð ÂµÐ¡Ð‚ Ð Ð…Ð ÂµÐ Ò‘Ð Ñ•Ð¡ÐƒÐ¡â€šÐ¡Ñ“Ð Ñ—Ð ÂµÐ Ð…",
+        emptyText: "Çà ýòîò äåíü çàäà÷ íåò",
+        unavailableText: "Ëåäæåð íåäîñòóïåí",
       },
     });
     await nextTick();
 
-    expect(wrapper.findComponent(EmptyState).exists()).toBe(true);
-    expect(wrapper.find(".empty-state").text()).toBe("Ð â€”Ð Â° Ð¡ÐŒÐ¡â€šÐ Ñ•Ð¡â€š Ð Ò‘Ð ÂµÐ Ð…Ð¡ÐŠ Ð Â·Ð Â°Ð Ò‘Ð Â°Ð¡â€¡ Ð Ð…Ð ÂµÐ¡â€š");
+    // Asserted on the rendered DOM, not on the component tree: what the user
+    // sees is the sentence, and what must not be there is anything ECharts
+    // draws. A `findComponent` alone would pass over a hidden axes pair.
+    expect(wrapper.find(".empty-state").text()).toBe("Çà ýòîò äåíü çàäà÷ íåò");
     expect(wrapper.find("svg").exists()).toBe(false);
-    expect(wrapper.find("[data-chart-host]").exists()).toBe(false);
+    expect(wrapper.find("canvas").exists()).toBe(false);
+    // No chart container is on screen either: the node may stay for a live
+    // instance, but with no instance it is hidden.
+    const host = wrapper.find("[data-chart-host]");
+    expect(host.exists() === false || (host.element as HTMLElement).style.display === "none").toBe(true);
 
     // The same "no data" answer with an option in hand: the state decides, not
     // a non-null option, so a page cannot draw axes over an empty ledger.
     await wrapper.setProps({ option: lineOption("tasks") });
     await nextTick();
     expect(wrapper.find("svg").exists()).toBe(false);
-    expect(wrapper.find(".empty-state").exists()).toBe(true);
+    expect(wrapper.find("canvas").exists()).toBe(false);
+    expect(wrapper.find(".empty-state").text()).toBe("Çà ýòîò äåíü çàäà÷ íåò");
 
     wrapper.unmount();
   });
 
-  it("renders the unavailable reason under its own kind", async () => {
+  it("renders the unavailable reason under its own kind, and no chart", async () => {
     const wrapper = mount(BaseChart, {
-      props: { option: null, state: "unavailable", unavailableText: "Ð â€ºÐ ÂµÐ Ò‘Ð Â¶Ð ÂµÐ¡Ð‚ Ð Ð…Ð ÂµÐ Ò‘Ð Ñ•Ð¡ÐƒÐ¡â€šÐ¡Ñ“Ð Ñ—Ð ÂµÐ Ð…" },
+      props: { option: null, state: "unavailable", unavailableText: "Ëåäæåð íåäîñòóïåí" },
     });
     await nextTick();
 
-    expect(wrapper.find(".empty-state--unavailable").text()).toBe("Ð â€ºÐ ÂµÐ Ò‘Ð Â¶Ð ÂµÐ¡Ð‚ Ð Ð…Ð ÂµÐ Ò‘Ð Ñ•Ð¡ÐƒÐ¡â€šÐ¡Ñ“Ð Ñ—Ð ÂµÐ Ð…");
+    expect(wrapper.find(".empty-state--unavailable").text()).toBe("Ëåäæåð íåäîñòóïåí");
+    expect(wrapper.find(".empty-state--empty").exists()).toBe(false);
     expect(wrapper.find("svg").exists()).toBe(false);
+    expect(wrapper.find("canvas").exists()).toBe(false);
+
+    wrapper.unmount();
+  });
+
+  it("renders loading with neither a chart nor the empty sentence", async () => {
+    // The fourth state. Without it, `useRangeQuery`'s first state has nowhere
+    // to go: a null option would read as "empty" before the answer arrived.
+    const wrapper = mount(BaseChart, {
+      props: {
+        option: null,
+        state: "loading",
+        emptyText: "Çà ýòîò äåíü çàäà÷ íåò",
+        unavailableText: "Ëåäæåð íåäîñòóïåí",
+        loadingText: "Çàãðóæàåì",
+      },
+    });
+    await nextTick();
+
+    expect(wrapper.find("svg").exists()).toBe(false);
+    expect(wrapper.find("canvas").exists()).toBe(false);
+    expect(wrapper.find(".empty-state--loading").text()).toBe("Çàãðóæàåì");
+    // Neither of the two "we have an answer" sentences is on screen.
+    expect(wrapper.text()).not.toContain("Çà ýòîò äåíü çàäà÷ íåò");
+    expect(wrapper.text()).not.toContain("Ëåäæåð íåäîñòóïåí");
+
+    wrapper.unmount();
+  });
+
+  it("keeps the live instance across a loading refresh", async () => {
+    // A refresh is not a teardown: the chart shows the previous data while the
+    // next answer is in flight, and cannot be rebuilt under a loading state.
+    const wrapper = mount(BaseChart, { props: { option: lineOption("tasks"), state: "ok" } });
+    await nextTick();
+    const instance = chartOf(wrapper)!;
+    const dispose = vi.spyOn(instance, "dispose");
+
+    await wrapper.setProps({ state: "loading" });
+    await nextTick();
+
+    expect(dispose).not.toHaveBeenCalled();
+    expect(wrapper.find("svg").exists()).toBe(true);
+    expect(wrapper.find(".empty-state").exists()).toBe(false);
+
+    wrapper.unmount();
+  });
+
+  it("pins the host to size when a test asks for one", async () => {
+    const wrapper = mount(BaseChart, {
+      props: { option: lineOption("tasks"), state: "ok", size: { width: 320, height: 180 } },
+    });
+    await nextTick();
+
+    const host = wrapper.find(".chart").element as HTMLElement;
+    expect(host.style.width).toBe("320px");
+    expect(host.style.height).toBe("180px");
+    // Production has no `size`: the style stays out of the element entirely.
+    const bare = mount(BaseChart, { props: { option: lineOption("tasks"), state: "ok" } });
+    await nextTick();
+    expect((bare.find(".chart").element as HTMLElement).style.width).toBe("");
+    expect(bare.find("svg").exists()).toBe(true);
+
+    wrapper.unmount();
+    bare.unmount();
+  });
+
+  it("feeds the caller's updateOptions when given, defaults otherwise", async () => {
+    // The contract names the default explicitly, so it is quoted from the
+    // component rather than restated here.
+    expect(DEFAULT_UPDATE_OPTIONS).toEqual({ notMerge: false, replaceMerge: ["series"] });
+
+    const wrapper = mount(BaseChart, { props: { option: lineOption("tasks"), state: "ok" } });
+    await nextTick();
+    const instance = chartOf(wrapper)!;
+    const setOption = vi.spyOn(instance, "setOption");
+
+    await wrapper.setProps({ option: lineOption("tasks", "fix") });
+    await nextTick();
+    expect(setOption).toHaveBeenLastCalledWith(expect.anything(), {
+      notMerge: false,
+      replaceMerge: ["series"],
+    });
+
+    // An override reaches `setOption` unchanged - it is the caller's call.
+    const overridden = { notMerge: true, lazyUpdate: true };
+    await wrapper.setProps({ updateOptions: overridden, option: lineOption("tasks") });
+    await nextTick();
+    expect(setOption).toHaveBeenLastCalledWith(expect.anything(), overridden);
+
+    wrapper.unmount();
+  });
+
+  it("exposes the instance through getInstance", async () => {
+    const wrapper = mount(BaseChart, { props: { option: lineOption("tasks"), state: "ok" } });
+    await nextTick();
+
+    // The contract's accessor returns the live instance, and the same one the
+    // DOM lookup finds - not a wrapper object around it.
+    const exposed = (wrapper.vm as unknown as { getInstance: () => ReturnType<typeof instanceOf> });
+    expect(exposed.getInstance()).toBe(chartOf(wrapper));
 
     wrapper.unmount();
   });
@@ -228,12 +349,7 @@ describe("BaseChart: the one road to ECharts", () => {
     // charts in one connected group, a zoom action dispatched on one is
     // replayed on the other by echarts itself. That is the behaviour
     // `echarts.connect` buys, seen without reaching into a private registry.
-    const option = () => ({
-      xAxis: { type: "category", data: ["a", "b"] },
-      yAxis: { type: "value" },
-      dataZoom: [{ type: "inside" }],
-      series: [{ type: "line", data: [1, 2] }],
-    });
+    const option = zoomOption;
     const left = mount(BaseChart, { props: { option: option(), state: "ok", group: "activity" } });
     const right = mount(BaseChart, { props: { option: option(), state: "ok", group: "activity" } });
     await nextTick();
@@ -259,12 +375,7 @@ describe("BaseChart: the one road to ECharts", () => {
   });
 
   it("does not connect a chart that has no group", async () => {
-    const option = () => ({
-      xAxis: { type: "category", data: ["a", "b"] },
-      yAxis: { type: "value" },
-      dataZoom: [{ type: "inside" }],
-      series: [{ type: "line", data: [1, 2] }],
-    });
+    const option = zoomOption;
     const left = mount(BaseChart, { props: { option: option(), state: "ok" } });
     const right = mount(BaseChart, { props: { option: option(), state: "ok" } });
     await nextTick();
