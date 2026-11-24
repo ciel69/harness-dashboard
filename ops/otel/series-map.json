@@ -1,0 +1,108 @@
+{
+  "$comment": [
+    "The series catalog: every metric name a query in web/src may use. Requirement 6.1 (frontend-vue).",
+    "",
+    "Every name here comes from a MEASURED place, never from a convention document:",
+    "  * docs/otel-stack.md, section 'Имена, которые плагин реально шлёт' - the POST-collector",
+    "    spellings. The collector's transform/redact, transform/semconv and transform/dropsession",
+    "    rename and delete keys, so the producer's spelling is the wrong one to carry;",
+    "  * ops/otel/predicates.json for the span predicates;",
+    "  * the spanmetrics connector list (ops/otel/otelcol.yaml, `connectors.spanmetrics`), as",
+    "    named in the 'Корреляция' section of the same doc.",
+    "",
+    "`labels` and `runtimeLabel` are filled only by measurement:",
+    "    py -3 scripts/otel-series-probe.py --live --write",
+    "and `--write` never touches `state`.",
+    "",
+    "State per series:",
+    "  present           Prometheus has the series; a `--live` run must find it (a `present`",
+    "                    series that Prometheus does not have is exit 1).",
+    "  absent-until-event  the counter is registered but no point exists until the event happens",
+    "                    (a retry); no points is exit 0, not a disagreement.",
+    "  absent-by-design  the producer does not emit this at all (`name: null`); the cell is '-' and",
+    "                    no query is built, so a probe never touches the network for it.",
+    "",
+    "A histogram is stored WITHOUT its unit suffix; queries add `_bucket`/`_sum`/`_count`."
+  ],
+  "measuredAt": "2026-11-24T20:46:50+00:00",
+  "runtimes": [
+    "opencode",
+    "claude-code",
+    "codex",
+    "kiro-cli",
+    "kiro-ide",
+    "hermes"
+  ],
+  "series": {
+    "cost": {
+      "name": "claude_code_cost_usage_USD_total",
+      "type": "counter",
+      "labels": [
+        "agent",
+        "currency",
+        "model",
+        "project_id",
+        "session_id"
+      ],
+      "runtimeLabel": null,
+      "state": "present"
+    },
+    "toolDuration": {
+      "name": "claude_code_tool_duration_milliseconds",
+      "type": "histogram",
+      "labels": [
+        "currency",
+        "project_id",
+        "session_id",
+        "success",
+        "tool_name"
+      ],
+      "runtimeLabel": null,
+      "toolLabel": "tool_name",
+      "state": "present"
+    },
+    "sessionCount": {
+      "name": "claude_code_session_count_total",
+      "type": "counter",
+      "labels": [
+        "currency",
+        "is_subagent",
+        "project_id",
+        "session_id"
+      ],
+      "runtimeLabel": null,
+      "state": "present"
+    },
+    "retryCount": {
+      "name": "claude_code_retry_count_total",
+      "type": "counter",
+      "labels": [
+        "currency",
+        "project_id",
+        "session_id"
+      ],
+      "runtimeLabel": null,
+      "state": "absent-until-event"
+    },
+    "spanCalls": {
+      "name": "traces_span_metrics_calls_total",
+      "type": "counter",
+      "labels": [
+        "currency",
+        "harness_agent",
+        "harness_link_kind",
+        "harness_runtime"
+      ],
+      "runtimeLabel": "harness_runtime",
+      "state": "present"
+    },
+    "ttft": {
+      "name": null,
+      "type": "histogram",
+      "labels": [],
+      "runtimeLabel": null,
+      "state": "absent-by-design",
+      "note": "TTFT отсутствует: продьюсер шлёт только duration_ms на весь шаг (docs/otel-stack.md, «Имена, которые плагин реально шлёт»; ops/otel/predicates.json, llm_span.carries.ttft_ms = null)"
+    }
+  }
+}
