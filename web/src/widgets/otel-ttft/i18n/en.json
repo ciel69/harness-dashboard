@@ -1,0 +1,7 @@
+{
+  "obs.ttft.title": "TTFT",
+  "obs.ttft.absent": "producer does not emit TTFT",
+  "obs.ttft.noData": "no data",
+  "obs.ttft.unavailable": "metrics unavailable",
+  "obs.ttft.loading": "loading…"
+}

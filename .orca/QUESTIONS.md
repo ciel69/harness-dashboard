@@ -340,3 +340,46 @@ standing gap), or drop the day comparison to a reported number with no verdict, 
 
 
 ---
+## DECISION NEEDED - frontend-vue task 14: slice i18n keys vs the task-6 key checker
+
+**What is implemented and green.** The three widgets (`otel-retries`, `otel-ttft`,
+`otel-sessions`) are complete with their owner tests and slice i18n files. Measured, all 0:
+
+* `npx vitest run --config web/vitest.config.ts src/widgets/otel-retries web/src/widgets/otel-ttft web/src/widgets/otel-sessions` - 3 files, **10 tests passed**;
+* `node scripts/check-fsd.mjs` - 0;
+* `npm run typecheck` - 0;
+* `i18n-parity.test.ts` (task 6, R12.2) - 0; it unions `web/src/**/i18n/*.json`, so my
+  slice tables are already inside its live check and pass it.
+
+**What is red, and cannot be fixed from inside this task's file list.** The full suite is
+225/226: `web/tests/i18n-keys.test.ts > t() keys in web/src > names a key the en catalogue
+has` fails on **19 sites**, every one of them an `obs.*` key of my three widgets
+(`obs.retries.*`, `obs.ttft.*`, `obs.sessions.*`). The checker's `EN` table is built from
+`legacy.en.json` alone (`i18n-keys.test.ts` reads only that file), while task 14's brief
+mandates keys in each slice's own `i18n/{en,ru}.json` registered via `registerMessages`. No
+spelling of my files can satisfy both; its own header comment says the live assertion was
+"green on an empty list" until pages arrive, i.e. it was written before any slice shipped keys.
+
+**Why I read R12.3 as satisfied.** R12.3 says a literal `t()` key SHALL exist "in `en`".
+The client's actual `en` dictionary is the union - legacy table plus every slice catalogue -
+exactly what R12.2's parity test and task 12's `i18n-register.ts` build via
+`import.meta.glob` over `web/src/**/i18n/*.json`. My keys exist there; the checker's
+implementation drifted from the spec's architecture the moment slices became the place
+keys live. Every later task with a `.vue` that calls `t('<literal>')` (12, 13, 17, 18) hits
+the same wall, so the decision is yours, not mine to make silently.
+
+**Recommended answer (pick one).**
+
+1. **Preferred - allow a ~10-line edit to `web/tests/i18n-keys.test.ts`** (a task-6 file,
+   outside my list): build `EN` as the union of `legacy.en.json` and
+   `import.meta.glob("../src/**/i18n/en.json")`, mirroring the parity test's union. The
+   checker keeps its full strength (a typo'd slice key still fails) and starts seeing the
+   dictionary the client actually loads. I can do it in a fix round if you dispatch it.
+2. **Keep the checker legacy-only** and amend the spec so all new keys must live in the
+   legacy tables - contradicts the slice-i18n design of tasks 12-22 and the brief of this task.
+3. **Defer to task 12's round** - its `App.vue` keys break the same test, and it owns the
+   registration point anyway. The cost: every full-suite run stays red until then, so any
+   gate that runs `npm test` between now and task 12 will see 1 failed test.
+
+This does not block task 14's own acceptance (the brief's three commands are 0); it blocks
+"the full suite is green" as a repo invariant.
