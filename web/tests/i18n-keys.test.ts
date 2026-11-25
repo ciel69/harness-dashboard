@@ -20,10 +20,9 @@
 //     guessed at: its possible keys live in runtime data and a wrong guess is a
 //     false failure that teaches people to ignore the check.
 //
-// Today `web/src` holds no `t()` call at all - the pages arrive in tasks 12-22 -
-// so the live assertion is green on an empty list. That is stated here instead
-// of being left to look like coverage: the value of this file is the machine,
-// which is in place before the first page starts using it.
+// The first live callers arrived with the OTel widgets (task 13); the pages
+// add the rest. The machine predates both, which is why the negatives below
+// exist: they are what keeps a green run meaning something.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -36,10 +35,32 @@ import { callSitesIn, isTestFile, missingKeys, scanDirectory } from "./i18n-keys
 /** `web/src`, the tree requirement 12.3 names. */
 const WEB_SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
 
-/** The `en` catalogue as the client loads it: the legacy table on disk. */
-const EN: Record<string, string> = JSON.parse(
-  fs.readFileSync(path.join(WEB_SRC, "shared", "i18n", "legacy.en.json"), "utf8"),
-);
+/**
+ * The `en` catalogue as the client loads it: the legacy table plus every slice
+ * catalogue (`<slice>/i18n/en.json`) - the same set the app's single loader
+ * (`app/i18n-register.ts`, task 12) registers, so a key a slice owns is as
+ * present as one the legacy dictionary always had. Read from disk, because
+ * this check is a scan of source, not a render of pages.
+ */
+function enCatalogue(): Record<string, string> {
+  const merged: Record<string, string> = JSON.parse(
+    fs.readFileSync(path.join(WEB_SRC, "shared", "i18n", "legacy.en.json"), "utf8"),
+  );
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name === "dist") continue;
+      const absolute = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(absolute);
+      else if (entry.name === "en.json" && path.basename(path.dirname(absolute)) === "i18n") {
+        Object.assign(merged, JSON.parse(fs.readFileSync(absolute, "utf8")));
+      }
+    }
+  };
+  walk(WEB_SRC);
+  return merged;
+}
+
+const EN: Record<string, string> = enCatalogue();
 
 describe("t() keys in web/src", () => {
   it("names a key the en catalogue has", () => {
