@@ -97,7 +97,7 @@ Mode: stabilize
   - Что: `echarts-setup.ts` подключает через `echarts/core` только нужные модули (линия, столбцы, теплокарта, календарь, тултип, легенда, сетка, `dataZoom`, `markLine`, `SVGRenderer`). `BaseChart` — контракт `BaseChartProps` из `design.md`: один экземпляр на компонент, создаётся при первом `option !== null` и `state === 'ok'`; следит за `option` (по ссылке) и вызывает `instance.setOption(option, { notMerge: false, replaceMerge: ['series'] })` ровно один раз на изменение; при той же ссылке — ни разу; `ResizeObserver` → `resize()`; `onBeforeUnmount` → `dispose()` и отписка; `group` → `echarts.connect`. `state: 'empty' | 'unavailable'` рисует `EmptyState` с причиной (`emptyText`/`unavailableText`) вместо осей; `getInstance()` в `expose`.
   - Приёмка: `npx vitest run web/src/shared/ui/chart` — код 0 (владеющий тест информера: смена `option` → `echarts.getInstanceByDom(el)` возвращает **тот же** объект, `setOption` вызван на 1 больше, `dispose` не вызван; **отрицательные**: та же ссылка → 0 вызовов; переход от двух серий к одной → в `getOption().series` ровно одна; `state='empty'` → нет `<svg>` осей и есть текст причины; размонтирование → `dispose` вызван один раз; `group` у двух графиков → общий `connect`); `node scripts/check-fsd.mjs` — код 0; `rg -n "from 'echarts" web/src --glob "!web/src/shared/ui/chart/**"` — код 1.
 
-- [ ] 8. `entities/otel`: построители запросов и состояния покрытия
+- [x] 8. `entities/otel`: построители запросов и состояния покрытия
   - _Type: backend_
   - _Requirements: 6.4, 7.2, 7.4, 7.5, 8.1, 8.2, 8.3, 8.4, 8.5_
   - _Tests: mvp_
@@ -105,7 +105,7 @@ Mode: stabilize
   - Что: `series-map.ts` импортирует `@ops/otel/series-map.json` (тип `SeriesMap`). `queries.ts` — функции `costQuery`, `toolLatencyQuery`, `toolLatencyByToolQuery`, `retriesQuery`, `ttftQuery`, `sessionsQuery`, `coverageQueries` ровно с шаблонами из `design.md`; имя метрики берётся только из каталога, `_bucket` дописывается для гистограмм; `null` возвращается для `absent-by-design`, для измерения без метки и для `toolLabel === null`. `coverage.ts`: `cellState(field, runtime, answer)` → `data | no-data | not-attributable | unavailable` (`not-attributable` — у серии нет метки рантайма). Любой запрос содержит только имена каталога; ни один не содержит `vector(0)` и `or on()`.
   - Приёмка: `npx vitest run web/src/entities/otel` — код 0 (владеющий тест: точные строки запросов на каталоге-фикстуре; **отрицательные**: `costQuery` всегда содержит `by (currency)`; ни в одной построенной строке нет `vector(0)` и `or on()`; `ttftQuery` при `absent-by-design` → `null`; `sessionsQuery(..,'runtime')` при `runtimeLabel === null` → `null`; каталог с лишним полем не пропускает имя вне каталога — тест собирает имена из всех запросов и проверяет `⊂ series-map`); `node scripts/check-fsd.mjs` — код 0.
 
-- [ ] 9. `entities/grafana-link`: ссылки Explore и дашборда токенов
+- [x] 9. `entities/grafana-link`: ссылки Explore и дашборда токенов
   - _Type: backend_
   - _Requirements: 11.1, 11.2, 11.3_
   - _Tests: mvp_
@@ -113,7 +113,7 @@ Mode: stabilize
   - Что: `exploreUrl`, `parseExploreUrl`, `tokensDashboardUrl`, `traceQlByTask`, `traceQlBySession` — сигнатуры из `design.md`; форма `<base>/explore?schemaVersion=1&panes=<URL-кодированный JSON>&orgId=1`; `useGrafanaBase()` загружает `otelConfig()` один раз и отдаёт `Ref<string | null>` (`null` — недоступна). Базовый URL в код не зашит.
   - Приёмка: `npx vitest run web/src/entities/grafana-link` — код 0 (**круговой разбор**: `parseExploreUrl(exploreUrl(...))` равен исходному объекту для PromQL и TraceQL с кавычками и фигурными скобками; `tokensDashboardUrl(base)` без `var-session_id`, а с id — с ним; **отрицательные**: id с `&`, `"` и пробелом кодируется и разбирается обратно; ошибка `otelConfig` → `useGrafanaBase` остаётся `null` и не бросает; многократные вызовы грузят конфиг один раз); `rg -n "127\.0\.0\.1:3000|127\.0\.0\.1:9090" web/src` — код 1.
 
-- [ ] 10. `entities/app-state` и `features/realtime`: стор `/api/state` и канал событий
+- [~] 10. `entities/app-state` и `features/realtime`: стор `/api/state` и канал событий
   - _Type: backend_
   - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6_
   - _Tests: mvp_
@@ -121,13 +121,25 @@ Mode: stabilize
   - Что: Pinia-стор: `data` (`shallowRef`, не мутируется), `loading`, `error`, `loadAll()`, `refreshSections(names)`, геттеры-защитники `asArray`, `asNumber`, `isVolatile` (строка `<volatile>` и `null` считаются отсутствием блока). `merge.ts`: вливание секций по пути (`summary.cost` заменяет только `summary.cost`, имя без точки — ключ верхнего уровня), `revision` обновляется, `generatedAt` не трогается. `useRealtime`: `openEventStream`; `invalidate` с `sections` → `refreshSections`, без — `loadAll`; `reload` → `forgetTags()` и `loadAll`; скрытая вкладка закрывает поток, возврат — открывает и перечитывает.
   - Приёмка: `npx vitest run web/src/entities/app-state web/src/features/realtime` — код 0 (**отрицательные**: частичный ответ `?sections=summary.cost` не стирает остальные блоки `summary`; payload, заранее `Object.freeze`-нутый рекурсивно, не вызывает исключений при загрузке и слиянии; блок `<volatile>` и отсутствующий блок дают пустое значение защитника, а не исключение; не-2xx сохраняет прежние данные и выставляет `error`; `invalidate` без `sections` вызывает полную загрузку; кадр `hello` не вызывает ничего; скрытая вкладка закрывает поток); `node scripts/check-fsd.mjs` — код 0.
 
-- [ ] 11. `entities/money`: порт `finiteRub`, `reconciliationLine`, `providerBlockView`, `providerLineView`
+  - _Отклонение (принято кондуктором 2026-11-25):_ команда приёмки записана как
+    `npx vitest run web/src/...`, но `web/vitest.config.ts` задаёт `root: web` и алиас `@` —
+    буквальная команда конфиг не подхватывает и на `master` тоже даёт «no tests». Каноническая
+    команда: `npx vitest run --config web/vitest.config.ts src/entities/app-state
+    src/features/realtime`; прогнана кондуктором — 32/32.
+
+- [~] 11. `entities/money`: порт `finiteRub`, `reconciliationLine`, `providerBlockView`, `providerLineView`
   - _Type: backend_
   - _Requirements: 9.3, 9.4_
   - _Tests: mvp_
   - Файлы: `web/src/entities/money/{index.ts,lib/reconciliation.ts,lib/provider-spend.ts,lib/reconciliation.test.ts,lib/provider-spend.test.ts}`.
   - Что: чистый перенос функций с теми же именами и сигнатурами из `src/main.js` (`finiteRub`, `reconciliationLine`, `providerLineView`, `providerBlockView` и их приватных помощников `providerEntryLine`, `providerTotalLine`, `estimateView`, `rubles`, `providerName`, `utcDayKey`) без смены логики; зависимости — `t`, `format`. Тесты — перенос `tests/money-recon.test.mjs` (пять проверок, оба языка) и `tests/spend-providers.test.mjs` (восемь фикстур × два языка, знак зазора, устаревшая строка, оценка en/ru, нулевая/нулевая/отсутствующая/отрицательная оценка, пустые состояния, счёт «+N без дневной цифры») **с теми же ожидаемыми строками**; исходные `.mjs` остаются до задачи 23 и не меняются.
   - Приёмка: `npx vitest run web/src/entities/money` — код 0 (перенос полный, считается по отчёту Vitest, а не по `rg -c`: `rg -c` даёт число **строк на файл**, а не сумму утверждений, и вместе с определениями-помощниками врёт; по данным ревью в легаси это 1 `test(` + 6 `check(` в `money-recon`, 1 `check(` в `spend-providers` (проверки там идут циклом по фикстурам) и 3 `test(` + 12 `check(` в `efficiency-matrix`. Реальные счета, которые должны сохраниться: `money-recon` — 5 проверок, `spend-providers` — 8 фикстур × 2 языка плюс остальные группы; команда: `npx vitest run web/src/entities/money --reporter=json --outputFile=%TEMP%/money.json`, затем `node -e "const r=require(process.env.TEMP+'/money.json'); process.exit(r.numFailedTests===0 && r.numPassedTests>=5+8 ? 0 : 1)"` — код 0; **отрицательные**: `estimatedRub: null` не печатает ни одного голого `0`, `confirmedRub: '5'` печатает прочерк, нулевая/отрицательная оценка не добавляет строку); `node tests/money-recon.test.mjs` и `node tests/spend-providers.test.mjs` — код 0 (легаси не сломан); `node scripts/check-fsd.mjs` — код 0.
+
+  - _Отклонение (принято кондуктором 2026-11-25):_ та же поправка команды приёмки: канон —
+    `npx vitest run --config web/vitest.config.ts src/entities/money` (прогнано кондуктором:
+    16/16). Первый заход гейт отклонил за `lib/i18n-harness.ts` и `lib/i18n-alias.ts`: модуль
+    получал переводы из собственной заглушки, а не из `shared/i18n`; в текущей ветке заглушки
+    удалены, прод читает `@/shared/i18n`, тесты регистрируют `legacy.en.json`/`legacy.ru.json`.
 
 - [ ] 12. Оболочка приложения: маршруты, раскладка, язык, баннеры, глобальные стили
   - _Type: ui_
