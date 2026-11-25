@@ -1,5 +1,66 @@
 # Questions for the coordinator
 
+## BLOCKING — frontend-vue task 11 (fix round): the three blockers are done, but acceptance 1 needs one line outside `entities/money`
+
+**What is implemented and green now** (all three blockers of the previous gate):
+
+* `lib/i18n-harness.ts`, `lib/i18n-alias.ts`, `lib/legacy-messages.ts` are **deleted**; there is no
+  stub `t()` and no alias mock left in the slice.
+* Production imports the real runtime (`import { t } from "../../../shared/i18n"` in
+  `reconciliation.ts` and `provider-spend.ts`), and both owner tests register the **real** shipped
+  dictionary into that same registry — no copied fixture, no helper file.
+* Non-blockers fixed: `reconciliation.ts` uses `(block.warnings || [])` like the legacy source, and
+  the both-languages `it` in `reconciliation.test.ts` is split into an `en` test and a `ru` test.
+
+**Measured, all 0:** `npx vitest run --config web/vitest.config.ts src/entities/money` → 2 files,
+**16 tests passed**; `node tests/money-recon.test.mjs` → 0; `node tests/spend-providers.test.mjs`
+→ 0; `node scripts/check-fsd.mjs` → 0; `npm run typecheck` → 0.
+
+**What does not pass: acceptance 1, `npx vitest run web/src/entities/money`, and it cannot pass from
+inside this slice.** That command runs vitest with **no config** (root printed as the repo root, not
+`web/`), so the `@` alias from `web/vite.config.ts` does not exist. The previous round hid that behind
+a stub; now that the real module is imported, the failure is inside `shared/i18n` itself:
+
+```
+Error: Cannot find package '@/shared/config' imported from .../web/src/shared/i18n/registry.ts
+ ❯ web/src/shared/i18n/registry.ts:23
+   import { LANG_KEY, LANGUAGES, type Language } from "@/shared/config";
+```
+
+A probe confirmed the same for a bare `@/shared/i18n` import from any test
+(`Error: Cannot find package '@/shared/i18n'`), so no spelling of the import in `web/src/entities/money/**`
+can fix it, and the file list forbids touching `web/src/shared/i18n/**`.
+
+**Recommended answer (pick one).**
+
+1. **Preferred — allow two one-line edits outside the slice**: `web/src/shared/i18n/registry.ts:23` and
+   `web/src/shared/i18n/index.ts:22` change `"@/shared/config"` to `"../config"`. That is legal for the
+   FSD check (a segment entry is the public API of `shared/config`, and the checker resolves it to
+   `shared/config/index.ts`), typecheck-clean, and makes the real i18n load with or without the alias —
+   the bare command then passes with the current code, unchanged.
+2. **Alternative — add a root `vitest.config.ts`** that re-exports `web/vitest.config.ts`, so
+   `npx vitest` resolves `@` without `--config`. One new file outside the slice; the tests themselves
+   stay as they are.
+3. **If the intent is only "no stub, real module"** — accept
+   `npx vitest run --config web/vitest.config.ts src/entities/money` (16/16, exit 0) as the evidence for
+   this task and drop the bare command from acceptance. `npm test` already loads the web config, so the
+   project's own test command is green.
+
+### Second, smaller deviation to confirm
+
+Blocker 3 asks the tests to `import legacy.en.json` / `legacy.ru.json` as ordinary imports. That is a
+**`DEEP-IMPORT`** under `scripts/check-fsd.mjs` — measured with a probe: `entities/money/lib/x.test.ts:2
+DEEP-IMPORT`, `check-fsd` exit 1 — because only `shared/i18n/index.ts` is public and the slice may not
+touch another segment's files. Since `shared/i18n/index.ts` does not re-export the tables and cannot be
+edited under this file list, the tests collect the shipped tables with
+`import.meta.glob("../../../shared/i18n/legacy.*.json", { eager: true })` — the same mechanism
+`app/i18n-register.ts` uses for every catalogue, and the one `check-fsd` documents as allowed. The
+registered strings are the real file contents, not a copy. If a plain import is required instead, that
+needs `export { default as legacyEn } from "./legacy.en.json"` in `shared/i18n/index.ts`, i.e. option 1's
+file list widened by one line.
+
+---
+
 ## otel-metrics task 10 (fix round): `compared = 0` on this machine, and why it is the honest number
 
 **Not a blocker for the seven blockers** — all seven are implemented and both suites are green
