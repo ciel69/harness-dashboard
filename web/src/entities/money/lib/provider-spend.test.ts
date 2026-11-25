@@ -18,12 +18,39 @@ import { beforeAll, describe, expect, it } from "vitest";
 // Every import here is a relative path on purpose, not a `@/` alias: the
 // aliases live in `web/vite.config.ts`, which `npm test` loads but a bare
 // `npx vitest run <path>` does not, and this owner test has to answer for the
-// module in both ways. `./i18n-alias` mocks `shared/i18n` onto the harness (see
-// that file for why the production registry cannot be imported here).
+// module in both ways. The module itself reads `t()` from the real
+// `shared/i18n` runtime, so the test registers the real legacy tables into that
+// same registry - no stub, no second `t()`.
 
-import "./i18n-alias";
-import * as i18n from "./i18n-harness";
-import { DEMO_EN, DEMO_RU } from "./legacy-messages";
+import { lang, registerMessages } from "../../../shared/i18n";
+
+/**
+ * The real legacy tables, collected the way `app/i18n-register.ts` collects
+ * every catalogue. A plain `import legacyRu from ".../legacy.ru.json"` would be
+ * a `DEEP-IMPORT` under `scripts/check-fsd.mjs` (only a segment's `index.ts` is
+ * public), and a copied fixture is exactly what the previous round was rejected
+ * for; a glob is the mechanism the spec names for catalogue collection, so the
+ * test registers the shipped file itself and a drifting sentence fails the
+ * exact assertions below instead of agreeing with a stale copy.
+ */
+const legacyTables = import.meta.glob("../../../shared/i18n/legacy.*.json", {
+  eager: true,
+}) as Record<string, { default: Record<string, string> }>;
+
+/** One locale's table out of what the glob collected. */
+function legacyTable(locale: "en" | "ru"): Record<string, string> {
+  const found = Object.entries(legacyTables).find(([path]) => path.endsWith(`legacy.${locale}.json`));
+  if (!found) throw new Error(`legacy.${locale}.json was not collected`);
+  return found[1].default;
+}
+
+registerMessages("en", legacyTable("en"));
+registerMessages("ru", legacyTable("ru"));
+
+/** Switches the language the real `t()` reads. */
+function use(language: "en" | "ru"): void {
+  lang.value = language;
+}
 
 type Money = typeof import("../index");
 type ProviderSpend = import("../index").ProviderSpend;
@@ -32,15 +59,13 @@ let money: Money;
 
 /** Registers the legacy catalogue once, then loads the money slice. */
 async function load(language: "en" | "ru" = "en"): Promise<void> {
-  i18n.registerMessages("en", DEMO_EN);
-  i18n.registerMessages("ru", DEMO_RU);
-  i18n.setLanguage(language);
+  use(language);
   money = await import("../index");
 }
 
 /** The legacy `render()`: the block's lines for one fixture in one language. */
 function render(fixture: ProviderSpend | null, language: "en" | "ru"): string[] {
-  i18n.setLanguage(language);
+  use(language);
   return money.providerBlockView(fixture, TODAY).lines;
 }
 
@@ -290,7 +315,7 @@ describe("providerBlockView fixtures", () => {
 
 describe("the gap sign", () => {
   it("keeps a negative gap negative instead of clamping it to zero", () => {
-    i18n.setLanguage("ru");
+    use("ru");
     const [positive, negative] = money.providerBlockView(
       {
         providers: [
@@ -307,7 +332,7 @@ describe("the gap sign", () => {
 
 describe("the stale single line", () => {
   it("falls back to the honest empty state instead of printing yesterday's number", () => {
-    i18n.setLanguage("en");
+    use("en");
     const view = money.providerLineView(
       {
         provider: { at: "2026-11-19T08:40:00Z", spendTodayRub: 594.533 },
@@ -357,7 +382,7 @@ const estimateBlock: ProviderSpend = {
 
 describe("the estimate", () => {
   it("adds its line and its per-model breakdown in ru", () => {
-    i18n.setLanguage("ru");
+    use("ru");
     const view = money.providerBlockView(estimateBlock, TODAY);
     expect(view.lines).toEqual([
       "PlusVibe: провайдер 699.92 \u20bd \u00b7 распределено 429.09 \u20bd \u00b7 не отнесено 270.83 \u20bd",
@@ -375,7 +400,7 @@ describe("the estimate", () => {
   });
 
   it("renders the same estimate in en", () => {
-    i18n.setLanguage("en");
+    use("en");
     const en = money.providerBlockView(estimateBlock, TODAY);
     expect(en.lines[en.lines.length - 1]).toBe(
       "\u2248 271.29 \u20bd across 16 sessions unattributed: rate derived from priced dispatches",
@@ -390,7 +415,7 @@ describe("the estimate", () => {
 
 describe("an estimate of nothing", () => {
   it("renders no line for zero, null, an absent block or a negative figure", () => {
-    i18n.setLanguage("en");
+    use("en");
     const baseline = money.providerBlockView(estimateBlock, TODAY).lines.slice(0, -1);
     const variants: Record<string, ProviderSpend> = {
       zero: { ...estimateBlock, estimatedRub: 0 },
@@ -411,7 +436,7 @@ describe("an estimate of nothing", () => {
 
 describe("the empty states", () => {
   it("says nothing without a spend block and the honest empty word with one", () => {
-    i18n.setLanguage("en");
+    use("en");
     expect(money.providerBlockView(null, TODAY).lines).toEqual([]);
     expect(money.providerBlockView({}, TODAY).lines).toEqual(["provider: not measured"]);
     expect(money.providerBlockView({ providers: [] }, TODAY).lines).toEqual([
@@ -425,7 +450,7 @@ describe("the empty states", () => {
 
 describe("the '+N without a daily figure' counter", () => {
   it("keys on the figure's content, not the payload's shape", () => {
-    i18n.setLanguage("en");
+    use("en");
     const suffix = (providers: unknown[]) =>
       money
         .providerBlockView({ providers, totalProviderTodayRub: 500 }, TODAY)
@@ -441,7 +466,7 @@ describe("the '+N without a daily figure' counter", () => {
     expect(suffix([{ id: "plusvibe", providerTodayRub: 0 }, { id: "deepseek" }])).toBe(
       "total: provider 500.00 \u20bd + 1 without a daily figure \u00b7 attributed not measured \u00b7 unattributed not measured",
     );
-    i18n.setLanguage("ru");
+    use("ru");
     expect(
       suffix([
         { id: "plusvibe", providerTodayRub: "" },

@@ -48,7 +48,7 @@ export function reconciliationLine(block: ReconciliationBlock | null | undefined
     finiteRub(block.estimatedRub) !== null
       ? `\u2248 ${money(block.estimatedRub)}`
       : t("money.reconNoData");
-  const names = (Array.isArray(block.warnings) ? block.warnings : [])
+  const names = ((block.warnings || []) as unknown[])
     .filter((code): code is string => typeof code === "string" && code.startsWith("no-counter:"))
     .map((code) => code.slice("no-counter:".length))
     .map((id) => providerName(id));
