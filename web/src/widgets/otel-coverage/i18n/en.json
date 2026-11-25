@@ -1,0 +1,15 @@
+{
+  "obs.coverage.title": "Coverage",
+  "obs.coverage.subtitle": "Runtime × field",
+  "obs.coverage.data": "data ({count})",
+  "obs.coverage.noData": "no data",
+  "obs.coverage.notAttributable": "not attributable by runtime",
+  "obs.coverage.unavailable": "metrics unavailable",
+  "obs.coverage.loading": "loading…",
+  "obs.coverage.field.cost": "cost",
+  "obs.coverage.field.toolDuration": "tool duration",
+  "obs.coverage.field.sessionCount": "sessions",
+  "obs.coverage.field.retryCount": "retries",
+  "obs.coverage.field.spanCalls": "span calls",
+  "obs.coverage.field.ttft": "TTFT"
+}

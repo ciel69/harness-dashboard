@@ -1,5 +1,89 @@
 # Questions for the coordinator
 
+## BLOCKING — frontend-vue task 15 (`fe-15`): the first slice-owned i18n keys redden `web/tests/i18n-keys.test.ts`, whose `en` catalogue predates slice catalogues
+
+**Blocks:** only the repo-wide suite (`npm test`, 1 file / 1 test). **The task's own acceptance
+commands are all green, measured:** `npx vitest run --config web/vitest.config.ts
+src/widgets/otel-coverage` → **8/8, exit 0**; `node scripts/check-fsd.mjs` → **0**;
+`npm run typecheck` → **0**. Everything the brief lists is created and nothing else.
+
+**What happens.** `web/tests/i18n-keys.test.ts` (task 6's file) checks that every literal `t('…')`
+written in `web/src` names a key "the `en` catalogue has" — and builds that catalogue from
+`legacy.en.json` **only** (`EN = JSON.parse(fs.readFileSync(…/legacy.en.json))`, line 40). Its own
+header says "Today `web/src` holds no `t()` call at all — the pages arrive in tasks 12-22". Task
+15 is the first task to write new keys (`obs.coverage.*`), and the spec puts them in the slice's
+own `i18n/{en,ru}.json` (design.md line 60 and line 174; the brief: "i18n: keys in the slice's own
+`i18n/en.json` + `i18n/ru.json`"). The checker cannot see them:
+
+```
+web/src/widgets/otel-coverage/OtelCoverage.vue:22 obs.coverage.title
+web/src/widgets/otel-coverage/OtelCoverage.vue:23 obs.coverage.subtitle
+web/src/widgets/otel-coverage/OtelCoverage.vue:30 obs.coverage.noData
+web/src/widgets/otel-coverage/OtelCoverage.vue:31 obs.coverage.unavailable
+web/src/widgets/otel-coverage/OtelCoverage.vue:32 obs.coverage.loading
+web/src/widgets/otel-coverage/model/to-option.ts:84 obs.coverage.data
+web/src/widgets/otel-coverage/model/to-option.ts:86 obs.coverage.noData
+web/src/widgets/otel-coverage/model/to-option.ts:88 obs.coverage.notAttributable
+web/src/widgets/otel-coverage/model/to-option.ts:215 obs.coverage.title
+```
+
+(Interpolated `` t(`obs.coverage.field.${field}`) `` is skipped by design — that part is fine.)
+
+**Why it cannot pass from inside this file list.** The merged money slice passes the same check
+only because its keys (`money.*`, `spend.*`) are mechanical ports that already live in
+`legacy.en.json`. No spelling of a new key inside `web/src/widgets/otel-coverage/**` changes the
+checker's `EN`, and the six files the brief allows are all inside that slice. Every remaining UI
+task hits the same wall: 13, 14 and 17-22 all add `obs.*` keys of their own.
+
+**Recommended answer (pick one).**
+
+1. **Preferred — authorise a 3-line edit to `web/tests/i18n-keys.test.ts` (task 6's file list,
+   one file):** build `EN` as the union the client actually loads — `legacy.en.json` merged with
+   every `web/src/**/i18n/en.json` collected by `import.meta.glob` — the exact union
+   `i18n-parity.test.ts` already builds on the `ru` side and the one task 12's
+   `i18n-register.ts` registers. All of the test's own negatives keep biting: a typo'd key is
+   still missing from every table, a hidden key in a comment is still not a call, a dynamic key
+   is still skipped. I can make this edit on the next dispatch, or:
+2. **The conductor makes the mechanical edit itself** (the established route for one-line data
+   edits) and task 15 merges as-is.
+3. **Accept the scoped acceptance as this task's evidence** (`src/widgets/otel-coverage` 8/8) and
+   leave `npm test` red until task 12 — the cheapest in dispatches and the most expensive in
+   truth: every later UI task inherits a red suite and files this same question again.
+
+---
+
+## NOT BLOCKING — frontend-vue task 15 (`fe-15`): ECharts' dev-mode heatmap guard vs the chart layer's registered components — a decision for the owner, not for this slice
+
+**Blocks:** nothing — all acceptance commands pass. This is a discovered product gap the owner
+should decide on, recorded here so it is not lost in a per-task report.
+
+**Measured.** `echarts@6.1.0` throws `"Heatmap must use with visualMap"` from
+`HeatmapView.render` (node_modules/echarts/lib/chart/heatmap/HeatmapView.js:109-113) for every
+cartesian heatmap whenever `process.env.NODE_ENV !== 'production'`, whether or not a `visualMap`
+exists. The shipped bundle never meets it — `web/vite.config.ts` pins
+`process.env.NODE_ENV = "production"`, where the guard is compiled out and the heatmap renders
+from the data items' own `itemStyle` (this widget's design). But `vite dev` and vitest run
+dev-mode, and `VisualMapComponent` is **not** in `echarts-setup.ts`'s `REGISTERED` list (task 7's
+contract, pinned by `BaseChart.test.ts`'s `REGISTERED_NAMES` assertion) — so in dev no heatmap
+mounts a chart at all (`BaseChart` catches the throw; the widget's reading table still renders,
+so the view degrades to the table alone). The widget's test runs under
+`vi.stubEnv("NODE_ENV", "production")` — the condition the app ships — with the reasoning in a
+comment at the top of `OtelCoverage.test.ts`.
+
+**Recommended answer (pick one).**
+
+1. **Preferred — register `VisualMapComponent`** in `web/src/shared/ui/chart/echarts-setup.ts`
+   (add `"visualMap"` to `REGISTERED` and the one name to `BaseChart.test.ts`'s expected list;
+   ~2 lines + 1 array entry). Task 7's files, so it needs its own authorization or a
+   conductor-made edit; it makes heatmaps render in dev, matching production.
+2. **Accept dev-degraded rendering:** the chart appears only in production builds; the reading
+   table carries the view in dev. Zero further edits; the stub stays in the widget's test.
+3. **Fold option 1 into the next task that touches the chart layer** and keep the stub until
+   then — the risk is only that dev quietly shows no canvas for all six OTel views' future
+   heatmaps, which is how gaps like this survive to production.
+
+---
+
 ## BLOCKING — frontend-vue task 11 (fix round): the three blockers are done, but acceptance 1 needs one line outside `entities/money`
 
 **What is implemented and green now** (all three blockers of the previous gate):
