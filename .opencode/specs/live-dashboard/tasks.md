@@ -54,7 +54,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 3.6, 4.2, 4.3, 4.4, 6.1, 6.3, 7.5, 10.1, 10.2, 10.5_
   - _Tests: mvp_
 
-- [~] 3. Срез C (ui): живой клиент, хранилище блоков, boot-чтение, подписка по маршруту
+- [x] 3. Срез C (ui): живой клиент, хранилище блоков, boot-чтение, подписка по маршруту
   - Файлы: `web/src/shared/api/contracts.ts` (типы `BlockFrame`, `BlockError`, `Boot`, `LiveFrame`), `web/src/shared/api/live-client.ts` (`createLiveClient`, `subscribeJobs`), `web/src/shared/api/index.ts`, `web/src/entities/app-state/model/store.ts` (+ `applyBlock`, `applyBoot`, `blockState`, `has`, `warnings`, `bootAge`, присваивание штампов `generatedAt` после слияния), `web/src/entities/app-state/model/block-state.ts`, `web/src/entities/app-state/index.ts`, `web/src/features/live/` (`model/useLiveBlocks.ts`, `index.ts`), `web/src/app/boot.ts` (`readBoot`), `web/src/app/router.ts` (поле `PageRoute.blocks?: string[]`).
   - Контракт: интерфейсы клиента из `design.md`; ключ блока на клиенте — `id`; кадры блоков вливаются `mergeSections`; штампы `generatedAt` (корневой и `summary.generatedAt`) хранилище присваивает **после** возврата `mergeSections` (максимум `at` по применённым блокам, в `applyBlock` и `applyBoot`; новый корень и новый `summary`, `summary` не создаётся, если его нет) и не пропускает через слияние; `merge.ts` и `merge.test.ts` не меняются (слияние пропускает `generatedAt` на каждом уровне); переподключение 0,5→8 с с `have`; мёртвое соединение — 45 с без кадров; скрытая вкладка закрывает сокет; кадры `job` идут в `subscribeJobs` независимо от подписок на блоки, без изменения подписчиков `features/eval-run`; `readBoot` отдаёт `null` на `null`/невалидный JSON; у каждого блока boot поле `stale` обязательно.
   - Не менять: `App.vue`, `main.ts`, страницы, `features/realtime`, `state-client.ts`, `otel-client.ts` (старый путь жив до задачи 20, otel остаётся навсегда). FSD: `shared` не импортирует вверх; `features/live` не импортирует другие features.
@@ -64,6 +64,13 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Type: ui_
   - _Requirements: 5.1, 5.3, 5.4, 5.5, 5.6, 5.8, 10.3_
   - _Tests: mvp_
+
+  - _Отклонение (принято кондуктором 2026-11-26):_ глубокий гейт шёл на `opencode-go/claude-haiku-5-5`,
+    а не на Sonnet/Opus: Kiro в месячном лимите, бюджет PlusVibe — 33 ₽. Его три находки разобраны вручную:
+    двойная регистрация `subscribeJobs` (и в сокет, и в SSE) — намеренный переходный мост, снимается задачей 20;
+    `subscribe` при `CONNECTING` корректен (ранняя отправка идёт из `onopen` по `wanted`); `have`-семантика
+    сверена с `live_protocol.py`. Оставшиеся замечания — микронит про `revisions` для отписанных id.
+    Приёмка прогнана кондуктором: 442 теста, typecheck 0, check:fsd 0.
 
 - [ ] 4. Срез (backend): сборка процесса — `BlockRuntime`, проводка в `cli.py`, реальный сокет с реальным реестром, числа
   - Файлы: `harness/app/blocks/runtime.py` (`BlockRuntime`: registry + reads + store + scheduler + hub; принимает `legacy_job_sink`), `harness/app/cli.py` (`server_context` строит `BlockRuntime(legacy_job_sink=bus.publish)`, запускает планировщик до `serve_forever`, останавливает в `finally`; `evals.attach(runtime.hub.publish_job)` — **единственный издатель** `EvalJobs`, строка не меняется до конца спеки), `harness/app/server.py` (только `context_for(blocks=…)`, если не сделано в задаче 1), `tests/test_live_numbers.py`.
