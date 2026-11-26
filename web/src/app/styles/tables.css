@@ -1,0 +1,52 @@
+/* Table rules taken from the legacy styles.css. */
+
+.table-wrap { overflow: auto; border: 1px solid var(--line-soft); border-radius: var(--radius); max-height: 66vh; }
+
+table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12.5px; }
+thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel-2);
+  box-shadow: 0 1px 0 var(--line);
+  color: var(--muted);
+  text-align: left;
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+thead th.sortable { cursor: pointer; user-select: none; }
+@media (hover: hover) and (pointer: fine) {
+  thead th.sortable:hover { color: var(--text); }
+}
+thead th .arrow { color: var(--teal); margin-left: 3px; }
+tbody td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  white-space: nowrap;
+  vertical-align: top;
+}
+tbody tr:last-child td { border-bottom: 0; }
+@media (hover: hover) and (pointer: fine) {
+  tbody tr:hover td { background: rgba(77, 179, 255, .05); }
+}
+tbody tr[data-key] { cursor: pointer; }
+tbody tr.selected td { background: rgba(77, 179, 255, .1); box-shadow: inset 2px 0 0 var(--accent); }
+td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+td.viol { color: #ffbaba; }
+td.strong { color: var(--text); }
+tr.row-revert td { background: rgba(255, 123, 123, .07); }
+@media (hover: hover) and (pointer: fine) {
+  tr.row-revert:hover td { background: rgba(255, 123, 123, .12); }
+}
+.empty-cell { padding: 18px; text-align: center; color: var(--dim); }
+
+/* Zebra keeps the eye on one row across a wide table. */
+tbody tr:nth-child(even) td { background: rgba(255, 255, 255, .017); }
+@media (hover: hover) and (pointer: fine) {
+  tbody tr:nth-child(even):hover td { background: rgba(77, 179, 255, .06); }
+}

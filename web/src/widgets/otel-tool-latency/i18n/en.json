@@ -1,0 +1,10 @@
+{
+  "obs.toolLatency.title": "Tool latency",
+  "obs.toolLatency.empty": "no data",
+  "obs.toolLatency.unavailable": "metrics unavailable",
+  "obs.toolLatency.loading": "loading…",
+  "obs.toolLatency.p50": "p50",
+  "obs.toolLatency.p95": "p95",
+  "obs.toolLatency.p99": "p99",
+  "obs.toolLatency.toolSeries": "{tool} (p95)"
+}
