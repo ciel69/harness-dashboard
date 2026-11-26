@@ -49,7 +49,7 @@ export type PageModules = Record<string, PageModule>;
 
 /** Every page slice on disk, as Vite sees it. */
 export function pageModules(): PageModules {
-  return import.meta.glob("../../pages/*/index.ts", { eager: true }) as PageModules;
+  return import.meta.glob("../pages/*/index.ts", { eager: true }) as PageModules;
 }
 
 /** A page's component, however the slice spelled the export. */
