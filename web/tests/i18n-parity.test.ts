@@ -38,7 +38,7 @@ const CATALOGUES = import.meta.glob<{ default: Record<string, string> }>("../src
 /** The files of one locale, sorted by path so a shared key has one winner. */
 function cataloguesOf(locale: "en" | "ru"): Array<{ file: string; table: Record<string, string> }> {
   return Object.entries(CATALOGUES)
-    .filter(([file]) => file.endsWith(`.${locale}.json`))
+    .filter(([file]) => file.endsWith(`/${locale}.json`) || file.endsWith(`.${locale}.json`))
     .map(([file, module]) => ({ file, table: module.default }))
     .sort((left, right) => left.file.localeCompare(right.file));
 }

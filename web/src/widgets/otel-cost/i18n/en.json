@@ -1,0 +1,7 @@
+{
+  "obs.cost.title": "Cost",
+  "obs.cost.caption": "producer data, not an invoice",
+  "obs.cost.empty": "no data",
+  "obs.cost.unavailable": "metrics unavailable",
+  "obs.cost.loading": "loading…"
+}

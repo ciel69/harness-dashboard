@@ -1,0 +1,7 @@
+{
+  "obs.cost.title": "Стоимость",
+  "obs.cost.caption": "по данным продьюсера, не счёт",
+  "obs.cost.empty": "нет данных",
+  "obs.cost.unavailable": "метрики недоступны",
+  "obs.cost.loading": "загрузка…"
+}

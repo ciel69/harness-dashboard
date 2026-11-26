@@ -1,0 +1,10 @@
+{
+  "obs.toolLatency.title": "Задержка инструментов",
+  "obs.toolLatency.empty": "нет данных",
+  "obs.toolLatency.unavailable": "метрики недоступны",
+  "obs.toolLatency.loading": "загрузка…",
+  "obs.toolLatency.p50": "p50",
+  "obs.toolLatency.p95": "p95",
+  "obs.toolLatency.p99": "p99",
+  "obs.toolLatency.toolSeries": "{tool} (p95)"
+}

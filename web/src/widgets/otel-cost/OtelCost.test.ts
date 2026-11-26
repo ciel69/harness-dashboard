@@ -1,0 +1,202 @@
+// Owner test for frontend-vue item 13, the "Cost" half: one stacked series per
+// currency with no total, a gap that stays a gap, the producer caption in both
+// languages, and the two sentences the view must never confuse ("no data" is
+// not "metrics unavailable"). `shared/api` is doubled at its module seam, and
+// everything downstream (`useRangeQuery`, `BaseChart`, the real ECharts
+// instance) runs for real, so "the same instance and exactly one extra
+// setOption" is an observation of the live chart. The slice's catalogues are
+// registered here the way the app's single loader (`app/i18n-register.ts`,
+// task 12) registers them in production; the widget itself never registers.
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { nextTick, ref, type Ref } from "vue";
+
+import {
+  OtelUnavailableError,
+  otelQueryRange,
+  type OtelQueryResult,
+  type PromSeries,
+  type Range,
+} from "@/shared/api";
+import { registerMessages, setLanguage } from "@/shared/i18n";
+import type { EChartsType } from "@/shared/ui/chart";
+
+import enMessages from "./i18n/en.json";
+import ruMessages from "./i18n/ru.json";
+import OtelCost from "./OtelCost.vue";
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  otelQueryRange: vi.fn(),
+}));
+
+registerMessages("en", enMessages);
+registerMessages("ru", ruMessages);
+
+/** The window the view is opened on; the range-change case moves its end. */
+const RANGE: Range = { start: 1732000000, end: 1732003600, step: 900 };
+
+/** Three steps every fixture shares, so a missing one is a visible gap. */
+const STEPS = [RANGE.start, RANGE.start + 900, RANGE.start + 1800];
+
+function series(currency: string, values: Array<[number, string]>): PromSeries {
+  return { metric: { currency }, values };
+}
+
+/** The cost matrix the acceptance names: USD across three steps, RUB across two. */
+function usdRub(): Array<PromSeries> {
+  return [
+    series("USD", [[STEPS[0], "1.5"], [STEPS[1], "2.5"], [STEPS[2], "3.5"]]),
+    series("RUB", [[STEPS[0], "100"], [STEPS[1], "200"]]),
+  ];
+}
+
+/** A successful matrix answer carrying `result`. */
+function matrix(...result: PromSeries[]): OtelQueryResult {
+  return { status: "success", data: { resultType: "matrix", result } };
+}
+
+/** The mounted wrappers `afterEach` unmounts, so no poller outlives a test. */
+const mounted: VueWrapper[] = [];
+
+function mountCost(range: Ref<Range>): VueWrapper {
+  const wrapper = mount(OtelCost, {
+    props: { range, size: { width: 640, height: 320 } },
+  });
+  mounted.push(wrapper);
+  return wrapper;
+}
+
+/** Lets the mounted query land and the chart's watchers run. */
+async function settle(): Promise<void> {
+  await flushPromises();
+  await nextTick();
+}
+
+/** The live instance through the widget's own accessor. */
+function chartOf(wrapper: VueWrapper): EChartsType | null {
+  return (wrapper.vm as unknown as { getInstance: () => EChartsType | null }).getInstance();
+}
+
+/** The option the live chart holds, narrowed to what the assertions read. */
+function seriesOf(wrapper: VueWrapper): Array<Record<string, unknown>> {
+  return (chartOf(wrapper)!.getOption() as unknown as { series: Array<Record<string, unknown>> })
+    .series;
+}
+
+afterEach(() => {
+  for (const wrapper of mounted.splice(0)) wrapper.unmount();
+  setLanguage("en");
+  vi.mocked(otelQueryRange).mockReset();
+});
+
+describe("otel-cost", () => {
+  it("draws one stacked series per currency and no total series", async () => {
+    vi.mocked(otelQueryRange).mockResolvedValue(matrix(...usdRub()));
+
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    // R8.1: the query is the contract's - the catalog's name, split by currency.
+    expect(vi.mocked(otelQueryRange).mock.calls[0][0]).toBe(
+      "sum by (currency) (increase(claude_code_cost_usage_USD_total[900s]))",
+    );
+
+    // Two series, both columns on one stack, and no summed third.
+    const all = seriesOf(wrapper);
+    expect(all.map((s) => s.name).sort()).toEqual(["RUB", "USD"]);
+    for (const s of all) {
+      expect(s.type).toBe("bar");
+      expect(s.stack).toBe("currency");
+    }
+  });
+
+  it("keeps a missing point null instead of a zero", async () => {
+    vi.mocked(otelQueryRange).mockResolvedValue(matrix(...usdRub()));
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    // RUB has no third point: the gap stays `null` (R7.2), never a zero
+    // column standing in for a measurement nobody made (R7.1).
+    const rub = seriesOf(wrapper).find((s) => s.name === "RUB")!;
+    expect(rub.data).toEqual([100, 200, null]);
+  });
+
+  it("carries the producer caption and the title in both languages", async () => {
+    vi.mocked(otelQueryRange).mockResolvedValue(matrix(series("USD", [[STEPS[0], "1"]])));
+
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    setLanguage("ru");
+    await nextTick();
+    // R7.4 verbatim, both directions.
+    expect(wrapper.find("[data-cost-caption]").text()).toBe("по данным продьюсера, не счёт");
+    expect(wrapper.find("h2").text()).toBe("Стоимость");
+
+    setLanguage("en");
+    await nextTick();
+    expect(wrapper.find("[data-cost-caption]").text()).toBe("producer data, not an invoice");
+    expect(wrapper.find("h2").text()).toBe("Cost");
+  });
+
+  it("says the empty sentence for a successful empty answer and draws nothing", async () => {
+    vi.mocked(otelQueryRange).mockResolvedValue(matrix());
+    setLanguage("ru");
+
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    expect(wrapper.find(".empty-state--empty").text()).toBe("нет данных");
+    // No fabricated zero anywhere the user can read: no chart at all, and the
+    // sentence itself carries no number.
+    expect(wrapper.find("svg").exists()).toBe(false);
+    expect(chartOf(wrapper)).toBeNull();
+    expect(wrapper.find(".empty-state--empty").text()).not.toContain("0");
+  });
+
+  it("says the unavailable sentence for a 502, which is not the empty one", async () => {
+    vi.mocked(otelQueryRange).mockRejectedValue(
+      new OtelUnavailableError(
+        "/api/otel/query_range answered 502: the metric stack is unavailable",
+        502,
+      ),
+    );
+    setLanguage("ru");
+
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    // R7.3: the stack failing is its own sentence, never "no data".
+    expect(wrapper.find(".empty-state--unavailable").text()).toBe("метрики недоступны");
+    expect(wrapper.find(".empty-state--unavailable").text()).not.toBe("нет данных");
+    expect(wrapper.find(".empty-state--empty").exists()).toBe(false);
+    expect(wrapper.find("svg").exists()).toBe(false);
+  });
+
+  it("re-feeds the same instance exactly once when the range changes", async () => {
+    vi.mocked(otelQueryRange)
+      .mockResolvedValueOnce(matrix(series("USD", [[STEPS[0], "1"]])))
+      .mockResolvedValueOnce(matrix(series("USD", [[STEPS[1], "2"]])));
+
+    const range = ref<Range>({ ...RANGE });
+    const wrapper = mountCost(range);
+    await settle();
+
+    const before = chartOf(wrapper)!;
+    const setOption = vi.spyOn(before, "setOption");
+
+    range.value = { ...RANGE, end: RANGE.end + 3600 };
+    await settle();
+
+    // The window moved: the new answer is fed to the chart that already
+    // exists, exactly once, with the contract's merge semantics.
+    expect(chartOf(wrapper)).toBe(before);
+    expect(setOption).toHaveBeenCalledTimes(1);
+    expect(setOption).toHaveBeenLastCalledWith(expect.anything(), {
+      notMerge: false,
+      replaceMerge: ["series"],
+    });
+  });
+});
