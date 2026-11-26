@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
+from harness import config
 from harness.app.handlers import eval_runs as eval_runs_handler
 from harness.app.handlers import events as events_handler
 from harness.app.handlers import health as health_handler
@@ -49,7 +50,8 @@ SERVER_NAME = "HarnessDashboard"
 # stream (`/api/events`, realtime task 3) is deliberately absent - it never
 # 404s and it is opened by the page, not typed by a visitor.
 ROUTES = ["/", "/api/state", "/health", "/app.js", "/app.js.map",
-          "/README.md", "/api/otel/prometheus/*", "/api/otel/tempo/*",
+          "/README.md", "/api/otel/query", "/api/otel/query_range",
+          "/api/otel/config", "/api/otel/prometheus/*", "/api/otel/tempo/*",
           "/api/otel/grafana/*"]
 
 
@@ -98,6 +100,15 @@ class ServerContext:
     # `harness.config`. The CLI's `--prometheus-url` / `--tempo-url` fill this,
     # so an override belongs to one server and never to a module global.
     otel_bases: dict = field(default_factory=dict)
+    # The frontend contract's two upstream addresses (`handlers/otel.py`:
+    # `/api/otel/query*` and `/api/otel/config`), built from `harness.config`
+    # like the proxy's. On the context rather than read per request so a test
+    # or a second server can point them somewhere else without touching config.
+    prometheus_base: str = config.PROMETHEUS_BASE
+    grafana_base: str = config.GRAFANA_BASE
+    # The whole-exchange budget of one `/api/otel/query*` call, in seconds:
+    # connect plus body read, measured by a `time.monotonic()` deadline.
+    otel_timeout: float = otel_handler.DEFAULT_OTEL_TIMEOUT
 
     def started(self):
         """The moment the process started, or now when nobody recorded one."""
@@ -274,7 +285,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
                 static=None, build_root="", evals=None, started_at=None, now=None,
-                cache=None, watcher=None, bus=None, otel_bases=None):
+                cache=None, watcher=None, bus=None, otel_bases=None,
+                prometheus_base=None, grafana_base=None, otel_timeout=None):
     """The `ServerContext` for one process, out of what the CLI decided.
 
     `static` defaults to an empty table, so a caller that only exercises the API
@@ -282,7 +294,12 @@ def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
     process passes the table `app/cli.py` builds. `watcher` and `bus` are the
     realtime stack `GET /api/events` streams from and default to `None` - a
     context without them still answers every JSON route and refuses the stream.
+
+    `prometheus_base` / `grafana_base` default to `harness.config`, and an
+    `otel_bases` entry naming one of them wins over both - the per-request
+    proxy override and the query routes then agree about one address.
     """
+    bases = dict(otel_bases or {})
     return ServerContext(
         paths=dict(paths or {}),
         cache=cache or SourceCache(),
@@ -296,7 +313,12 @@ def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
         now=now,
         watcher=watcher,
         bus=bus,
-        otel_bases=dict(otel_bases or {}),
+        otel_bases=bases,
+        prometheus_base=(prometheus_base or bases.get("prometheus")
+                         or config.PROMETHEUS_BASE),
+        grafana_base=grafana_base or bases.get("grafana") or config.GRAFANA_BASE,
+        otel_timeout=(otel_handler.DEFAULT_OTEL_TIMEOUT if otel_timeout is None
+                      else float(otel_timeout)),
     )
 
 
