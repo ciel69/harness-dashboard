@@ -1,0 +1,356 @@
+<!--
+  The «Правила» view (frontend-vue item 22): the rule registry, ported cell by
+  cell from `renderRules` in `src/main.js`.
+
+  One panel, one table, three sources - every one of them read through the
+  store's guards, so a board whose blocks are absent, `null` or the golden's
+  `<volatile>` sentinel renders quietly instead of throwing (Requirement 4.5):
+
+    * `rules[]` - the registry itself, one row per rule;
+    * `summary.violations.byRule[]` - the ledger's count behind each metric;
+    * the `reviews[].decide[]` entry for a rule, walking the reviews from the
+      newest back, exactly as the legacy `decisionFor` did - that entry owns
+      the row's «before → after», its verdict and its reason.
+
+  The verdict chip is the legacy `VERDICT_CLASS` map, the status chip the
+  legacy status colours, and a reverted row carries the revoke command the old
+  page showed: the dashboard renders it, the owner runs it. Every sentence is
+  the legacy dictionary's; the slice owns no key of its own yet, and its
+  `i18n/` catalogues are the empty slot for the first one it does.
+
+  While no board has arrived (`data === null`) the page renders nothing at all:
+  the shell owns the loading chrome, and an empty view beats a lying one.
+-->
+<template>
+  <section v-if="board.data !== null" class="panel">
+    <header class="panel-head">
+      <h2>{{ t("rules.title") }}</h2>
+      <span class="muted rules-count">{{ countLine }}</span>
+    </header>
+    <p class="caption">{{ t("rules.caption") }}</p>
+
+    <div class="table-wrap">
+      <p v-if="rows.length === 0" class="empty-cell">{{ t("rules.empty") }}</p>
+      <table v-else>
+        <thead>
+          <tr>
+            <th>{{ t("rules.colRule") }}</th>
+            <th>{{ t("rules.colStatus") }}</th>
+            <th>{{ t("rules.colMetric") }}</th>
+            <th class="num">{{ t("rules.colBeforeAfter") }}</th>
+            <th>{{ t("rules.colVerdict") }}</th>
+            <th class="num">{{ t("rules.colCost") }}</th>
+            <th>{{ t("rules.colWhere") }}</th>
+            <th>{{ t("rules.colRevert") }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="row in rows"
+            :key="row.id"
+            :data-rule="row.id"
+            :class="{ 'row-revert': row.reverted }"
+          >
+            <td class="rule-cell">
+              <div class="mono strong">{{ row.id }}</div>
+              <div v-if="row.body !== ''" class="muted rule-text">{{ row.body }}</div>
+            </td>
+            <td><span class="chip" :class="row.statusChip">{{ row.status }}</span></td>
+            <td class="mono metric-cell">
+              {{ row.metric }}
+              <div v-if="row.measured !== ''" class="dim">{{ row.measured }}</div>
+            </td>
+            <td class="num">
+              {{ row.before }} <span class="dim">→</span> {{ row.after }}
+              <div v-if="row.nAfter !== null" class="dim n-after">n={{ row.nAfter }}</div>
+            </td>
+            <td>
+              <span class="chip" :class="row.verdictChip">{{ row.verdict }}</span>
+              <div v-if="row.reason !== ''" class="dim reason-cell">{{ row.reason }}</div>
+            </td>
+            <td class="num">{{ row.cost }}</td>
+            <td class="dim mono where-cell">
+              {{ row.where }}
+              <div v-if="row.thresholds !== ''">{{ row.thresholds }}</div>
+            </td>
+            <td>
+              <div v-if="row.reverted" class="code-block">
+                <code>{{ row.revoke }}</code>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  :data-copy="row.revoke"
+                  @click="onCopy"
+                >
+                  {{ t("app.copy") }}
+                </button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="caption">{{ t("rules.foot") }}</p>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed } from "vue";
+
+import { useAppState } from "@/entities/app-state";
+import { t } from "@/shared/i18n";
+import { DASH, num } from "@/shared/lib";
+
+/** A payload block as a record, or `{}` for anything that is not one. */
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** A string field, or `""` for anything else. */
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** A value `t()` can interpolate: a number stays a number, the rest reads as "". */
+function tv(value: unknown): string | number {
+  return typeof value === "number" ? value : text(value);
+}
+
+/** The chip class a verdict gets - the legacy `VERDICT_CLASS` map, in full. */
+const VERDICT_CLASS: Record<string, string> = {
+  keep: "chip-green",
+  revert: "chip-red",
+  gathering: "chip-blue",
+  unmeasured: "chip-neutral",
+  "awaiting-probe": "chip-yellow",
+  unknown: "chip-neutral",
+};
+
+function chipClass(verdict: string): string {
+  return VERDICT_CLASS[verdict] ?? "chip-neutral";
+}
+
+/** The chip class a status gets - the legacy status colours. */
+function statusChipClass(status: string): string {
+  if (status === "active") return "chip-green";
+  if (status === "legacy") return "chip-neutral";
+  if (status === "reverted") return "chip-red";
+  return "chip-yellow";
+}
+
+/**
+ * The legacy `ruleVerdict`: a reverted rule is a revert, a review's decision
+ * wins over the rule's own status, and a rule with neither is read off its
+ * status alone.
+ */
+function ruleVerdict(rule: Record<string, unknown>, decision: Record<string, unknown> | null): string {
+  if (rule.status === "reverted") return "revert";
+  if (decision !== null && typeof decision.verdict === "string" && decision.verdict !== "") {
+    return decision.verdict;
+  }
+  if (rule.status === "active") return "gathering";
+  if (rule.status === "legacy") return "unmeasured";
+  if (rule.status === "proposed") return "awaiting-probe";
+  return "unknown";
+}
+
+/** The legacy threshold line: only the three keys the harness review reads. */
+function thresholdsLine(thresholds: Record<string, unknown>): string {
+  const parts: string[] = [];
+  if (thresholds.min_tasks !== undefined) parts.push(`min_tasks ${String(thresholds.min_tasks)}`);
+  if (thresholds.min_drop !== undefined) parts.push(`min_drop ${String(thresholds.min_drop)}`);
+  if (thresholds.max_fix_rise !== undefined) {
+    parts.push(`max_fix_rise ${String(thresholds.max_fix_rise)}`);
+  }
+  return parts.join(" \u00b7 ");
+}
+
+const board = useAppState();
+
+/** The registry, one record per rule; anything but an array reads as empty. */
+const rules = computed<Record<string, unknown>[]>(() => board.asArray(board.data?.rules).map(record));
+
+/** `summary.violations.byRule`, keyed by rule id the way the legacy page did. */
+const byRuleCounts = computed(() => {
+  const entries = board
+    .asArray(record(record(board.data?.summary).violations).byRule)
+    .map((entry) => record(entry));
+  return new Map(entries.map((entry) => [text(entry.id), entry]));
+});
+
+/** Every review, oldest first; the newest one decides. */
+const reviews = computed(() => board.asArray(board.data?.reviews));
+
+/** The newest review, or `null` before one lands. */
+const latest = computed(() =>
+  reviews.value.length > 0 ? record(reviews.value[reviews.value.length - 1]) : null,
+);
+
+/** The legacy `decisionFor`: walk the reviews newest-first, the first hit wins. */
+function decisionFor(id: string): Record<string, unknown> | null {
+  for (let index = reviews.value.length - 1; index >= 0; index -= 1) {
+    const found = board
+      .asArray(record(reviews.value[index]).decide)
+      .find((entry) => record(entry).id === id);
+    if (found !== undefined) return record(found);
+  }
+  return null;
+}
+
+/** The head line: `{n} rules · 2 active · 1 legacy`, plus the review tail. */
+const countLine = computed(() => {
+  const byStatus: Record<string, number> = {};
+  for (const rule of rules.value) {
+    const status = text(rule.status) || "unknown";
+    byStatus[status] = (byStatus[status] ?? 0) + 1;
+  }
+  const by =
+    Object.keys(byStatus)
+      .sort()
+      .map((key) => `${byStatus[key]} ${key}`)
+      .join(" \u00b7 ") || DASH;
+  const head = t("rules.count", { n: rules.value.length, by });
+  const tail =
+    latest.value !== null
+      ? t("rules.tailDecisions", { date: text(latest.value.date) })
+      : t("rules.tailNone");
+  return `${head}${tail}`;
+});
+
+/** One derived row; the template only prints. */
+interface RuleRow {
+  id: string;
+  body: string;
+  status: string;
+  statusChip: string;
+  metric: string;
+  measured: string;
+  before: string;
+  after: string;
+  nAfter: string | null;
+  verdict: string;
+  verdictChip: string;
+  reason: string;
+  cost: string;
+  where: string;
+  thresholds: string;
+  reverted: boolean;
+  revoke: string;
+}
+
+const rows = computed<RuleRow[]>(() =>
+  rules.value.map((rule) => {
+    const id = text(rule.id);
+    const decision = decisionFor(id);
+    const verdict = ruleVerdict(rule, decision);
+    const reverted = verdict === "revert";
+    const before =
+      decision !== null && decision.before !== null && decision.before !== undefined
+        ? String(decision.before)
+        : DASH;
+    const after =
+      decision !== null && decision.after !== null && decision.after !== undefined
+        ? String(decision.after)
+        : DASH;
+    const ledgerCount = byRuleCounts.value.get(id);
+    const measured =
+      ledgerCount === undefined
+        ? ""
+        : ledgerCount.computable
+          ? t("rules.inLedger", { n: tv(ledgerCount.count) })
+          : t("rules.fromLedgerNa");
+    return {
+      id,
+      body: text(rule.text),
+      status: text(rule.status) || "unknown",
+      statusChip: statusChipClass(text(rule.status)),
+      metric: text(rule.metric) || DASH,
+      measured,
+      before,
+      after,
+      nAfter:
+        decision !== null && decision.tasks_after !== undefined
+          ? String(decision.tasks_after)
+          : null,
+      verdict,
+      verdictChip: chipClass(verdict),
+      reason: decision !== null && typeof decision.reason === "string" ? decision.reason : "",
+      // The legacy rule: a null cost is a bare dash, never "0.00 ₽".
+      cost: rule.costPerTaskMin === null ? DASH : `${num(rule.costPerTaskMin, 2)} ${t("unit.rub")}`,
+      where: text(rule.where) || DASH,
+      thresholds: thresholdsLine(record(rule.thresholds)),
+      reverted,
+      revoke: `harness-review.ps1 -Revoke ${id} -Apply`,
+    };
+  }),
+);
+
+/** The legacy copy affordance: clipboard first, the code selected as a fallback. */
+async function onCopy(event: MouseEvent): Promise<void> {
+  const button = event.currentTarget;
+  if (!(button instanceof HTMLElement)) return;
+  const command = button.dataset["copy"] ?? "";
+  try {
+    await navigator.clipboard.writeText(command);
+    flash(button);
+  } catch {
+    selectCodeOf(button);
+  }
+}
+
+/** `flash`: the legacy 1.1 s confirmation swap on the button itself. */
+function flash(button: HTMLElement): void {
+  const original = button.textContent;
+  button.textContent = t("app.copied");
+  window.setTimeout(() => {
+    button.textContent = original;
+  }, 1100);
+}
+
+/** A host without a clipboard (or a non-secure origin) gets the text selected. */
+function selectCodeOf(button: HTMLElement): void {
+  try {
+    const code = button.parentElement?.querySelector("code");
+    if (code === null || code === undefined) return;
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    const selection = window.getSelection();
+    if (selection === null) return;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  } catch {
+    /* no selection support: the command is still on screen to copy by hand. */
+  }
+}
+</script>
+
+<style scoped>
+/* The legacy cell widths of `renderRules`, moved from inline styles to rules:
+   the wide cells wrap, everything else stays on one line. */
+.rule-cell {
+  white-space: normal;
+  max-width: 340px;
+}
+.rule-text {
+  font-size: 11px;
+}
+.metric-cell {
+  font-size: 10.5px;
+}
+.n-after {
+  font-size: 10px;
+}
+.reason-cell {
+  font-size: 10.5px;
+  white-space: normal;
+  max-width: 260px;
+  margin-top: 3px;
+}
+.where-cell {
+  font-size: 10px;
+  white-space: normal;
+  max-width: 220px;
+}
+</style>
