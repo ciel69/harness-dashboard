@@ -1,0 +1,12 @@
+{
+  "obs.tab": "Наблюдаемость",
+  "obs.grafana.title": "Grafana",
+  "obs.grafana.tokens": "токены по типам — Grafana",
+  "obs.grafana.tokensNote": "дашборд токенов, который поднимает стек",
+  "obs.grafana.prom": "Explore: Prometheus",
+  "obs.grafana.promNote": "консоль метрик: любой запрос PromQL",
+  "obs.grafana.tempo": "Explore: Tempo",
+  "obs.grafana.tempoNote": "консоль трейсов: TraceQL по Tempo",
+  "obs.grafana.adhoc": "произвольные запросы живут в Grafana, а не на этой странице",
+  "obs.grafana.down": "Grafana недоступна"
+}

@@ -1,0 +1,448 @@
+// Owner test for frontend-vue item 17: the «Наблюдаемость» page.
+//
+// Every acceptance sentence is one `it`, mounted end to end: the page runs
+// the real widgets, the real `BaseChart`, the real `useMetricRange` and the
+// real i18n; only the three `@/shared/api` clients are doubled, through the
+// same module seam the widgets import. The negatives the task names:
+//
+//   * a period change makes each of the six views re-ask exactly once - one
+//     round of its own queries - and feed the SAME ECharts instance exactly
+//     one more `setOption`. «TTFT» is `absent-by-design` in the measured
+//     catalog and asks nothing, which is its own honest behaviour; the
+//     literal "six views" case needs the one synthetic catalog entry the
+//     page's `catalog` prop exists for (a present TTFT), so every view is
+//     alive and counting;
+//   * a failing `otelConfig` hides the cards, says «Grafana недоступна», and
+//     leaves all six views rendered and asking;
+//   * a hidden tab stops the auto-refresh - the assertion is on the pending
+//     timers, not on a flag, and on the counts not moving.
+//
+// The clock is Vitest's fake timers: the windows the page derives are exact
+// to the second, so "the default is 6h" and "«Обновить» moved the window"
+// are reads of the calls the page actually issued.
+//
+// i18n: this slice's tables and the `metric-range` slice's tables are
+// registered into the real registry the same way the app's single loader
+// (`app/i18n-register.ts`) registers them. They are collected with
+// `import.meta.glob`, which is not a module import and crosses no FSD
+// boundary; `import` statements here may not.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mount, type VueWrapper } from "@vue/test-utils";
+import { nextTick } from "vue";
+import type { Component } from "vue";
+
+// ECharts' dev-mode heatmap guard ("Heatmap must use with visualMap") fires
+// for every cartesian heatmap whenever `process.env.NODE_ENV !== 'production'`;
+// the shipped bundle pins the env to production and the guard is compiled
+// out. Stubbing the env runs the page under exactly the condition the app
+// ships - the same call the coverage widget's own owner test makes.
+vi.stubEnv("NODE_ENV", "production");
+
+vi.mock("@/shared/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api")>()),
+  otelConfig: vi.fn(),
+  otelQuery: vi.fn(),
+  otelQueryRange: vi.fn(),
+}));
+
+import { OtelUnavailableError, otelConfig, otelQuery, otelQueryRange } from "@/shared/api";
+import type { OtelQueryResult, PromSeries } from "@/shared/api";
+import { parseExploreUrl, resetGrafanaBase } from "@/entities/grafana-link";
+import { costQuery, seriesMap } from "@/entities/otel";
+import type { SeriesMap } from "@/entities/otel";
+import { registerMessages, setLanguage } from "@/shared/i18n";
+import { instanceOf, type EChartsType } from "@/shared/ui/chart";
+import { stepOf } from "@/features/metric-range";
+import { OtelCost } from "@/widgets/otel-cost";
+import { OtelCoverage } from "@/widgets/otel-coverage";
+import { OtelRetries } from "@/widgets/otel-retries";
+import { OtelSessions } from "@/widgets/otel-sessions";
+import { OtelToolLatency } from "@/widgets/otel-tool-latency";
+import { OtelTtft } from "@/widgets/otel-ttft";
+
+import ObservabilityPage from "./ObservabilityPage.vue";
+import { route } from "./index";
+
+// ---------------------------------------------------------------------------
+// i18n: the two slices' tables, registered the way the app loader will.
+// ---------------------------------------------------------------------------
+
+/** This slice's catalogues, collected without a module import (R2.4). */
+const pageTables = import.meta.glob("./i18n/*.json", {
+  eager: true,
+}) as Record<string, { default: Record<string, string> }>;
+
+/** The feature the page mounts - reached by glob, not by deep import. */
+const featureTables = import.meta.glob("../../features/metric-range/i18n/*.json", {
+  eager: true,
+}) as Record<string, { default: Record<string, string> }>;
+
+function register(tablesOf: Record<string, { default: Record<string, string> }>): void {
+  for (const [file, module] of Object.entries(tablesOf)) {
+    const locale = file.endsWith("/en.json") ? "en" : file.endsWith("/ru.json") ? "ru" : null;
+    if (locale !== null) registerMessages(locale, module.default);
+  }
+}
+
+register(pageTables);
+register(featureTables);
+
+// ---------------------------------------------------------------------------
+// The clock, the catalog, the fixtures.
+// ---------------------------------------------------------------------------
+
+/** The moment every window is derived from, pinned by the fake clock. */
+const T0_MS = 1_732_000_000_000;
+const T0_SEC = T0_MS / 1000;
+
+/** The Grafana address the doubled config hands the page. */
+const GRAFANA_BASE = "http://grafana.test:3000";
+
+/** The six views in spec order; the page mounts exactly these. */
+const VIEWS: ReadonlyArray<Component> = [
+  OtelCost,
+  OtelToolLatency,
+  OtelRetries,
+  OtelTtft,
+  OtelSessions,
+  OtelCoverage,
+];
+
+/**
+ * One ask per view, as a query marker and the calls that ask makes.
+ *
+ * A view's "one new request" is one round: «Задержка» asks four questions
+ * (three quantiles over the one histogram series plus the topk split), «TTFT»
+ * asks its three quantiles. The marker counts the whole round, which is what
+ * the page owns - it never fires half a view.
+ */
+const ROUND_SIZES: ReadonlyArray<readonly [string, number]> = [
+  ["cost_usage_USD_total", 1],
+  ["tool_duration_milliseconds_bucket", 4],
+  ["retry_count_total", 1],
+  ["invoke_agent", 1],
+  ["synth_ttft", 3],
+];
+
+/** The measured catalog with the one flip this page's `catalog` prop exists
+ *  for: a present TTFT, so all six views are alive and counting. */
+function catalogWithTtft(): SeriesMap {
+  return {
+    ...seriesMap,
+    series: {
+      ...seriesMap.series,
+      ttft: {
+        name: "synth_ttft_milliseconds",
+        type: "histogram",
+        labels: ["le"],
+        runtimeLabel: null,
+        state: "present",
+      },
+    },
+  };
+}
+
+/** Three timestamps inside the default window, one series each. */
+const TS = [T0_SEC - 21600, T0_SEC - 14400, T0_SEC];
+
+function series(metric: Record<string, string>, values: Array<[number, string]>): PromSeries {
+  return { metric, values };
+}
+
+/** A successful matrix answer. */
+function matrix(...result: PromSeries[]): OtelQueryResult {
+  return { status: "success", data: { resultType: "matrix", result } };
+}
+
+/** The answers every range view draws, keyed by the expression's own shape. */
+function rangeAnswer(expr: string): OtelQueryResult {
+  if (expr.includes("cost_usage_USD_total")) {
+    return matrix(
+      series({ currency: "USD" }, [[TS[0], "1.5"], [TS[1], "2.5"], [TS[2], "3.5"]]),
+      series({ currency: "RUB" }, [[TS[0], "100"], [TS[1], "200"]]),
+    );
+  }
+  if (expr.includes("topk(")) {
+    return matrix(series({ tool_name: "Bash" }, [[TS[0], "800"], [TS[1], "810"]]));
+  }
+  if (expr.includes("tool_duration_milliseconds_bucket")) {
+    return matrix(series({}, [[TS[0], "120"], [TS[1], "125"], [TS[2], "130"]]));
+  }
+  if (expr.includes("retry_count_total")) {
+    return matrix(series({}, [[TS[0], "2"], [TS[1], "1"]]));
+  }
+  if (expr.includes("invoke_agent")) {
+    return matrix(
+      series({ harness_runtime: "opencode" }, [[TS[0], "5"], [TS[1], "4"]]),
+      series({ harness_runtime: "kiro-cli" }, [[TS[0], "3"]]),
+    );
+  }
+  if (expr.includes("synth_ttft")) {
+    return matrix(series({}, [[TS[0], "740"], [TS[1], "750"]]));
+  }
+  throw new Error(`unexpected query: ${expr}`);
+}
+
+/** The coverage answer: one vector over the measured runtime label. */
+function coverageAnswer(): OtelQueryResult {
+  return {
+    status: "success",
+    data: {
+      resultType: "vector",
+      result: [series({ harness_runtime: "opencode" }, [[T0_SEC, "7"]])],
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Harness: mount, settle, read instances, count rounds.
+// ---------------------------------------------------------------------------
+
+const mounted: VueWrapper[] = [];
+
+function mountPage(catalog?: SeriesMap): VueWrapper {
+  const wrapper = mount(ObservabilityPage, catalog === undefined ? {} : { props: { catalog } });
+  mounted.push(wrapper);
+  return wrapper;
+}
+
+/**
+ * Drains the mounted views' promise chains without touching the fake clock.
+ *
+ * `flushPromises` parks on `setImmediate`, which the fake timers own - so the
+ * drain here is microtasks only, the same discipline `useRangeQuery`'s own
+ * owner test uses.
+ */
+async function settle(): Promise<void> {
+  await nextTick();
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  await nextTick();
+}
+
+/** The live instance of one mounted view, five by their exposed accessor and
+ *  «Покрытие» by its chart host (it exposes nothing, by design). */
+function chartOf(wrapper: VueWrapper, view: Component): EChartsType | null {
+  const found = wrapper.findComponent(view);
+  const exposed = found.vm as unknown as { getInstance?: () => EChartsType | null };
+  if (typeof exposed.getInstance === "function") return exposed.getInstance();
+  return instanceOf(found.find("[data-chart-host]").element as HTMLElement);
+}
+
+/** How many range asks carry the marker so far. */
+function asksOf(marker: string): number {
+  return vi.mocked(otelQueryRange).mock.calls.filter(([expr]) => expr.includes(marker)).length;
+}
+
+/** Every marker's current count, for growth assertions. */
+function roundBaseline(): Record<string, number> {
+  return Object.fromEntries(ROUND_SIZES.map(([marker]) => [marker, asksOf(marker)]));
+}
+
+/**
+ * Each view's ask grew by exactly `rounds` of its own - `1` is the "one new
+ * request per view" the task names, `0` is "nothing moved".
+ */
+function assertRounds(baseline: Record<string, number>, rounds: number): void {
+  for (const [marker, perRound] of ROUND_SIZES) {
+    expect(asksOf(marker), marker).toBe(baseline[marker] + rounds * perRound);
+  }
+}
+
+/**
+ * Sets `document.visibilityState` without announcing it.
+ *
+ * No `visibilitychange` is dispatched here, on purpose. The five range views
+ * never stop their pollers on unmount (only «Покрытие» does - a finding this
+ * task reports, in code this task may not touch), so every unmounted page
+ * leaves `visibilitychange` listeners behind, and each dispatch-to-visible
+ * revives them into live asks against this test's doubles. Setting the
+ * property alone gives every mount the visible document it needs while the
+ * ghosts stay asleep.
+ */
+function setVisibilityState(state: "visible" | "hidden"): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+}
+
+/** Goes hidden and says so: the one dispatch a test is allowed to make. */
+function goHidden(): void {
+  setVisibilityState("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+beforeEach(() => {
+  setVisibilityState("visible");
+  vi.useFakeTimers();
+  vi.setSystemTime(T0_MS);
+  resetGrafanaBase();
+  vi.mocked(otelQueryRange).mockImplementation(async (expr: string) => rangeAnswer(expr));
+  vi.mocked(otelQuery).mockResolvedValue(coverageAnswer());
+  vi.mocked(otelConfig).mockResolvedValue({ grafanaBase: GRAFANA_BASE });
+});
+
+afterEach(() => {
+  for (const wrapper of mounted.splice(0)) wrapper.unmount();
+  vi.useRealTimers();
+  setVisibilityState("visible");
+  setLanguage("en");
+  vi.mocked(otelQueryRange).mockReset();
+  vi.mocked(otelQuery).mockReset();
+  vi.mocked(otelConfig).mockReset();
+});
+
+describe("the page slice's declaration", () => {
+  it("owns /observability, ordered after evals at the list's last decade", () => {
+    expect(route).toMatchObject({
+      path: "/observability",
+      name: "observability",
+      // The design's page list ends with this view; the decades keep every
+      // neighbour's slot free (overview 10 ... evals 70, review 80, session 90).
+      order: 100,
+      labelKey: "obs.tab",
+    });
+  });
+});
+
+describe("ObservabilityPage: one window, six views", () => {
+  it("mounts the six views on the default 6h window and carries no query field", async () => {
+    const wrapper = mountPage();
+    await settle();
+
+    for (const view of VIEWS) expect(wrapper.findComponent(view).exists()).toBe(true);
+    // Five panels say their own name; «Покрытие» sits inside its frame.
+    for (const name of ["otel-cost", "otel-tool-latency", "otel-retries", "otel-ttft", "otel-sessions"]) {
+      expect(wrapper.find(`[data-widget="${name}"]`).exists()).toBe(true);
+    }
+
+    // The default period is 6h, and its button is the pressed one.
+    expect(wrapper.find('[data-period="6h"]').attributes("aria-pressed")).toBe("true");
+
+    // Every range ask went out over the same 6h window: one shared `Range`.
+    expect(vi.mocked(otelQueryRange).mock.calls.length).toBe(7);
+    for (const [, rangeArg] of vi.mocked(otelQueryRange).mock.calls) {
+      expect(rangeArg).toEqual({ start: T0_SEC - 21600, end: T0_SEC, step: 90 });
+    }
+    // «Покрытие» asked its one attributable field; «TTFT» is absent by design
+    // in the measured catalog, so it asked nothing - the honest zero.
+    expect(vi.mocked(otelQuery).mock.calls.length).toBe(1);
+    expect(asksOf("synth_ttft")).toBe(0);
+
+    // R11.4: the app repeats no Explore - no free-form field exists anywhere.
+    expect(wrapper.find("input, textarea").exists()).toBe(false);
+  });
+
+  it("builds the three Grafana cards and the note from the one base", async () => {
+    const wrapper = mountPage();
+    await settle();
+
+    // The tokens card: the dashboard, no session bound.
+    const tokens = wrapper.find('[data-grafana-link="tokens"]');
+    expect(tokens.attributes("href")).toBe(`${GRAFANA_BASE}/d/otel-tokens`);
+
+    // The Prometheus card opens on the ground the page draws: the cost query
+    // at the active step, the active window in Grafana's relative spelling.
+    const prom = parseExploreUrl(wrapper.find('[data-grafana-link="prom"]').attributes("href")!);
+    expect(prom.datasource).toBe("prom");
+    expect(prom.expr).toBe(costQuery(seriesMap, stepOf("6h")));
+    expect(prom.from).toBe("now-6h");
+
+    // The Tempo card opens every trace; no span attribute is invented here.
+    const tempo = parseExploreUrl(wrapper.find('[data-grafana-link="tempo"]').attributes("href")!);
+    expect(tempo.datasource).toBe("tempo");
+    expect(tempo.expr).toBe("{}");
+
+    // The fourth card is the note, and it is a sentence, not a door.
+    expect(wrapper.find("[data-grafana-note]").exists()).toBe(true);
+    expect(wrapper.find("[data-grafana-note] a").exists()).toBe(false);
+  });
+});
+
+describe("ObservabilityPage: the negatives the task names", () => {
+  it("re-asks every view exactly once on a period change, on the same instances", async () => {
+    const wrapper = mountPage(catalogWithTtft());
+    await settle();
+
+    const baseline = roundBaseline();
+    // All six views are alive with the synthetic present-TTFT catalog.
+    const before = VIEWS.map((view) => chartOf(wrapper, view));
+    expect(before.every((instance) => instance !== null)).toBe(true);
+    const setOption = before.map((instance) => vi.spyOn(instance!, "setOption"));
+
+    await wrapper.find('[data-period="24h"]').trigger("click");
+    await settle();
+
+    // One new ask per view - its own round, no more.
+    assertRounds(baseline, 1);
+    // The same instances, each fed exactly one new option.
+    VIEWS.forEach((view, index) => expect(chartOf(wrapper, view)).toBe(before[index]));
+    for (const spy of setOption) expect(spy).toHaveBeenCalledTimes(1);
+
+    // And the ask is the 24h question: span, end and the step the rule gives.
+    const costCalls = vi
+      .mocked(otelQueryRange)
+      .mock.calls.filter(([expr]) => expr.includes("cost_usage_USD_total"));
+    const [, rangeArg] = costCalls[costCalls.length - 1]!;
+    expect(rangeArg).toEqual({ start: T0_SEC - 86400, end: T0_SEC, step: 360 });
+  });
+
+  it("moves the window to a fresh clock on «Обновить» and re-asks once", async () => {
+    const wrapper = mountPage(catalogWithTtft());
+    await settle();
+
+    const baseline = roundBaseline();
+
+    // Ten seconds pass (under the first poll tick, so the only thing that
+    // can move the counts is the button).
+    vi.setSystemTime(T0_MS + 10_000);
+    await wrapper.find("[data-refresh]").trigger("click");
+    await settle();
+
+    assertRounds(baseline, 1);
+    const costCalls = vi
+      .mocked(otelQueryRange)
+      .mock.calls.filter(([expr]) => expr.includes("cost_usage_USD_total"));
+    const [, rangeArg] = costCalls[costCalls.length - 1]!;
+    expect(rangeArg).toEqual({ start: T0_SEC - 21600 + 10, end: T0_SEC + 10, step: 90 });
+  });
+
+  it("says «Grafana недоступна» when the config fails, and the views still work", async () => {
+    vi.mocked(otelConfig).mockReset();
+    vi.mocked(otelConfig).mockRejectedValue(
+      new OtelUnavailableError("/api/otel/config answered 502", 502),
+    );
+    resetGrafanaBase();
+    setLanguage("ru");
+
+    const wrapper = mountPage();
+    await settle();
+
+    // R11.1: the links are hidden and the block carries its one sentence.
+    expect(wrapper.find("[data-grafana-down]").text()).toBe("Grafana недоступна");
+    expect(wrapper.find("[data-grafana-link]").exists()).toBe(false);
+
+    // All six views rendered, and they answered the metric stack regardless:
+    // the Grafana config is one link block, never a dependency of the page.
+    for (const view of VIEWS) expect(wrapper.findComponent(view).exists()).toBe(true);
+    expect(asksOf("cost_usage_USD_total")).toBe(1);
+    expect(vi.mocked(otelQuery).mock.calls.length).toBe(1);
+  });
+
+  it("stops the auto-refresh on a hidden tab", async () => {
+    mountPage(catalogWithTtft());
+    await settle();
+
+    const baseline = roundBaseline();
+    const instantBefore = vi.mocked(otelQuery).mock.calls.length;
+
+    goHidden();
+    // The pollers are cleared, not skipped: nothing is left armed.
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    // Two minutes of hidden time move nothing - no ask, no timer, and the
+    // views' own pollers are the whole auto-refresh this page has.
+    assertRounds(baseline, 0);
+    expect(vi.mocked(otelQuery).mock.calls.length).toBe(instantBefore);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
