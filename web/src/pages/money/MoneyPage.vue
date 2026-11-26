@@ -414,7 +414,7 @@ const valuation = computed<ValuationView>(() => {
   view.line =
     t("money.heroEstimate", {
       value: money(estimatedRub),
-      estimated: num(estimatedCredits ?? 0, 0),
+      estimated: num(estimatedCredits, 0),
       credits: num(creditsTotal, 1),
       estRows: int(asNumber(valuationBlock["estimatedRows"])),
       rows: int(asNumber(valuationBlock["rows"])),
