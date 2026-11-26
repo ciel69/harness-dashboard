@@ -60,6 +60,14 @@ Round three splits the one read timeout into two, and each half gets its owner:
 21. a 1 MiB frame dribbled in past the deadline is refused - the per-read
     recompute, not a per-frame one.
 
+The socket that answers `/api/live` shares `Connection` with `/api/events`, and
+two threads write it (the handler's writer and the reader answering a `pong`),
+so one more owner test pins the rule that keeps those writes whole:
+
+22. every write takes `_send_lock`: two threads sending a thousand frames each
+    through one `Connection` without a single interleaved byte, and the `pong`
+    a `recv` answers taking the same lock rather than writing around it.
+
 The waits are short by construction: `recv` takes the two deadlines explicitly,
 and every endpoint assertion reads with a deadline rather than sleeping.
 
@@ -479,7 +487,7 @@ class FrameTests(unittest.TestCase):
 
     # -- 21. the deadline holds *inside* a frame ---------------------------- #
 
-    def test_a_large_frame_dribbled_past_the_deadline_is_refused(self):
+    def test_a_frame_dribbled_past_the_deadline_is_refused(self):
         """A 1 MiB frame dribbled in ends at the deadline, not at its last byte.
 
         `settimeout` once per frame would let the payload arrive for as long as
@@ -511,9 +519,225 @@ class FrameTests(unittest.TestCase):
                         "the per-read recompute did not hold")
         sender.join(timeout=5)
 
+    # -- 23. a write is not bounded by the read timeout --------------------- #
+
+    def test_the_write_deadline_bounds_sendall_and_survives_a_later_read_timeout(self):
+        """`sendall` is bounded by `WRITE_TIMEOUT` on its own descriptor.
+
+        `recv` moves the read timeout on `Connection.sock` before every read; the
+        write half is a separate descriptor (`sock.dup()`) whose 10 s deadline is
+        what bounds a send. A read timeout therefore cannot become a write
+        deadline, and a `sendall` that fails on it answers `False` instead of
+        reporting a half-written frame as sent.
+        """
+        self.assertIsNone(self.connection.recv(idle_timeout=0.05))  # moves the read timeout
+        self.assertLess(self.connection.sock.gettimeout(), 1.0,
+                        "the read timeout did not move")
+        self.assertIsNot(self.connection._wsock, self.connection.sock,
+                         "the write half shares the read descriptor")
+        self.assertEqual(self.connection._wsock.gettimeout(), ws.WRITE_TIMEOUT)
+        # A write after the peer left is a broken connection, and it says so.
+        self.client_end.close()
+        for _ in range(4):
+            if not self.connection.send_bytes(b"x" * 4096):
+                return
+            time.sleep(0.02)
+        self.assertTrue(self.connection.closed, "a dead peer never failed the write")
+
+
+class WriteLockTests(unittest.TestCase):
+    """22. Every write of one connection takes the send lock.
+
+    Two threads write the same socket on `/api/live`: the handler's writer sends
+    block frames, and the reader thread answers a `pong` inside `recv`. A write
+    that bypasses `_send_lock` interleaves with the other and puts half of each
+    frame on the wire, which no peer can parse.
+    """
+
+    def setUp(self):
+        self.server_end, self.client_end = socket.socketpair()
+        self.connection = ws.Connection(self.server_end)
+
+    def tearDown(self):
+        self.connection.close()
+        try:
+            self.client_end.close()
+        except OSError:
+            pass
+
+    def test_two_threads_writes_never_interleave(self):
+        """1000 frames from each of two threads arrive as 2000 whole frames."""
+        rounds, per = 1000, 200
+        sent = []
+        errors = []
+
+        def writer(tag):
+            try:
+                for index in range(rounds):
+                    sent.append(self.connection.send_bytes(
+                        b"%s:%05d" % (tag, index)))
+            except Exception as exc:          # noqa: BLE001 - a failure is the assertion
+                errors.append(exc)
+
+        threads = [threading.Thread(target=writer, args=(tag,), daemon=True)
+                   for tag in (b"A", b"B")]
+        for thread in threads:
+            thread.start()
+        received = []
+        deadline = time.time() + 10
+        while len(received) < 2 * rounds and time.time() < deadline:
+            opcode, payload = read_server_frame(self.client_end)
+            self.assertEqual(opcode, ws.BINARY)
+            received.append(payload)
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertFalse(errors, errors)
+        self.assertEqual(len(received), 2 * rounds, "a frame was lost")
+        # Every frame is exactly one `tag:index` token: an interleave would
+        # splice two of them together or truncate one.
+        self.assertEqual(len({len(one) for one in received}), 1,
+                         "a frame's length varied: frames interleaved")
+        for one in received:
+            tag, _, index = one.partition(b":")
+            self.assertEqual(tag, one[:1])
+            self.assertEqual(len(index), 5, one)
+
+    def test_a_pong_answered_inside_recv_takes_the_send_lock(self):
+        """A ping answered by the reader waits for a write already in flight.
+
+        The lock is held by the test's own thread when a ping arrives; `recv`
+        must block on it (the pong cannot be sent around it) and answer once it
+        is released. A write that bypassed the lock would land immediately.
+        """
+        self.client_end.sendall(client_frame(ws.PING, b"probe"))
+        self.connection._send_lock.acquire()
+        try:
+            reader = threading.Thread(
+                target=lambda: self.connection.recv(idle_timeout=5.0,
+                                                    message_deadline=5.0),
+                name="pong-holder", daemon=True)
+            reader.start()
+            time.sleep(0.2)                   # let the reader reach the ping
+            self.client_end.settimeout(0.2)
+            with self.assertRaises(socket.timeout,
+                                   msg="a pong bypassed the send lock"):
+                read_server_frame(self.client_end)
+        finally:
+            self.connection._send_lock.release()
+            self.client_end.settimeout(5.0)
+        opcode, payload = read_server_frame(self.client_end)
+        self.assertEqual((opcode, payload), (ws.PONG, b"probe"))
+        reader.join(timeout=5)
+        self.assertFalse(reader.is_alive())
+
+
+class CloseOnceTests(unittest.TestCase):
+    """`close` is idempotent: one frame and one close per descriptor, whoever calls."""
+
+    def setUp(self):
+        self.server_end, self.client_end = socket.socketpair()
+        self.connection = ws.Connection(self.server_end)
+
+    def tearDown(self):
+        self.connection.close()
+        try:
+            self.client_end.close()
+        except OSError:
+            pass
+
+    def test_a_second_close_sends_no_second_frame_and_shuts_nothing_again(self):
+        """Three closers, one close frame on the wire and one `_shut`."""
+        shuts = []
+        original = type(self.connection)._shut
+        self.connection._shut = lambda: shuts.append(True) or original(self.connection)
+        self.connection.close(code=1000)
+        self.assertEqual(shuts, [True], "_shut did not run exactly once")
+        opcode, payload = read_server_frame(self.client_end, timeout=2.0)
+        self.assertEqual(opcode, ws.CLOSE)
+        self.assertEqual(struct.unpack("!H", payload[:2])[0], 1000)
+        # The later closers find a closed connection: no frame, no second `_shut`.
+        self.connection.close(code=1001)
+        self.connection.close()
+        self.assertEqual(shuts, [True], "_shut ran %d times" % len(shuts))
+        self.assertTrue(self.connection._closed)
+
+
+class ReaderJoinTests(unittest.TestCase):
+    """`LiveReader` drops its session exactly once on every exit path."""
+
+    def test_every_exit_path_leaves_the_session_dropped_once(self):
+        """A broken socket, a client close and a halt all end in one `drop`."""
+        from harness.app.handlers import live as live_mod
+
+        for reason in ("broken", "close", "halt"):
+            with self.subTest(reason=reason):
+                server_end, client_end = socket.socketpair()
+                hub = _CountingHub()
+                session = hub.open("t")
+                connection = ws.Connection(server_end)
+                reader = live_mod.LiveReader(connection, hub, session, _NoBlocks())
+                reader.start()
+                if reason == "broken":
+                    client_end.close()            # the peer goes away mid-read
+                elif reason == "close":
+                    client_end.sendall(client_frame(ws.CLOSE, struct.pack("!H", 1000)))
+                else:
+                    reader.stop()                 # the writer ended first
+                    connection.close()
+                reader.join(2.0)
+                self.assertFalse(reader.is_alive(), "the reader never returned")
+                self.assertEqual(hub.drops, 1, "the session was dropped %d times"
+                                 % hub.drops)
+                connection.close()
+                try:
+                    client_end.close()
+                except OSError:
+                    pass
+
+
+class _CountingHub:
+    """The two hub calls a reader makes, counted."""
+
+    def __init__(self):
+        self.drops = 0
+        self._sessions = {}
+
+    def open(self, label=""):
+        session = _Session("s1")
+        self._sessions[session.sid] = session
+        return session
+
+    def drop(self, session):
+        if session.sid in self._sessions:
+            self.drops += 1
+            del self._sessions[session.sid]
+        session.gone = True
+
+    def unsubscribe(self, session, refs):
+        pass
+
+
+class _Session:
+    """The session surface a reader touches: `sid`, `gone`, `say`."""
+
+    def __init__(self, sid):
+        self.sid, self.gone, self.said = sid, False, []
+
+    def say(self, frame):
+        self.said.append(frame)
+
+
+class _NoBlocks:
+    """A block runtime the reader never needs (it only subscribes/unsubscribes)."""
+
+    def has(self, block_id):
+        return False
+
+    def want(self, block_id):
+        pass
+
 
 class ReaderTests(unittest.TestCase):
-    """The read side on its own thread: what a socket that stops does to the bus."""
 
     def test_a_reader_over_a_stalled_frame_drops_its_subscriber(self):
         """A frame of two header bytes and then silence ends the reader, not the bus.
