@@ -1,0 +1,11 @@
+{
+  "session.tab": "Сессия",
+  "session.title": "Сессия",
+  "session.bound": "Сессия {id}",
+  "session.none": "Сессия не выбрана — откройте страницу с #/session/<id>, чтобы привязать её.",
+  "session.links.tokens": "Токены сессии — Grafana",
+  "session.links.tokensNote": "Дашборд токенов, привязанный к этой сессии.",
+  "session.links.trace": "Спаны сессии — Explore по Tempo",
+  "session.links.traceNote": "Запрос трейсов по id сессии; разбор, который в эпоху транскриптов рисовался вручную.",
+  "session.grafanaUnavailable": "Grafana недоступна"
+}

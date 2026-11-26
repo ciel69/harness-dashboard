@@ -1,0 +1,11 @@
+{
+  "session.tab": "Session",
+  "session.title": "Session",
+  "session.bound": "Session {id}",
+  "session.none": "No session selected — open the page with #/session/<id> to bind one.",
+  "session.links.tokens": "Tokens of a session — Grafana",
+  "session.links.tokensNote": "The token dashboard, with this session bound.",
+  "session.links.trace": "Session spans — Explore over Tempo",
+  "session.links.traceNote": "The trace query over the session id; the breakdown the transcript era drew by hand.",
+  "session.grafanaUnavailable": "Grafana is unreachable"
+}

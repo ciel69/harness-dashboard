@@ -1,0 +1,12 @@
+{
+  "agents.links.title": "Grafana",
+  "agents.links.tokens": "Tokens by type — Grafana",
+  "agents.links.tokensNote": "The token dashboard, with no session bound; the per-session view is the Session tab.",
+  "agents.links.note": "Ad-hoc queries live in Explore, not on this page.",
+  "agents.grafanaUnavailable": "Grafana is unreachable",
+  "agents.retired.title": "Dropped in this release",
+  "agents.retired.caption": "The screens this page used to draw from the transcript board; the stack carries the same numbers beside the spans that produced them.",
+  "agents.retired.kpi": "Agent KPI by rubric — the same numbers now live in the token dashboard and the sessions view above, not in a table.",
+  "agents.retired.matrix": "The agent × project matrix — not rebuilt; its two living checks moved to their owners (dictionary parity, the rubric version badge in the trend).",
+  "agents.retired.logs": "Provider log classification — not rebuilt; the retry series and Explore answer the same questions."
+}
