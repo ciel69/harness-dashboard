@@ -1,0 +1,221 @@
+<!--
+  The efficiency panel (frontend-vue item 19): the trend the server split by
+  rubric version - one line per segment, the median, and the v1 -> v2 seam
+  only when the payload names a break - with the rubric version as a badge at
+  the median value above the chart and in every point's tooltip (Requirement
+  9.2, the one behaviour this port keeps from the removed effmatrix view).
+
+  A payload without `summary.efficiency` is the empty chart with its own
+  sentence, never an exception, while the stat row under the chart stays
+  alive: the stats read the day-level series, not the block.
+-->
+<template>
+  <section class="panel efficiency" data-widget="efficiency">
+    <header class="panel-head">
+      <h2>{{ t("eff.title") }}</h2>
+      <span class="muted mono" data-eff-median>
+        {{ medianText }}
+        <span v-if="reading !== null" class="ver" :title="versionTip">{{ reading.version }}</span>
+      </span>
+    </header>
+    <BaseChart
+      :option="chartOption"
+      :empty-text="emptyText"
+      :size="size"
+      :group="DAY_CURSOR_GROUP"
+    />
+    <p class="caption efficiency__caption" :title="t('eff.scaleWeights')">{{ t("eff.scale") }}</p>
+    <div class="eff-stats">
+      <div v-for="stat in statBoxes" :key="stat.label" class="eff-stat">
+        <div class="k">{{ stat.label }}</div>
+        <div class="v">{{ stat.value }}</div>
+        <div class="n">{{ stat.note }}</div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed } from "vue";
+
+import { useAppState } from "@/entities/app-state";
+import { DASH, int, money, num } from "@/shared/lib";
+import { t } from "@/shared/i18n";
+import { BaseChart, type ChartSize } from "@/shared/ui/chart";
+
+import {
+  efficiencyDaysOf,
+  efficiencyReadingOf,
+  efficiencyStatsOf,
+  toTrendOption,
+  trendFactsOf,
+  type TrendTexts,
+} from "./model/efficiency-trend";
+import { DAY_CURSOR_GROUP } from "./model/spend";
+
+/** Fixed chart dimensions for jsdom tests; production follows the layout. */
+export interface EfficiencyTrendProps {
+  size?: ChartSize;
+}
+
+const props = defineProps<EfficiencyTrendProps>();
+
+const store = useAppState();
+
+/** The `summary` block as a record, or null. */
+function summaryOf(): Record<string, unknown> | null {
+  const summary = store.data?.["summary"];
+  return summary !== null && typeof summary === "object" ? (summary as Record<string, unknown>) : null;
+}
+
+/** True when the visitor asked for fewer animations; read per option build. */
+function reducedMotion(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+const summary = computed(summaryOf);
+const reading = computed(() => efficiencyReadingOf(summary.value?.["efficiency"]));
+const stats = computed(() => efficiencyStatsOf(summary.value));
+
+/** The day axis the trend shares with the spend chart, and the day facts. */
+const axis = computed(() => efficiencyDaysOf(summary.value?.["spend"], summary.value?.["days"]));
+const facts = computed(() => trendFactsOf(summary.value?.["days"]));
+
+const texts = computed<TrendTexts>(() => ({
+  breakLabel: t("eff.breakLabel"),
+  verTip: (version: string) => t("effm.verTip", { version }),
+  detailMerged: t("eff.detailMerged"),
+  detailRework: t("eff.detailRework"),
+  detailUnder30: t("eff.detailUnder30"),
+  detailCont: t("eff.detailCont"),
+  detailViol: t("eff.detailViol"),
+  detailCost: t("eff.detailCost"),
+  detailTokens: t("eff.detailTokens"),
+  factorTimeValue: (n: string) => t("eff.factorTimeValue", { n }),
+  points: t("eff.points"),
+  vsMedian: t("eff.vsMedian"),
+}));
+
+const chartOption = computed(() =>
+  reading.value === null
+    ? null
+    : toTrendOption(
+        reading.value,
+        axis.value.map((day) => day.start),
+        facts.value,
+        texts.value,
+        reducedMotion(),
+      ),
+);
+
+/** The median above the chart, with the rubric badge at its side. */
+const medianText = computed(() => t("eff.medianShort", { value: num(stats.value.median, 0) }));
+const versionTip = computed(() => t("effm.verTip", { version: reading.value?.version ?? "" }));
+
+/**
+ * Two different absences, two different sentences: the payload without the
+ * block says so, the block whose days are too thin to read says the legacy
+ * "fewer than two days" line. Both are the `empty` state - never an axis with
+ * a lone point floating on it.
+ */
+const emptyText = computed(() => (reading.value === null ? t("ovw.trend.empty") : t("eff.notEnough")));
+
+/** The five stat boxes under the chart, the legacy rows with their notes. */
+const statBoxes = computed(() => {
+  const view = stats.value;
+  const deltaSign = view.delta === null || view.delta >= 0 ? "+" : "\u2212";
+  return [
+    {
+      label: t("eff.statMedian"),
+      value: view.median === null ? DASH : `${num(view.median, 0)}%`,
+      note: t("eff.statMedianNote", { n: view.medianDays }),
+    },
+    {
+      label: t("eff.statLast"),
+      value: view.last === null ? DASH : `${num(view.last.eff, 1)}%`,
+      note:
+        view.delta === null
+          ? DASH
+          : t("eff.statLastNote", { sign: deltaSign, value: num(Math.abs(view.delta), 1) }),
+    },
+    {
+      label: t("overview.fixShare"),
+      value: view.fixShareValue === null ? DASH : `${num(view.fixShareValue, 0)}%`,
+      note: t("eff.statReworkNote", { limit: num(view.fixShareLimit, 0) }),
+    },
+    {
+      label: t("eff.statCostPerMerge"),
+      value: money(view.perMergedRub),
+      note: t("eff.statCostNote", { n: int(view.pricedMergedTasks) }),
+    },
+    {
+      label: t("eff.statPriced"),
+      value: view.coveragePct === null ? DASH : `${num(view.coveragePct, 0)}%`,
+      note: t("eff.coverageNote", { priced: int(view.pricedTasks), rows: int(view.tasksWithCostField) }),
+    },
+  ];
+});
+</script>
+
+<style scoped>
+.efficiency {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.efficiency__caption {
+  margin: 0;
+  /* The weights live on the caption's own title, as the legacy panel did. */
+  cursor: help;
+}
+
+.eff-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.eff-stat {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.eff-stat .k {
+  color: var(--muted);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.eff-stat .v {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 19px;
+  margin-top: 2px;
+  letter-spacing: -0.01em;
+}
+
+.eff-stat .n {
+  color: var(--muted);
+  font-size: 10.5px;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1100px) {
+  .eff-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .eff-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+</style>
