@@ -139,7 +139,12 @@ def scheduler_for(descriptors, reads, hub=None, at=NOW, now=None, warm=()):
 
 
 def settle(predicate, seconds=5.0):
-    """Wait for `predicate()` to be true, or fail the test's assumption."""
+    """Wait for `predicate()` to be true, or fail the test's assumption.
+
+    This is a wait *for an event*, not a timing budget: it returns the instant
+    the predicate holds, and its ceiling only turns a bug into a failure instead
+    of a hung suite.
+    """
     import time
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -186,14 +191,25 @@ class LaneTests(unittest.TestCase):
     """2. A slow collector never occupies a fast worker."""
 
     def test_a_slow_collector_waits_for_the_slow_lane(self):
-        """The slow lane blocks; the fast lane still finishes its own block."""
+        """The slow lane blocks; the fast lane still finishes its own block.
+
+        The proof is an event pair, not a clock: the slow collector parks on a
+        `threading.Event` and signals its own start in another, and the test only
+        waits for the fast build to land *while* the slow one is demonstrably
+        still inside the collector. A 50 ms budget would flake the moment a
+        loaded machine swapped the fast build out; `inside`/`release` cannot.
+        """
         release = threading.Event()
+        inside = threading.Event()
+        entered_fast = threading.Event()
 
         def slow(context):
-            release.wait(5)
+            inside.set()
+            release.wait(10)
             return Result({"slow": True})
 
         def fast(context):
+            entered_fast.set()
             return Result({"fast": True})
 
         reads = Reads(ledger=(1, 1), rules=(1, 1))
@@ -205,16 +221,16 @@ class LaneTests(unittest.TestCase):
         slow_pool = ThreadPoolExecutor(1)
         sched._pools = (ThreadPoolExecutor(1), slow_pool)
         sched.tick()
-        deadline = 5
-        import time
-        while store.get("b.a") is None and deadline:
-            time.sleep(0.01)
-            deadline -= 1
-        self.assertIsNotNone(store.get("b.a"), "a slow build held the fast lane")
-        self.assertIsNone(store.get("b.slow"))
+        # Not a sleep: wait until the slow collector is provably parked inside its
+        # lane, then until the fast build has landed. No clock is consulted.
+        self.assertTrue(inside.wait(10), "the slow collector never started")
+        self.assertTrue(settle(lambda: store.get("b.a") is not None, 10.0),
+                        "a slow build held the fast lane")
+        self.assertIsNone(store.get("b.slow"), "the slow block finished before its release")
         release.set()
         slow_pool.shutdown(wait=True)
         self.assertIsNotNone(store.get("b.slow"))
+        self.assertTrue(entered_fast.is_set(), "the fast collector never ran")
 
 
 class DeadlineTests(unittest.TestCase):

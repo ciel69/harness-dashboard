@@ -185,9 +185,15 @@ class Scheduler:
 
     # -- wanting ------------------------------------------------------------ #
 
-    def want(self, block_id):
-        """A subscription asked for `block_id`: build it now if nothing is stored."""
-        descriptor = self.registry.get(block_id)
+    def want(self, block_id, descriptor=None):
+        """A subscription asked for `block_id`: build it now if nothing is stored.
+
+        `descriptor` is the one the caller already looked up; `None` means this
+        method resolves it from the registry. It is a parameter so a caller that
+        has just read `registry.get(id)` never races a registry that loads its
+        blocks lazily.
+        """
+        descriptor = descriptor or self.registry.get(block_id)
         if descriptor is None or self.store.get(block_id) is not None:
             return
         with self._lock:

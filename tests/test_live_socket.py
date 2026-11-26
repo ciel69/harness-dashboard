@@ -31,7 +31,19 @@ server, not of a function called by hand:
     (requirement 2.11);
 12. `GET` and `HEAD` on the route without an upgrade answer `426`, and a HEAD
     never gets a `101` (requirement 2.12);
-13. a block frame of 2 MiB arrives whole (requirement 2.13).
+13. a block frame of 2 MiB arrives whole (requirement 2.13);
+14. the upgrade is loopback-only - a foreign `Origin` and a non-loopback `Host`
+    are refused with `403`, a loopback origin and a missing origin accepted
+    (a socket is not CORS-protected and DNS rebinding reaches the same port);
+15. `unsubscribe` and a broadcast are one queue edit under one lock: a frame
+    queued just before an unsubscribe is never written, and `mark_sent` after
+    one records nothing;
+16. the hub's lock rule (one session lock, no store/hub lock held inside it)
+    survives a hammering writer: no deadlock and no lost subscription;
+17. the wire contract of `live_protocol` itself - a `ping` frame, a spliced
+    `block` frame with its 53-bit revision, an `error` with and without a
+    `block`, the two operations, every malformed shape answering `bad_request`,
+    and the limits `hello` advertises being the ones the hub enforces.
 
 The scheduler is not started: a test publishes through the hub directly, so the
 suite proves the transport without waiting for a fingerprint poll. The store,
@@ -144,6 +156,9 @@ class SocketCase(unittest.TestCase):
     # The keep-alive a case wants: the production one unless a test lowers it, so
     # the frame is proved in a second rather than in the time the real period takes.
     ping_every = None
+    # The loopback name the client calls the server by (the live socket accepts
+    # only a loopback name and this server's own port).
+    host = "127.0.0.1"
 
     def setUp(self):
         self.blocks = Blocks([Descriptor("overview.kpi"), Descriptor("meta.shell")])
@@ -171,21 +186,43 @@ class SocketCase(unittest.TestCase):
 
     # -- plumbing ----------------------------------------------------------- #
 
-    def connect(self, head_only=False):
-        """Upgrade a new socket on the route; answers `(sock, httpline)`."""
+    def connect(self, head_only=False, headers=None, where=None):
+        """Upgrade a new socket on the route; answers `(sock, httpline)`.
+
+        The `Host` names the server by its real loopback address and port (the
+        live socket refuses any other), `where` is an extra `Origin:` line a
+        foreign-origin test sends, and `headers` adds or overrides headers.
+        """
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
         self.sockets.append(sock)
         method = b"HEAD" if head_only else b"GET"
-        sock.sendall(method + b" /api/live HTTP/1.1\r\nHost: x\r\n"
-                     b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
-                     b"Sec-WebSocket-Key: " + RFC_KEY.encode() + b"\r\n"
-                     b"Sec-WebSocket-Version: 13\r\n\r\n")
+        lines = {
+            "Host": "%s:%d" % (self.host, self.port),
+            "Upgrade": "websocket",
+            "Connection": "Upgrade",
+            "Sec-WebSocket-Key": RFC_KEY,
+            "Sec-WebSocket-Version": "13",
+        }
+        lines.update(headers or {})
+        text = method + b" /api/live HTTP/1.1\r\n"
+        text += b"".join(("%s: %s\r\n" % (name, value)).encode()
+                         for name, value in lines.items() if value is not None)
+        if where is not None:
+            text += b"Origin: " + where.encode() + b"\r\n"
+        sock.sendall(text + b"\r\n")
         head = b""
         while CRLF not in head:
             piece = sock.recv(65536)
             if not piece:
                 break
             head += piece
+        body = b""
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            while not head.endswith(b"\r\n\r\n") and len(body) < 65536:
+                piece = sock.recv(65536)
+                if not piece:
+                    break
+                head += piece
         head, _, rest = head.partition(CRLF)
         self.readers[sock] = rest
         return sock, head
@@ -452,7 +489,8 @@ class UpgradeTests(SocketCase):
         for method in (b"GET", b"HEAD"):
             sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
             self.sockets.append(sock)
-            sock.sendall(method + b" /api/live HTTP/1.1\r\nHost: x\r\n\r\n")
+            sock.sendall(method + b" /api/live HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n"
+                         % self.port)
             head = b""
             while CRLF not in head:
                 piece = sock.recv(65536)
@@ -466,6 +504,43 @@ class UpgradeTests(SocketCase):
         sock, head = self.connect(head_only=True)
         self.assertNotIn(b" 101 ", head.split(b"\r\n", 1)[0])
         self.assertIn(b" 426 ", head.split(b"\r\n", 1)[0])
+        # A HEAD carries no body: the connection closes on the headers, and the
+        # socket must never hand back a byte of one.
+        sock.settimeout(2.0)
+        try:
+            leftover = sock.recv(65536)
+        except (socket.timeout, OSError):
+            leftover = b""
+        self.assertEqual(leftover, b"", "a HEAD answered with a body")
+
+
+class OriginTests(SocketCase):
+    """The upgrade is loopback-only: a foreign origin or host is refused with 403."""
+
+    def test_a_foreign_origin_is_refused_with_403(self):
+        """A page on another site cannot open this socket, whatever its Host says."""
+        sock, head = self.connect(where="http://evil.example")
+        status = head.split(b"\r\n", 1)[0]
+        self.assertIn(b" 403 ", status, head)
+        self.assertNotIn(b" 101 ", status)
+
+    def test_a_loopback_origin_is_accepted(self):
+        """A page served from this same loopback origin is the normal browser case."""
+        where = "http://127.0.0.1:%d" % self.port
+        sock, head = self.connect(where=where)
+        self.assertIn(b" 101 ", head.split(b"\r\n", 1)[0], head)
+        hello = self.message(sock, 10.0)
+        self.assertEqual(hello["type"], "hello")
+
+    def test_a_missing_origin_is_a_non_browser_client_and_is_accepted(self):
+        """`curl`/a script sends no `Origin` at all, and that is not an attack."""
+        sock, head = self.connect()
+        self.assertIn(b" 101 ", head.split(b"\r\n", 1)[0], head)
+
+    def test_a_foreign_host_is_refused_with_403(self):
+        """DNS rebinding arrives under the attacker's host: only loopback is ours."""
+        sock, head = self.connect(headers={"Host": "evil.example"})
+        self.assertIn(b" 403 ", head.split(b"\r\n", 1)[0], head)
 
 
 class LargeFrameTests(SocketCase):
@@ -489,19 +564,199 @@ class LargeFrameTests(SocketCase):
         self.assertEqual(len(frame["data"]["blob"]), 2 * 1024 * 1024)
 
 
+class ProtocolContractTests(unittest.TestCase):
+    """The wire contract itself: frames, refs, and the one code a refusal carries.
+
+    No socket here: `live_protocol` *is* the contract, so a builder and the
+    parser are tested against their own docstring, frame by frame.
+    """
+
+    def test_a_ping_frame_is_a_ping_and_carries_the_instant(self):
+        """`ping_frame` builds the documented `{"type": "ping", "at"}` frame."""
+        message = json.loads(live_protocol.ping_frame("2026-11-26T10:00:00Z"))
+        self.assertEqual(message, {"type": "ping", "at": "2026-11-26T10:00:00Z"})
+
+    def test_a_block_frame_splices_the_bytes_and_checks_the_revision(self):
+        """The frame is `block`/`revision`/`at`/`data`; a 54-bit revision raises."""
+        frame = live_protocol.block_frame("overview.kpi", 7, b'{"n":1}',
+                                          "2026-11-26T10:00:00Z", ("w",))
+        message = json.loads(frame)
+        self.assertEqual(message["type"], "block")
+        self.assertEqual(message["block"], "overview.kpi")
+        self.assertEqual(message["revision"], 7)
+        self.assertEqual(message["data"], {"n": 1})
+        self.assertEqual(message["warnings"], ["w"])
+        with self.assertRaises(ValueError):
+            live_protocol.block_frame("b", live_protocol.MAX_REVISION + 1, b"{}", "x")
+
+    def test_an_error_frame_names_the_block_only_when_it_is_about_one(self):
+        """A message-level error has no `block`; a ref-level one does."""
+        whole = json.loads(live_protocol.error_frame(None, "bad_request", "no"))
+        self.assertNotIn("block", whole)
+        self.assertEqual(whole["code"], "bad_request")
+        ref = json.loads(live_protocol.error_frame("nope.nope", "unknown_block", "no"))
+        self.assertEqual(ref["block"], "nope.nope")
+
+    def test_parse_client_accepts_the_two_operations(self):
+        """`subscribe` keeps `have`; `unsubscribe` takes the same refs."""
+        op, refs = live_protocol.parse_client(
+            b'{"op":"subscribe","blocks":[{"id":"a","have":42},{"id":"b"}]}')
+        self.assertEqual(op, live_protocol.SUBSCRIBE)
+        self.assertEqual(refs, [{"id": "a", "have": 42}, {"id": "b"}])
+        op, refs = live_protocol.parse_client(b'{"op":"unsubscribe","blocks":[]}')
+        self.assertEqual((op, refs), (live_protocol.UNSUBSCRIBE, []))
+
+    def test_every_malformed_message_carries_bad_request(self):
+        """Each broken shape raises with `.code == "bad_request"` and a reason."""
+        broken = [
+            b"not json",
+            b"[]",
+            b'{"blocks":[]}',
+            b'{"op":"attach","blocks":[]}',
+            b'{"op":"subscribe"}',
+            b'{"op":"subscribe","blocks":{}}',
+            b'{"op":"subscribe","blocks":[1]}',
+            b'{"op":"subscribe","blocks":[{"id":"a","params":{}}]}',
+            b'{"op":"subscribe","blocks":[{"id":""}]}',
+            b'{"op":"subscribe","blocks":[{"id":7}]}',
+            b'{"op":"subscribe","blocks":[{"id":"a","have":"4"}]}',
+            b'{"op":"subscribe","blocks":[{"id":"a","have":-1}]}',
+            b'{"op":"subscribe","blocks":[{"id":"a","have":true}]}',
+        ]
+        for raw in broken:
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError) as caught:
+                    live_protocol.parse_client(raw)
+                self.assertEqual(caught.exception.code, live_protocol.BAD_REQUEST)
+
+    def test_the_advertised_limits_are_the_enforced_ones(self):
+        """`hello` advertises the cap the hub enforces and the keep-alive it writes."""
+        hello = json.loads(live_protocol.hello("boot", ["b"], "x"))
+        self.assertEqual(hello["limits"]["maxSubscriptions"],
+                         live_protocol.MAX_SUBSCRIPTIONS)
+        self.assertEqual(hello["limits"]["pingSeconds"], live_protocol.PING_SECONDS)
+
+
 def _wanted(hub):
     return hub.wanted()
 
 
-def _drain(sock, seconds):
-    """Read whatever arrives for `seconds`, ignoring it."""
-    sock.settimeout(seconds)
-    try:
-        while True:
-            if not sock.recv(65536):
-                return
-    except (socket.timeout, OSError):
-        return
+class HubLockTests(unittest.TestCase):
+    """15/16. One session lock, unsubscribe racing a broadcast, and no deadlock.
+
+    These need no socket: the hub and a `Session` are the whole subject, and the
+    behaviour under test is the queue edit and the lock rule that guards it.
+    """
+
+    KNOWN = ("overview.kpi", "meta.shell")
+
+    def hub(self):
+        return Hub()
+
+    @staticmethod
+    def frame(block_id, n):
+        return live_protocol.block_frame(block_id, n, b'{"n":%d}' % n, "2026-11-26T10:00:00Z")
+
+    def subs(self, hub, session, ids=KNOWN):
+        """Subscribe `session` to `ids`, with a stored byte string per id."""
+        refs = [{"id": one} for one in ids]
+        snapshot = lambda one: (1, self.frame(one, 1))      # noqa: E731
+        return hub.subscribe(session, refs, set(ids), snapshot)
+
+    # -- 15a. unsubscribe wins over a pending frame ------------------------- #
+
+    def test_unsubscribe_wins_over_a_pending_frame(self):
+        """A frame queued just before an unsubscribe is never written."""
+        hub = self.hub()
+        session = hub.open("t")
+        self.subs(hub, session, ["overview.kpi"])
+        self.assertEqual(hub.publish("overview.kpi", self.frame("overview.kpi", 2), 2), 1)
+        # The frame is pending but not yet taken; the unsubscribe blanks its slot.
+        hub.unsubscribe(session, [{"id": "overview.kpi"}])
+        self.assertEqual(session.take(0.05), [], "an unsubscribed frame was written")
+        # A later publish has nobody to reach on this session.
+        self.assertEqual(hub.publish("overview.kpi", self.frame("overview.kpi", 3), 3), 0)
+
+    def test_a_fresh_subscription_after_unsubscribe_gets_the_new_value(self):
+        """The slot the unsubscribe blanked is not a stale frame on resubscribe."""
+        hub = self.hub()
+        session = hub.open("t")
+        self.subs(hub, session, ["overview.kpi"])
+        hub.unsubscribe(session, [{"id": "overview.kpi"}])
+        self.subs(hub, session, ["overview.kpi"])
+        taken = session.take(0.05)
+        self.assertEqual(len(taken), 1, taken)
+        self.assertEqual(taken[0][1], 1, "the resubscribe got the stored revision")
+
+    # -- 15b. mark_sent after unsubscribe ----------------------------------- #
+
+    def test_mark_sent_after_unsubscribe_records_nothing(self):
+        """A frame written for a session that has left is not counted as sent."""
+        hub = self.hub()
+        session = hub.open("t")
+        self.subs(hub, session, ["overview.kpi"])
+        taken = session.take(0.05)                # the subscribe frame leaves the queue
+        hub.unsubscribe(session, [{"id": "overview.kpi"}])
+        self.assertFalse(session.mark_sent("overview.kpi", taken[0][1]),
+                         "mark_sent counted a frame for a departed subscription")
+        self.assertFalse(session.subscribed("overview.kpi"),
+                         "mark_sent resurrected an unsubscribed block")
+        self.assertIsNone(session.sent_revision("overview.kpi"))
+
+    def test_the_same_revision_is_not_re_framed(self):
+        """`have`-style dedupe: a second publish of one revision reaches nobody new."""
+        hub = self.hub()
+        session = hub.open("t")
+        self.subs(hub, session, ["overview.kpi"])
+        session.take(0.05)                        # the subscribe frame (revision 1)
+        session.mark_sent("overview.kpi", 1)
+        self.assertEqual(hub.publish("overview.kpi", self.frame("overview.kpi", 1), 1), 0)
+
+    # -- 16. no deadlock, no lost subscription ------------------------------ #
+
+    def test_a_hub_writer_hammers_while_the_session_subscribes_and_unsubscribes(self):
+        """Two threads, 400 rounds each: the queue stays consistent and it returns.
+
+        The publisher thread publishes on the session the whole time; the other
+        thread subscribes and unsubscribes. Under the wrong lock order (a hub or
+        store lock taken while a session lock is held) this pair deadlocks; the
+        timeout is the assertion, and afterwards the session must be consistent
+        with the last operation - subscribed iff the final ref was a subscribe -
+        and a further publish must be frameable.
+        """
+        hub = self.hub()
+        session = hub.open("hammer")
+        self.subs(hub, session, ["overview.kpi"])
+        stop = threading.Event()
+
+        def publish():
+            n = 0
+            while not stop.is_set():
+                n += 1
+                hub.publish("overview.kpi", self.frame("overview.kpi", n), n)
+                session.take(0.001)
+
+        def toggle():
+            for _ in range(400):
+                hub.unsubscribe(session, [{"id": "overview.kpi"}])
+                self.assertFalse(session.subscribed("overview.kpi"))
+                self.subs(hub, session, ["overview.kpi"])
+                self.assertTrue(session.subscribed("overview.kpi"))
+
+        writer = threading.Thread(target=publish, name="hammer-publish", daemon=True)
+        writer.start()
+        try:
+            flipped = threading.Thread(target=toggle, name="hammer-toggle")
+            flipped.start()
+            flipped.join(timeout=15.0)
+            self.assertFalse(flipped.is_alive(), "the subscribe/unsubscribe thread hung")
+        finally:
+            stop.set()
+            writer.join(timeout=15.0)
+        self.assertFalse(writer.is_alive(), "the publisher hung")
+        self.assertTrue(session.subscribed("overview.kpi"), "the last subscription was lost")
+        self.assertEqual(hub.wanted(), {"overview.kpi"})
+        self.assertEqual(hub.publish("overview.kpi", self.frame("overview.kpi", 10_000), 10_000), 1)
 
 
 if __name__ == "__main__":

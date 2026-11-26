@@ -17,8 +17,19 @@ One request, one upgraded socket, two threads and a fixed division of labour:
 
 The route answers **426** to every request without a valid upgrade, `GET` and
 `HEAD` alike, and a `HEAD` gets the headers only: a `101` on a `HEAD` is a body
-promised and never sent (requirement 2.12). A request that *asked* to upgrade and
-cannot be honoured is a `400`.
+promised and never sent, so a `HEAD` with upgrade headers is refused as a plain
+one (requirement 2.12). A request that *asked* to upgrade and cannot be honoured
+is a `400`.
+
+**A socket is not CORS-protected, so the route checks where the request came
+from.** A browser sends `Origin` on a WebSocket open and will happily open one to
+this server from any page; a DNS-rebinding attack reaches the same loopback
+endpoint under an attacker-controlled `Host`. Before answering `101` the request
+must therefore name this server: its `Host` header must be a loopback name
+(`127.0.0.1`, `localhost`, `[::1]`) with the port this server actually listens
+on, and its `Origin`, when present, must resolve to the same loopback host and
+port. An absent `Origin` is a non-browser client and is accepted on `Host`
+alone. Anything else is a `403` with a body that says which header named what.
 
 `*_errors` become frames on the write side and never raise into the handler: one
 subscription mistake must not take the connection down.
@@ -26,6 +37,7 @@ subscription mistake must not take the connection down.
 from __future__ import annotations
 
 import threading
+from urllib.parse import urlsplit
 
 from harness.app.realtime import live_protocol, ws
 
@@ -37,6 +49,9 @@ NO_SWITCH = "GET /api/live is a WebSocket endpoint; this response is the 426 a p
 
 # The one frame a `HEAD` never gets: the status line, no body.
 SWITCHING = "Switching Protocols"
+
+# The names a request is allowed to call this server by: all loopback spellings.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
 def handles(route):
@@ -53,24 +68,29 @@ def wants_upgrade(request):
 
 
 def handle(request, ctx):
-    """Answer `GET`/`HEAD /api/live`: upgrade, 426, or 400 for a broken upgrade."""
+    """Answer `GET`/`HEAD /api/live`: 426, 403, 400, or one upgraded socket."""
     blocks = getattr(ctx, "blocks", None)
     if blocks is None:
         request.send_json(503, {"error": "this process was started without the "
                                          "block runtime; GET /api/live needs it",
                                 "kind": "blocks"})
         return
+    if getattr(request, "_head_only", False):
+        # A HEAD is a GET without a body, and a `101` has a body it cannot skip:
+        # the route refuses a HEAD outright, upgrade headers or not (2.12).
+        _refuse_426(request)
+        return
     if not wants_upgrade(request):
         _refuse_426(request)
         return
     answer = ws.handshake_response(request.headers)
     if answer is None:
-        request.send_json(400, {"error": "the WebSocket upgrade on GET /api/live "
-                                         "is not a valid RFC 6455 request",
-                                "kind": "blocks"})
+        _refuse(request, 400, "the WebSocket upgrade on GET /api/live "
+                              "is not a valid RFC 6455 request")
         return
-    if getattr(request, "_head_only", False):
-        _refuse_426(request)
+    problem = origin_problem(request, ctx)
+    if problem is not None:
+        _refuse(request, 403, problem)
         return
     _serve(request, ctx, blocks, answer)
 
@@ -79,6 +99,91 @@ def _refuse_426(request):
     """A plain GET or a HEAD: the route only speaks RFC 6455."""
     request.send_body(426, NO_SWITCH + "\n", "text/plain; charset=utf-8",
                       {"Upgrade": "websocket"})
+
+
+def _refuse(request, status, why):
+    """A refused upgrade: the status, and the one sentence that says why."""
+    request.send_body(status, why + "\n", "text/plain; charset=utf-8")
+
+
+def origin_problem(request, ctx):
+    """Why this upgrade must not be answered `101`, or `None` when it may.
+
+    `Host` must name a loopback address with this server's port (a DNS-rebinding
+    request carries the attacker's host and is refused here), and `Origin`, when
+    a browser sent one, must name the same loopback host and port. An absent
+    `Origin` is a non-browser client and is judged by `Host` alone.
+    """
+    port = server_port(request, ctx)
+    host = _host_header(request)
+    if not _is_loopback(host, port):
+        return ("refused: Host %r is not %s on this server's port %s - a browser "
+                "talking to this socket must name it by its loopback address"
+                % (host, "/".join(LOOPBACK_HOSTS), port))
+    if not _has_header(request, "Origin"):
+        return None                     # a non-browser client: no origin to check
+    origin = _header(request, "Origin")
+    if not _is_loopback(origin, port):
+        return ("refused: Origin %r is not %s on this server's port %s - a page "
+                "from another origin may not open this socket"
+                % (origin, "/".join(LOOPBACK_HOSTS), port))
+    return None
+
+
+def server_port(request, ctx):
+    """The port this server listens on, as the `Host`/`Origin` checks compare it.
+
+    The handler's own server is the truth (`server_address[1]`); `ctx.port` is a
+    context-level override a test can set when it builds no real server.
+    """
+    server = getattr(request, "server", None)
+    address = getattr(server, "server_address", None)
+    if address:
+        return address[1]
+    return getattr(ctx, "port", None)
+
+
+def _header(request, name):
+    """One request header by case-insensitive name, or `None`."""
+    return ws._header(getattr(request, "headers", None) or {}, name)
+
+
+def _has_header(request, name):
+    """True when the request carried `name` at all (even empty)."""
+    return _header(request, name) is not None
+
+
+def _host_header(request):
+    """The authority part of `Host` (never a path: `Host` is not a URL)."""
+    value = _header(request, "Host")
+    return None if value is None else str(value).strip()
+
+
+def _is_loopback(authority, port):
+    """True when `authority` (`host[:port]`, or a URL) names loopback:`port`."""
+    if not authority:
+        return False
+    text = str(authority).strip()
+    if "://" in text:
+        parts = urlsplit(text)
+        host, given = parts.hostname, parts.port
+    else:
+        host, given = _split_authority(text)
+    if not host or host.lower() not in LOOPBACK_HOSTS:
+        return False
+    if port is None:
+        return True                     # a context without a bound server: host only
+    return given == int(port)
+
+
+def _split_authority(text):
+    """`host[:port]` -> `(host, port-or-None)`, understanding a bracketed `[::1]`."""
+    if text.startswith("["):
+        host, _, rest = text[1:].partition("]")
+        return (host, int(rest[1:]) if rest.startswith(":") and rest[1:].isdigit()
+                else None)
+    host, sep, given = text.partition(":")
+    return (host, int(given) if sep and given.isdigit() else None)
 
 
 def _serve(request, ctx, blocks, answer):
