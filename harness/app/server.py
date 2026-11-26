@@ -96,9 +96,12 @@ class ServerContext:
     watcher: object = None
     bus: object = None
     # The block engine (`app/blocks/`): the process's registry, store, scheduler
-    # and hub, built by `app/cli.py` from the same path map and clock. `None`
-    # means the process never asked for it, and `/api/live` then answers 503
-    # instead of inventing a second store - two stores would be two revisions.
+    # and hub, built by the process that wanted a live socket. **Nothing in this
+    # revision builds it**: `app/cli.py` does not pass one, so a serving process
+    # started today leaves it `None` and `/api/live` answers 503. Wiring it into
+    # the CLI is live-dashboard task 4; until then only a context built by hand
+    # (a test, or that future CLI) carries one. `None` must answer 503 rather
+    # than inventing a second store - two stores would be two revisions.
     blocks: object = None
     # The SSE keep-alive period (`handlers/events.py`): `realtime.sse.PING_SECONDS`
     # (20 s) unless a test lowers it so the ping is proved in a second rather than

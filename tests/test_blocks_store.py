@@ -187,5 +187,20 @@ class EntryTests(unittest.TestCase):
         self.assertIsNone(entry.error)
 
 
+class RepeatedPutTests(unittest.TestCase):
+    """A second `put` for one block is a state - never an exception."""
+
+    def test_a_second_put_replaces_the_entry_and_reports_the_change(self):
+        """A rebuild of the same id overwrites it: `True` when the revision moved."""
+        store = BlockStore()
+        self.assertTrue(store.put("b", Result({"n": 1})))       # first value: changed
+        self.assertFalse(store.put("b", Result({"n": 1})))      # same data: no frame
+        self.assertTrue(store.put("b", Result({"n": 2})))       # new data: one frame
+        entry = store.get("b")
+        self.assertEqual(entry.data_bytes, canonical_bytes({"n": 2}))
+        self.assertEqual(len(store.ids()), 1, "a repeated id made a second entry")
+        self.assertEqual(entry.seq, 3, "each put is a new state")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

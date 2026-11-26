@@ -23,13 +23,13 @@ is a `400`.
 
 **A socket is not CORS-protected, so the route checks where the request came
 from.** A browser sends `Origin` on a WebSocket open and will happily open one to
-this server from any page; a DNS-rebinding attack reaches the same loopback
-endpoint under an attacker-controlled `Host`. Before answering `101` the request
-must therefore name this server: its `Host` header must be a loopback name
-(`127.0.0.1`, `localhost`, `[::1]`) with the port this server actually listens
-on, and its `Origin`, when present, must resolve to the same loopback host and
-port. An absent `Origin` is a non-browser client and is accepted on `Host`
-alone. Anything else is a `403` with a body that says which header named what.
+this server from any page; a DNS-rebinding attack reaches the same endpoint under
+an attacker-controlled `Host`. Before answering `101` the request must therefore
+name this server, on its own port: `Host` is compared (case-insensitively) against
+the configured bind, and `Origin`, when present, must resolve to the same host and
+port. An absent `Origin` is a non-browser client and is accepted on `Host` alone.
+Anything else is a `403` whose body says which header failed (see
+`origin_problem`).
 
 `*_errors` become frames on the write side and never raise into the handler: one
 subscription mistake must not take the connection down.
@@ -67,6 +67,20 @@ def wants_upgrade(request):
         return False
 
 
+def is_head(request):
+    """True when this request is a `HEAD`, read from its request line.
+
+    `DashboardHandler.do_HEAD` also sets `_head_only` (which `send_body`
+    honours), but the route must not depend on that flag existing: the method is
+    in the request line the handler parsed, so that is the authority - with
+    `_head_only` as the fallback for a double that has no request line.
+    """
+    line = str(getattr(request, "requestline", None)
+               or getattr(request, "command", None) or "")
+    head = line.split(" ", 1)[0].upper()
+    return head == "HEAD" if head else bool(getattr(request, "_head_only", False))
+
+
 def handle(request, ctx):
     """Answer `GET`/`HEAD /api/live`: 426, 403, 400, or one upgraded socket."""
     blocks = getattr(ctx, "blocks", None)
@@ -75,7 +89,7 @@ def handle(request, ctx):
                                          "block runtime; GET /api/live needs it",
                                 "kind": "blocks"})
         return
-    if getattr(request, "_head_only", False):
+    if is_head(request):
         # A HEAD is a GET without a body, and a `101` has a body it cannot skip:
         # the route refuses a HEAD outright, upgrade headers or not (2.12).
         _refuse_426(request)
@@ -109,25 +123,46 @@ def _refuse(request, status, why):
 def origin_problem(request, ctx):
     """Why this upgrade must not be answered `101`, or `None` when it may.
 
-    `Host` must name a loopback address with this server's port (a DNS-rebinding
-    request carries the attacker's host and is refused here), and `Origin`, when
-    a browser sent one, must name the same loopback host and port. An absent
-    `Origin` is a non-browser client and is judged by `Host` alone.
+    **`Host` must name this server**, on its port: the host is compared
+    case-insensitively against the configured bind (`ctx.host`), so a loopback
+    bind accepts every loopback spelling, a non-loopback bind accepts only its
+    own name (`Host: 127.0.0.1` there is refused - it names another machine),
+    and a wildcard bind has no name to check, so the port decides. **`Origin`,
+    when a browser sent one, must name the same host and port**; an absent
+    `Origin` is a non-browser client and is judged by `Host` alone. DNS rebinding
+    arrives under an attacker's `Host` (rule one), a foreign page fails rule two.
     """
-    port = server_port(request, ctx)
-    host = _host_header(request)
-    if not _is_loopback(host, port):
+    port, host, bind = server_port(request, ctx), _host_header(request), _bind_of(ctx)
+    if not _names_server(host, bind, port):
         return ("refused: Host %r is not %s on this server's port %s - a browser "
-                "talking to this socket must name it by its loopback address"
-                % (host, "/".join(LOOPBACK_HOSTS), port))
+                "talking to this socket must name it by its own address"
+                % (host, bind, port))
     if not _has_header(request, "Origin"):
         return None                     # a non-browser client: no origin to check
     origin = _header(request, "Origin")
-    if not _is_loopback(origin, port):
+    if not _names_server(origin, bind, port):
         return ("refused: Origin %r is not %s on this server's port %s - a page "
                 "from another origin may not open this socket"
-                % (origin, "/".join(LOOPBACK_HOSTS), port))
+                % (origin, bind, port))
     return None
+
+
+def _bind_of(ctx):
+    """The address this process was told to bind, as `ServerContext.host`."""
+    return str(getattr(ctx, "host", None) or "127.0.0.1").strip().strip("[]")
+
+
+def _names_server(authority, bind, port):
+    """True when `authority` (`host[:port]`, or a URL) names `bind`:`port`."""
+    if not authority:
+        return False
+    text = str(authority).strip()
+    if "://" in text:
+        host, given = urlsplit(text).hostname, urlsplit(text).port
+    else:
+        host, given = _split_authority(text)
+    return bool(host) and _host_matches(host, bind) and (
+        port is None or given == int(port))
 
 
 def server_port(request, ctx):
@@ -159,21 +194,21 @@ def _host_header(request):
     return None if value is None else str(value).strip()
 
 
-def _is_loopback(authority, port):
-    """True when `authority` (`host[:port]`, or a URL) names loopback:`port`."""
-    if not authority:
-        return False
-    text = str(authority).strip()
-    if "://" in text:
-        parts = urlsplit(text)
-        host, given = parts.hostname, parts.port
-    else:
-        host, given = _split_authority(text)
-    if not host or host.lower() not in LOOPBACK_HOSTS:
-        return False
-    if port is None:
-        return True                     # a context without a bound server: host only
-    return given == int(port)
+def _host_matches(host, bind):
+    """True when `host` names the bound address, case-insensitively.
+
+    A loopback bind accepts every loopback spelling; any other bind accepts only
+    its own name (a wildcard bind names a port, not a machine, so its host test
+    is vacuous and the port decides).
+    """
+    host, bind = str(host).strip().lower(), str(bind).strip().lower()
+    if bind in LOOPBACK_HOSTS:
+        return host in LOOPBACK_HOSTS
+    return bind in _ANY_BINDS or host == bind
+
+
+# The bind names that mean "any interface": no host can be checked against them.
+_ANY_BINDS = ("", "0.0.0.0", "::", "[::]")
 
 
 def _split_authority(text):
@@ -208,9 +243,13 @@ def _serve(request, ctx, blocks, answer):
         _write_loop(connection, session,
                     getattr(ctx, "live_ping_every", live_protocol.PING_SECONDS))
     finally:
+        # The reader parks in `recv` until this close wakes it: close first, then
+        # a bounded join, so a frame in progress is not cut off and a wedged
+        # reader cannot hold the request open.
         reader.stop()
-        hub.drop(session)
         connection.close()
+        reader.join(0.5)
+        hub.drop(session)
 
 
 def _write_loop(connection, session, period=None):
@@ -265,23 +304,33 @@ class LiveReader(threading.Thread):
         self._halt = threading.Event()
 
     def run(self):
-        """Read until the client leaves, the socket breaks or the writer ended."""
+        """Read until the client leaves, the socket breaks or the writer ended.
+
+        `_drop` is in a `finally`, so every exit - a close frame, a broken
+        socket, an unexpected raise, the writer's halt - leaves the session
+        dropped exactly once. `_drop` and `Hub.drop` are idempotent, so the
+        handler's own drop after its join is a second caller, not a second effect.
+        """
+        try:
+            self._read_until_end()
+        finally:
+            self._drop()
+
+    def _read_until_end(self):
+        """The read loop proper; `run` owns the one drop after it."""
         while not self._halt.is_set() and not self.session.gone:
             try:
                 message = self.connection.recv(idle_timeout=0.25, message_deadline=30.0)
             except (ConnectionError, OSError):
-                self._drop()
                 return
             if message is None:
                 continue
             opcode, payload = message
             if opcode == ws.CLOSE:
-                self._drop()
                 return
             if len(payload) > live_protocol.MAX_CLIENT_MESSAGE:
                 self.connection.close(code=ws.TOO_BIG,
                                       payload=b"client message over 64 KiB")
-                self._drop()
                 return
             try:
                 op, refs = live_protocol.parse_client(payload)

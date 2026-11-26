@@ -21,7 +21,8 @@ and that timeout must not bound `sendall`. A double with no `dup` writes as itse
 **Every write takes the send lock.** One place puts a server frame on the wire:
 `_write`, under `_send_lock`; `send_bytes`, `ping` and the `pong` that `recv`
 answers use it, and `close` and its echo write inside their own locked section.
-A reader answering a `pong` and a writer sending a block never interleave frames.
+A reader answering a `pong` and a writer sending a block never interleave frames,
+and `close` is idempotent: one frame, one close per descriptor (see `_shut`).
 """
 from __future__ import annotations
 
@@ -186,6 +187,7 @@ class Connection:
             pass
         self.chunk, self.closed, self.close_code = chunk, False, None
         self._send_lock = threading.Lock()
+        self._closed = False            # both descriptors gone; set by `_shut`
 
     # -- writing ------------------------------------------------------------ #
 
@@ -219,41 +221,36 @@ class Connection:
         return self.send_bytes(payload, PING)
 
     def close(self, code=NORMAL, payload=b""):
-        """Send one close frame with `code`, then close both descriptors.
+        """Send one close frame with `code`, then close both descriptors once.
 
-        The frame and the shutdown happen under `_send_lock` (the only place a
-        frame is written); the write side goes down at once, because a close
-        while the peer's bytes are unread would send a reset, not the frame.
+        The frame and the shutdown run under `_send_lock` (the one write path);
+        the write side goes down at once, because a close with the peer's bytes
+        unread would reset instead of delivering the frame. Reader, writer and
+        handler may each end it, but only the first sends a frame and shuts.
         """
         with self._send_lock:
-            if not self.closed:
-                self.closed, self.close_code = True, code
-                body = struct.pack("!H", int(code)) + bytes(payload or b"")
-                if self._send_close(body):
-                    try:
-                        self._wsock.shutdown(socket.SHUT_WR)
-                    except OSError:
-                        pass
+            if self.closed or self._closed:
+                return                  # already ended: no frame, no second shut
+            self.closed, self.close_code = True, code
+            body = struct.pack("!H", int(code)) + bytes(payload or b"")
+            try:
+                self._wsock.sendall(_server_frame(CLOSE, body))
+                self._wsock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass                    # a dead socket is the normal end
         self._shut()
 
     def _shut(self):
-        """Close both descriptors; the second close of one is the normal end."""
-        for handle in {id(self._wsock): self._wsock, id(self.sock): self.sock}.values():
+        """Close each descriptor exactly once; `_closed` makes a repeat a no-op."""
+        with self._send_lock:
+            if self._closed:
+                return
+            self._closed, handles = True, (self._wsock, self.sock)
+        for handle in {id(one): one for one in handles}.values():
             try:
                 handle.close()
             except OSError:
                 pass
-
-    def _send_close(self, body):
-        """One close frame, `True` on success; the caller holds `_send_lock`.
-
-        A dead socket is the normal end of a close: `False` and nothing raised.
-        """
-        try:
-            self._wsock.sendall(_server_frame(CLOSE, body))
-        except OSError:
-            return False
-        return True
 
     # -- reading ------------------------------------------------------------ #
 
@@ -335,7 +332,10 @@ class Connection:
             if not self.closed:
                 code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else NORMAL
                 self.closed, self.close_code = True, code
-                self._send_close(payload[:2])
+                try:
+                    self._wsock.sendall(_server_frame(CLOSE, payload[:2]))
+                except OSError:
+                    pass                    # a dead socket is the normal end
         return CLOSE, payload
 
     def _too_big(self, reason):

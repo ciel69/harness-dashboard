@@ -631,6 +631,112 @@ class WriteLockTests(unittest.TestCase):
         self.assertFalse(reader.is_alive())
 
 
+class CloseOnceTests(unittest.TestCase):
+    """`close` is idempotent: one frame and one close per descriptor, whoever calls."""
+
+    def setUp(self):
+        self.server_end, self.client_end = socket.socketpair()
+        self.connection = ws.Connection(self.server_end)
+
+    def tearDown(self):
+        self.connection.close()
+        try:
+            self.client_end.close()
+        except OSError:
+            pass
+
+    def test_a_second_close_sends_no_second_frame_and_shuts_nothing_again(self):
+        """Three closers, one close frame on the wire and one `_shut`."""
+        shuts = []
+        original = type(self.connection)._shut
+        self.connection._shut = lambda: shuts.append(True) or original(self.connection)
+        self.connection.close(code=1000)
+        self.assertEqual(shuts, [True], "_shut did not run exactly once")
+        opcode, payload = read_server_frame(self.client_end, timeout=2.0)
+        self.assertEqual(opcode, ws.CLOSE)
+        self.assertEqual(struct.unpack("!H", payload[:2])[0], 1000)
+        # The later closers find a closed connection: no frame, no second `_shut`.
+        self.connection.close(code=1001)
+        self.connection.close()
+        self.assertEqual(shuts, [True], "_shut ran %d times" % len(shuts))
+        self.assertTrue(self.connection._closed)
+
+
+class ReaderJoinTests(unittest.TestCase):
+    """`LiveReader` drops its session exactly once on every exit path."""
+
+    def test_every_exit_path_leaves_the_session_dropped_once(self):
+        """A broken socket, a client close and a halt all end in one `drop`."""
+        from harness.app.handlers import live as live_mod
+
+        for reason in ("broken", "close", "halt"):
+            with self.subTest(reason=reason):
+                server_end, client_end = socket.socketpair()
+                hub = _CountingHub()
+                session = hub.open("t")
+                connection = ws.Connection(server_end)
+                reader = live_mod.LiveReader(connection, hub, session, _NoBlocks())
+                reader.start()
+                if reason == "broken":
+                    client_end.close()            # the peer goes away mid-read
+                elif reason == "close":
+                    client_end.sendall(client_frame(ws.CLOSE, struct.pack("!H", 1000)))
+                else:
+                    reader.stop()                 # the writer ended first
+                    connection.close()
+                reader.join(2.0)
+                self.assertFalse(reader.is_alive(), "the reader never returned")
+                self.assertEqual(hub.drops, 1, "the session was dropped %d times"
+                                 % hub.drops)
+                connection.close()
+                try:
+                    client_end.close()
+                except OSError:
+                    pass
+
+
+class _CountingHub:
+    """The two hub calls a reader makes, counted."""
+
+    def __init__(self):
+        self.drops = 0
+        self._sessions = {}
+
+    def open(self, label=""):
+        session = _Session("s1")
+        self._sessions[session.sid] = session
+        return session
+
+    def drop(self, session):
+        if session.sid in self._sessions:
+            self.drops += 1
+            del self._sessions[session.sid]
+        session.gone = True
+
+    def unsubscribe(self, session, refs):
+        pass
+
+
+class _Session:
+    """The session surface a reader touches: `sid`, `gone`, `say`."""
+
+    def __init__(self, sid):
+        self.sid, self.gone, self.said = sid, False, []
+
+    def say(self, frame):
+        self.said.append(frame)
+
+
+class _NoBlocks:
+    """A block runtime the reader never needs (it only subscribes/unsubscribes)."""
+
+    def has(self, block_id):
+        return False
+
+    def want(self, block_id):
+        pass
+
+
 class ReaderTests(unittest.TestCase):
 
     def test_a_reader_over_a_stalled_frame_drops_its_subscriber(self):

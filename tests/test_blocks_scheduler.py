@@ -237,7 +237,12 @@ class DeadlineTests(unittest.TestCase):
     """3. A build past its deadline reports once; a late result is accepted."""
 
     def test_a_late_build_reports_a_timeout_once_and_is_still_accepted(self):
-        """`error/timeout` once, then the value lands and the frame goes out."""
+        """`error/timeout` once, then the value lands and the frame goes out.
+
+        The late result is awaited on the hub's own record through `settle` (an
+        event poll under a ceiling), never on a fixed sleep: `pool.shutdown`
+        joins the build thread, so the only wait left is the bookkeeping.
+        """
         release = threading.Event()
         ticks = {"now": 0.0}
 
@@ -259,14 +264,10 @@ class DeadlineTests(unittest.TestCase):
         self.assertEqual(len(hub.errors), 1, "the timeout was reported twice")
         self.assertEqual(store.get("b.a").error["code"], "timeout")
         release.set()
-        deadline = 5
-        while not hub.published and deadline:
-            import time
-            time.sleep(0.01)
-            deadline -= 1
-        self.assertTrue(hub.published, "the late result was dropped")
+        pool.shutdown(wait=True)                    # the build thread has returned
+        self.assertTrue(settle(lambda: bool(hub.published), 5.0),
+                        "the late result was dropped")
         self.assertIsNone(store.get("b.a").error)
-        pool.shutdown(wait=True)
 
 
 class RetryTests(unittest.TestCase):

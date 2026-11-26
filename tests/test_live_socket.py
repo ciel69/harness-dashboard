@@ -445,19 +445,30 @@ class BadRequestTests(SocketCase):
         self.wait_for(sock, "block", "meta.shell")
 
     def test_a_message_over_the_cap_closes_with_1009(self):
-        """Over 64 KiB the transport closes; the frame never reaches the router."""
+        """Over 64 KiB the transport closes; the frame never reaches the router.
+
+        The payload is a *valid* `subscribe` filled out past the cap, so a
+        server that truncated it to 64 KiB would parse a prefix and answer an
+        error frame instead. The only acceptable answer is `close 1009`, with no
+        `error` in between - refused whole, never spliced.
+        """
         sock, _hello = self.upgraded()
-        body = b"x" * (live_protocol.MAX_CLIENT_MESSAGE + 1)
+        filler = "x" * (live_protocol.MAX_CLIENT_MESSAGE + 1)
+        body = json.dumps({"op": "subscribe",
+                           "blocks": [{"id": "meta.shell", "pad": filler}]}).encode()
         try:
             self.send(sock, body)
         except OSError:
-            pass
+            pass                            # the server may close under the writer
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             opcode, payload = self.frame(sock)
             if opcode == ws.CLOSE:
                 self.assertEqual(struct.unpack("!H", payload[:2])[0], 1009)
                 return
+            if opcode == ws.TEXT:
+                self.fail("an over-cap message was parsed: %r"
+                          % payload[:80])
         self.fail("no close frame after an oversize message")
 
 
@@ -513,6 +524,105 @@ class UpgradeTests(SocketCase):
             leftover = b""
         self.assertEqual(leftover, b"", "a HEAD answered with a body")
 
+    def test_head_is_detected_from_the_request_line_not_only_from_the_flag(self):
+        """`is_head` reads the method the handler parsed: a real HEAD is a HEAD.
+
+        The route refuses a HEAD before the flag matters, so the detection is
+        tested where it actually decides - the `requestline` of a live request -
+        and a double without the attribute still resolves through the request
+        line rather than reading a flag nobody set.
+        """
+        from harness.app.handlers import live as live_mod
+
+        class Line:
+            def __init__(self, requestline):
+                self.requestline = requestline
+
+        self.assertTrue(live_mod.is_head(Line("HEAD /api/live HTTP/1.1")))
+        self.assertFalse(live_mod.is_head(Line("GET /api/live HTTP/1.1")))
+        self.assertTrue(live_mod.is_head(Line("HEAD /api/live HTTP/1.0")))
+        # A double carrying only the bare method resolves the same way.
+        class Command:
+            command = "HEAD"
+        self.assertTrue(live_mod.is_head(Command()))
+
+
+class RevisionMatchTests(SocketCase):
+    """A frame says which revision it means, and carries that revision's data."""
+
+    def test_a_frame_names_the_revision_its_data_was_computed_over(self):
+        """The pair `(revision, frame)` is taken from one entry, never split.
+
+        The gate's case: the store is written again while a frame is being
+        built. `_snapshot` reads the entry once and `frame_of` splices that
+        entry's own bytes, so a frame naming revision N always carries the data
+        N was computed over - a late `put` becomes the *next* frame, not a
+        splice into this one.
+        """
+        sock, _hello = self.upgraded()
+        self.send(sock, {"op": "subscribe", "blocks": [{"id": "overview.kpi"}]})
+        first = self.wait_for(sock, "block", "overview.kpi")
+        # A rebuild between two writes: the frame the client next receives must
+        # name the newer revision *and* carry the newer data.
+        self.blocks.store.put("overview.kpi", Result({"summary": {"counts": {"rows": 7}}}))
+        entry = self.blocks.store.get("overview.kpi")
+        self.blocks.hub.publish("overview.kpi",
+                                self.blocks.frame_of("overview.kpi", entry),
+                                entry.revision)
+        second = self.wait_for(sock, "block", "overview.kpi")
+        self.assertNotEqual(second["revision"], first["revision"])
+        self.assertEqual(second["data"], {"summary": {"counts": {"rows": 7}}},
+                         "the frame's data is not the value its revision names")
+        self.assertEqual(second["revision"],
+                         self.blocks.store.get("overview.kpi").revision,
+                         "the frame's revision is not the one the store holds")
+
+
+class BusyTests(SocketCase):
+    """No block runtime in this process: `/api/live` says so instead of guessing."""
+
+    def test_the_route_answers_503_when_the_process_has_no_blocks(self):
+        """A context without `blocks` refuses with 503/`kind: blocks`, not a 101."""
+        context = web.context_for({})           # blocks unset, as `cli.py` builds it
+        server = web.make_server("127.0.0.1", 0, context)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+            self.sockets.append(sock)
+            sock.sendall(b"GET /api/live HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                         b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                         b"Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                         % (port, RFC_KEY.encode()))
+            head = b""
+            while b"\r\n\r\n" not in head:
+                piece = sock.recv(65536)
+                if not piece:
+                    break
+                head += piece
+            self.assertIn(b" 503 ", head.split(b"\r\n", 1)[0], head)
+            body = head.partition(b"\r\n\r\n")[2]
+            while len(body) < int(_content_length(head) or 0):
+                piece = sock.recv(65536)
+                if not piece:
+                    break
+                body += piece
+            self.assertEqual(json.loads(body.decode("utf-8"))["kind"], "blocks")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=10)
+
+
+def _content_length(head):
+    """The `Content-Length` of a response head, as text, or `None`."""
+    for line in head.split(b"\r\n"):
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            return value.strip().decode("ascii")
+    return None
+
 
 class OriginTests(SocketCase):
     """The upgrade is loopback-only: a foreign origin or host is refused with 403."""
@@ -541,6 +651,46 @@ class OriginTests(SocketCase):
         """DNS rebinding arrives under the attacker's host: only loopback is ours."""
         sock, head = self.connect(headers={"Host": "evil.example"})
         self.assertIn(b" 403 ", head.split(b"\r\n", 1)[0], head)
+
+
+class BindRuleTests(unittest.TestCase):
+    """`origin_problem` compares `Host` against the configured bind, not a constant."""
+
+    @staticmethod
+    def problem(host_header, bind, origin=None, port=8080):
+        """One `origin_problem` call over a request double and a bound context."""
+        from types import SimpleNamespace
+        from harness.app.handlers import live as live_mod
+
+        headers = {"Host": host_header}
+        if origin is not None:
+            headers["Origin"] = origin
+        request = SimpleNamespace(headers=headers,
+                                  server=SimpleNamespace(server_address=("0.0.0.0", port)))
+        return live_mod.origin_problem(request, SimpleNamespace(host=bind))
+
+    def test_a_loopback_bind_accepts_every_loopback_spelling(self):
+        """The four ways a browser reaches the same loopback server are one server."""
+        for name in ("127.0.0.1", "localhost", "LOCALHOST", "[::1]"):
+            with self.subTest(name=name):
+                self.assertIsNone(self.problem("%s:8080" % name, "127.0.0.1"))
+
+    def test_a_non_loopback_bind_refuses_host_127_0_0_1(self):
+        """Bound to a LAN address, a request naming `127.0.0.1` is not this server."""
+        self.assertIsNotNone(self.problem("127.0.0.1:8080", "192.168.1.20"))
+
+    def test_a_non_loopback_bind_accepts_its_own_name_case_insensitively(self):
+        """The bind is compared case-insensitively, so its own host is accepted."""
+        self.assertIsNone(self.problem("Server.LAN:8080", "server.lan"))
+        self.assertIsNone(self.problem("http://server.lan:8080", "server.lan",
+                                       origin="http://server.lan:8080"))
+        self.assertIsNotNone(self.problem("other.lan:8080", "server.lan"))
+
+    def test_the_port_is_always_compared(self):
+        """A loopback name on the wrong port is a different server."""
+        self.assertIsNotNone(self.problem("127.0.0.1:8081", "127.0.0.1"))
+        self.assertIsNotNone(self.problem("127.0.0.1:8080", "127.0.0.1",
+                                          origin="http://127.0.0.1:9"))
 
 
 class LargeFrameTests(SocketCase):
