@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Owner test for the scheduler: `app/blocks/scheduler.py`.
+
+`.opencode/specs/live-dashboard/tasks.md` task 1, the scheduler half:
+
+    py -3 tests/test_blocks_scheduler.py
+
+Five behaviours, one test each. `tick()` is synchronous and thread-free on
+purpose (`start()` is a thread around it), so every case drives a pass by hand
+and no test sleeps for a poll interval.
+
+1. **changes merge** - a change seen while a block is building is one more build
+   afterwards, never two (property P3);
+2. **two lanes** - a `slow=True` collector never occupies a fast worker
+   (requirement 3.3);
+3. **the deadline** - a build past its budget reports `error/timeout` once and a
+   late result is still accepted (requirement 3.7);
+4. **the retry ladder** - a failed build is reported once and retried at
+   15/30/60/120 s, or at once on a fingerprint change (requirement 3.8);
+5. **a clock bucket is not a frame** - a minute moving over unchanged files is a
+   rebuild and zero frames (requirements 3.4, 9.4).
+
+The doubles are the design's: the registry is a stub with `get/ids/warm_ids`,
+the reads answer `fingerprint(label)`, the hub counts sessions and records every
+publish, and the store is the real one (its revision rule is what decides a
+frame, so faking it would test nothing).
+
+Stdlib only, no network, no writes.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import sys
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from harness.app.blocks import scheduler as sched_mod  # noqa: E402
+from harness.app.blocks.scheduler import Scheduler  # noqa: E402
+from harness.app.blocks.store import BlockStore  # noqa: E402
+
+NOW = dt.datetime(2026, 11, 26, 10, 0, 0, tzinfo=dt.timezone.utc)
+
+
+class Result:
+    def __init__(self, data, warnings=()):
+        self.data = data
+        self.warnings = tuple(warnings)
+
+
+class Descriptor:
+    """The design's duck-typed descriptor: `id`, `needs`, `collector`, `clock`."""
+
+    def __init__(self, block_id, collector, needs=("ledger",), clock="none", slow=False):
+        self.id = block_id
+        self.needs = tuple(needs)
+        self.collector = collector
+        self.clock = clock
+        self.slow = slow
+        self.deadline = None
+        self.warm = False
+        self.inline = False
+        self.carries = (block_id,)
+
+
+class Registry:
+    def __init__(self, descriptors, warm=()):
+        self._by_id = {item.id: item for item in descriptors}
+        self._warm = set(warm)
+        self._order = [item.id for item in descriptors]
+
+    def get(self, block_id):
+        return self._by_id.get(block_id)
+
+    def has(self, block_id):
+        return block_id in self._by_id
+
+    def ids(self):
+        return list(self._order)
+
+    def warm_ids(self):
+        return [one for one in self._order if one in self._warm]
+
+
+class Reads:
+    """A read set: each label's fingerprint a mutable cell a test moves."""
+
+    def __init__(self, **labels):
+        self.fingerprints = dict(labels)
+        self.probes = 0
+
+    def fingerprint(self, label):
+        self.probes += 1
+        return self.fingerprints.get(label)
+
+
+class HubStub:
+    def __init__(self):
+        self.published = []
+        self.errors = []
+        self.sessions = 1
+
+    def count(self):
+        return self.sessions
+
+    def wanted(self):
+        return {"b.a"}
+
+    def publish(self, block_id, frame, revision=None):
+        self.published.append((block_id, revision, frame))
+        return 1
+
+    def publish_error(self, block_id, frame):
+        self.errors.append((block_id, frame))
+        return 1
+
+
+def scheduler_for(descriptors, reads, hub=None, at=NOW, now=None, warm=()):
+    """A scheduler whose clock is fixed and whose lanes are real pools.
+
+    The lanes are pools (not an inline call) because the scheduler's contract is
+    asynchronous: "a change during a build" is only observable if the build is
+    on another thread. Each pool is one worker, and `tick()` returns before the
+    build has necessarily run - a test waits on the store.
+    """
+    hub = hub or HubStub()
+    store = BlockStore()
+    clock = lambda: at  # noqa: E731 - one fixed instant, a test moves it by hand
+    sched = Scheduler(Registry(descriptors, warm=warm), reads, store, hub,
+                      clock=clock, now=now or (lambda: 0.0))
+    sched._pools = (ThreadPoolExecutor(1), ThreadPoolExecutor(1))
+    sched._owned = sched._pools
+    return sched, store, hub
+
+
+def settle(predicate, seconds=5.0):
+    """Wait for `predicate()` to be true, or fail the test's assumption."""
+    import time
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return False
+
+
+class MergeTests(unittest.TestCase):
+    """1. A change during a build is one more build, not two."""
+
+    def test_changes_during_a_build_merge_into_one_repeat(self):
+        """A build that changes the source twice still gets exactly one repeat."""
+        reads = Reads(ledger=(1, 10))
+        calls = []
+        inside = threading.Event()
+        release = threading.Event()
+
+        def collector(context):
+            calls.append(len(calls))
+            if len(calls) == 1:
+                reads.fingerprints["ledger"] = (2, 20)      # source moves mid-build
+                inside.set()
+                release.wait(5)                             # pass sees the flight
+            return Result({"n": len(calls)})
+
+        descriptor = Descriptor("b.a", collector)
+        sched, store, hub = scheduler_for([descriptor], reads)
+        sched.tick()
+        self.assertTrue(inside.wait(5), "the build never started")
+        sched.tick()                                        # in flight: dirty
+        reads.fingerprints["ledger"] = (3, 30)
+        sched.tick()                                        # still in flight: dirty
+        release.set()
+        self.assertTrue(settle(lambda: len(calls) == 2), "the change did not merge")
+        sched.tick()
+        self.assertEqual(len(calls), 2, "a settled source built again")
+        revisions = [item[1] for item in hub.published]
+        self.assertEqual(revisions, sorted(set(revisions)), "a repeated revision framed")
+
+
+class LaneTests(unittest.TestCase):
+    """2. A slow collector never occupies a fast worker."""
+
+    def test_a_slow_collector_waits_for_the_slow_lane(self):
+        """The slow lane blocks; the fast lane still finishes its own block."""
+        release = threading.Event()
+
+        def slow(context):
+            release.wait(5)
+            return Result({"slow": True})
+
+        def fast(context):
+            return Result({"fast": True})
+
+        reads = Reads(ledger=(1, 1), rules=(1, 1))
+        descriptors = [Descriptor("b.a", fast, needs=("ledger",)),
+                       Descriptor("b.slow", slow, needs=("rules",), slow=True)]
+        hub = HubStub()
+        hub.wanted = lambda: {"b.a", "b.slow"}
+        sched, store, _ = scheduler_for(descriptors, reads, hub=hub)
+        slow_pool = ThreadPoolExecutor(1)
+        sched._pools = (ThreadPoolExecutor(1), slow_pool)
+        sched.tick()
+        deadline = 5
+        import time
+        while store.get("b.a") is None and deadline:
+            time.sleep(0.01)
+            deadline -= 1
+        self.assertIsNotNone(store.get("b.a"), "a slow build held the fast lane")
+        self.assertIsNone(store.get("b.slow"))
+        release.set()
+        slow_pool.shutdown(wait=True)
+        self.assertIsNotNone(store.get("b.slow"))
+
+
+class DeadlineTests(unittest.TestCase):
+    """3. A build past its deadline reports once; a late result is accepted."""
+
+    def test_a_late_build_reports_a_timeout_once_and_is_still_accepted(self):
+        """`error/timeout` once, then the value lands and the frame goes out."""
+        release = threading.Event()
+        ticks = {"now": 0.0}
+
+        def collector(context):
+            release.wait(5)
+            return Result({"late": True})
+
+        reads = Reads(ledger=(1, 1))
+        descriptor = Descriptor("b.a", collector)
+        descriptor.deadline = 30.0
+        sched, store, hub = scheduler_for([descriptor], reads,
+                                          now=lambda: ticks["now"])
+        pool = ThreadPoolExecutor(1)
+        sched._pools = (ThreadPoolExecutor(1), pool)
+        sched.tick()
+        ticks["now"] = 31.0
+        sched.check_deadlines()
+        sched.check_deadlines()
+        self.assertEqual(len(hub.errors), 1, "the timeout was reported twice")
+        self.assertEqual(store.get("b.a").error["code"], "timeout")
+        release.set()
+        deadline = 5
+        while not hub.published and deadline:
+            import time
+            time.sleep(0.01)
+            deadline -= 1
+        self.assertTrue(hub.published, "the late result was dropped")
+        self.assertIsNone(store.get("b.a").error)
+        pool.shutdown(wait=True)
+
+
+class RetryTests(unittest.TestCase):
+    """4. A failure is reported once and retried on the ladder."""
+
+    def test_a_failure_reports_once_and_retries_on_the_ladder(self):
+        """Same error twice is one frame; the first rung waits 15 s, a change retries now."""
+        reads = Reads(ledger=(1, 1))
+        clock = {"now": 0.0}
+        calls = []
+
+        def collector(context):
+            calls.append(clock["now"])
+            raise RuntimeError("boom")
+
+        descriptor = Descriptor("b.a", collector)
+        sched, store, hub = scheduler_for([descriptor], reads, now=lambda: clock["now"])
+        sched.tick()
+        self.assertTrue(settle(lambda: len(calls) == 1), "the failed build never ran")
+        sched.tick()                                # settled, and inside the first rung
+        self.assertEqual(len(calls), 1, "a failed block rebuilt before its retry")
+        self.assertEqual(len(hub.errors), 1)
+        self.assertEqual(store.get("b.a").error["code"], "collector_failed")
+        clock["now"] = 16.0                         # past 15 s: the ladder retries
+        sched.tick()
+        self.assertTrue(settle(lambda: len(calls) == 2), "the ladder did not retry at 16 s")
+        self.assertEqual(len(hub.errors), 1, "the same error framed twice")
+        clock["now"] = 47.0                         # rungs 15, 30, 60: the next is at 46
+        sched.tick()
+        self.assertTrue(settle(lambda: len(calls) == 3), "the second rung did not open")
+        self.assertEqual(sched._state["b.a"]["backoff"], 3)
+
+
+class BucketTests(unittest.TestCase):
+    """5. A clock bucket rebuilds without a frame when the data did not move."""
+
+    def test_a_minute_passing_is_a_rebuild_and_no_frame(self):
+        """`clock="minute"`: two builds over unchanged files, zero frames."""
+        reads = Reads(ledger=(1, 1))
+        clock = {"at": NOW}
+        calls = []
+
+        def collector(context):
+            calls.append(clock["at"])
+            return Result({"rows": [1, 2, 3]})
+
+        descriptor = Descriptor("b.a", collector, clock="minute")
+        hub = HubStub()
+        store = BlockStore()
+        sched = Scheduler(Registry([descriptor]), reads, store, hub,
+                          clock=lambda: clock["at"], now=lambda: 0.0)
+        sched._pools = (ThreadPoolExecutor(1), ThreadPoolExecutor(1))
+        sched.tick()
+        self.assertTrue(settle(lambda: len(hub.published) == 1), "the first build failed")
+        clock["at"] = NOW + dt.timedelta(minutes=1)
+        sched.tick()
+        self.assertTrue(settle(lambda: len(calls) == 2), "the minute did not rebuild")
+        self.assertEqual(len(hub.published), 1, "an unchanged revision sent a frame")
+        clock["at"] = NOW + dt.timedelta(days=1)
+        sched.tick()
+        self.assertTrue(settle(lambda: len(calls) == 3), "the day did not rebuild")
+        self.assertEqual(len(hub.published), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

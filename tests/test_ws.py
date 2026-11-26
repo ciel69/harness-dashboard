@@ -479,7 +479,7 @@ class FrameTests(unittest.TestCase):
 
     # -- 21. the deadline holds *inside* a frame ---------------------------- #
 
-    def test_a_large_frame_dribbled_past_the_deadline_is_refused(self):
+    def test_a_frame_dribbled_past_the_deadline_is_refused(self):
         """A 1 MiB frame dribbled in ends at the deadline, not at its last byte.
 
         `settimeout` once per frame would let the payload arrive for as long as
@@ -511,9 +511,33 @@ class FrameTests(unittest.TestCase):
                         "the per-read recompute did not hold")
         sender.join(timeout=5)
 
+    # -- 23. a write is not bounded by the read timeout --------------------- #
+
+    def test_the_write_deadline_bounds_sendall_and_survives_a_later_read_timeout(self):
+        """`sendall` is bounded by `WRITE_TIMEOUT` on its own descriptor.
+
+        `recv` moves the read timeout on `Connection.sock` before every read; the
+        write half is a separate descriptor (`sock.dup()`) whose 10 s deadline is
+        what bounds a send. A read timeout therefore cannot become a write
+        deadline, and a `sendall` that fails on it answers `False` instead of
+        reporting a half-written frame as sent.
+        """
+        self.assertIsNone(self.connection.recv(idle_timeout=0.05))  # moves the read timeout
+        self.assertLess(self.connection.sock.gettimeout(), 1.0,
+                        "the read timeout did not move")
+        self.assertIsNot(self.connection._wsock, self.connection.sock,
+                         "the write half shares the read descriptor")
+        self.assertEqual(self.connection._wsock.gettimeout(), ws.WRITE_TIMEOUT)
+        # A write after the peer left is a broken connection, and it says so.
+        self.client_end.close()
+        for _ in range(4):
+            if not self.connection.send_bytes(b"x" * 4096):
+                return
+            time.sleep(0.02)
+        self.assertTrue(self.connection.closed, "a dead peer never failed the write")
+
 
 class ReaderTests(unittest.TestCase):
-    """The read side on its own thread: what a socket that stops does to the bus."""
 
     def test_a_reader_over_a_stalled_frame_drops_its_subscriber(self):
         """A frame of two header bytes and then silence ends the reader, not the bus.
