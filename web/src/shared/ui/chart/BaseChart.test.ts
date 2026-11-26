@@ -257,10 +257,13 @@ describe("BaseChart: the one road to ECharts", () => {
     const host = wrapper.find(".chart").element as HTMLElement;
     expect(host.style.width).toBe("320px");
     expect(host.style.height).toBe("180px");
-    // Production has no `size`: the style stays out of the element entirely.
+    // Production has no `size`: the host takes the component's own default box.
+    // A chart mounted into a zero-height element draws nothing, which is exactly
+    // how this dashboard once shipped blank, so the default is asserted here.
     const bare = mount(BaseChart, { props: { option: lineOption("tasks"), state: "ok" } });
     await nextTick();
-    expect((bare.find(".chart").element as HTMLElement).style.width).toBe("");
+    expect((bare.find(".chart").element as HTMLElement).style.width).toBe("100%");
+    expect((bare.find(".chart").element as HTMLElement).style.height).toBe("260px");
     expect(bare.find("svg").exists()).toBe(true);
 
     wrapper.unmount();
