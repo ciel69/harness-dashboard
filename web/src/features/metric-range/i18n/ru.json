@@ -1,0 +1,8 @@
+{
+  "obs.range.label": "Период",
+  "obs.range.refresh": "Обновить",
+  "obs.range.period.1h": "1 ч",
+  "obs.range.period.6h": "6 ч",
+  "obs.range.period.24h": "24 ч",
+  "obs.range.period.7d": "7 д"
+}
