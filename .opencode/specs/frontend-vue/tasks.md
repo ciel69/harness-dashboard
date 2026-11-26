@@ -239,7 +239,7 @@ Mode: stabilize
   - Что: «Правила» — `rules[]`, `summary.violations.byRule[]`, последний `reviews[].decide[]`; «Evals» — `evals[]`, `orcaSpaces[]`, `evalTasks[]`, блок запуска на `useEvalRun` (задача 16), прогресс, отмена; «Ревью» — последний отчёт (`history`, `propose`, `decide`, `revert`, `regressions`, `markdown`) и сводка `summary.evals`/`workP90`/`fixShare`. Тексты и поля — как в легаси.
   - Приёмка: `npx vitest run web/src/pages/rules web/src/pages/evals web/src/pages/review` — код 0 (страницы с `@golden/state.json`: три правила, один прогон, один отчёт; **отрицательные**: `allowRun === false` → кнопки запуска нет; `evals = []` и `reviews = []` → пустые состояния; `orcaSpaces === '<volatile>'` → страница отрисована, список пуст); `node scripts/check-fsd.mjs` — код 0; `npm run typecheck` — код 0.
 
-- [~] 23. Переключение: `index.html`, удаление легаси, статические маршруты
+- [x] 23. Переключение: `index.html`, удаление легаси, статические маршруты
   - _Type: backend_
   - _Requirements: 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7_
   - _Tests: mvp_
@@ -250,7 +250,7 @@ Mode: stabilize
     `tests/telemetry-links.test.mjs` удалён, а не переписан на бандл: встроенного `GRAFANA_BASE` в `dist/app.js` больше нет — адрес приходит клиенту из `GET /api/otel/config` (`useGrafanaBase`),
     `typeof`-защиту и формы ссылок держит `web/src/app/grafana-links.test.ts`, подстановку значения — `tests/test_build_vue.py`.
 
-- [~] 24. Документация: `docs/frontend.md` и `README.md`
+- [x] 24. Документация: `docs/frontend.md` и `README.md`
   - _Type: docs_
   - _Requirements: 14.1, 14.2, 14.3_
   - _Tests: no_

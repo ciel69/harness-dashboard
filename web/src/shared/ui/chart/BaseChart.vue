@@ -90,10 +90,16 @@ let observer: ResizeObserver | null = null;
 const failed = ref(false);
 
 /* `size` is a test's box, not a style preference: it pins the host so a chart
- * can be laid out in jsdom, where there is no ClientRect. */
+ * can be laid out in jsdom, where there is no ClientRect. In the browser the
+ * host needs a real height or ECharts has nothing to draw into: a chart box
+ * with `height: 0` renders an empty panel, which is exactly how the whole
+ * overview shipped once. 260 px is the one default; a page that needs another
+ * height sets it on its own wrapper. */
+const DEFAULT_HEIGHT_PX = 260;
+
 const hostStyle = computed(() =>
   props.size === undefined
-    ? undefined
+    ? { width: "100%", height: `${DEFAULT_HEIGHT_PX}px` }
     : { width: `${props.size.width}px`, height: `${props.size.height}px` },
 );
 
@@ -249,3 +255,24 @@ defineExpose({
   getInstance: (): EChartsType | null => instance,
 });
 </script>
+
+<style scoped>
+/* The host fills the box ECharts is told about: without a width and height a
+ * chart mounts into a 0x0 element and draws nothing at all. */
+.chart {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.chart__host {
+  width: 100%;
+  height: 100%;
+}
+
+.chart__informer {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--muted, #8aa0b4);
+}
+</style>
