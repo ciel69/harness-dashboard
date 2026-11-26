@@ -5,9 +5,9 @@
 // The port keeps the legacy reading rules (`src/charts/spend.js`): only a
 // measured day gets solid parts, a part counts when it is finite and above
 // zero, and an unmeasured day is an outline at its total height when the
-// server carried one - a marker, not a claim. The colors are the page tokens
-// from `styles.css`, spelled as hex because an ECharts series is drawn by the
-// chart, not styled by the page's CSS variables.
+// server carried one - a marker, not a claim. The colors are the app tokens,
+// spelled as hex because an ECharts series is drawn by the chart, not styled
+// by the page's CSS variables.
 //
 // The sentences are the caller's (`SpendTexts`), so the model stays pure data
 // shaping and the i18n keys live in the component - same split as task 13's

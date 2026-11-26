@@ -207,8 +207,8 @@ function cellStyle(kind: CoverageCellState): Record<string, string> {
 </script>
 
 <style scoped>
-/* Palette values are the app tokens (styles.css :root; the token files land
-   with the app-shell task): --muted #93a4b8, --dim #7d8fa3, --radius-sm 6px.
+/* Palette values are the app tokens (`tokens.css` `:root`): --muted #93a4b8,
+   --dim #7d8fa3, --radius-sm 6px.
    Cell colors come from CELL_STYLE_PALETTE in the script, so the reading
    table and the canvas cannot drift apart.
    Motion: exactly one transition - a 150 ms color ease (the tokens'

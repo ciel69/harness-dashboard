@@ -673,8 +673,8 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* The run panel, the matrix and the spaces table, ported from the legacy
-   `styles.css` blocks this page owns ("page-level styling belongs to page
+/* The run panel, the matrix and the spaces table, ported from the legacy page
+   stylesheet's blocks this page owns ("page-level styling belongs to page
    slices", base.css). */
 
 .run-simple {

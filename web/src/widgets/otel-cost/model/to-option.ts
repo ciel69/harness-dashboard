@@ -5,7 +5,7 @@
 import type { PromSeries } from "@/shared/api";
 import type { EChartsOption } from "@/shared/ui/chart";
 
-// The page tokens from `/styles.css`, spelled as hex because an ECharts series
+// The app tokens, spelled as hex because an ECharts series
 // color is drawn by the chart, not styled by the page's CSS variables:
 // accent, pos, warn, overhead, teal, neg - so a currency keeps the palette the
 // surrounding dashboard already speaks.

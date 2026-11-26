@@ -10,9 +10,9 @@
 //      sentence renders;
 //   3. `createAppProviders()` builds the store and the router over the real
 //      page glob;
-//   4. the app mounts into `#app` - which the legacy `index.html` does not
-//      carry yet (task 23 adds it), so an absent host is a no-op, not an
-//      error: on this branch the page stays the legacy one until the switch.
+//   4. the app mounts into `#app`, the host `index.html` now carries; an absent
+//      host stays a no-op rather than an error, so a page without the mount
+//      point still loads instead of throwing.
 //
 // The stylesheets ride with the entry as they did in task 1: Vite extracts
 // them into `dist/app.css`, the third artefact of the server contract next

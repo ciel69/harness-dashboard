@@ -81,6 +81,26 @@ class StaticRouteTests(unittest.TestCase):
         self.addCleanup(stop)
         return server.server_address[1]
 
+    def serve_shipped(self):
+        """A server over the repository itself: the `index.html` that ships.
+
+        No temporary root here on purpose - the point of the two checks below is
+        the file and the route table that are actually committed.
+        """
+        context = web.context_for({}, allow_run=False, static=STATIC_FILES,
+                                  build_root=str(ROOT))
+        server = web.make_server("127.0.0.1", 0, context)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def stop():
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=10)
+
+        self.addCleanup(stop)
+        return server.server_address[1]
+
     def test_css_is_served_as_css(self):
         """The build's stylesheet is in the table with the CSS content type."""
         port = self.serve({"app.css": APP_CSS})
@@ -139,6 +159,39 @@ class StaticRouteTests(unittest.TestCase):
         self.assertIn(b'<script src="/app.js">', body)
         # The script the page names is the one the server answers with.
         self.assertEqual(request(port, "/app.js")[2], APP_JS)
+
+    def test_the_shipped_shell_is_the_vue_mount(self):
+        """`/` serves the committed `index.html`, and it is the Vue mount.
+
+        The legacy page carried its markup and its `data-i18n` keys in this
+        file; the client owns them now, so the shell is the stylesheet, the
+        mount point and the script and nothing else.
+        """
+        port = self.serve_shipped()
+        status, headers, body = request(port, "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["content-type"], "text/html; charset=utf-8")
+        text = body.decode("utf-8")
+        self.assertIn('<link rel="stylesheet" href="/app.css">', text)
+        self.assertIn('<div id="app"></div>', text)
+        self.assertIn('<script src="/app.js"></script>', text)
+        self.assertNotIn("data-i18n", text)
+        self.assertNotIn("styles.css", text)
+
+    def test_the_legacy_stylesheet_route_is_gone(self):
+        """`/styles.css` is an unknown route, not a file the table names.
+
+        `/app.css` at 503 is the build speaking; `/styles.css` must instead be
+        the router's 404 **with its route list**, which is what proves the table
+        no longer names it rather than the file happening to be absent.
+        """
+        port = self.serve_shipped()
+        status, _headers, body = request(port, "/styles.css")
+        self.assertEqual(status, 404)
+        payload = json.loads(body)
+        self.assertEqual(payload["error"], "not found: /styles.css")
+        self.assertIn("routes", payload)
+        self.assertNotIn("/styles.css", payload["routes"])
 
 
 if __name__ == "__main__":
