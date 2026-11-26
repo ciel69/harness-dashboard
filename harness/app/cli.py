@@ -32,6 +32,7 @@ import os
 import sys
 
 from harness.app import server as web
+from harness.app.blocks.runtime import BlockRuntime
 from harness.app.jobs import EvalJobs
 from harness.app.payload import _revision_roots, build_payload
 from harness.app.realtime.bus import Bus
@@ -129,16 +130,29 @@ def server_context(paths, host, allow_run, now=None, evals=None, otel=None):
     here too, one watcher and one bus for the process: `GET /api/events` streams
     from them, and a second watcher anywhere would be a second revision.
 
+    The block engine (`blocks/runtime.py`) is built here as well, and **once**:
+    the socket, the boot block and the scheduler all read the same registry,
+    store and hub, so a second one would be a second revision of every block.
+    Its hub takes `legacy_job_sink=bus.publish`, which is how a `job` frame still
+    reaches `/api/events` until task 19; the runner's one publisher is
+    `hub.publish_job` - the hub itself fans the envelope out to the live sessions
+    and forwards the same dict to the bus, so the CLI has one publisher, not two.
+    The scheduler is **not** started here: `main` starts it before
+    `serve_forever` and stops it in the `finally`, so a context built by a test
+    owns no thread.
+
     The bus is per context, so the runner must be too: when no runner is handed
     in a **fresh** `EvalJobs` is built for this context, never a shared one, and
     a runner that *is* handed in (the CLI's singleton) is re-attached to this
-    bus with `EvalJobs.attach` - always, so a second context in one process
-    cannot leave it publishing into the first server's stream.
+    context's hub with `EvalJobs.attach` - always, so a second context in one
+    process cannot leave it publishing into the first server's stream.
     """
     bus = Bus(clock=lambda: dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
+    blocks = BlockRuntime(paths, allow_run=allow_run, legacy_job_sink=bus.publish,
+                          clock=now)
     if evals is None:
         evals = EvalJobs()
-    evals.attach(bus.publish)
+    evals.attach(blocks.hub.publish_job)
     return web.context_for(
         paths,
         revision_roots=_revision_roots(paths["state_dir"]),
@@ -151,6 +165,7 @@ def server_context(paths, host, allow_run, now=None, evals=None, otel=None):
         now=now,
         watcher=Watcher(paths["db"], watched(paths["state_dir"])),
         bus=bus,
+        blocks=blocks,
         otel_bases=otel,
     )
 
@@ -256,14 +271,20 @@ def main(argv=None):
     print("  otel    /api/otel/* -> prometheus %s, tempo %s, grafana %s"
           % (ctx.otel_bases.get("prometheus", PROMETHEUS_BASE),
              ctx.otel_bases.get("tempo", TEMPO_BASE), GRAFANA_BASE))
+    # The warm set (`meta.shell` and `overview.*`) is built in the background
+    # from here, before the first request: `GET /` then serves the boot block
+    # out of memory instead of waiting for a collector.
+    ctx.blocks.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nstopped")
     finally:
         # A killed dashboard must not leave an eval process tree behind, nor a
-        # stream holding a subscriber: `bus.close()` wakes every open SSE loop.
+        # stream holding a subscriber: `bus.close()` wakes every open SSE loop,
+        # and the scheduler's thread and pools go with the process.
         EVAL_JOBS.cancel_all()
+        ctx.blocks.stop()
         ctx.bus.close()
         server.server_close()
     return 0
