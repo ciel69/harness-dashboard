@@ -1,0 +1,150 @@
+<!--
+  Widget «Ретраи» (R8.3, R7.1, R7.3):
+  Builds `increase` over the catalog's `retryCount` series via `retriesQuery`.
+  When Prometheus returns no points (the counter is `absent-until-event` or
+  empty), the view says «нет данных — серии пока нет» (en: «no data — no series
+  yet») — never «ретраев не было» and never a zero line: an absent series does
+  not prove an absent retry.
+-->
+<template>
+  <section class="panel otel-retries" data-widget="otel-retries">
+    <header class="panel-head">
+      <h2 class="otel-retries__title">{{ t("obs.retries.title") }}</h2>
+    </header>
+    <BaseChart
+      ref="chart"
+      :option="option"
+      :state="query.state.value"
+      :empty-text="t('obs.retries.noData')"
+      :unavailable-text="t('obs.retries.unavailable')"
+      :loading-text="t('obs.retries.loading')"
+      :group="group"
+      :size="size"
+    />
+  </section>
+</template>
+
+<script lang="ts">
+import type { PromSeries, Range } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { shortTime } from "@/shared/lib";
+import type { ChartSize, EChartsOption } from "@/shared/ui/chart";
+import type { SeriesMap } from "@/entities/otel";
+import type { Ref } from "vue";
+
+export interface OtelRetriesProps {
+  /** Time window for the range query (`Ref<Range>` or plain `Range`). */
+  range?: Range | Ref<Range>;
+  /** Catalog override for deterministic testing. */
+  catalog?: SeriesMap;
+  /** ECharts connection group. */
+  group?: string;
+  /** Fixed chart box for jsdom tests. */
+  size?: ChartSize;
+}
+
+/**
+ * Turns a non-empty `PromSeries[]` matrix into an ECharts line option.
+ * Returns `null` when there are no finite points, so `BaseChart` renders
+ * `EmptyState` rather than an empty axis or a fabricated zero line (R7.1, R7.2).
+ */
+export function toRetriesOption(seriesList: PromSeries[] | null): EChartsOption | null {
+  if (seriesList === null || seriesList.length === 0) return null;
+
+  const timestamps = new Set<number>();
+  const byTs = new Map<number, number>();
+
+  for (const s of seriesList) {
+    for (const [ts, raw] of s.values ?? []) {
+      const num = Number(raw);
+      if (!Number.isFinite(num)) continue;
+      timestamps.add(ts);
+      byTs.set(ts, (byTs.get(ts) ?? 0) + num);
+    }
+  }
+
+  if (timestamps.size === 0) return null;
+
+  const sortedTs = [...timestamps].sort((a, b) => a - b);
+  const categories = sortedTs.map((ts) => shortTime(ts * 1000));
+  const values: (number | null)[] = sortedTs.map((ts) => {
+    const val = byTs.get(ts);
+    return val === undefined ? null : val;
+  });
+
+  return {
+    tooltip: { trigger: "axis" },
+    grid: { left: 44, right: 16, top: 20, bottom: 28 },
+    xAxis: { type: "category", data: categories },
+    yAxis: { type: "value" },
+    series: [
+      {
+        name: t("obs.retries.series"),
+        type: "line",
+        connectNulls: false,
+        data: values,
+      },
+    ],
+  };
+}
+</script>
+
+<script setup lang="ts">
+import { computed, ref, unref } from "vue";
+
+import { retriesQuery, seriesMap } from "@/entities/otel";
+import { otelQueryRange } from "@/shared/api";
+import { registerMessages } from "@/shared/i18n";
+import { useRangeQuery } from "@/shared/lib";
+import { BaseChart, type EChartsType } from "@/shared/ui/chart";
+
+import en from "./i18n/en.json";
+import ru from "./i18n/ru.json";
+
+registerMessages("en", en);
+registerMessages("ru", ru);
+
+const DEFAULT_RANGE: Range = { start: 0, end: 21600, step: 90 };
+
+const props = withDefaults(defineProps<OtelRetriesProps>(), {
+  range: undefined,
+  catalog: undefined,
+  group: undefined,
+  size: undefined,
+});
+
+// The window the query reads: the caller's `Ref<Range>` when given, a plain
+// `Range` prop when given, the six-hour default otherwise - one computed over
+// `unref`, so a parent that swaps either form re-runs the query through the
+// same ref (`useRangeQuery` watches it).
+const rangeRef: Ref<Range> = computed(() => unref(props.range) ?? DEFAULT_RANGE);
+
+const activeCatalog = computed<SeriesMap>(() => props.catalog ?? seriesMap);
+
+const query = useRangeQuery(
+  (r: Range) => otelQueryRange(retriesQuery(activeCatalog.value, r.step), r),
+  { range: rangeRef },
+);
+
+const option = computed<EChartsOption | null>(() => {
+  if (query.state.value !== "ok") return null;
+  return toRetriesOption(query.data.value);
+});
+
+const chart = ref<InstanceType<typeof BaseChart> | null>(null);
+
+defineExpose({
+  getInstance(): EChartsType | null {
+    return chart.value?.getInstance() ?? null;
+  },
+  refresh(): Promise<void> {
+    return query.refresh();
+  },
+});
+</script>
+
+<style scoped>
+.otel-retries__title {
+  margin: 0;
+}
+</style>

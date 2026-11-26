@@ -1,0 +1,11 @@
+{
+  "obs.sessions.title": "Sessions",
+  "obs.sessions.dim.agent": "agent",
+  "obs.sessions.dim.model": "model",
+  "obs.sessions.dim.runtime": "runtime",
+  "obs.sessions.dimDisabled": "{dim}: not in catalog labels",
+  "obs.sessions.noData": "no data",
+  "obs.sessions.unavailable": "metrics unavailable",
+  "obs.sessions.loading": "loading…",
+  "obs.sessions.unlabeled": "unlabeled"
+}

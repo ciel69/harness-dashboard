@@ -1,0 +1,7 @@
+{
+  "obs.ttft.title": "TTFT",
+  "obs.ttft.absent": "продьюсер не отдаёт TTFT",
+  "obs.ttft.noData": "нет данных",
+  "obs.ttft.unavailable": "метрики недоступны",
+  "obs.ttft.loading": "загрузка…"
+}
