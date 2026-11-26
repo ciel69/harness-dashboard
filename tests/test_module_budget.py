@@ -34,7 +34,13 @@ MAX_LINES = 400
 MAX_CLASSES = 3
 
 # Closed list: package-relative path -> reason and the wave that splits it.
-ALLOWED: dict[str, str] = {}
+ALLOWED: dict[str, str] = {
+    "app/jobs.py": (
+        "461 lines: the terminal job frame (output_tail) added by the otel work and the "
+        "realtime task-7 job events both land here; the split belongs to the realtime wave "
+        "that owns the job lifecycle, not to the frontend rebuild"
+    ),
+}
 
 
 def _rel(root: Path, path: Path) -> str:
