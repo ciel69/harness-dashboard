@@ -1,0 +1,491 @@
+<!--
+  The «Ревью» view (frontend-vue item 22): the newest harness review, ported
+  panel by panel from `renderReview` in `src/main.js`.
+
+  The report's own blocks, each in its bucket with a count chip (red where a
+  count means trouble): `history` as the four stat cards, `propose`, `decide`
+  (the table the Rules page's verdicts came from), `revert` with the revoke
+  commands, `regressions`, and `markdown` - named in the head as the file the
+  JSON was written with, and read through `parsed.nextActions` for the
+  "What next" list. The summary beside the report is the live half of the
+  legacy sentence: `summary.evals` says how many runs are recorded now, and a
+  report whose markdown carries no next actions falls back to the legacy
+  `derivedActions()` over `rules[]`, `summary.evals`, `summary.workP90` and
+  `summary.fixShare`.
+
+  Every block is read through the store's guards, so a board without
+  `summary`, `rules` or a review at all renders its quietest honest state
+  (Requirement 9.7) - the empty panel names the command that writes the
+  first report, with the reviews directory the legacy page named.
+
+  While no board has arrived (`data === null`) the page renders nothing at
+  all: the shell owns the loading chrome, and an empty view beats a lying one.
+-->
+<template>
+  <template v-if="board.data !== null">
+    <section v-if="review === null" class="panel empty-state">
+      <h3>{{ t("review.emptyTitle") }}</h3>
+      <p>{{ t("review.emptyBody") }}</p>
+      <div class="code-block">
+        <code>{{ reviewCommand }}</code>
+        <button type="button" class="copy-btn" :data-copy="reviewCommand" @click="onCopy">
+          {{ t("app.copy") }}
+        </button>
+      </div>
+      <p class="caption">{{ t("review.emptyFoot", { dir: reviewsDir }) }}</p>
+    </section>
+
+    <template v-else>
+      <section class="panel">
+        <header class="panel-head">
+          <h2>{{ latestTitle }}</h2>
+          <span class="muted mono">{{ fileLine }}</span>
+        </header>
+        <div class="review-grid">
+          <div v-for="stat in stats" :key="stat.label" class="stat">
+            <div class="k">{{ stat.label }}</div>
+            <div class="v">{{ stat.value }}</div>
+          </div>
+        </div>
+        <p class="caption">{{ historyCaption }}</p>
+        <p class="caption">{{ evalsCaption }}</p>
+      </section>
+
+      <section class="panel bucket">
+        <h3>{{ t("review.propose") }} <span class="chip chip-neutral">{{ propose.length }}</span></h3>
+        <ul v-if="propose.length > 0">
+          <li v-for="item in propose" :key="`${item.label}\u0000${item.count ?? ''}`">
+            <span class="mono">{{ item.label }}</span>
+            <span v-if="item.count !== null" class="dim"> · {{ item.count }}</span>
+          </li>
+        </ul>
+        <p v-else class="nothing">{{ t("review.nothingUncovered") }}</p>
+      </section>
+
+      <section class="panel bucket">
+        <h3>{{ t("review.decide") }} <span class="chip chip-neutral">{{ decide.length }}</span></h3>
+        <div v-if="decide.length > 0" class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ t("review.colRule") }}</th>
+                <th>{{ t("review.colStatus") }}</th>
+                <th class="num">{{ t("review.colBeforeAfter") }}</th>
+                <th>{{ t("review.colVerdict") }}</th>
+                <th class="num">{{ t("review.colNAfter") }}</th>
+                <th>{{ t("review.colReason") }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in decide" :key="row.id" :data-decision="row.id">
+                <td class="mono strong">{{ row.id }}</td>
+                <td class="dim">{{ row.status }}</td>
+                <td class="num">{{ row.before }} <span class="dim">→</span> {{ row.after }}</td>
+                <td><span class="chip" :class="row.verdictChip">{{ row.verdict }}</span></td>
+                <td class="num">{{ row.nAfter }}</td>
+                <td class="muted reason">{{ row.reason }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else class="nothing">{{ t("review.noDecisions") }}</p>
+      </section>
+
+      <section class="panel bucket">
+        <h3>
+          {{ t("review.revert") }}
+          <span class="chip" :class="revert.length > 0 ? 'chip-red' : 'chip-neutral'">{{ revert.length }}</span>
+        </h3>
+        <ul v-if="revert.length > 0">
+          <li v-for="item in revert" :key="item.id">
+            <span class="mono">{{ item.id }}</span>
+            <span v-if="item.reason !== ''"> — {{ item.reason }}</span>
+            <div class="code-block">
+              <code>{{ item.revoke }}</code>
+              <button type="button" class="copy-btn" :data-copy="item.revoke" @click="onCopy">
+                {{ t("app.copy") }}
+              </button>
+            </div>
+          </li>
+        </ul>
+        <p v-else class="nothing">{{ t("review.nothingToRevert") }}</p>
+      </section>
+
+      <section class="panel bucket">
+        <h3>
+          {{ t("review.regressions") }}
+          <span class="chip" :class="regressions.length > 0 ? 'chip-red' : 'chip-neutral'">{{ regressions.length }}</span>
+        </h3>
+        <div v-if="regressions.length > 0" class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ t("evals.colTask") }}</th>
+                <th>{{ t("evals.colRun") }}</th>
+                <th class="num">{{ t("evals.colMinutes") }}</th>
+                <th class="num">{{ t("evals.colCredits") }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in regressions" :key="`${item.task}\u0000${item.run}`">
+                <td class="mono">{{ item.task }}</td>
+                <td class="mono">{{ item.run }}</td>
+                <td class="num">{{ item.minutes }}</td>
+                <td class="num">{{ item.credits }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else class="nothing">{{ t("review.noRegressions") }}</p>
+      </section>
+
+      <section class="panel bucket">
+        <h3>{{ t("review.actions") }} <span class="chip chip-neutral">{{ actionsSource }}</span></h3>
+        <ol>
+          <li v-for="action in actions" :key="action">{{ action }}</li>
+        </ol>
+        <p v-if="moreFiles !== ''" class="caption">{{ moreFiles }}</p>
+      </section>
+    </template>
+  </template>
+</template>
+
+<script setup lang="ts">
+import { computed } from "vue";
+
+import { useAppState } from "@/entities/app-state";
+import { t } from "@/shared/i18n";
+import { DASH, int, moneyCell, num } from "@/shared/lib";
+
+/** A payload block as a record, or `{}` for anything that is not one. */
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** A string field, or `""` for anything else. */
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** The chip class a verdict gets - the legacy `VERDICT_CLASS` map, in full. */
+const VERDICT_CLASS: Record<string, string> = {
+  keep: "chip-green",
+  revert: "chip-red",
+  gathering: "chip-blue",
+  unmeasured: "chip-neutral",
+  "awaiting-probe": "chip-yellow",
+  unknown: "chip-neutral",
+};
+
+function chipClass(verdict: string): string {
+  return VERDICT_CLASS[verdict] ?? "chip-neutral";
+}
+
+/** A number the summary captions print, or `0` where the block says nothing. */
+function zeroFilled(value: unknown): number {
+  const n = board.asNumber(value);
+  return n === null ? 0 : n;
+}
+
+const board = useAppState();
+
+/** Every review file, oldest first; the newest one is the report. */
+const reviews = computed(() => board.asArray(board.data?.reviews));
+
+/** The newest review, or `null` before one lands. */
+const review = computed(() =>
+  reviews.value.length > 0 ? record(reviews.value[reviews.value.length - 1]) : null,
+);
+
+/** The newest review's `parsed` block, or `{}` when it carried none. */
+const parsed = computed(() => record(review.value?.parsed));
+
+/** `history` as the four stat cards - a missing number is a dash, never a zero. */
+interface StatView {
+  label: string;
+  value: string;
+}
+
+const stats = computed<StatView[]>(() => {
+  const history = record(review.value?.history);
+  return [
+    { label: t("review.statMerged"), value: int(history.merged) },
+    { label: t("review.statWorkP90"), value: `${num(history.workP90, 0)} ${t("unit.min")}` },
+    { label: t("review.statFix"), value: `${num(history.fixShare, 0)}%` },
+    { label: t("review.statViol"), value: int(history.violations) },
+  ];
+});
+
+/** The head: the review's own date line and the files it was written from. */
+const latestTitle = computed(() =>
+  t("review.latest", { date: text(review.value?.date) || t("review.undated") }),
+);
+
+const fileLine = computed(() => {
+  const markdownFile = text(record(review.value?.markdown).file);
+  const file = text(review.value?.file);
+  return markdownFile !== "" ? `${file} + ${markdownFile}` : file;
+});
+
+/** The history caption: the review's own line, or the legacy explanation. */
+const historyCaption = computed(() => {
+  const line = text(parsed.value.historyLine);
+  return line !== "" ? t("review.historyLine", { line }) : t("review.historyCaption");
+});
+
+/** Runs at review time against runs live now - the legacy two-sided sentence. */
+const evalsCaption = computed(() => {
+  const atReview = record(review.value?.evals);
+  const live = record(record(board.data?.summary).evals);
+  return t("review.evalsAtReview", {
+    runs: zeroFilled(atReview.runs),
+    rows: zeroFilled(atReview.rows),
+    liveRuns: zeroFilled(live.runs),
+    liveRows: zeroFilled(live.rows),
+  });
+});
+
+/** `propose`: the uncovered violations, with their occurrence counts. */
+interface ProposeView {
+  label: string;
+  count: string | null;
+}
+
+const propose = computed<ProposeView[]>(() =>
+  board.asArray(review.value?.propose).map((raw) => {
+    const item = record(raw);
+    return {
+      label: text(item.rule) || text(item.id) || JSON.stringify(item),
+      count:
+        item.count !== undefined ? t("review.occurrences", { n: String(item.count) }) : null,
+    };
+  }),
+);
+
+/** `decide`: the table the Rules page's verdicts come from. */
+interface DecideView {
+  id: string;
+  status: string;
+  before: string;
+  after: string;
+  verdict: string;
+  verdictChip: string;
+  nAfter: string;
+  reason: string;
+}
+
+const decide = computed<DecideView[]>(() =>
+  board.asArray(review.value?.decide).map((raw) => {
+    const entry = record(raw);
+    const verdict = text(entry.verdict) || "unknown";
+    return {
+      id: text(entry.id),
+      status: text(entry.status) || DASH,
+      before: entry.before === null || entry.before === undefined ? DASH : String(entry.before),
+      after: entry.after === null || entry.after === undefined ? DASH : String(entry.after),
+      verdict,
+      verdictChip: chipClass(verdict),
+      // The legacy check is `=== undefined`: an explicit null stays visible.
+      nAfter: entry.tasks_after === undefined ? DASH : String(entry.tasks_after),
+      reason: text(entry.reason),
+    };
+  }),
+);
+
+/** `revert`: what the report took back, each with its revoke command. */
+interface RevertView {
+  id: string;
+  reason: string;
+  revoke: string;
+}
+
+const revert = computed<RevertView[]>(() =>
+  board.asArray(review.value?.revert).map((raw) => {
+    const item = record(raw);
+    const id = text(item.id) || text(item.rule) || String(raw);
+    return { id, reason: text(item.reason), revoke: `harness-review.ps1 -Revoke ${id} -Apply` };
+  }),
+);
+
+/** `regressions`: the eval rows the report was written with. */
+interface RegressionView {
+  task: string;
+  run: string;
+  minutes: string;
+  credits: string;
+}
+
+const regressions = computed<RegressionView[]>(() =>
+  board.asArray(review.value?.regressions).map((raw) => {
+    const item = record(raw);
+    return {
+      task: text(item.task) || DASH,
+      run: text(item.run) || DASH,
+      minutes: num(item.minutes, 1),
+      credits: moneyCell(item.credits),
+    };
+  }),
+);
+
+/**
+ * The legacy `derivedActions`: what the registry and the summary say when the
+ * report's markdown named nothing. Each line reads a guarded block, so a
+ * board without `summary` pushes only what it can honestly claim.
+ */
+function derivedActions(): string[] {
+  const actions: string[] = [];
+  const rules = board.asArray(board.data?.rules);
+  const statusCount = (status: string): number =>
+    rules.filter((raw) => record(raw).status === status).length;
+  const legacy = statusCount("legacy");
+  const proposed = statusCount("proposed");
+  const active = statusCount("active");
+  if (legacy > 0) actions.push(t("action.legacy", { n: legacy }));
+  if (proposed > 0) actions.push(t("action.proposed", { n: proposed }));
+  if (active === 0) actions.push(t("action.noActive"));
+  // Absent is not zero: `noEvals` claims a baseline is missing only when the
+  // summary actually says no run is recorded.
+  if (board.asNumber(record(record(board.data?.summary).evals).runs) === 0) {
+    actions.push(t("action.noEvals"));
+  }
+  const workP90 = record(record(board.data?.summary).workP90);
+  if (workP90.status === "red") actions.push(t("action.workRed", { value: num(workP90.value, 1) }));
+  const fixShare = record(record(board.data?.summary).fixShare);
+  if (fixShare.status === "red") actions.push(t("action.fixRed", { value: num(fixShare.value, 1) }));
+  return actions;
+}
+
+/** The next actions: the report's own list when it has one, else the derived one. */
+const actions = computed<string[]>(() => {
+  const next = board.asArray(parsed.value.nextActions).map((action) => String(action));
+  return next.length > 0 ? next : derivedActions();
+});
+
+/** Which of the two sources the list came from - the chip beside the head. */
+const actionsSource = computed(() =>
+  board.asArray(parsed.value.nextActions).length > 0
+    ? t("review.fromMarkdown")
+    : t("review.derived"),
+);
+
+/** The caption under the actions when older files sit beside the newest. */
+const moreFiles = computed(() => {
+  if (review.value === null || reviews.value.length <= 1) return "";
+  return t("review.moreFiles", { n: reviews.value.length, date: text(review.value.date) });
+});
+
+/**
+ * The empty state's command: `harness-review.ps1`, located the way the legacy
+ * page located it - two path segments up from the ledger's file, then
+ * `scripts/`. A board with no `sources` names the bare script.
+ */
+const reviewCommand = computed(() => {
+  const ledger = text(record(board.data?.sources).ledger);
+  const stateDir = ledger.replace(/[\\/][^\\/]+$/, "");
+  const opencode = stateDir.replace(/[\\/][^\\/]+$/, "");
+  const script = opencode !== "" ? `${opencode}\\scripts\\harness-review.ps1` : "harness-review.ps1";
+  return `powershell -File ${script}`;
+});
+
+/** The reviews directory the empty state names. */
+const reviewsDir = computed(() => text(record(board.data?.sources).reviews));
+
+/** The legacy copy affordance: clipboard first, the code selected as a fallback. */
+async function onCopy(event: MouseEvent): Promise<void> {
+  const button = event.currentTarget;
+  if (!(button instanceof HTMLElement)) return;
+  const command = button.dataset["copy"] ?? "";
+  try {
+    await navigator.clipboard.writeText(command);
+    flash(button);
+  } catch {
+    selectCodeOf(button);
+  }
+}
+
+/** `flash`: the legacy 1.1 s confirmation swap on the button itself. */
+function flash(button: HTMLElement): void {
+  const original = button.textContent;
+  button.textContent = t("app.copied");
+  window.setTimeout(() => {
+    button.textContent = original;
+  }, 1100);
+}
+
+/** A host without a clipboard (or a non-secure origin) gets the text selected. */
+function selectCodeOf(button: HTMLElement): void {
+  try {
+    const code = button.parentElement?.querySelector("code");
+    if (code === null || code === undefined) return;
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    const selection = window.getSelection();
+    if (selection === null) return;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  } catch {
+    /* no selection support: the command is still on screen to copy by hand. */
+  }
+}
+</script>
+
+<style scoped>
+/* The stat grid and the buckets, ported from the legacy `styles.css` blocks
+   this page owns ("page-level styling belongs to page slices", base.css). */
+
+.review-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+@media (max-width: 900px) {
+  .review-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.stat {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+}
+.stat .k {
+  color: var(--dim);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.stat .v {
+  font-family: var(--mono);
+  font-size: 18px;
+  margin-top: 2px;
+}
+
+.bucket {
+  margin-bottom: 14px;
+}
+.bucket h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bucket ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.bucket li {
+  margin: 2px 0;
+}
+.nothing {
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.reason {
+  white-space: normal;
+  max-width: 420px;
+}
+</style>
