@@ -5,3 +5,8 @@ __pycache__/
 node_modules/
 dist/
 ops/otel/.env
+
+# OpenCode worktree configs are local (orca-orch writes .opencode/opencode.jsonc per
+# worktree); the specs under .opencode/specs/ belong to the repository.
+.opencode/*
+!.opencode/specs/

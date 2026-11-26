@@ -24,21 +24,27 @@ estimate when present (≈ sign appears), while sub-lines keep the measured spli
 line. The estimate is also shown in the task price column when available. See *The money block* and *Kiro
 credit valuation* for details.
 
-No frameworks, no CDN. Python 3 standard library server + vanilla HTML/CSS/JS, hand-built
-inline SVG charts. Works fully offline. The client is bundled with esbuild (see *Build the client*).
+No CDN. Python 3 standard library server plus a Vue 3 + TypeScript client in `web/`, built with
+Vite into `dist/`, charts drawn with ECharts. Works fully offline. Architecture, layers, commands
+and the "no data is not zero" rules are in [`docs/frontend.md`](docs/frontend.md).
 
 ## Build the client
 
 ```powershell
-npm install      # once: esbuild only
-npm run build    # app.js -> dist/app.js (+ .map) and dist/build.json
-npm run watch    # rebuild on every source change
+npm install        # once
+npm run build      # web/src/app/main.ts -> dist/app.js, dist/app.css (+ .map), dist/build.json
+npm run watch      # rebuild on every source change
+npm test           # Vitest (jsdom) over web/**/*.test.ts
+npm run typecheck  # vue-tsc --noEmit
+npm run check:fsd  # FSD layers and slice boundaries in web/src
 ```
 
 `dist/` is **not committed**: it is a generated bundle, the gate reviews sources rather than a
-single 250 KB artefact, and a commit that only re-bundles would bury the real change. The page shows
-a banner instead when the bundle is missing or older than its sources, and `/app.js` answers 503 with
-the command to run.
+single artefact, and a commit that only re-bundles would bury the real change. The page shows
+a banner instead when the bundle is missing or older than its sources, and `/app.js` or `/app.css`
+answers 503 with the command to run. `npm run build` stays the only build command: `scripts/build.mjs`
+is a thin wrapper over the Vite JS API and writes the same `dist/app.js` and `dist/build.json`
+contract, so `serve.py` and `build_status()` are unchanged.
 
 ## Run
 
@@ -107,7 +113,7 @@ Default sources:
 | Spec directories | `<repo>\.kiro\specs\<name>\tasks.md` and `<repo>\.opencode\specs\<name>\tasks.md` for every repository in `%USERPROFILE%\.config\opencode\state\orca-orch.json` | no - read-only and derived, nothing is written (see *Spec directories on disk*) |
 | Journal | `%USERPROFILE%\.config\opencode\state\harness.db` (SQLite, opened `mode=ro`) | no - absent means `summary.sync.source = "files"`, the ledger is then the task source |
 
-Endpoints: `GET /`, `/index.html`, `/app.js` (the bundle in `dist/`), `/app.js.map`, `/styles.css`, `/README.md`, `/api/state`, `/health`, `/api/otel/*`.
+Endpoints: `GET /`, `/index.html`, `/app.js` and `/app.css` (the bundle in `dist/`), `/app.js.map`, `/README.md`, `/api/state`, `/health`, `/api/otel/*`.
 `/api/state` caches each file by `(mtime_ns, size)`, so pressing **Refresh** re-parses only what moved.
 
 ### The OTEL stack proxy - `/api/otel/*`
@@ -145,6 +151,26 @@ text instead of running it. Deleting or editing data stays a human action in the
 
 ## Views
 
+The client is a single Vue application: one page slice per route, and the tab strip is collected
+from `web/src/pages/*/index.ts` at build time, so the list below is the router's own list.
+
+| Page | Route | What it is |
+|---|---|---|
+| Overview | `#/overview` | the money block, five KPI cards, the efficiency trend and the weekly/daily bars |
+| Tasks | `#/tasks/<key>` | the ledger table, filters and the task panel |
+| Money | `#/money` | the bill by day or week, the three role cards, cost per spec |
+| Projects | `#/projects/<repo>` | the project index, a page per project, specs on disk |
+| Agents | `#/agents` | the OTel "Sessions" view and the Grafana links block |
+| Rules | `#/rules` | the rule registry and the newest review's decisions |
+| Evals | `#/evals` | the eval matrix, the regression check panel, Orca fixture spaces |
+| Review | `#/review` | the newest review report |
+| Session | `#/session/<id>` | the two links for one session: Grafana `otel-tokens` and Tempo Explore |
+| Observability | `#/observability` | the six OTel metric views, one shared period, the Grafana cards |
+
+Old hashes written without the leading slash (`#tasks/<key>`, `#projects/<repo>`,
+`#projects/<repo>/spec/<name>`) are normalised to the current form before the router is installed,
+so existing links keep working.
+
 **Overview** - the money block first: one hero card **Total spent (measured)** that spans the row (see
 *The money block*), then five KPI cards (merged tasks, work p90 against 30 min, fix-round share against
 10%, violations against a target of 0, rubles spent per merged task), all with a red/yellow/green border
@@ -152,7 +178,7 @@ and a chip that only appears when something needs attention, a verdict line with
 legend, an **efficiency trend** (harness efficiency in percent per day, its median as a dashed
 reference, teal above the median and amber below; hovering a day opens a tip with its facts and a
 copyable brief), the median / last-day / rework / cost-per-merge / priced-coverage stats under it, a
-weekly SVG bar chart of tasks merged vs tasks with a fix round (toggle to daily), and a violation bar
+weekly bar chart of tasks merged vs tasks with a fix round (toggle to daily), and a violation bar
 list by rule. Under the KPI cards one caption line names the specs that exist only as files -
 «спеки на диске: N, из них без задач M, из них устарели K» / "specs on disk: … undispatched … stale …"
 - with a link to Projects; the stale clause and its amber tone appear only when something is stale, and
@@ -169,7 +195,7 @@ row opens a side panel with every field, labelled in plain language with the raw
 money split into worker time, routine gates and deep gates with a dispatch-coverage row, exact tokens,
 and Kiro credits in their own group. Nulls are marked "missing", an unpriced row says "not priced",
 and red marks stay on `workMinutesMax > 30`, `continuations > 0`, `minutesToFirstGate > 90`.
-Deep link: `#tasks/<repo>/<task>`.
+Deep link: `#/tasks/<key>`.
 
 **Money** - the bill on its own screen, bucketed by day (toggle to weekly): the money block first (one
 hero card, see below), the task bill split into three role cards - worker time / routine gates / deep
@@ -249,14 +275,23 @@ the "No data" line instead of being drawn as `0 ₽`. A panel with nothing to sh
 overhead не собирал» / *The producer did not collect overhead* and the producer command under it.
 
 **Projects** - an index of repositories (one card each: spent, rubles per merged task, priced count,
-spec count, tokens) and a **separate page per project** at `#projects/<repo>`: four KPIs for that
+spec count, tokens) and a **separate page per project** at `#/projects/<repo>`: four KPIs for that
 project, its specs as a table, a **specs on disk** table, and a daily chart of merged tasks where the
 tooltip carries that day's spend. The disk table lists one row per spec directory of that repository:
 spec, `done/total` (a spec with `inProgress > 0` is bold), mode, modification date and the markers
 «не диспатчена» / *not dispatched*, «устарела» / *stale* and «в работе» / *in progress*. The deep link
-`#projects/<repo>/spec/<name>` opens that page, highlights the row, scrolls to it and says so when the
+`#/projects/<repo>/spec/<name>` opens that page, highlights the row, scrolls to it and says so when the
 name is not in this project. Unknown repository falls back to the index with a line saying so. The split
 exists so a project can grow its own charts later without touching the index.
+
+**Agents** - the OTel **Sessions** view (counts per `agent`, `model` or `runtime` over the shared
+period) and a block of Grafana links. The legacy rubric KPI table is deliberately absent: it is a
+declared loss (`docs/otel-stack.md`, section «Что мы потеряли»), not a missing feature.
+
+**Session** - the route `#/session/<id>` gives the two places a session lives outside this page: the
+`otel-tokens` dashboard in Grafana (`?var-session_id=<id>`) and Tempo Explore with
+`{ span.session_id = "<id>" }`. When `grafanaBase` is unavailable both links are hidden and the block
+says so.
 
 **Rules** - the registry with status, metric, before -> after from the newest review's `decide`
 block, a verdict badge (keep / revert / gathering / unmeasured / awaiting-probe) with the reviewer's
@@ -307,6 +342,18 @@ space from `orca-orch.json` — task, status, workspace path, whether the direct
 buckets, regressions, and next actions. Next actions come from the companion `.md` when present,
 otherwise they are derived from the registry and the ledger (marked as derived). With no review file
 the view shows the command that generates one.
+
+**Observability** - the six OTel views over one shared period (`1h | 6h | 24h | 7d`, default `6h`)
+and one step: **Cost** (`sum by (currency) (increase(...))`, never summing currencies),
+**Tool latency** (p50/p95/p99 by `histogram_quantile`, plus p95 per tool), **Retries** («no data»
+until the counter fires), **TTFT** («the producer does not emit TTFT» and no query at all),
+**Sessions** (by `agent`, `model` or `runtime`) and **Coverage** (a runtime × field heatmap with the
+three cell states). Each view polls every 30 s, pauses on a hidden tab and reacts to the shared
+period. Above them sit the Grafana cards: the `otel-tokens` dashboard and Explore over Prometheus and
+Tempo; there is deliberately no free-form PromQL box, because that would be a second, worse Explore.
+Series names come only from `ops/otel/series-map.json`, checked by `scripts/otel-series-probe.py`.
+The full rules (informer, «no data ≠ 0», the proxy and the catalog) are in
+[`docs/frontend.md`](docs/frontend.md).
 
 ## Data contract
 
@@ -880,13 +927,12 @@ remaining frictions, and `effFactors` on the bucket says what counted (`penalty`
 
 Money and tokens are deliberately **not** in the index: their coverage is 5–20%, so a day with a priced
 bill would score lower than an identical day whose bill was never collected. They are shown in the
-hover tip instead, next to the friction bars that produced the score.
+hover tip instead, next to the day's other numbers.
 
 The chart plots the index per day and draws the period median as a dashed line. Hovering a day (the
-whole column is the target, not the four-pixel dot) opens a tip with the five frictions as bars, the
-day's raw numbers — merged/total, rework, work over 30 min, continuations, violations, cost, tokens —
-its delta to the median, and the same sentence your agent brief needs, one copy button away. Keyboard
-focus on a point opens the same tip; on touch a tap opens and closes it.
+whole column is the target, not the four-pixel dot) opens a tip with the day's score and its rubric
+badge, its delta to the median, and its raw numbers — merged/total, rework, work over 30 min,
+continuations, violations, cost, tokens.
 
 ## Language
 
@@ -901,34 +947,39 @@ the vocabulary the tooling uses. The column density of the task table is remembe
 The shell and the charts follow the trading-desk dashboard (`traider-bot`): one accent colour, explicit
 pos/neg semantics, hairlines instead of frames, a single duration scale.
 
-* Tokens live in `:root`: `--bg #0b121a`, `--panel #121c28`, `--panel-2 #1a2634`, `--line`,
-  `--line-2`, `--text`, `--muted`, `--accent #4db3ff`, `--pos #5fd38d`, `--neg #ff7b7b`,
-  `--warn #f5a524`, plus `--lift`, `--radius`/`--radius-sm`, `--ease-out`, `--dur-fast`,
-  `--dur-enter`. Status colours (`--green`, `--yellow`, `--red`, `--blue`) are aliases, so chips and
-  KPI borders cannot drift; chips are tinted with `rgba()` of the same colour instead of hexes.
-* Efficiency chart: the median is the zero line, the fill above it is `--pos` and below is `--neg`
-  through two `clipPath`s, so "better than typical" has a colour. Hover or keyboard focus draws a
-  crosshair with a ring; the last point keeps a ring and its value; grid lines are hairlines.
-* Every chart is drawn in real pixels measured from its container and re-rendered on resize, so text
-  stays 11px instead of being stretched by a scaled viewBox. Entrance is one 200ms opacity + 4px rise,
-  removed under `prefers-reduced-motion`; data updates never animate.
-* **Every chart has a tooltip, without exception.** They share one card (`tipCard`) and one behaviour:
-  the whole column or row is the target, bars are `pointer-events: none` so they can never swallow the
-  pointer, the card is pinned 16px from the cursor with edge flipping, and it is reachable with the
-  mouse (260ms close delay cancelled when the pointer enters the card). Native SVG `<title>` is not
-  used — it is slow, unstyled and cannot be read comfortably.
-* Keyboard: points are focusable and open the tip on focus, `Esc` closes it; touch taps instead of
-  hovering.
+* Tokens live in `web/src/app/styles/tokens.css`, imported by `web/src/app/main.ts` ahead of
+  `base.css`, `tables.css` and `app.css`: `--bg #0b121a`, `--panel #121c28`, `--panel-2 #1a2634`,
+  `--line`, `--line-2`, `--text`, `--muted`,
+  `--accent #4db3ff`, `--pos #5fd38d`, `--neg #ff7b7b`, `--warn #f5a524`, plus `--lift`,
+  `--radius`/`--radius-sm`, `--ease-out`, `--dur-fast`, `--dur-enter`. Status colours (`--green`,
+  `--yellow`, `--red`, `--blue`) are aliases, so chips and KPI borders cannot drift; chips are tinted
+  with `rgba()` of the same colour instead of hexes.
+* Charts are ECharts options through the one `BaseChart` component (`web/src/shared/ui/chart`), the
+  SVG renderer, resized from a `ResizeObserver`, and updated with `setOption` on the same instance
+  (see *Informer* in [`docs/frontend.md`](docs/frontend.md)). The efficiency chart keeps the median as
+  a dashed zero line, `--pos` above it and `--neg` below, so "better than typical" has a colour.
+  Data updates never animate; entrance is a short opacity + rise, removed under
+  `prefers-reduced-motion`.
+* **Every chart has a tooltip, without exception**, through one component: the card is ECharts' own
+  `TooltipComponent` (`web/src/shared/ui/chart/echarts-setup.ts`) driven by each option's `tooltip`
+  block — an axis chart answers a hover anywhere in its column, a heatmap any cell — and a native SVG
+  `<title>` is never the tip, because it is slow, unstyled and cannot be read comfortably.
+* The tip is mouse-driven: `BaseChart.vue` renders a plain `div` with no `tabindex` and no focus or
+  `Esc` handler, so a keyboard cannot open or close it.
 
 ## Layout
 
 ```
-serve.py     server, parsing, validation, summary, --selftest
-index.html   six view sections (#view-overview, #view-tasks, #view-money, #view-rules, #view-evals, #view-review)
-app.js       fetch + render; i18n table; SVG helpers; table, matrix and panel builders
-styles.css   dark compact theme, monospace numbers, tabular figures
-README.md    this file
+serve.py        server, parsing, validation, summary, --selftest
+index.html      the shell: /app.css + /app.js and <div id="app">
+web/src/        the Vue app: app, pages, widgets, features, entities, shared (FSD)
+scripts/        build.mjs (Vite wrapper), check-fsd.mjs, otel-series-probe.py
+ops/otel/series-map.json   the measured series catalog
+docs/frontend.md           the client's layers, commands, informer and rules
+README.md       this file
+dist/           generated: app.js, app.css, app.js.map, build.json (not committed)
 ```
 
-Charts are built with `document.createElementNS`; there are no image assets, no emoji and no
-external requests. The only network call the client makes is `fetch('/api/state')`.
+There are no image assets, no emoji and no external requests: every dependency is bundled into
+`dist/`. The client's network calls are `fetch('/api/state')`, the `/api/events` stream and the
+`/api/otel/*` proxy.

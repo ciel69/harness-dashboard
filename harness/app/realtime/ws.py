@@ -1,41 +1,27 @@
-"""`app/realtime/ws.py` - the same stream over a WebSocket, RFC 6455 by hand (realtime task 6).
+"""`app/realtime/ws.py` - a WebSocket, RFC 6455 by hand (realtime task 6).
 
-`GET /api/events` already carries the protocol (`protocol.py`) over SSE
-(`sse.py`); this module is the second transport for the same one envelope and
-adds no dependency: the standard library has no WebSocket server, and the whole
-framing is small enough to own rather than to borrow. `accept_key` and
-`handshake_response` build the `101` (a refusal is `None`, never a guess - the
-caller answers `400`); `Connection` owns framing, masking, fragmentation and the
-control conversation, so none of that reaches the loop that frames envelopes
-(`recv` answers `(opcode, payload)` and the ping/pong/close talk has happened).
+`accept_key`/`handshake_response` build the `101` (a refusal is `None`, never a
+guess); `Connection` owns framing, masking, fragmentation and the control talk,
+so `recv` answers `(opcode, payload)` and the ping/pong/close conversation has
+already happened.
 
-**Bounded before allocation.** A peer's header is a stranger's word, so neither
-size it can claim is taken on it. `MAX_FRAME` (1 MiB) caps one frame's declared
-payload; `MAX_MESSAGE` (8 MiB) caps the reassembled message across its
-continuations. Either exceeded is a protocol error: `close(1009)` and a
-`ConnectionError`, sent *before* the payload is read - a 2 GB claim costs the
-peer a parse, not this process an allocation. The numbers are far above the
-under-4 KB an envelope is (`design.md`, "the protocol") and exist only so a
-client cannot choose this server's memory. Control frames keep the RFC's 125-byte
-ceiling.
+**Bounded before allocation.** `MAX_FRAME` (1 MiB) caps one frame's declared
+payload, `MAX_MESSAGE` (8 MiB) the reassembled message; either exceeded is
+`close(1009)` and a `ConnectionError`, sent *before* the payload is read.
 
-**Two waits, two meanings.** `recv(idle_timeout=..., message_deadline=...)` is the
-caller's two answers: `idle_timeout` bounds the wait for the *first* byte of a
-message, and expiring there is idle (`None`, the next tick) - a quiet stream is the
-normal state of a live one. `message_deadline` bounds a message **once its first
-byte has arrived**, across every fragment and byte; expiring inside it is a
-`ConnectionError` - a client that started and stopped is broken, not idle. Either
-may be `None`. The budget is re-read before each socket read, so a 1 MiB payload
-dribbled in byte by byte still ends at the deadline.
+**Two waits.** `recv(idle_timeout, message_deadline)`: `idle_timeout` bounds the
+wait for the first byte (expiring there is idle, `None`), `message_deadline`
+bounds a message from that first byte onward (expiring inside it is a
+`ConnectionError`). The budget is re-read before each read.
 
-**The envelope is not built here.** `protocol.py` assembles the dict and
-`sse.py` frames it for a stream; this module turns the *same* dict into a
-WebSocket text frame through `protocol.wire`, so SSE and socket clients parse
-identical bytes (`design.md`, "transport is swappable").
+**Writing is not reading.** `__init__` writes through `self._wsock` - `sock.dup()`
+with its own `WRITE_TIMEOUT`, because `recv` keeps moving the read `settimeout`,
+and that timeout must not bound `sendall`. A double with no `dup` writes as itself.
 
-**What the connection does not do.** It does not subscribe, tick, ping on a
-timer or own a `reload`: `handlers/events.py` runs the `sse.hold` loop with
-`send_text` in place of `sse.write`. This module knows a socket and nothing else.
+**Every write takes the send lock.** One place puts a server frame on the wire:
+`_write`, under `_send_lock`; `send_bytes`, `ping` and the `pong` that `recv`
+answers use it, and `close` and its echo write inside their own locked section.
+A reader answering a `pong` and a writer sending a block never interleave frames.
 """
 from __future__ import annotations
 
@@ -76,8 +62,10 @@ TOO_BIG = 1009
 MAX_FRAME = 1024 * 1024
 MAX_MESSAGE = 8 * 1024 * 1024
 
-# How much one `recv` asks of the socket: 64 KB keeps a large frame to a handful.
+# How much one `recv` asks of the socket (64 KB keeps a frame to a handful of
+# reads), and how long one `sendall` may take before the peer is abandoned.
 CHUNK = 65536
+WRITE_TIMEOUT = 10.0
 
 # The status line and the two headers that make the 101 (RFC 6455 section 4.1).
 # No `Sec-WebSocket-Protocol`: this server speaks no subprotocol.
@@ -105,35 +93,31 @@ class _Deadline:
 
     def remaining(self):
         """Seconds left, or `None` when there is no deadline."""
-        if self.at is None:
-            return None
-        return max(self.FLOOR, self.at - time.monotonic())
+        return None if self.at is None else max(self.FLOOR, self.at - time.monotonic())
 
 
 def accept_key(client_key):
     """`Sec-WebSocket-Accept`: base64 of SHA-1 over key+GUID (RFC 6455 1.3).
 
-    The key is already base64; the digest is over the key's *text* with the
-    GUID appended, not over its decoded bytes.
+    The key is already base64; the digest is over the key's *text* plus the GUID.
     """
     digest = hashlib.sha1((client_key + GUID).encode("ascii")).digest()
     return base64.b64encode(digest).decode("ascii")
 
 
 def _header(headers, name):
-    """One request header by case-insensitive name, or `None`.
+    """One request header by a case-insensitive name, or `None`.
 
     Accepts anything with `get` (`http.client.HTTPMessage`), with a case-folded
     walk as the fallback so a plain dict reads the same.
     """
     value = headers.get(name)
-    if value is not None:
-        return value
-    lowered = name.lower()
-    for key in getattr(headers, "keys", lambda: ())():
-        if str(key).lower() == lowered:
-            return headers[key]
-    return None
+    if value is None:
+        lowered = name.lower()
+        for key in getattr(headers, "keys", lambda: ())():
+            if str(key).lower() == lowered:
+                return headers[key]
+    return value
 
 
 def _has_token(value, token):
@@ -147,12 +131,11 @@ def handshake_response(headers):
     """The bytes of the `101` answer, or `None` when `headers` is not an upgrade.
 
     Valid (RFC 6455 4.2.1): `Upgrade: websocket`, `Connection: Upgrade`, a
-    `Sec-WebSocket-Key` and `Sec-WebSocket-Version: 13`. Anything else is
-    `None`.
+    `Sec-WebSocket-Key` and `Sec-WebSocket-Version: 13`. Anything else is `None`.
     """
-    if not _has_token(_header(headers, "Upgrade"), "websocket"):
-        return None
-    if not _has_token(_header(headers, "Connection"), "upgrade"):
+    checks = ((_header(headers, "Upgrade"), "websocket"),
+              (_header(headers, "Connection"), "upgrade"))
+    if not all(_has_token(value, token) for value, token in checks):
         return None
     if _header(headers, "Sec-WebSocket-Version") != VERSION:
         return None
@@ -174,8 +157,7 @@ def _mask(data, key):
 
 def _server_frame(opcode, payload):
     """One unmasked server frame with the right length form (section 5.2)."""
-    length = len(payload)
-    first = 0x80 | opcode            # FIN: a server message is one frame
+    length, first = len(payload), 0x80 | opcode        # FIN: one frame per message
     if length <= 125:
         return bytes((first, length)) + payload
     if length <= 0xFFFF:
@@ -195,9 +177,14 @@ class Connection:
 
     def __init__(self, sock, chunk=CHUNK):
         self.sock = sock
-        self.chunk = chunk
-        self.closed = False           # a close was sent or received
-        self.close_code = None        # the code that went out first
+        # The write half is its own descriptor: `recv` moves `sock`'s timeout on
+        # every read, and that timeout would otherwise cut `sendall` mid-frame.
+        self._wsock = sock.dup() if hasattr(sock, "dup") else sock
+        try:
+            self._wsock.settimeout(WRITE_TIMEOUT)
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.chunk, self.closed, self.close_code = chunk, False, None
         self._send_lock = threading.Lock()
 
     # -- writing ------------------------------------------------------------ #
@@ -209,44 +196,64 @@ class Connection:
 
     def send_bytes(self, data, opcode=BINARY):
         """One frame of `opcode`; `False` on a broken socket (unmasked, always FIN)."""
-        if self.closed:
-            return False
-        body = _server_frame(opcode, bytes(data))
+        return self._write(_server_frame(opcode, bytes(data)), alive=False)
+
+    def _write(self, body, alive=False):
+        """Put one whole frame on the wire under `_send_lock`: the only writer.
+
+        `alive` is the closing frame the peer is owed after `closed` was set
+        (`close`, the close echo); it goes inside the same locked section.
+        """
         with self._send_lock:
+            if self.closed and not alive:
+                return False
             try:
-                self.sock.sendall(body)
+                self._wsock.sendall(body)
+                return True
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 self.closed = True
                 return False
-        return True
+
+    def ping(self, payload=b""):
+        """One PING control frame; `False` once the connection is gone."""
+        return self.send_bytes(payload, PING)
 
     def close(self, code=NORMAL, payload=b""):
-        """Send one close frame with `code`, then close the socket (idempotent).
+        """Send one close frame with `code`, then close both descriptors.
 
-        The write side is shut down first: closing with a peer's unread bytes
-        queued sends a reset instead of the frame. `closed` is set under the send
-        lock, so an echoing reader cannot see the socket shut mid-check.
+        The frame and the shutdown happen under `_send_lock` (the only place a
+        frame is written); the write side goes down at once, because a close
+        while the peer's bytes are unread would send a reset, not the frame.
         """
         with self._send_lock:
             if not self.closed:
                 self.closed, self.close_code = True, code
                 body = struct.pack("!H", int(code)) + bytes(payload or b"")
-                try:
-                    self.sock.sendall(_server_frame(CLOSE, body))
-                    self.sock.shutdown(socket.SHUT_WR)
-                except OSError:
-                    pass
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+                if self._send_close(body):
+                    try:
+                        self._wsock.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+        self._shut()
+
+    def _shut(self):
+        """Close both descriptors; the second close of one is the normal end."""
+        for handle in {id(self._wsock): self._wsock, id(self.sock): self.sock}.values():
+            try:
+                handle.close()
+            except OSError:
+                pass
 
     def _send_close(self, body):
-        """Write one close frame (a peer's echo); a dead socket is the normal end."""
+        """One close frame, `True` on success; the caller holds `_send_lock`.
+
+        A dead socket is the normal end of a close: `False` and nothing raised.
+        """
         try:
-            self.sock.sendall(_server_frame(CLOSE, body))
+            self._wsock.sendall(_server_frame(CLOSE, body))
         except OSError:
-            pass
+            return False
+        return True
 
     # -- reading ------------------------------------------------------------ #
 
@@ -254,14 +261,9 @@ class Connection:
         """The next message as `(opcode, payload)`, `None` when idle.
 
         `(TEXT|BINARY, bytes)` for a whole message, `(CLOSE, payload)` for a
-        client close (a clean end, never an exception); `PING`/`PONG` are
-        answered inside the read and never surface.
-
-        `idle_timeout` bounds the wait for the *first* byte of a message:
-        expiring there is `None`, the caller's next tick. `message_deadline`
-        bounds the message from that first byte onward, so a timeout inside it -
-        in the header, the mask key, the payload or a later fragment - is a
-        `ConnectionError`. Either may be `None`.
+        client close; `PING`/`PONG` are answered inside and never surface.
+        `idle_timeout` bounds the wait for the first byte (expiry is `None`);
+        `message_deadline` bounds the message from that byte (`ConnectionError`).
         """
         deadline = _Deadline(message_deadline)
         try:
@@ -270,8 +272,8 @@ class Connection:
         except _Timeout:
             return None
         try:
-            head += self._read_exact(1, deadline, True)
-            return self._message(*self._frame_from(head, deadline), deadline=deadline)
+            body = head + self._read_exact(1, deadline, True)
+            return self._message(*self._frame_from(body, deadline), deadline=deadline)
         except _Timeout as exc:
             # Nothing below may answer "idle" once a message has begun.
             raise ConnectionError("timeout inside a message") from exc
@@ -324,15 +326,14 @@ class Connection:
         if not fin or len(payload) > 125:
             raise ConnectionError("a control frame may not be fragmented or long")
         if opcode == PING:
-            self.send_bytes(payload, PONG)      # transparent: the caller never sees it
+            self.send_bytes(payload, PONG)     # transparent: the caller never sees it
             return None
         if opcode == PONG:
-            return None                          # a reply to a ping nobody sent
-        # CLOSE: echo the code once under the send lock, so a concurrent close()
-        # cannot land after the socket shut down and be lost.
-        code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else NORMAL
+            return None                         # a reply to a ping nobody sent
+        # CLOSE: one echo, inside the send lock, so the write cannot race a close.
         with self._send_lock:
             if not self.closed:
+                code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else NORMAL
                 self.closed, self.close_code = True, code
                 self._send_close(payload[:2])
         return CLOSE, payload
@@ -346,9 +347,8 @@ class Connection:
         """`(fin, opcode, payload)` for one unmasked frame, or `None` on idle.
 
         Only a timeout before the frame's first byte is `None`; every later read
-        is `started` (the message has begun), so a timeout inside the header, the
-        mask key or the payload - and a reset, abort or EOF anywhere - is a
-        `ConnectionError`. `deadline` bounds the frame, re-applied per read.
+        is `started`, so a timeout inside the frame and a reset, abort or EOF is
+        a `ConnectionError`. `deadline` is re-applied per read.
         """
         try:
             head = self._read_exact(2, deadline, started)
