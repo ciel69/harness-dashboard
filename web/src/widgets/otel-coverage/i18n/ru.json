@@ -1,0 +1,15 @@
+{
+  "obs.coverage.title": "Покрытие",
+  "obs.coverage.subtitle": "Рантайм × поле",
+  "obs.coverage.data": "данные ({count})",
+  "obs.coverage.noData": "нет данных",
+  "obs.coverage.notAttributable": "не определяется по рантайму",
+  "obs.coverage.unavailable": "метрики недоступны",
+  "obs.coverage.loading": "загрузка…",
+  "obs.coverage.field.cost": "стоимость",
+  "obs.coverage.field.toolDuration": "задержка инструментов",
+  "obs.coverage.field.sessionCount": "сессии",
+  "obs.coverage.field.retryCount": "ретраи",
+  "obs.coverage.field.spanCalls": "вызовы спанов",
+  "obs.coverage.field.ttft": "TTFT"
+}
