@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 
+from harness.app import inline
 from harness.views.status import build_status as status_block
 
 # The route that serves the shell: both spellings read `index.html`.
@@ -70,6 +71,9 @@ def handle(request, ctx, route):
         if body is None:
             request.send_json(500, {"error": "index.html is missing next to serve.py"})
             return True
+        # The boot block comes out of the process's store, already serialized:
+        # a page view never waits for a collector (design decision 7).
+        body = inline.inject(body, inline.boot_for(ctx))
         request.send_body(200, body, "text/html; charset=utf-8")
         return True
 

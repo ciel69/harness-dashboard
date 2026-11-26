@@ -1,0 +1,344 @@
+"""`app/blocks/reads.py` - the one read of every source, shared by the blocks.
+
+The labels repeat `SnapshotBuilder`'s (`harness/views/state.py`) so a collector
+hands a view builder the same `Snapshot`-shaped read `assemble` always built:
+`ledger`, `rules`, `reviews`, `evals`, `overhead`, `dispatches`, `repos`,
+`specs`, `pricing`, `account`, `journal`, `orcaKeys` - plus the three the block
+world adds: `paths` (the resolved path map and the files' presence), `sessions`,
+`ccusage`, `eval-tasks` and `build-root`.
+
+**A read is keyed by its fingerprint.** `read(label)` computes the label's
+fingerprint (a file's `(mtime_ns, size)`, the journal's `MAX(events.id)`, a
+directory listing, the paths' presence tuple, the `dist/` stamps), adds the
+dependency fingerprints and the clock bucket where the data depends on "now",
+and only re-reads when that key moved. One lock per label makes the two blocks
+that want the same read wait for one execution instead of paying twice
+(single-flight). `journal` and `account` are keyed by the minute - they print
+"now" - and `ccusage` by 300 s, because that read runs a subprocess and must
+never sit on the fingerprint poll.
+
+**A derived value is keyed by its needs.** `derived(name)` is the same idea one
+level up: the value `DERIVED[name]` builds is cached against the fingerprints of
+the labels it declares, so `overview.money`, `overview.trend` and
+`overview.activity` share one `spend` computation.
+
+**A snapshot is a view of the reads, not a second read.** `snapshot(labels)`
+asks `read` for exactly the labels it is given and fills a `Snapshot` from them;
+a label nobody named is the empty value, never a read. That is what keeps a
+collector inside its `needs`: `overview.kpi` cannot reach `read_sessions`
+because `sessions` is not in its closure and the snapshot it gets has nothing
+there either.
+
+Read-only by construction: every source it calls opens a file `mode=ro` or not
+at all.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import threading
+from typing import Any, NamedTuple
+
+from harness.config import ACCOUNT_FILE, BASE_DIR, EVAL_SCRIPT, PRICING_FILE
+from harness.domain.account import _account_currency, _account_deepseek, _account_plusvibe
+from harness.domain.credits import pricing_day
+from harness.domain.money import currency_for_provider
+from harness.domain.violations import outcome_of, row_violations
+from harness.sources import account as account_source, evals as evals_source, \
+    journal as journal_source, ledger as ledger_source, orca as orca_source, \
+    overhead as overhead_source, pricing as pricing_source, reviews as reviews_source, \
+    rules as rules_source, sessions as sessions_source, specs_on_disk as specs_source
+from harness.sources.base import file_fingerprint
+from harness.sources.journal import DB_FILE
+from harness.sources.external import ccusage as ccusage_source
+from harness.views import status as status_view
+from harness.views.state import Snapshot, _flatten
+
+# The labels a collector may declare, in the one order a snapshot fills them:
+# the `SnapshotBuilder`'s own read order, so two problem lists never disagree
+# about what came first.
+LABELS = ("paths", "ledger", "rules", "reviews", "evals", "overhead",
+          "dispatches", "repos", "specs", "pricing", "account", "orcaKeys",
+          "journal", "sessions", "ccusage", "eval-tasks", "build-root")
+
+# A label's fingerprint includes the fingerprints of the labels it is computed
+# from, so a block that needs `journal` also sees a ledger edit (`journal` is
+# built over the ledger's rows) and `specs` sees the repositories move.
+DEPENDS = {"journal": ("ledger", "orcaKeys"), "specs": ("repos",)}
+
+# Reads whose data is "now minus a stamp", keyed by the minute they were read
+# in; `ccusage` runs a subprocess, so it is keyed by its own five-minute bucket.
+MINUTE_LABELS = ("journal", "account")
+CCUSAGE_BUCKET_SECONDS = 300
+
+# The files whose presence is what `paths` is about: a source appearing or
+# disappearing changes what every block can say, without any content moving.
+PRESENCE = ("state_dir", "ledger", "rules", "reviews_dir", "evals", "overhead",
+            "pricing", "db", "account", "orca")
+
+# `dist/` is what `summary.build` describes; a build writes these names.
+DIST_FILES = ("app.js", "app.css", "build.json")
+
+# The empty journal a snapshot carries when no block read one.
+EMPTY_JOURNAL = {"rows": [], "claims": {}, "specItems": [], "info": {}, "warning": None}
+
+
+class ReadResult(NamedTuple):
+    """One read: its data, and the rendered problem strings it produced."""
+
+    data: Any
+    problems: tuple[str, ...]
+
+
+def _rendered(result):
+    """A `SourceResult`'s data and its problems rendered the payload's way."""
+    data = getattr(result, "data", result)
+    problems = tuple(problem.render()
+                     for problem in getattr(result, "problems", None) or ())
+    return ReadResult(data, problems)
+
+
+class Reads:
+    """Every source read once, keyed by its fingerprint; the derived table above it."""
+
+    def __init__(self, paths, cache=None, clock=None):
+        from harness.sources.cache import SourceCache
+
+        self.paths = dict(paths or {})
+        self.cache = cache or SourceCache()
+        self._clock = clock
+        self._memo = {}
+        self._derived = {}
+        self._locks = {}
+        self._lock = threading.Lock()
+
+    # -- the clock ---------------------------------------------------------- #
+
+    def now(self):
+        """The request clock as an aware UTC datetime (the wall clock by default)."""
+        moment = self._clock() if callable(self._clock) else self._clock
+        if moment is None:
+            return dt.datetime.now(dt.timezone.utc)
+        if isinstance(moment, str):
+            text = moment[:-1] + "+00:00" if moment.endswith("Z") else moment
+            moment = dt.datetime.fromisoformat(text)
+        if not isinstance(moment, dt.datetime):
+            return dt.datetime(moment.year, moment.month, moment.day,
+                               tzinfo=dt.timezone.utc)
+        if moment.tzinfo is None:
+            return moment.replace(tzinfo=dt.timezone.utc)
+        return moment.astimezone(dt.timezone.utc)
+
+    def clock_bucket(self, kind):
+        """The bucket a descriptor's `clock` names: a date, a minute, or `None`."""
+        moment = self.now()
+        if kind == "day":
+            return moment.date()
+        if kind == "minute":
+            return int(moment.timestamp() // 60)
+        if isinstance(kind, (int, float)):
+            return int(moment.timestamp() // kind)
+        return None
+
+    # -- paths -------------------------------------------------------------- #
+
+    def resolved_paths(self):
+        """The path map with the three optional files filled in, as `assemble` does."""
+        state_dir = self.paths.get("state_dir") or ""
+        resolved = dict(self.paths)
+        for key, name in (("pricing", PRICING_FILE), ("account", ACCOUNT_FILE),
+                          ("db", DB_FILE)):
+            if not resolved.get(key):
+                resolved[key] = os.path.join(state_dir, name)
+        return resolved
+
+    # -- fingerprints ------------------------------------------------------- #
+
+    def fingerprint(self, label):
+        """The hashable value that says whether `label`'s source moved."""
+        paths = self.resolved_paths()
+        if label == "paths":
+            return tuple((name, os.path.exists(paths.get(name) or ""))
+                         for name in PRESENCE)
+        if label == "build-root":
+            dist = os.path.join(BASE_DIR, "dist")
+            return (os.path.isdir(dist),
+                    tuple((name, file_fingerprint(os.path.join(dist, name)))
+                          for name in DIST_FILES))
+        if label == "journal":
+            return (journal_source.fingerprint(paths["db"]),
+                    file_fingerprint(paths["db"]),
+                    self.fingerprint("ledger"), self.fingerprint("orcaKeys"))
+        if label == "specs":
+            return specs_source.fingerprint(self.read("repos").data)
+        if label == "sessions":
+            return file_fingerprint(sessions_source.resolve_store(
+                state_dir=paths.get("state_dir")))
+        if label == "eval-tasks":
+            return file_fingerprint(os.path.join(os.path.dirname(EVAL_SCRIPT),
+                                                 "tasks.json"))
+        if label in ("repos", "dispatches", "orcaKeys"):
+            return orca_source.fingerprint(paths["orca"])
+        if label == "reviews":
+            return reviews_source.fingerprint(paths["reviews_dir"])
+        if label == "account":
+            return account_source.fingerprint(paths["account"])
+        if label == "pricing":
+            return pricing_source.fingerprint(paths["pricing"])
+        if label == "ccusage":
+            return self.clock_bucket(CCUSAGE_BUCKET_SECONDS)
+        source = _FILE_SOURCES.get(label)
+        if source is None:
+            raise KeyError("unknown read label: %s" % label)
+        return source[0](paths[label])
+
+    # -- reads -------------------------------------------------------------- #
+
+    def read(self, label):
+        """`ReadResult` for `label`: one execution per (fingerprint, bucket) key."""
+        key = (self.fingerprint(label), self._bucket_of(label))
+        with self._label_lock(label):
+            cached = self._memo.get(label)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            result = self._compute(label)
+            self._memo[label] = (key, result)
+            return result
+
+    def _bucket_of(self, label):
+        """The clock bucket a read's key needs, or `None` for a clock-free read."""
+        if label in MINUTE_LABELS:
+            return self.clock_bucket("minute")
+        if label == "ccusage":
+            return self.clock_bucket(CCUSAGE_BUCKET_SECONDS)
+        return None
+
+    def _label_lock(self, label):
+        """The one lock of `label`: two callers wait for one execution."""
+        with self._lock:
+            return self._locks.setdefault(label, threading.Lock())
+
+    def _compute(self, label):
+        """Run one source read and wrap it as a `ReadResult`."""
+        if label == "paths":
+            return ReadResult(self.resolved_paths(), ())
+        if label == "build-root":
+            return ReadResult(status_view.build_status_block(BASE_DIR), ())
+        if label == "journal":
+            return self._read_journal()
+        if label == "specs":
+            return _rendered(specs_source.scan_specs(self.read("repos").data,
+                                                     cache=self.cache))
+        if label == "sessions":
+            return ReadResult(sessions_source.read_sessions(
+                state_dir=self.paths.get("state_dir")), ())
+        if label == "ccusage":
+            return ReadResult(ccusage_source.read(), ())
+        if label == "eval-tasks":
+            return ReadResult(evals_source.load_eval_tasks(
+                os.path.dirname(EVAL_SCRIPT)), ())
+        if label == "account":
+            paths = self.resolved_paths()
+            return _rendered(account_source.load_account(
+                self.cache, paths["account"], today=self.now().date(),
+                plusvibe_of=_account_plusvibe, deepseek_of=_account_deepseek,
+                currency_of=_account_currency))
+        if label == "pricing":
+            return _rendered(pricing_source.load_pricing(
+                self.cache, self.resolved_paths()["pricing"], pricing_day=pricing_day))
+        return _rendered(_FILE_SOURCES[label][1](self))
+
+    def _read_journal(self):
+        """`load_db_state` over the ledger's rows and Orca's key set, as the builder did."""
+        paths = self.resolved_paths()
+        orca_keys = self.read("orcaKeys").data
+        ledger = self.read("ledger").data
+        return _rendered(journal_source.load_db_state(
+            paths["db"], orca_keys,
+            file_rows={row.get("key"): row for row in ledger},
+            now=self.now(), violations_of=row_violations))
+
+    # -- derived values ----------------------------------------------------- #
+
+    def derived(self, name, view=None):
+        """`DERIVED[name]`'s value, cached against the fingerprints of its `needs`."""
+        entry = _derived_table()[name]
+        key = tuple(self.fingerprint(label) for label in entry["needs"])
+        cached = self._derived.get(name)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        value = entry["builder"](view if view is not None else self, entry["needs"])
+        with self._lock:
+            self._derived[name] = (key, value)
+        return value
+
+    # -- snapshots ---------------------------------------------------------- #
+
+    def snapshot(self, labels):
+        """A `Snapshot` filled from exactly `labels`; every other field is empty."""
+        wanted = set(labels or ())
+        data, problems = {}, []
+        for label in LABELS:
+            if label not in wanted:
+                continue
+            result = self.read(label)
+            data[label] = result.data
+            problems.append({"name": label, "data": result.data,
+                             "problems": list(result.problems)})
+        pricing_problems = next((entry["problems"] for entry in problems
+                                 if entry["name"] == "pricing"), [])
+        return Snapshot(
+            generated_at=self.now().isoformat().replace("+00:00", "Z"),
+            ledger=data.get("ledger") or [],
+            rules=data.get("rules") or [],
+            reviews=data.get("reviews") or [],
+            evals=data.get("evals") or [],
+            overhead=data.get("overhead") or [],
+            dispatches=data.get("dispatches") or [],
+            journal=data.get("journal") or dict(EMPTY_JOURNAL),
+            pricing=data.get("pricing"),
+            account=data.get("account"),
+            spec_items=data.get("specs") or [],
+            problems=_flatten(problems),
+            problem_lists=problems,
+            pricing_problems=list(pricing_problems),
+            sessions=data.get("sessions"),
+            session_facts=None,
+            ccusage=data.get("ccusage"),
+            agents=None,
+            logs=None,
+            proposals=None,
+        )
+
+
+# -- the file-backed labels ----------------------------------------------- #
+#
+# One row per label whose read is "open this file through the cache and render
+# its problems": `(fingerprint, loader)`. The loader takes the reader (for the
+# cache and the paths); the fingerprint is the source's own.
+
+_FILE_SOURCES = {
+    "ledger": (ledger_source.fingerprint, lambda reads: ledger_source.load_ledger(
+        reads.cache, reads.resolved_paths()["ledger"], violations_of=row_violations)),
+    "rules": (rules_source.fingerprint, lambda reads: rules_source.load_rules(
+        reads.cache, reads.resolved_paths()["rules"], outcome_of=outcome_of)),
+    "reviews": (reviews_source.fingerprint, lambda reads: reviews_source.load_reviews(
+        reads.cache, reads.resolved_paths()["reviews_dir"])),
+    "evals": (evals_source.fingerprint, lambda reads: evals_source.load_evals(
+        reads.cache, reads.resolved_paths()["evals"])),
+    "overhead": (overhead_source.fingerprint, lambda reads: overhead_source.load_overhead(
+        reads.cache, reads.resolved_paths()["overhead"])),
+    "dispatches": (orca_source.fingerprint, lambda reads: orca_source.load_dispatches(
+        reads.cache, reads.resolved_paths()["orca"])),
+    "repos": (orca_source.fingerprint, lambda reads: orca_source.load_orca_repos(
+        reads.cache, reads.resolved_paths()["orca"])),
+    "orcaKeys": (orca_source.fingerprint, lambda reads: orca_source.load_orca_task_keys(
+        reads.cache, reads.resolved_paths()["orca"])),
+}
+
+
+def _derived_table():
+    """`derived.DERIVED`, imported here so `derived.py` never imports this module."""
+    from harness.app.blocks.derived import DERIVED
+
+    return DERIVED
