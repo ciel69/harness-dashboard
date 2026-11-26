@@ -286,7 +286,7 @@ exists so a project can grow its own charts later without touching the index.
 
 **Agents** - the OTel **Sessions** view (counts per `agent`, `model` or `runtime` over the shared
 period) and a block of Grafana links. The legacy rubric KPI table is deliberately absent: it is a
-declared loss (`docs/frontend.md`, section «Что мы потеряли»), not a missing feature.
+declared loss (`docs/otel-stack.md`, section «Что мы потеряли»), not a missing feature.
 
 **Session** - the route `#/session/<id>` gives the two places a session lives outside this page: the
 `otel-tokens` dashboard in Grafana (`?var-session_id=<id>`) and Tempo Explore with
@@ -927,13 +927,12 @@ remaining frictions, and `effFactors` on the bucket says what counted (`penalty`
 
 Money and tokens are deliberately **not** in the index: their coverage is 5–20%, so a day with a priced
 bill would score lower than an identical day whose bill was never collected. They are shown in the
-hover tip instead, next to the friction bars that produced the score.
+hover tip instead, next to the day's other numbers.
 
 The chart plots the index per day and draws the period median as a dashed line. Hovering a day (the
-whole column is the target, not the four-pixel dot) opens a tip with the five frictions as bars, the
-day's raw numbers — merged/total, rework, work over 30 min, continuations, violations, cost, tokens —
-its delta to the median, and the same sentence your agent brief needs, one copy button away. Keyboard
-focus on a point opens the same tip; on touch a tap opens and closes it.
+whole column is the target, not the four-pixel dot) opens a tip with the day's score and its rubric
+badge, its delta to the median, and its raw numbers — merged/total, rework, work over 30 min,
+continuations, violations, cost, tokens.
 
 ## Language
 
@@ -948,8 +947,9 @@ the vocabulary the tooling uses. The column density of the task table is remembe
 The shell and the charts follow the trading-desk dashboard (`traider-bot`): one accent colour, explicit
 pos/neg semantics, hairlines instead of frames, a single duration scale.
 
-* Tokens live in `web/src/app/styles/tokens.css`, imported by `web/src/app/app.css`: `--bg #0b121a`,
-  `--panel #121c28`, `--panel-2 #1a2634`, `--line`, `--line-2`, `--text`, `--muted`,
+* Tokens live in `web/src/app/styles/tokens.css`, imported by `web/src/app/main.ts` ahead of
+  `base.css`, `tables.css` and `app.css`: `--bg #0b121a`, `--panel #121c28`, `--panel-2 #1a2634`,
+  `--line`, `--line-2`, `--text`, `--muted`,
   `--accent #4db3ff`, `--pos #5fd38d`, `--neg #ff7b7b`, `--warn #f5a524`, plus `--lift`,
   `--radius`/`--radius-sm`, `--ease-out`, `--dur-fast`, `--dur-enter`. Status colours (`--green`,
   `--yellow`, `--red`, `--blue`) are aliases, so chips and KPI borders cannot drift; chips are tinted
@@ -960,11 +960,12 @@ pos/neg semantics, hairlines instead of frames, a single duration scale.
   a dashed zero line, `--pos` above it and `--neg` below, so "better than typical" has a colour.
   Data updates never animate; entrance is a short opacity + rise, removed under
   `prefers-reduced-motion`.
-* **Every chart has a tooltip, without exception**, with one behaviour: the whole column or row is the
-  target, the card flips at the edges instead of leaving the panel, and it stays reachable with the
-  mouse. Native SVG `<title>` is not used — it is slow, unstyled and cannot be read comfortably.
-* Keyboard: charts and cells are focusable and open the tip on focus, `Esc` closes it; on touch a tap
-  opens and closes it.
+* **Every chart has a tooltip, without exception**, through one component: the card is ECharts' own
+  `TooltipComponent` (`web/src/shared/ui/chart/echarts-setup.ts`) driven by each option's `tooltip`
+  block — an axis chart answers a hover anywhere in its column, a heatmap any cell — and a native SVG
+  `<title>` is never the tip, because it is slow, unstyled and cannot be read comfortably.
+* The tip is mouse-driven: `BaseChart.vue` renders a plain `div` with no `tabindex` and no focus or
+  `Esc` handler, so a keyboard cannot open or close it.
 
 ## Layout
 
