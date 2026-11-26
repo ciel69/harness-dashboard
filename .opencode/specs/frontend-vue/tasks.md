@@ -113,7 +113,7 @@ Mode: stabilize
   - Что: `exploreUrl`, `parseExploreUrl`, `tokensDashboardUrl`, `traceQlByTask`, `traceQlBySession` — сигнатуры из `design.md`; форма `<base>/explore?schemaVersion=1&panes=<URL-кодированный JSON>&orgId=1`; `useGrafanaBase()` загружает `otelConfig()` один раз и отдаёт `Ref<string | null>` (`null` — недоступна). Базовый URL в код не зашит.
   - Приёмка: `npx vitest run web/src/entities/grafana-link` — код 0 (**круговой разбор**: `parseExploreUrl(exploreUrl(...))` равен исходному объекту для PromQL и TraceQL с кавычками и фигурными скобками; `tokensDashboardUrl(base)` без `var-session_id`, а с id — с ним; **отрицательные**: id с `&`, `"` и пробелом кодируется и разбирается обратно; ошибка `otelConfig` → `useGrafanaBase` остаётся `null` и не бросает; многократные вызовы грузят конфиг один раз); `rg -n "127\.0\.0\.1:3000|127\.0\.0\.1:9090" web/src` — код 1.
 
-- [~] 10. `entities/app-state` и `features/realtime`: стор `/api/state` и канал событий
+- [x] 10. `entities/app-state` и `features/realtime`: стор `/api/state` и канал событий
   - _Type: backend_
   - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6_
   - _Tests: mvp_
@@ -127,7 +127,7 @@ Mode: stabilize
     команда: `npx vitest run --config web/vitest.config.ts src/entities/app-state
     src/features/realtime`; прогнана кондуктором — 32/32.
 
-- [~] 11. `entities/money`: порт `finiteRub`, `reconciliationLine`, `providerBlockView`, `providerLineView`
+- [x] 11. `entities/money`: порт `finiteRub`, `reconciliationLine`, `providerBlockView`, `providerLineView`
   - _Type: backend_
   - _Requirements: 9.3, 9.4_
   - _Tests: mvp_
@@ -141,7 +141,7 @@ Mode: stabilize
     получал переводы из собственной заглушки, а не из `shared/i18n`; в текущей ветке заглушки
     удалены, прод читает `@/shared/i18n`, тесты регистрируют `legacy.en.json`/`legacy.ru.json`.
 
-- [ ] 12. Оболочка приложения: маршруты, раскладка, язык, баннеры, глобальные стили
+- [x] 12. Оболочка приложения: маршруты, раскладка, язык, баннеры, глобальные стили
   - _Type: ui_
   - _Requirements: 4.5, 9.7, 10.4, 12.1_
   - _Tests: mvp_
@@ -150,7 +150,7 @@ Mode: stabilize
   - Что: `router.ts` — `createWebHashHistory`, маршруты и вкладки из `import.meta.glob('../../pages/*/index.ts', { eager: true })` (`route` страницы — `{ path, name, order, labelKey }`); `legacy-hash.ts` нормализует `#tasks/<key>`, `#projects/<repo>`, `#projects/<repo>/spec/<name>`, `#session/<id>`, `#<view>` в `#/...` до установки роутера; неизвестный хэш → `overview`. `App.vue`: вкладки, `LangSwitch`, баннер ошибки загрузки (`app.loadError`), баннер сборки по `summary.build.status != 'ok'` («сборка устарела: `npm run build`» / «сборка не найдена», не блокирует страницы), строка предупреждений источников; `i18n-register.ts` собирает `web/src/**/i18n/{en,ru}.json` через `import.meta.glob`. Глобальные стили — только токены, базовая раскладка и таблицы из `styles.css` (стили страниц переносят задачи страниц в `<style scoped>`).
   - Приёмка: `npx vitest run web/src/app` — код 0 (**отрицательные**: хэш `#nonsense` → `overview`; `#tasks/demo-showcase%2F1.1` разбирается в ключ задачи; голденовый payload с блоками `<volatile>` не бросает; `summary.build.status = 'missing'` показывает баннер, а `ok` — нет; тест роутера подменяет `pages/*` синтетическими страницами и проверяет порядок вкладок по `order`); `npm run build` — код 0; `npm run typecheck` — код 0; `node scripts/check-fsd.mjs` — код 0.
 
-- [ ] 13. Виды «Стоимость» и «Задержка инструментов» (`otel-cost`, `otel-tool-latency`)
+- [x] 13. Виды «Стоимость» и «Задержка инструментов» (`otel-cost`, `otel-tool-latency`)
   - _Type: ui_
   - _Requirements: 7.1, 7.2, 7.3, 7.4, 8.1, 8.2_
   - _Tests: mvp_
@@ -159,7 +159,7 @@ Mode: stabilize
   - Что: виджет принимает `range: Ref<Range>` (контракт `useRangeQuery`), строит запрос из `entities/otel`, `option = computed` от данных, рисует через `BaseChart`. «Стоимость»: столбцы со стеком по значению `currency`, по серии на валюту, общей суммы нет, подпись «по данным продьюсера, не счёт» (en: «producer data, not an invoice»). «Задержка инструментов»: линии p50/p95/p99 и (если каталог знает метку инструмента) столбцы p95 по инструментам, до 10. Пустой ответ — текст «нет данных», сбой — «метрики недоступны»; `connectNulls: false`, нулей вместо пропусков нет.
   - Приёмка: `npx vitest run web/src/widgets/otel-cost web/src/widgets/otel-tool-latency` — код 0 (мок `shared/api` отдаёт матрицу с валютами `USD` и `RUB`: две серии в стеке, суммарной серии нет, подпись есть на обоих языках; **отрицательные**: пустой `result` → «нет данных» и нет значения `0` в данных графика; 502 → «метрики недоступны» и это другой текст; смена `range` → тот же экземпляр ECharts и ровно один дополнительный `setOption`; `toolLabel === null` → нет столбцов по инструментам, p50/p95/p99 есть); `node scripts/check-fsd.mjs` — код 0; `npm run typecheck` — код 0.
 
-- [ ] 14. Виды «Ретраи», «TTFT», «Сессии» (`otel-retries`, `otel-ttft`, `otel-sessions`)
+- [x] 14. Виды «Ретраи», «TTFT», «Сессии» (`otel-retries`, `otel-ttft`, `otel-sessions`)
   - _Type: ui_
   - _Requirements: 7.1, 7.3, 8.3, 8.4, 8.5_
   - _Tests: mvp_
@@ -168,7 +168,7 @@ Mode: stabilize
   - Что: «Ретраи» — `increase` по серии каталога; нет серии → «нет данных» с пояснением «серии пока нет» (не «ретраев не было»: отсутствие серии не доказывает отсутствие ретраев), не нулевая линия. «TTFT» — при `absent-by-design` показывает «продьюсер не отдаёт TTFT» с причиной из `note` каталога и **не выполняет запрос**; при `present` строит квантили по `ttftQuery`. «Сессии» — переключатель измерения `agent | model | runtime`; стек по значению метки; для `runtime` запрос строится по `spanCalls`; измерение без метки отключено с причиной.
   - Приёмка: `npx vitest run web/src/widgets/otel-retries web/src/widgets/otel-ttft web/src/widgets/otel-sessions` — код 0 (**отрицательные**: `retryCount` без точек → «нет данных» + «серии пока нет», нет `0` и нет текста «ретраев не было»; `ttft` с `absent-by-design` → `otelQueryRange` не вызван ни разу, текст причины виден; `ttft` с синтетической записью `present` → запрос вызван с `ttftQuery`; измерение `runtime` при `runtimeLabel === null` — `disabled` с причиной; переключение измерения — тот же экземпляр ECharts, один `setOption`); `node scripts/check-fsd.mjs` — код 0; `npm run typecheck` — код 0.
 
-- [ ] 15. Вид «Покрытие» (`otel-coverage`): теплокарта «рантайм × поле»
+- [x] 15. Вид «Покрытие» (`otel-coverage`): теплокарта «рантайм × поле»
   - _Type: ui_
   - _Requirements: 7.5, 8.6_
   - _Tests: mvp_
@@ -177,7 +177,7 @@ Mode: stabilize
   - Что: теплокарта ECharts, строки — рантаймы из каталога, столбцы — поля; три состояния ячейки — данные, «нет данных», «не определяется по рантайму» (серия без метки рантайма) — разные текст и стиль; точка данных существует только у ячейки с данными. Запросы — `coverageQueries` из `entities/otel` (мгновенные, `otelQuery`).
   - Приёмка: `npx vitest run web/src/widgets/otel-coverage` — код 0 (**отрицательные**: пустая ячейка читается «нет данных» и не равна `0` ни в тексте, ни в `option.series[0].data`; серия без метки рантайма читается «не определяется по рантайму» и отличается от пустой; 502 → все ячейки «метрики недоступны»; смена периода — тот же экземпляр, один `setOption`); `node scripts/check-fsd.mjs` — код 0; `npm run typecheck` — код 0.
 
-- [ ] 16. `features/eval-run`: запуск, кадры `job`, резервный опрос, отмена
+- [x] 16. `features/eval-run`: запуск, кадры `job`, резервный опрос, отмена
   - _Type: backend_
   - _Requirements: 9.5_
   - _Tests: mvp_
@@ -185,7 +185,7 @@ Mode: stabilize
   - Что: `useEvalRun({ allowRun })`: `start(body)` — `POST /api/eval-run`; прогресс из `subscribeJobs` (не из другой фичи); если финальный кадр не пришёл за `JOB_FRAME_GRACE_MS = 10000` — опрос `GET /api/eval-job/<id>` (`cache: 'no-store'`) до терминального состояния; `cancel()` — `POST /api/eval-job/<id>/cancel`; `canRun` ложно при `allowRun === false`; запрос идёт только через `shared/api/http.ts`.
   - Приёмка: `npx vitest run web/src/features/eval-run` — код 0 (фейковые таймеры; **отрицательные**: `allowRun=false` → `start` не вызывает сеть и `canRun === false`; кадр `job` пришёл вовремя → опроса нет; кадр потерян → опрос ровно через 10 секунд; ответ 403 на `POST` → ошибка в состоянии, без зависшего «идёт»; отмена после терминального состояния не шлёт запрос); `node scripts/check-fsd.mjs` — код 0.
 
-- [ ] 17. Страница «Наблюдаемость»: шесть видов, период, карточки Grafana
+- [x] 17. Страница «Наблюдаемость»: шесть видов, период, карточки Grafana
   - _Type: ui_
   - _Requirements: 8.6, 11.1, 11.4_
   - _Tests: mvp_
@@ -194,7 +194,7 @@ Mode: stabilize
   - Что: `metric-range` — выбор периода `1h | 6h | 24h | 7d` (по умолчанию `6h`), шаг `max(15, ceil(range/240))` секунд, кнопка «Обновить», общий `Ref<Range>`. Страница `/observability` (`order` после `evals`) собирает шесть виджетов 13–15 и четыре карточки: «токены по типам — Grafana» (`tokensDashboardUrl(base)`), «Explore: Prometheus», «Explore: Tempo», подпись о том, что произвольные запросы живут в Grafana. Нет `grafanaBase` → «Grafana недоступна», виджеты работают. Поля произвольного PromQL нет.
   - Приёмка: `npx vitest run web/src/features/metric-range web/src/pages/observability` — код 0 (**отрицательные**: смена периода → каждый из шести виджетов делает ровно один новый запрос и один `setOption` на прежнем экземпляре; `otelConfig` падает → «Grafana недоступна», шесть виджетов отрисованы; скрытая вкладка → автообновление остановлено); `rg -n 'type="text"|<textarea|v-model.*promql' web/src/pages/observability` — код 1; `npm run build` — код 0; `node scripts/check-fsd.mjs` — код 0.
 
-- [ ] 18. Страницы «Агенты» и «Сессия»: вид «Сессии» и ссылки вместо снятых таблиц
+- [x] 18. Страницы «Агенты» и «Сессия»: вид «Сессии» и ссылки вместо снятых таблиц
   - _Type: ui_
   - _Requirements: 9.7, 10.1, 10.2, 10.3, 10.4, 11.1, 11.3_
   - _Tests: mvp_
@@ -203,7 +203,7 @@ Mode: stabilize
   - Что: «Агенты» — вид `otel-sessions` (задача 14), блок ссылок в Grafana и явная плашка «Снято в этом выпуске»: KPI агентов по рубрике, матрица «агент × проект», классификация логов провайдера (ссылки на `docs/frontend.md` не нужны). «Сессия» — маршрут `/session/:id`: две ссылки — `tokensDashboardUrl(base, id)` и Explore по Tempo с `traceQlBySession(id)`. Из одиннадцати проверок `tests/efficiency-matrix.test.mjs` переносятся две (паритет словарей — задача 6, бейдж версии в подсказке тренда — задача 19); остальные девять снимаются вместе с видом.
   - Приёмка: `npx vitest run web/src/pages/agents web/src/pages/session` — код 0 (**отрицательные**: payload без `summary.agents`/`summary.efficiency`/`summary.logs`/`summary.sessions.detail` отрисовывается без ошибок; `grafanaBase === null` → «Grafana недоступна», страница живёт; в DOM нет таблицы KPI агентов); `rg -n "summary\.agents|summary\.efficiency|summary\.logs|sessions\.detail" web/src/pages/agents web/src/pages/session` — код 1; `node scripts/check-fsd.mjs` — код 0.
 
-- [ ] 19. Страница «Обзор»: графики расходов, активности, слитых/починок, нарушений, тренда эффективности
+- [x] 19. Страница «Обзор»: графики расходов, активности, слитых/починок, нарушений, тренда эффективности
   - _Type: ui_
   - _Requirements: 9.1, 9.2, 9.7, 10.2, 3.5_
   - _Tests: mvp_
@@ -212,7 +212,7 @@ Mode: stabilize
   - Что: каждый график — `computed`-опция от среза стора, рисует `BaseChart`; источники — `summary.spend.days` (стек `rub/usdRub/creditsRub/subscriptionsRub`, неизмеренные дни — контурные), `summary.activity.year.days` (календарная теплокарта, переключатель траты/действия), `summary.weeks`/`summary.days` (слитые против починок), `summary.violations.byKind`, `summary.efficiency.trend` (отрезки `segments`; версия рубрики — бейдж у значения и в подсказке; разрыв `v1 → v2` только если `break` не `null`). Общий указатель по дням — `group`. KPI, вердикт и строки-итоги — как в легаси `renderOverview`. Отсутствующий блок (`efficiency`, `activity`) — пустое состояние графика, не исключение.
   - Приёмка: `npx vitest run web/src/widgets/overview-charts web/src/pages/overview` — код 0 (страница с `@golden/state.json`: ключевые числа голдена на экране; **отрицательные**: payload без `summary.efficiency` → график тренда в состоянии `empty`, остальные живы; `trend.break === null` → в опции нет линии разрыва; в подсказке тренда есть бейдж версии `v1` (перенос последней проверки `effmatrix`); патч секции `summary.spend` через стор → тот же экземпляр ECharts и один `setOption`); `node scripts/check-fsd.mjs` — код 0; `npm run typecheck` — код 0.
 
-- [ ] 20. Страницы «Деньги» и «Проекты»
+- [x] 20. Страницы «Деньги» и «Проекты»
   - _Type: ui_
   - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.7, 4.5_
   - _Tests: mvp_
@@ -221,7 +221,7 @@ Mode: stabilize
   - Что: «Деньги» — `reconciliationLine`, `providerBlockView` (задача 11), KPI из `summary.cost`/`summary.credits`/`summary.overhead`, график стоимости по периодам (столбцы со стеком + линия «за слитое»), распределение по проектам, спеки, топ-10 оплаченных задач; «Проекты» — индекс и детали `#/projects/<repo>` и `#/projects/<repo>/spec/<name>`, график проекта. Все числа форматируются `entities/money` и `shared/lib/format`; `null` печатается прочерком.
   - Приёмка: `npx vitest run web/src/widgets/money-charts web/src/pages/money web/src/pages/projects` — код 0 (страницы с `@golden/state.json`; **отрицательные**: `summary.spend.providers = []` → «провайдер: не измерено», не нуль; `summary.cost` отсутствует → пустые состояния; глубокий маршрут `projects/demo-showcase/spec/demo-green` открывает карточку спеки, неизвестный репозиторий — пустое состояние; смена `summary.cost` через стор → тот же экземпляр, один `setOption`); `node scripts/check-fsd.mjs` — код 0; `npm run typecheck` — код 0.
 
-- [ ] 21. Страница «Задачи»: таблица леджера и панель задачи
+- [x] 21. Страница «Задачи»: таблица леджера и панель задачи
   - _Type: ui_
   - _Requirements: 4.6, 9.1, 9.6, 9.7_
   - _Tests: mvp_
@@ -230,7 +230,7 @@ Mode: stabilize
   - Что: `entities/task/rows.ts` считает производные поля легаси (`isPriced`, `specName`, `costGateRub`) как `computed` над неизменяемым `ledger[]`; таблица — те же колонки (`TASK_COLUMNS` легаси), фильтры, сортировка, плотность, выбор строки с глубокой ссылкой `#/tasks/<key>`; панель задачи показывает поля строки и ссылку «трейс задачи» — Explore по Tempo с `traceQlByTask(key)`; нет `grafanaBase` — ссылки нет, панель работает.
   - Приёмка: `npx vitest run web/src/entities/task web/src/widgets/task-panel web/src/pages/tasks` — код 0 (страница с `@golden/state.json`: шесть строк; **отрицательные**: глубоко замороженный payload не вызывает ошибок, а исходные строки `ledger[]` остаются без добавленных ключей; фильтр, которому не соответствует ни одна строка, → пустое состояние; ссылка трейса содержит `span.harness.task_key` и ключ строки; `grafanaBase === null` → ссылки нет); `node scripts/check-fsd.mjs` — код 0; `npm run typecheck` — код 0.
 
-- [ ] 22. Страницы «Правила», «Evals», «Ревью»
+- [x] 22. Страницы «Правила», «Evals», «Ревью»
   - _Type: ui_
   - _Requirements: 9.1, 9.5, 9.7_
   - _Tests: mvp_
@@ -239,7 +239,7 @@ Mode: stabilize
   - Что: «Правила» — `rules[]`, `summary.violations.byRule[]`, последний `reviews[].decide[]`; «Evals» — `evals[]`, `orcaSpaces[]`, `evalTasks[]`, блок запуска на `useEvalRun` (задача 16), прогресс, отмена; «Ревью» — последний отчёт (`history`, `propose`, `decide`, `revert`, `regressions`, `markdown`) и сводка `summary.evals`/`workP90`/`fixShare`. Тексты и поля — как в легаси.
   - Приёмка: `npx vitest run web/src/pages/rules web/src/pages/evals web/src/pages/review` — код 0 (страницы с `@golden/state.json`: три правила, один прогон, один отчёт; **отрицательные**: `allowRun === false` → кнопки запуска нет; `evals = []` и `reviews = []` → пустые состояния; `orcaSpaces === '<volatile>'` → страница отрисована, список пуст); `node scripts/check-fsd.mjs` — код 0; `npm run typecheck` — код 0.
 
-- [ ] 23. Переключение: `index.html`, удаление легаси, статические маршруты
+- [~] 23. Переключение: `index.html`, удаление легаси, статические маршруты
   - _Type: backend_
   - _Requirements: 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7_
   - _Tests: mvp_
@@ -247,7 +247,7 @@ Mode: stabilize
   - Что: предусловия — (а) `npx vitest run web/src/entities/money web/tests/i18n-parity.test.ts` код 0, иначе задача не начинается и `tests/*.test.mjs` остаются; (б) границу ветки: `git ls-tree -r <основная> --name-only | rg "^web/"` — код 1 (в основной нет `web/`, Requirement 13.7), основная ветка влита в `frontend-vue`, `git status` чист; закрытие задачи — единственное слияние `frontend-vue` в основную. Проверка отсутствия `/app.css` → 503 теперь живёт в задаче 1; здесь `tests/test_static_routes.py` только расширяется. `index.html`: `<link rel="stylesheet" href="/app.css">`, `<div id="app">`, `<script src="/app.js">`; никаких `data-i18n` легаси-разметки. Удалить перечисленное; `esbuild` убрать из `devDependencies` и из lock-файла. `STATIC_FILES` и `ROUTES` теряют `/styles.css`. `status.py` не правится: ветка `src/` остаётся для контракта `--selftest`.
   - Приёмка: `py -3 tests/test_static_routes.py` — код 0 (**отрицательные**: `GET /styles.css` → 404; `/` отдаёт `index.html`, содержащий `/app.css` и не содержащий `styles.css`; `GET /app.css` при отсутствии файла по-прежнему 503 с `npm run build` — случай из задачи 1 остаётся зелёным); `Test-Path src, styles.css` — оба False; `npm run build` — код 0, затем `rg -c -e renderAgents -e initEffMatrix -e bindLogs -e renderSession dist/app.js` — код 1; `npm test`, `npm run typecheck`, `npm run check:fsd` — все код 0; `py -3 serve.py --selftest`, `py -3 tests/test_state_parity.py`, `py -3 tests/test_layering.py`, `py -3 tests/test_module_budget.py` — все код 0; если `scripts/otel-accept.py` есть в репозитории — `py -3 scripts/otel-accept.py --deletion-baseline ui` не завершается кодом 2.
 
-- [ ] 24. Документация: `docs/frontend.md` и `README.md`
+- [~] 24. Документация: `docs/frontend.md` и `README.md`
   - _Type: docs_
   - _Requirements: 14.1, 14.2, 14.3_
   - _Tests: no_
