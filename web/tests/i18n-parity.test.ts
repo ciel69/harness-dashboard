@@ -2,8 +2,8 @@
 // things, in the same shape.
 //
 // "The same shape" is two properties per key, and both have to hold over the
-// *union* of every catalogue the client can load - the exported legacy table
-// plus every slice catalogue (`web/src/**/i18n/*.json`) - not over the legacy
+// *union* of every catalogue the client can load - every slice catalogue under
+// `web/src/**/i18n/*.json`, the migrated dictionary included - not over one
 // file alone. A slice that adds `obs.retries` in `en` and forgets `ru` ships a
 // page where one label flips to English; a slice that writes `{count}` in `en`
 // and `{n}` in `ru` ships a sentence with a literal `{n}` in it. Nobody re-reads
@@ -13,11 +13,11 @@
 //   2. for every key both share, the set of `{placeholder}` names is equal.
 //
 // There is exactly one deliberate asymmetry in the live dictionary, and it is
-// carried rather than repaired (`scripts/i18n-export.mjs` reports it on every
-// export): `col.totalTitle` and `col.workMaxTitle` are column tooltips that
-// exist in `ru` only, because the English head carried that text elsewhere.
-// Naming them here - in one place, with the reason - keeps the rule strict
-// everywhere else instead of loosening it to "the languages mostly agree".
+// carried rather than repaired (`KNOWN_RU_ONLY` below): `col.totalTitle` and
+// `col.workMaxTitle` are column tooltips that exist in `ru` only, because the
+// English head carried that text elsewhere. Naming them here - in one place,
+// with the reason - keeps the rule strict everywhere else instead of loosening
+// it to "the languages mostly agree".
 //
 // The `describe("the comparison itself")` half is what makes the whole file
 // mean something: the synthetic negatives run through the very same

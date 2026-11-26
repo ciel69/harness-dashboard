@@ -48,10 +48,9 @@ export interface CoverageGridOptions {
 }
 
 /**
- * One cell-state's colors. The values are the app palette (`styles.css`
- * `:root`: `--pos`, `--line`/`--muted`, `--overhead`, `--neg`); the token
- * files land with the app-shell task, so the values are carried here with
- * their names. Both surfaces read this one table - the canvas through
+ * One cell-state's colors. The values are the app palette (`tokens.css`
+ * `:root`: `--pos`, `--line`/`--muted`, `--overhead`, `--neg`), carried here
+ * with their names. Both surfaces read this one table - the canvas through
  * `itemStyle`, the reading grid through inline styles - so they cannot drift.
  */
 export const CELL_STYLE_PALETTE: Record<

@@ -15,10 +15,9 @@
 // Vite config calls) and recorded under `defines.__GRAFANA_BASE__`. R11.2 of
 // otel-metrics: one spelling of the address, in Python, inlined by the build.
 //
-// `esbuild` is still in `devDependencies` although nothing here calls it: the
-// legacy `src/` tree can be bundled by hand (`npx esbuild`) on the
-// `frontend-vue` branch, where this script already builds the new entry. Task
-// 23 deletes that tree and the dependency together.
+// `esbuild` is no longer a `devDependencies` entry: nothing here calls it, and
+// the legacy `src/` tree it could have bundled by hand is deleted, so this
+// script is the one way `dist/` is produced.
 //
 // Exit codes are the server's contract as much as the file names are:
 //   0  built (and the manifest rewritten)

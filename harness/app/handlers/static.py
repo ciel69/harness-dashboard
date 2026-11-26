@@ -1,4 +1,4 @@
-"""`GET /` and the static files - `index.html`, `/styles.css`, `/dist/*`, `/src/*`.
+"""`GET /` and the static files - `index.html`, `/app.js`, `/app.css`, `/app.js.map`, `/README.md`.
 
 The table of what is servable is built once by `app/cli.py` from the repository
 root and handed to the server in its `ServerContext`, so this module never

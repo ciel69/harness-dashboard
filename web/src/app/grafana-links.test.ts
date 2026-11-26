@@ -1,5 +1,5 @@
-// Owner test for the Grafana links on the Vue side: the typed twin of
-// `src/config.js` that the shipped bundle carries.
+// Owner test for the Grafana links on the Vue side: the typed twin of the
+// legacy page's `config.js` that the shipped bundle carries.
 //
 // The property under test is one sentence from R11.2 of otel-metrics - the base
 // URL is written once, in `harness/config.py`, and reaches the client from
@@ -8,8 +8,9 @@
 // one every link is under it, an unbound dashboard is never linked, and an id
 // that would break the TraceQL literal is escaped rather than interpolated raw.
 //
-// That the value really reaches `dist/app.js` is the owner test's job
-// (`node tests/telemetry-links.test.mjs`), because it reads shipped bytes.
+// That the value really reaches `dist/app.js` is `tests/test_build_vue.py`'s
+// job: it builds once and asserts the manifest's `defines.__GRAFANA_BASE__` is
+// the one `harness/config.py` declares.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 

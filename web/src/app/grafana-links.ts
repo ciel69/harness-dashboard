@@ -3,11 +3,11 @@
 //
 // R11.2 of otel-metrics: the base URL is written once, in `harness/config.py`,
 // and reaches the client from there - the build asks Python for it and Vite's
-// `define` substitutes it into `__GRAFANA_BASE__`, which is what
-// `src/config.js` reads behind a `typeof` guard. This module is that file's
-// typed twin on the Vue side: same identifier, same guard, same links, so a
-// bundle that loses the inline loses these links with it (the owner test
-// `tests/telemetry-links.test.mjs` reads them out of `dist/app.js`).
+// `define` substitutes it into `__GRAFANA_BASE__`, which this module reads
+// behind a `typeof` guard. It is the legacy page's `config.js` in typed form:
+// same identifier, same guard, same links, so a bundle that loses the inline
+// loses these links with it (the manifest's `defines` is what records the
+// substitution; the minified source is never parsed to find it).
 //
 // The page used to draw the agents/efficiency/logs/session screens itself. The
 // stack carries the same numbers beside the spans that produced them, so what

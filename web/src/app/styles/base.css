@@ -1,5 +1,5 @@
 /* Base layout, app shell chrome, segmented controls, panels, chips and scrollbars.
-   Taken from the legacy styles.css; page-level styling belongs to page slices. */
+   Taken from the legacy page stylesheet; page-level styling belongs to page slices. */
 
 * {
   box-sizing: border-box;
