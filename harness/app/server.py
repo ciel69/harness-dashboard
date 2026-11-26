@@ -48,7 +48,7 @@ SERVER_NAME = "HarnessDashboard"
 # The routes a 404 lists: the ones this server has always answered. The SSE
 # stream (`/api/events`, realtime task 3) is deliberately absent - it never
 # 404s and it is opened by the page, not typed by a visitor.
-ROUTES = ["/", "/api/state", "/health", "/styles.css", "/app.js", "/app.js.map",
+ROUTES = ["/", "/api/state", "/health", "/app.js", "/app.js.map",
           "/README.md", "/api/otel/prometheus/*", "/api/otel/tempo/*",
           "/api/otel/grafana/*"]
 
