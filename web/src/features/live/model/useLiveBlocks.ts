@@ -22,8 +22,10 @@
 //
 // `ids` is a function, not a list: the shell passes a function of the current
 // route, so a navigation re-evaluates it without this composable watching the
-// router itself. The returned `isOpen()` is the owner test's window onto the
-// socket's state.
+// router itself. Frames are folded into the `app-state` store, which is the one
+// copy of the board in the client (a Pinia singleton, so no board is passed
+// in). The returned `isOpen()` is the owner test's window onto the socket's
+// state.
 //
 // Cleanup: a Vue scope disposes the subscription and, once the last subscriber
 // is gone, the client; a caller with no scope (a test, a plain module) simply
@@ -31,6 +33,7 @@
 
 import { getCurrentScope, onScopeDispose } from "vue";
 
+import { useAppState } from "../../../entities/app-state";
 import { createLiveClient } from "../../../shared/api";
 import type { LiveClient, LiveClientOptions, LiveFrame } from "../../../shared/api";
 
@@ -79,19 +82,23 @@ export function liveIdsFor(blocks: readonly string[] | undefined): string[] {
 }
 
 /**
- * Subscribes `ids()` on the live socket and feeds the frames into `board`.
+ * Subscribes `ids()` on the live socket and feeds the frames into the
+ * `app-state` store.
  *
- * `options` is `createLiveClient`'s plus `immediate`: a test passes a fake
- * `WebSocketCtor` and a `document` it controls, and the shell passes
- * `immediate: false` so the socket opens only after its first commit. The
- * client is created on the first `sync()` and closed by `stop()` (the scope's
- * dispose), so an unmounted shell leaves no socket.
+ * The signature is the design's (`design.md:357`): the ids reader and the
+ * client's options. The store is a Pinia singleton, so it is resolved here
+ * (`useAppState()`) rather than passed in; a second store in a test is
+ * `setActivePinia`. `options` is `createLiveClient`'s plus `immediate`: a test
+ * passes a fake `WebSocketCtor` and a `document` it controls, and the shell
+ * passes `immediate: false` so the socket opens only after its first commit.
+ * The client is created on the first `sync()` and closed by `stop()` (the
+ * scope's dispose), so an unmounted shell leaves no socket.
  */
 export function useLiveBlocks(
-  board: LiveBoard,
   ids: () => readonly string[],
   options: UseLiveBlocksOptions = {},
 ): UseLiveBlocks {
+  const board: LiveBoard = useAppState();
   let client: LiveClient | null = null;
   let detach: (() => void) | null = null;
   let wanted = new Set<string>();

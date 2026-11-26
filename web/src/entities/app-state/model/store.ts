@@ -111,6 +111,15 @@ export const useAppState = defineStore(APP_STATE_ID, () => {
   const error = shallowRef<string | null>(null);
   /** What the client holds per block: revision, source, staleness, warnings. */
   const blockStates = shallowRef<BlockStates>({});
+  /**
+   * Error frames for blocks that never arrived, keyed by id.
+   *
+   * A block entry means "we hold a value" (`has()` reads it, the stale banner
+   * reads its source), so an error alone must not create one. The failure is
+   * still kept here, which is what lets the page say the metric is unavailable.
+   * A value for the same id clears the entry.
+   */
+  const missingErrors = shallowRef<Record<string, { code: string; message: string }>>({});
   /** The inlined boot block, once `readBoot`/`applyBoot` has seen one. */
   const boot = shallowRef<Boot | null>(null);
   /** The instant the boot banner was last computed against, for its age. */
@@ -176,6 +185,14 @@ export const useAppState = defineStore(APP_STATE_ID, () => {
     blockStates.value = { ...blockStates.value, [id]: state };
   }
 
+  /** Drops a remembered error once the block delivers a value. */
+  function clearMissingError(id: string): void {
+    if (missingErrors.value[id] === undefined) return;
+    const next = { ...missingErrors.value };
+    delete next[id];
+    missingErrors.value = next;
+  }
+
   /**
    * Folds one live block frame into the board (requirement 5.4).
    *
@@ -189,6 +206,7 @@ export const useAppState = defineStore(APP_STATE_ID, () => {
   function applyBlock(frame: BlockFrame): void {
     const merged = mergeSections(data.value, frame.data);
     data.value = stampBoard(merged, latestStamp([frame.at]));
+    clearMissingError(frame.block);
     setBlock(frame.block, {
       revision: frame.revision,
       at: frame.at,
@@ -232,6 +250,7 @@ export const useAppState = defineStore(APP_STATE_ID, () => {
     for (const [id, block] of Object.entries(payload.blocks ?? {})) {
       merged = mergeSections(merged, block.data);
       ats.push(block.at);
+      clearMissingError(id);
       setBlock(id, {
         revision: block.revision,
         at: block.at,
@@ -250,21 +269,39 @@ export const useAppState = defineStore(APP_STATE_ID, () => {
     clock.value = Date.now();
   }
 
-  /** Records a block `error` frame; the last good value is kept untouched. */
+  /**
+   * Records a block `error` frame; the last good value is kept untouched.
+   *
+   * A block we hold keeps its entry and gains the error. A block that has
+   * never delivered anything does **not** get one: an entry in `blockStates`
+   * means "we hold a value" (`has()` and the boot-stale banner both read it),
+   * and a placeholder with `source: "boot", stale: true` would claim a boot
+   * value we never received - and make the banner blame the boot. The failure
+   * is kept in `missingErrors` instead, so it stays readable through
+   * `blockError()` while `has()` remains false.
+   */
   function applyError(frame: BlockError): void {
     if (frame.block === undefined) return;
+    const failure = { code: frame.code, message: frame.message };
     const held = blockStates.value[frame.block];
-    // A block that never arrived is recorded with no value: `has()` still says
-    // it is missing, and the error explains why.
-    const base: BlockState = held ?? {
-      revision: 0,
-      at: "",
-      source: "boot",
-      stale: true,
-      warnings: [],
-      error: null,
-    };
-    setBlock(frame.block, { ...base, error: { code: frame.code, message: frame.message } });
+    if (held === undefined) {
+      missingErrors.value = { ...missingErrors.value, [frame.block]: failure };
+      return;
+    }
+    setBlock(frame.block, { ...held, error: failure });
+  }
+
+  /**
+   * The last `error` frame for a block, or `null`.
+   *
+   * A block that has arrived carries it in `blockStates[id].error` (a later
+   * value clears it); one that never arrived keeps it in `missingErrors`, so a
+   * page can say "metric unavailable" without `has()` turning true.
+   */
+  function blockError(id: string): { code: string; message: string } | null {
+    const held = blockStates.value[id];
+    if (held !== undefined) return held.error;
+    return missingErrors.value[id] ?? null;
   }
 
   /** Whether every named block has arrived (boot or live) - requirement 5.9. */
@@ -300,6 +337,7 @@ export const useAppState = defineStore(APP_STATE_ID, () => {
     applyBlock,
     applyBoot,
     applyError,
+    blockError,
     has: hasBlock,
     warnings: blockWarnings,
     bootIsStale,

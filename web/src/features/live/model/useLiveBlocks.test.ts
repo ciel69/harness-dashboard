@@ -13,7 +13,10 @@
 //     junction is `shared/api`'s, and the client already fans it out);
 //   * `stop()` closes the socket.
 
+import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { useAppState } from "../../../entities/app-state";
 
 import { liveIdsFor, SHELL_BLOCK, useLiveBlocks } from "./useLiveBlocks";
 
@@ -61,20 +64,6 @@ class FakeSocket {
   }
 }
 
-/** The board double: records what the composable applied. */
-function board() {
-  return {
-    blocks: [] as unknown[],
-    errors: [] as unknown[],
-    applyBlock(frame: unknown): void {
-      this.blocks.push(frame);
-    },
-    applyError(frame: unknown): void {
-      this.errors.push(frame);
-    },
-  };
-}
-
 /** The latest socket the composable opened. */
 function lastSocket(): FakeSocket {
   return FakeSocket.made[FakeSocket.made.length - 1];
@@ -82,6 +71,9 @@ function lastSocket(): FakeSocket {
 
 beforeEach(() => {
   FakeSocket.made.length = 0;
+  // The composable resolves the board from the active Pinia, so each test gets
+  // a fresh store instead of the previous test's blocks and errors.
+  setActivePinia(createPinia());
   vi.useFakeTimers();
 });
 
@@ -91,13 +83,12 @@ afterEach(() => {
 
 /** Wires the composable over the fake socket, with a mutable route. */
 function wire(route: { blocks?: string[] }) {
-  const store = board();
-  const live = useLiveBlocks(store, () => liveIdsFor(route.blocks), {
+  const live = useLiveBlocks(() => liveIdsFor(route.blocks), {
     url: "ws://test/api/live",
     WebSocketCtor: FakeSocket as unknown as typeof WebSocket,
     document: null,
   });
-  return { store, live, route };
+  return { store: useAppState(), live, route };
 }
 
 describe("liveIdsFor: the shell block is always there", () => {
@@ -173,13 +164,18 @@ describe("useLiveBlocks: frames reach the store", () => {
     const socket = lastSocket();
     socket.open();
 
-    const block = { type: "block", block: "overview.kpi", revision: 5, at: "t", data: { summary: { window: 30 } } };
-    const error = { type: "error", block: "overview.kpi", code: "collector_failed", message: "boom" };
-    socket.push(block);
-    socket.push(error);
+    socket.push({
+      type: "block",
+      block: "overview.kpi",
+      revision: 5,
+      at: "2026-11-20T12:00:00Z",
+      data: { summary: { window: 30 } },
+    });
+    expect(store.blockStates["overview.kpi"]).toMatchObject({ revision: 5, source: "live", error: null });
+    expect(store.has(["overview.kpi"])).toBe(true);
 
-    expect(store.blocks).toEqual([block]);
-    expect(store.errors).toEqual([error]);
+    socket.push({ type: "error", block: "overview.kpi", code: "collector_failed", message: "boom" });
+    expect(store.blockError("overview.kpi")).toEqual({ code: "collector_failed", message: "boom" });
     live.stop();
   });
 
@@ -192,8 +188,8 @@ describe("useLiveBlocks: frames reach the store", () => {
     socket.push({ type: "ping", at: "t" });
     socket.push({ type: "job", payload: { id: "j" } });
 
-    expect(store.blocks).toEqual([]);
-    expect(store.errors).toEqual([]);
+    expect(store.blockStates).toEqual({});
+    expect(store.has(["overview.kpi"])).toBe(false);
     live.stop();
   });
 });
@@ -209,8 +205,10 @@ describe("useLiveBlocks: lifecycle", () => {
   });
 
   it("leaves no socket when it never synced", () => {
-    const store = board();
-    const live = useLiveBlocks(store, () => [SHELL_BLOCK], { immediate: false, WebSocketCtor: FakeSocket as unknown as typeof WebSocket });
+    const live = useLiveBlocks(() => [SHELL_BLOCK], {
+      immediate: false,
+      WebSocketCtor: FakeSocket as unknown as typeof WebSocket,
+    });
     expect(FakeSocket.made).toHaveLength(0);
     live.stop();
     expect(FakeSocket.made).toHaveLength(0);

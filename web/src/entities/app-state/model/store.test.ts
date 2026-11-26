@@ -464,13 +464,34 @@ describe("has and warnings: what the shell asks a block", () => {
     expect(store.warnings(["c.d"])).toEqual(["w2", "w3"]);
   });
 
-  it("an error frame marks the block and keeps its last value; has() still holds", () => {
+  it("an error frame marks a block we hold and keeps its last value; has() still holds", () => {
     const store = useAppState();
     store.applyBlock(frame("a.b", { x: 1 }));
     store.applyError({ type: "error", block: "a.b", code: "collector_failed", message: "boom" });
 
     expect(store.blockStates["a.b"]?.error).toEqual({ code: "collector_failed", message: "boom" });
+    expect(store.blockError("a.b")).toEqual({ code: "collector_failed", message: "boom" });
     expect((store.data as Record<string, unknown>).x).toBe(1);
     expect(store.has(["a.b"])).toBe(true);
+  });
+
+  it("an error for a block that never arrived is readable but has() stays false", () => {
+    const store = useAppState();
+    store.applyError({ type: "error", block: "missing.block", code: "collector_failed", message: "down" });
+
+    // No entry: `has()` means "boot or live arrived", and this block never did.
+    expect(store.blockStates["missing.block"]).toBeUndefined();
+    expect(store.has(["missing.block"])).toBe(false);
+    // ...but the failure is not lost: the page can say the metric is unavailable.
+    expect(store.blockError("missing.block")).toEqual({ code: "collector_failed", message: "down" });
+  });
+
+  it("a later live frame for the errored unknown block makes has() true and clears the error", () => {
+    const store = useAppState();
+    store.applyError({ type: "error", block: "c.d", code: "collector_failed", message: "down" });
+    store.applyBlock(frame("c.d", { y: 2 }));
+
+    expect(store.has(["c.d"])).toBe(true);
+    expect(store.blockError("c.d")).toBeNull();
   });
 });
