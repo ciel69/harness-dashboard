@@ -2,9 +2,10 @@
  * The client's own stylesheet: the one file the bundle carries into
  * `dist/app.css`, so the build has three products rather than two.
  *
- * The page's chrome still comes from `/styles.css`, which the server has always
- * served; this file is the Vue tree's slice of the styling. Task 1 needs it to
- * exist and to reach the bundle - the shell (task 12) is where it grows.
+ * The page's chrome lives in `web/src/app/styles/base.css` now, imported by the
+ * entry ahead of this file; what stays here is the mount point's own box. Task 1
+ * needed it to exist and to reach the bundle - the shell (task 12) is where it
+ * grew.
  */
 
 #app {

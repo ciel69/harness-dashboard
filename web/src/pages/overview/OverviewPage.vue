@@ -612,7 +612,7 @@ const verdict = computed<VerdictView>(() => {
 </script>
 
 <style scoped>
-/* The KPI row and the verdict strip, ported from the legacy `styles.css`:
+/* The KPI row and the verdict strip, ported from the legacy page stylesheet:
    the incumbent look is the authority here, restated scoped so the page owns
    its own pieces. */
 

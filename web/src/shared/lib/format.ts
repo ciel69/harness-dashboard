@@ -1,4 +1,4 @@
-// The formatting helpers, ported from `src/format.js`.
+// The formatting helpers, ported from the legacy page's `format.js`.
 //
 // These are the strings the legacy board printed, and "ported" means the output
 // is byte-identical: `money(0.43)` is `"0.430 ₽"` and not `"0,43 ₽"`; `num(NaN)`

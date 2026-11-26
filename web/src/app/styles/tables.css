@@ -1,4 +1,4 @@
-/* Table rules taken from the legacy styles.css. */
+/* Table rules taken from the legacy page stylesheet. */
 
 .table-wrap { overflow: auto; border: 1px solid var(--line-soft); border-radius: var(--radius); max-height: 66vh; }
 

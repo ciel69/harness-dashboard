@@ -2,7 +2,7 @@
 //
 // The old client had no router: a hash named a view (`#tasks`), a task
 // (`#tasks/<key>`), a project (`#projects/<repo>`) or one of its specs
-// (`#projects/<repo>/spec/<name>`), and `src/main.js` read them straight off
+// (`#projects/<repo>/spec/<name>`), and the legacy page read them straight off
 // `location.hash`. The new client addresses everything through
 // `createWebHashHistory`, whose paths begin with a slash - so a bookmark in
 // the old spelling has to be rewritten once, **before** the router is
@@ -11,18 +11,18 @@
 //
 // The rewrite is prefixing, not parsing. `<key>`, `<repo>`, `<name>` and
 // `<id>` stay exactly as the old page wrote them, percent-encoding included:
-// `src/main.js` built those hashes with `encodeURIComponent` (a task key
+// the legacy page built those hashes with `encodeURIComponent` (a task key
 // becomes `#tasks/demo-showcase%2F1.1`), and the router decodes a matched
 // param the same way - so a slash inside a task key survives the move, and
 // this file never learns what a key is.
 //
 // Anything the old page would not have understood goes to `overview`: the
 // legacy initial logic fell back to `overview` for a hash that named no view
-// (`VIEWS.includes(...)` in `src/state.js`), and the new client keeps that
-// promise for old-shaped hashes. Hashes already in the router's own spelling
-// (`#/...`) pass through untouched - the router's catch-all owns those.
+// (`VIEWS.includes(...)` in the legacy page's `state.js`), and the new client
+// keeps that promise for old-shaped hashes. Hashes already in the router's own
+// spelling (`#/...`) pass through untouched - the router's catch-all owns those.
 
-/** The view names the legacy tab bar knew (`src/state.js` `VIEWS`). */
+/** The view names the legacy tab bar knew (the legacy page's `VIEWS`). */
 const LEGACY_VIEWS = new Set([
   "overview",
   "tasks",

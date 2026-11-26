@@ -432,7 +432,7 @@ function selectCodeOf(button: HTMLElement): void {
 </script>
 
 <style scoped>
-/* The stat grid and the buckets, ported from the legacy `styles.css` blocks
+/* The stat grid and the buckets, ported from the legacy page stylesheet's blocks
    this page owns ("page-level styling belongs to page slices", base.css). */
 
 .review-grid {

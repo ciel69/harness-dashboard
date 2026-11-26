@@ -1,100 +1,93 @@
-// Owner test for `shared/config/storage-keys`: the keys are the legacy page's.
+// Owner test for `shared/config/storage-keys`: the keys are the browser's.
 //
-// A `localStorage` key is a contract with the user's browser. `src/state.js`
-// writes `harness.lang`, `harness.density` and `harness.metric` today, and the
-// whole point of moving them into a typed module is that the Vue client reads
-// and writes the *same* three strings - otherwise every preference a user set
-// before the rebuild quietly resets to the default on the first visit after it.
+// A `localStorage` key is a contract with a browser that already holds a value
+// under it, not an implementation detail: `harness.lang`, `harness.density` and
+// `harness.metric` are the three strings the legacy page wrote, and a new
+// spelling is a different key, so every user who picked a language, a density
+// or a granularity before the rebuild silently gets the default on the next
+// visit. Task 23 deleted the legacy tree, which makes this module the only copy
+// of those strings - so the literals are written down here, byte for byte, and
+// the readers/writers are driven through them.
 //
-// The legacy file is the source of truth while it exists (task 23 deletes it),
-// so the check reads the constants out of it rather than restating them here: a
-// test that duplicated the literals could pass while both copies drifted from
-// the browser. When `src/` is gone this test goes with it, and the module's own
-// values become the reference.
-//
-// The negative half matters as much: a rename is exactly the change a reviewer
-// would wave through ("just a constant"), and it is the one that loses data.
+// The literals come first on purpose. A test that asked the module for its own
+// value and compared it to a second copy of the module would pass while both
+// drifted from the browser; the strings below are the browser's side.
 
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DENSITY_KEY, LANG_KEY, LANGUAGES, METRIC_KEY } from "@/shared/config";
+import { setLanguage } from "@/shared/i18n";
 
-// The test's own directory, spelled from the module URL rather than assumed:
-// `web/src/shared/config`. `fileURLToPath` is the same route
-// `web/tests/check-fsd.test.ts` takes to reach the repository.
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+/** The three strings a browser may already hold, exactly as it holds them. */
+const BROWSER_KEYS = {
+  language: "harness.lang",
+  density: "harness.density",
+  metric: "harness.metric",
+} as const;
 
-/** `web/src/`, the tree a second spelling would hide in. */
-const WEB_SRC = path.resolve(HERE, "..", "..");
+beforeEach(() => {
+  window.localStorage.clear();
+});
 
-/** `<repo>/src/state.js`, read from disk: the legacy key spellings live there. */
-const LEGACY_STATE = path.resolve(WEB_SRC, "..", "..", "src", "state.js");
-
-/** This module, which is of course allowed to contain its own values. */
-const STORAGE_KEYS_MODULE = path.join(WEB_SRC, "shared", "config", "storage-keys.ts");
-
-/** The string a legacy `export const NAME = '...'` assigns, or `null`. */
-function legacyConstant(source: string, name: string): string | null {
-  const match = new RegExp(`export const ${name} = '([^']*)';`).exec(source);
-  return match === null ? null : match[1];
-}
-
-/**
- * Every source file under `dir` containing `literal`, as absolute paths.
- *
- * Tests are included on purpose: a test that hard-codes the key is the second
- * spelling, not a check of it. Comments are not stripped - the failure mode
- * being prevented is a value, and values are quoted.
- */
-function occurrences(dir: string, literal: string): string[] {
-  const hits: string[] = [];
-  const walk = (current: string): void => {
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const absolute = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        walk(absolute);
-      } else if (/\.(ts|vue|js|json)$/.test(entry.name) && fs.readFileSync(absolute, "utf8").includes(literal)) {
-        hits.push(absolute);
-      }
-    }
-  };
-  walk(dir);
-  return hits.sort();
-}
-
-describe("storage keys", () => {
-  const legacy = fs.readFileSync(LEGACY_STATE, "utf8");
-
-  it("spells the language key exactly as src/state.js does", () => {
-    // `undefined !== 'harness.lang'` for any typo, so this is the whole check.
-    expect(legacyConstant(legacy, "LANG_KEY")).toBe(LANG_KEY);
+describe("storage keys: the literals a browser already holds", () => {
+  it("spells the language key exactly as the legacy page wrote it", () => {
+    window.localStorage.setItem(BROWSER_KEYS.language, "ru");
+    expect(LANG_KEY).toBe("harness.lang");
+    expect(window.localStorage.getItem(LANG_KEY)).toBe("ru");
   });
 
-  it("spells the density and metric keys exactly as src/state.js does", () => {
-    expect(legacyConstant(legacy, "DENSITY_KEY")).toBe(DENSITY_KEY);
-    expect(legacyConstant(legacy, "METRIC_KEY")).toBe(METRIC_KEY);
+  it("spells the density key exactly as the legacy page wrote it", () => {
+    window.localStorage.setItem(BROWSER_KEYS.density, "full");
+    expect(DENSITY_KEY).toBe("harness.density");
+    expect(window.localStorage.getItem(DENSITY_KEY)).toBe("full");
   });
 
-  it("reads the legacy constants at all (a reworded legacy file must not pass silently)", () => {
-    // Without this, a regex that matches nothing would compare `null` to a real
-    // key and fail confusingly, or worse - if both sides were null - pass.
-    expect(legacyConstant(legacy, "LANG_KEY")).toBeTypeOf("string");
-    expect(legacyConstant(legacy, "NOPE_NOT_THERE")).toBeNull();
+  it("spells the metric key exactly as the legacy page wrote it", () => {
+    window.localStorage.setItem(BROWSER_KEYS.metric, "day");
+    expect(METRIC_KEY).toBe("harness.metric");
+    expect(window.localStorage.getItem(METRIC_KEY)).toBe("day");
+  });
+
+  it("keeps the three preferences on three distinct keys", () => {
+    // One shared string would make a density choice overwrite a language, which
+    // is a rename that looks like a refactor and loses data.
+    expect([LANG_KEY, DENSITY_KEY, METRIC_KEY]).toEqual([
+      BROWSER_KEYS.language,
+      BROWSER_KEYS.density,
+      BROWSER_KEYS.metric,
+    ]);
+    expect(new Set([LANG_KEY, DENSITY_KEY, METRIC_KEY]).size).toBe(3);
   });
 
   it("names the two languages the dictionary is written in, in switcher order", () => {
     expect([...LANGUAGES]).toEqual(["en", "ru"]);
   });
+});
 
-  it("is the only spelling of the language key in client code", () => {
-    // One key, three consumers (the runtime, the switcher, the legacy page). A
-    // second literal in *code* under `web/src` is the bug this file exists to
-    // prevent: the two would drift and only one would be migrated. Prose in a
-    // comment is not a spelling, so the search is for a quoted literal.
-    expect(occurrences(WEB_SRC, `"${LANG_KEY}"`)).toEqual([STORAGE_KEYS_MODULE]);
+describe("storage keys: read and write through the helpers", () => {
+  it("reads a language a previous page stored under the same literal", async () => {
+    // The cut-over property: what the legacy page wrote is what the client
+    // starts in, with no migration step and no second key.
+    window.localStorage.setItem(BROWSER_KEYS.language, "ru");
+    vi.resetModules();
+    const fresh = await import("@/shared/i18n");
+    expect(fresh.lang.value).toBe("ru");
+  });
+
+  it("writes the chosen language under that literal, not a new one", () => {
+    setLanguage("ru");
+    expect(window.localStorage.getItem(BROWSER_KEYS.language)).toBe("ru");
+    expect(window.localStorage.length).toBe(1);
+    expect(Object.keys(window.localStorage)).toEqual([BROWSER_KEYS.language]);
+  });
+
+  it("treats a stored value it cannot speak as nothing stored", async () => {
+    window.localStorage.setItem(BROWSER_KEYS.language, "de");
+    vi.resetModules();
+    const fresh = await import("@/shared/i18n");
+    expect(fresh.lang.value).toBe("en");
+    // The unknown value is left untouched: a client that cannot read it is not
+    // a reason to overwrite what another tool may own.
+    expect(window.localStorage.getItem(BROWSER_KEYS.language)).toBe("de");
   });
 });

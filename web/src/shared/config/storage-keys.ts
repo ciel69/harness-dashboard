@@ -3,20 +3,19 @@
 // A key is a contract with the user's browser, not an implementation detail: a
 // new spelling is a different key, so everyone who picked a language, a density
 // or a granularity before the rebuild silently gets the default again. Each one
-// below is therefore the exact string `src/state.js` writes today, and
-// `web/src/shared/config/storage-keys.test.ts` reads that file and fails if the
-// two ever disagree. Task 23 deletes `src/`, and this file becomes the only
-// copy - which is why the test exists while both still do.
+// below is the exact string the legacy page wrote, kept byte for byte so those
+// preferences survive the switch-over; the legacy tree is gone, which makes this
+// file the only copy.
 //
-// `vite.config.ts` reaches `src/state.js` at no point: the file is plain data.
+// `vite.config.ts` never read the legacy file: it was plain data.
 
-/** Interface language, `'en' | 'ru'`. `src/state.js` `LANG_KEY`. */
+/** Interface language, `'en' | 'ru'`. The legacy page's `LANG_KEY`. */
 export const LANG_KEY = "harness.lang";
 
-/** Table density, `'compact' | 'full'`. `src/state.js` `DENSITY_KEY`. */
+/** Table density, `'compact' | 'full'`. The legacy page's `DENSITY_KEY`. */
 export const DENSITY_KEY = "harness.density";
 
-/** Chart granularity, `'week' | 'day'`. `src/state.js` `METRIC_KEY`. */
+/** Chart granularity, `'week' | 'day'`. The legacy page's `METRIC_KEY`. */
 export const METRIC_KEY = "harness.metric";
 
 /** The two languages the dictionary is written in, in the order the switcher shows. */

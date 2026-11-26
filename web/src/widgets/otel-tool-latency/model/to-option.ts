@@ -10,7 +10,7 @@ import type { EChartsOption } from "@/shared/ui/chart";
 
 const MAX_TOOL_SERIES = 10;
 
-// The page tokens from `/styles.css`, as hex (a chart draws its own colors):
+// The app tokens, as hex (a chart draws its own colors):
 // pos for the median, accent for p95, warn for p99 - severity reads left to
 // right, green to amber.
 const QUANTILE_COLORS: Record<"p50" | "p95" | "p99", string> = {
