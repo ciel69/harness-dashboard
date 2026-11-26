@@ -40,10 +40,12 @@ answer still carries the key `ledger`, because a section key is a payload key.
 `lazy` says "omitted unless asked for", and it is decided by cost, not by taste.
 In this wave it is a claim about the **response**, not about the read: the
 payload is still built whole, and the selection is what a narrowed request does
-not carry (`summary.build` and `summary.freshness` are the two blocks that are
-only built when their own input is present, so they are `lazy` for exactly the
-reason the payload omits them; `summary.specsOnDisk` is built by the one spec
-scan, and comes with it).
+not carry (`summary.freshness` is the block that is only built when its own
+input is present, so it is `lazy` for exactly the reason the payload omits it;
+`summary.specsOnDisk` is built by the one spec scan, and comes with it).
+`summary.build` is **not** lazy: it is two `stat` calls, and the client's banner
+reads `summary.build.status` on the start-up answer - omitting it there turned
+every page into "the bundle is not built" while the bundle was fine.
 
 The three expensive sections, and why each one is `lazy`:
 
@@ -129,7 +131,7 @@ _TOP_LEVEL = (
 # `views/summary.py` assembles them in, so a reader can compare the two lists.
 _SUMMARY = (
     SectionSpec("activity", ("ledger", "journal", "overhead", "spend"), "expensive", True),
-    SectionSpec("build", ("build-root",), "cheap", True),
+    SectionSpec("build", ("build-root",), "cheap", False),
     SectionSpec("cost", ("ledger", "journal", "overhead", "pricing"), "cheap", False),
     SectionSpec("counts", ("ledger", "journal"), "cheap", False),
     SectionSpec("credits", ("ledger", "journal", "pricing"), "cheap", False),
