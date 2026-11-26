@@ -11,7 +11,11 @@ export { apiUrl, query, readJson, request, requestJson, RequestFailed } from "./
 // The shapes the clients agree on.
 export type {
   ApiAnswer,
+  BlockError,
+  BlockFrame,
+  Boot,
   EventFrame,
+  LiveFrame,
   OtelConfig,
   OtelQueryResult,
   PromSeries,
@@ -24,8 +28,21 @@ export { fetchState, forgetTags, tagFor } from "./state-client";
 export type { StateAnswer } from "./state-client";
 
 // `/api/events`, dispatched by the type in the body.
-export { openEventStream, parseFrame, subscribeJobs } from "./events";
+export { openEventStream, parseFrame } from "./events";
 export type { StreamFactory, StreamSource } from "./events";
+
+// `/api/live` - one socket per tab, block frames, `have` on re-subscribe.
+// `subscribeJobs` is exported from here (not from `events.ts`): it is the one
+// junction a `job` frame reaches on either transport.
+export {
+  createLiveClient,
+  DEFAULT_BACKOFF,
+  LIVE_PATH,
+  retryDelayMs,
+  SILENCE_MS,
+  subscribeJobs,
+} from "./live-client";
+export type { LiveClient, LiveClientOptions } from "./live-client";
 
 // `/api/otel/*`, and the one error that means "unavailable".
 export {

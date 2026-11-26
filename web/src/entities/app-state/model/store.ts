@@ -35,8 +35,10 @@ import { defineStore } from "pinia";
 import { shallowRef } from "vue";
 
 import { fetchState } from "../../../shared/api";
-import type { StateAnswer } from "../../../shared/api";
+import type { BlockError, BlockFrame, Boot, StateAnswer } from "../../../shared/api";
 
+import { bootAgeMs, bootStale, has, warningsOf } from "./block-state";
+import type { BlockState, BlockStates } from "./block-state";
 import { asArray, asNumber, isVolatile } from "./guards";
 import { mergeSections } from "./merge";
 import type { StatePayload } from "./merge";
@@ -63,6 +65,43 @@ function cleanNames(names: readonly string[]): string[] {
   return names.map((name) => String(name).trim()).filter((name) => name !== "");
 }
 
+/** The stamp key `mergeSections` deliberately never moves, at every level. */
+const STAMP = "generatedAt";
+
+/**
+ * The `generatedAt` stamp of the latest applied block: the maximum `at` over the
+ * blocks of one `applyBlock`/`applyBoot`. `...Z` ISO stamps compare correctly
+ * as strings, so no parsing is needed.
+ */
+function latestStamp(ats: readonly string[]): string | null {
+  let stamp: string | null = null;
+  for (const at of ats) {
+    if (typeof at !== "string" || at === "") continue;
+    if (stamp === null || at > stamp) stamp = at;
+  }
+  return stamp;
+}
+
+/**
+ * Writes both `generatedAt` stamps **after** the merge.
+ *
+ * `mergeSections` skips the key at every level - a partial answer is not a new
+ * snapshot, and `merge.test.ts` pins that - so the stamp cannot arrive through
+ * the merge. It is still the client's to write (requirement 5.4): `SpendChart`,
+ * `CostChart` and `provider-spend.ts` read it to place "now" on the page. The
+ * summary stamp is only written when a summary object exists: the store never
+ * creates a `summary` out of nothing.
+ */
+function stampBoard(merged: StatePayload, stamp: string | null): StatePayload {
+  if (stamp === null) return merged;
+  const next: StatePayload = { ...merged, [STAMP]: stamp };
+  const summary = merged["summary"];
+  if (summary !== null && typeof summary === "object" && !Array.isArray(summary)) {
+    next["summary"] = { ...(summary as Record<string, unknown>), [STAMP]: stamp };
+  }
+  return next;
+}
+
 export const useAppState = defineStore(APP_STATE_ID, () => {
   /** The board. A new object on every change; never edited in place. */
   const data = shallowRef<StatePayload | null>(null);
@@ -70,6 +109,12 @@ export const useAppState = defineStore(APP_STATE_ID, () => {
   const loading = shallowRef(false);
   /** The last read's failure, or `null`. A later success clears it. */
   const error = shallowRef<string | null>(null);
+  /** What the client holds per block: revision, source, staleness, warnings. */
+  const blockStates = shallowRef<BlockStates>({});
+  /** The inlined boot block, once `readBoot`/`applyBoot` has seen one. */
+  const boot = shallowRef<Boot | null>(null);
+  /** The instant the boot banner was last computed against, for its age. */
+  const clock = shallowRef<number>(0);
 
   /** Reads the whole board. Resolves to `true` when the board moved. */
   async function loadAll(): Promise<boolean> {
@@ -126,5 +171,141 @@ export const useAppState = defineStore(APP_STATE_ID, () => {
     }
   }
 
-  return { data, loading, error, loadAll, refreshSections, asArray, asNumber, isVolatile };
+  /** One block's state, folded into the map without touching the others. */
+  function setBlock(id: string, state: BlockState): void {
+    blockStates.value = { ...blockStates.value, [id]: state };
+  }
+
+  /**
+   * Folds one live block frame into the board (requirement 5.4).
+   *
+   * `frame.data` goes through `mergeSections` - it has the old document's paths,
+   * so a block only replaces its own `carries` and leaves every sibling alone -
+   * and then the `generatedAt` stamps are written by this store, after the
+   * merge, from the frame's `at`. `blockState[id]` records what arrived:
+   * `source: "live"`, the revision the socket sent, no staleness, and the
+   * frame's own warnings. A later frame of the same block replaces this one.
+   */
+  function applyBlock(frame: BlockFrame): void {
+    const merged = mergeSections(data.value, frame.data);
+    data.value = stampBoard(merged, latestStamp([frame.at]));
+    setBlock(frame.block, {
+      revision: frame.revision,
+      at: frame.at,
+      source: "live",
+      stale: false,
+      warnings: frame.warnings ?? [],
+      error: null,
+    });
+  }
+
+  /**
+   * The root and `summary` stamps of a board as they are: `null` when neither
+   * level carries one.
+   */
+  function stampsOf(board: StatePayload | null): string[] {
+    if (board === null) return [];
+    const out: string[] = [];
+    const root = board[STAMP];
+    if (typeof root === "string") out.push(root);
+    const summary = board["summary"];
+    if (summary !== null && typeof summary === "object" && !Array.isArray(summary)) {
+      const inner = (summary as Record<string, unknown>)[STAMP];
+      if (typeof inner === "string") out.push(inner);
+    }
+    return out;
+  }
+
+  /**
+   * Folds the boot block in, before the first render (requirement 4.5).
+   *
+   * Every embedded block is merged in registry (i.e. document) order and the
+   * stamps move to the latest of their `at`s, exactly as `applyBlock` does; the
+   * only differences are `source: "boot"`, each block's own `stale` flag, and a
+   * `boot` record the shell ages for its banner. A `null` boot (a missing or
+   * malformed payload) is a no-op: the socket is then the whole source.
+   */
+  function applyBoot(payload: Boot | null): void {
+    if (payload === null) return;
+    let merged: StatePayload = data.value ?? {};
+    const ats: string[] = [];
+    for (const [id, block] of Object.entries(payload.blocks ?? {})) {
+      merged = mergeSections(merged, block.data);
+      ats.push(block.at);
+      setBlock(id, {
+        revision: block.revision,
+        at: block.at,
+        source: "boot",
+        stale: block.stale === true,
+        warnings: block.warnings ?? [],
+        error: null,
+      });
+    }
+    // The root stamp never goes backwards: a document built before the first
+    // live frame (the `#/money` landing case) is stamped with its own `at`
+    // when that is newer than what we already hold, and keeps what we hold
+    // otherwise. `summary` is never created just to carry a stamp.
+    data.value = stampBoard(merged, latestStamp([...stampsOf(merged), ...ats]));
+    boot.value = payload;
+    clock.value = Date.now();
+  }
+
+  /** Records a block `error` frame; the last good value is kept untouched. */
+  function applyError(frame: BlockError): void {
+    if (frame.block === undefined) return;
+    const held = blockStates.value[frame.block];
+    // A block that never arrived is recorded with no value: `has()` still says
+    // it is missing, and the error explains why.
+    const base: BlockState = held ?? {
+      revision: 0,
+      at: "",
+      source: "boot",
+      stale: true,
+      warnings: [],
+      error: null,
+    };
+    setBlock(frame.block, { ...base, error: { code: frame.code, message: frame.message } });
+  }
+
+  /** Whether every named block has arrived (boot or live) - requirement 5.9. */
+  function hasBlock(ids: readonly string[]): boolean {
+    return has(blockStates.value, ids);
+  }
+
+  /** The warnings of the named blocks, deduplicated, in the order given. */
+  function blockWarnings(order: readonly string[]): string[] {
+    return warningsOf(blockStates.value, order);
+  }
+
+  /** Whether the boot banner must show: boot too old, or a block still boot-stale. */
+  function bootIsStale(order: readonly string[]): boolean {
+    clock.value = Date.now();
+    return bootStale(boot.value, blockStates.value, order, clock.value);
+  }
+
+  /** How old the boot block is, in milliseconds (`Infinity` with no boot). */
+  function bootAge(): number {
+    if (boot.value === null) return Number.POSITIVE_INFINITY;
+    return bootAgeMs(boot.value.builtAt, clock.value || Date.now());
+  }
+
+  return {
+    data,
+    loading,
+    error,
+    blockStates,
+    boot,
+    loadAll,
+    refreshSections,
+    applyBlock,
+    applyBoot,
+    applyError,
+    has: hasBlock,
+    warnings: blockWarnings,
+    bootIsStale,
+    bootAge,
+    asArray,
+    asNumber,
+    isVolatile,
+  };
 });
