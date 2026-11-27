@@ -13,7 +13,7 @@ Four behaviours, one test each:
    two blocks and inside one (`summary` against `summary.counts`), and the
    positive case proves the check is not rejecting every pair;
 3. **every collector module is empty or exactly its design list**, and the
-   partial registry is the seven blocks this task ships;
+   partial registry is exactly the blocks its non-empty modules ship;
 4. **`UndeclaredRead`** - a read and a derived value outside the block's `needs`
    closure carry `code == "undeclared_read"` and the missing labels.
 
@@ -47,15 +47,15 @@ class FakeReads:
     def __init__(self):
         self.calls = []
 
-    def read(self, label):
+    def stamped(self, label):
         self.calls.append(label)
-        return ("data:" + label, ())
+        return (("fp:" + label,), ("data:" + label, ()))
 
-    def derived(self, name, view=None):
+    def derived(self, name, view=None, key=None):
         self.calls.append("derived:" + name)
         return name
 
-    def snapshot(self, labels=()):
+    def snapshot(self, labels=(), read=None):
         self.calls.append(("snapshot", tuple(labels)))
         return None
 
@@ -130,11 +130,24 @@ class ModuleCoverageTests(unittest.TestCase):
             else:
                 self.assertEqual(blocks, (), name)
 
-    def test_the_partial_registry_is_this_task_s_seven_blocks(self):
-        expected = ["meta.shell"] + list(registry.EXPECTED["overview"])
-        self.assertEqual(registry.ids(), expected)
-        self.assertEqual(registry.inline_ids(), expected)
-        self.assertEqual(registry.warm_ids(), expected)
+    def test_the_partial_registry_is_exactly_the_blocks_its_modules_ship(self):
+        """A module that no task has filled yet contributes nothing, and no
+        later task has to edit the registry: the expectation follows the
+        modules' own `BLOCKS`."""
+        import importlib
+
+        shipped = []
+        for name in registry.COLLECTOR_MODULES:
+            module = importlib.import_module("harness.app.blocks.collectors." + name)
+            if tuple(getattr(module, "BLOCKS", ()) or ()):
+                shipped.extend(registry.EXPECTED[name])
+        self.assertEqual(registry.ids(), shipped)
+        self.assertEqual(registry.inline_ids(),
+                         [block_id for block_id in shipped
+                          if registry.get(block_id).inline])
+        self.assertEqual(registry.warm_ids(),
+                         [block_id for block_id in shipped
+                          if registry.get(block_id).warm])
 
     def test_every_registered_block_has_a_collector_and_a_grammar_legal_id(self):
         for block_id in registry.ids():

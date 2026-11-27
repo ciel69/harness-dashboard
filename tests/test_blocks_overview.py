@@ -82,8 +82,10 @@ class OverviewParityTests(unittest.TestCase):
                                    now=NOW, paths=cls.paths, allow_run=False)
             cls.results[block_id] = block.collector(context)
 
-    def test_registry_is_the_seven_blocks_this_task_ships(self):
-        self.assertEqual(registry.ids(), SHIPPED)
+    def test_the_seven_blocks_this_task_ships_are_registered(self):
+        """Later tasks add their own blocks; these seven stay, in this order."""
+        self.assertEqual([block_id for block_id in registry.ids()
+                          if block_id in SHIPPED], SHIPPED)
 
     def test_every_carried_path_equals_the_old_document(self):
         for block_id in SHIPPED:
