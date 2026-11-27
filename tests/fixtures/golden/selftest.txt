@@ -104,6 +104,12 @@
 [ok]   spend            property-10.13b        window 2026-11-16..19 + a session a year before: estimatedRub 0.45, 1 session(s), 1 day(s) ['2026-11-18'], models ['plusvibe/m']
 [ok]   spend            property-10.13c        estimatedRub 1.2900 == sum(days) 1.2900 == sum(models) 1.2900 over 3 session(s); unrated model kept as [('plusvibe/m', 4e-06, 0.84, 2), ('plusvibe/n', 4.5e-06, 0.45, 1), ('plusvibe/z', None, None, 1)]
 [ok]   spend            property-10.14         range keys ['days', 'estimatedDayCount', 'estimatedDays', 'from', 'measuredDays', 'to', 'unpricedDays']; estimatedDays 0 == estimatedDayCount 0 (int)
+[ok]   reconcile      running  0 running now (none)
+[ok]   reconcile      settled  settled so far 0 (task-merged=0, task-closed=0, stale=0)
+[ok]   reconcile      left     0 left running after a pass: the terminal list names no dispatch id, so the age rule settles nothing (unverifiable)
+[ok]   reconcile      threshold DISPATCH_AGE_SECONDS=3600 == sync.SYNC_LIVE_DISPATCH_AGE_SECONDS=3600
+[ok]   reconcile      fact     harness-dashboard running now: 0 of 0 journal row(s)
+[ok]   reconcile      idempotent throwaway journal: first pass settled 1 (task-merged), second settled 0
 [ok]   summary   merged=1 workP90=28.6 min (n=4, yellow) fixShare=0.0% (yellow) violations=2 credits=2.75
        warning: repo-missing:demo-showcase
 [ok]   cost      0 priced row(s), n/a RUB (work n/a, routine n/a, deep n/a = n/a of the bill); coverage n/a of 0 row(s); n/a foreign request(s); 0 task(s) with 0 unfiltered request(s)

@@ -56,8 +56,12 @@ ALLOWED_EDGES: dict[str, frozenset[str]] = {
     # `http.server`, so a check can never serve a request. It reads
     # `harness/config.py` too, which is the name table a check needs to find a
     # fixture and build a throwaway state dir; no other row admits it.
+    # `journal_writer` is there for one group: `selftest/reconcile.py` reports the
+    # ingest's own reconcile, so it must run the published `backfill.reconcile`
+    # rather than a copy of it - and it only ever writes its own throwaway
+    # journal, never the live one, which it opens through the read-only source.
     "selftest": frozenset({"util", "domain", "sources", "views", "app", "config",
-                           "selftest"}),
+                           "journal_writer", "selftest"}),
 }
 # A module directly under harness/ is app-level.
 DOUBLED_LAYER = "app"

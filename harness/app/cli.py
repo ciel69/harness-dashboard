@@ -51,6 +51,10 @@ EVAL_JOBS = EvalJobs()
 # The bind addresses that mean "this machine only".
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
+# The selftest groups that read the live state directory, so a `--selftest-<group>`
+# run hands them the resolved path map like `--selftest` does.
+PATH_GROUPS = ("pricing", "reconcile")
+
 # The static table: route -> (file relative to the repository root, content type).
 # Built here, once per process, and handed to the server in its context.
 STATIC_FILES = {
@@ -236,10 +240,12 @@ def main(argv=None):
 
     # One group alone: `--selftest-overhead <dir>` keeps its own flag above (it
     # takes the fixture), and the rest are looked up in the package's `GROUPS`.
+    # `pricing` and `reconcile` read the live state directory, so they take the
+    # resolved path map; the others read their own fixtures.
     for group, runner in selftest_package.GROUPS.items():
         if group == "overhead" or not getattr(args, "selftest_%s" % group, False):
             continue
-        return runner(paths) if group == "pricing" else runner()
+        return runner(paths) if group in PATH_GROUPS else runner()
 
     # The run button is offered only where it can be honoured: not with
     # `--no-run`, and never to a caller that is not this machine.
