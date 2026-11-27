@@ -33,8 +33,8 @@ Scope: одна единица — reconcile статусов диспатчей
 
 #### Acceptance Criteria
 
-1. Порог задан одной константой в `harness/views/sync.py` (`SYNC_LIVE_DISPATCH_AGE_SECONDS`, сейчас 3600 секунд); reconcile импортирует её, второго определения возраста в репозитории не появляется.
-2. Docstring константы называет единицы, значение и ссылку на эту спеку.
+1. Порог — одно значение, которым владеет `harness/util/dispatch_age.py` (`DISPATCH_AGE_SECONDS = 3600`, секунды). `harness/views/sync.py` импортирует его и сохраняет публичное имя `SYNC_LIVE_DISPATCH_AGE_SECONDS` как реэкспорт (все существующие читатели и `summary.sync` не меняются); `harness/journal_writer/backfill.py` импортирует тот же объект из `harness/util/dispatch_age.py`, потому что `tests/test_layering.py` не даёт писателю импортировать `views`. Числового литерала возраста в писателе нет, второго числового определения возраста в репозитории не появляется.
+2. Docstring `DISPATCH_AGE_SECONDS` в `harness/util/dispatch_age.py` называет единицы, значение и ссылку на эту спеку.
 3. Четыре случая на границе заданы явно, и тест проверяет именно их:
 
    | возраст | терминал | reconcile | `summary.sync` |
@@ -45,7 +45,7 @@ Scope: одна единица — reconcile статусов диспатчей
    | 61 мин | есть | `running` | 0 |
 
    Число `summary.sync` — это `running_dispatch_keys`, и он не знает про терминалы: расхождение в последней строке ожидаемо и зафиксировано контрактом. Согласие требуется в первых трёх случаях.
-4. Изменение константы не требует правок в reconcile.
+4. Изменение значения в `harness/util/dispatch_age.py` не требует правок ни в reconcile, ни в `views/sync.py`; граничный тест в `tests/test_dispatch_reconcile.py` проверяет, что реэкспорт `SYNC_LIVE_DISPATCH_AGE_SECONDS` равен единственному определению.
 
 ### Requirement 3: Источник «живых» терминалов
 

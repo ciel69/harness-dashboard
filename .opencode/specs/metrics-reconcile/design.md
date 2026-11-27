@@ -2,7 +2,7 @@
 
 ## Где живёт
 
-`harness/journal_writer/backfill.py` — конец каждого прогона ingest, после записи диспатчей и задач. Порог берётся импортом из `harness/views/sync.py` (`SYNC_LIVE_DISPATCH_AGE_SECONDS = 3600`), а не копией: `views/sync.py` уже считает `running_dispatch_keys` по этому числу, и reconcile обязан совпадать с ним.
+`harness/journal_writer/backfill.py` — конец каждого прогона ingest, после записи диспатчей и задач. Порог — одно значение в `harness/util/dispatch_age.py` (`DISPATCH_AGE_SECONDS = 3600`, секунды; docstring называет единицы и ссылается на эту спеку). `harness/views/sync.py` импортирует его и сохраняет публичное имя `SYNC_LIVE_DISPATCH_AGE_SECONDS` как реэкспорт: `views/sync.py` уже считает `running_dispatch_keys` по этому числу, и reconcile обязан совпадать с ним, а все существующие читатели и `summary.sync` остаются прежними. `backfill.py` импортирует тот же объект из `harness/util/dispatch_age.py`, а не из `views`: `tests/test_layering.py` разрешает `journal_writer` импортировать только `util`, `sources` и `journal_writer`. Числового литерала возраста в писателе нет; граничный тест `tests/test_dispatch_reconcile.py` проверяет, что реэкспорт равен единственному определению.
 
 ## Правила (первое совпадение выигрывает)
 
@@ -13,6 +13,8 @@
 | задача `merged` | `unknown` | `max(started_at, min(tasks.merged_at, started_at + 3600s))`, при отсутствии `merged_at` — пусто | `task-merged` |
 | задача `closed` | `unknown` | `max(started_at, min(tasks.closed_at, started_at + 3600s))`, при отсутствии `closed_at` — пусто | `task-closed` |
 | `now - started_at > 3600s` и id не найден среди живых терминалов | `unknown` | `started_at + 3600s` | `stale` |
+
+«id не найден» в строке `stale` — это сравнение токенов, а не подстрок: заголовок заявляет id только целым токеном вида `d-` + 17 цифр + `-` + 6 шестнадцатеричных символов (форма лаунчера `<key> :: <role> d-<utc>-<rand>`, id — последний токен), и id диспатча найден, только если он равен такому токену дословно. Заголовок, который лишь содержит id-подобный фрагмент (часть токена, токен с лишними символами по краям), ничего не заявляет.
 
 `max(started_at, ...)` защищает от отрицательной длительности: диспатч может быть запущен после того, как задача уже слита (пост-мердж-запуск на том же ключе), и `merged_at` окажется раньше `started_at`.
 
