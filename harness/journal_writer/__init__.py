@@ -23,6 +23,7 @@ Exit codes are the CLI's contract: 0 written, 2 bad arguments, 3 the database is
 unavailable. `main` takes no argument and reads `sys.argv`, so the shim is one
 call wide.
 """
+from harness.journal_writer.backfill import RECONCILE_SQL, reconcile
 from harness.journal_writer.cli import (
     COMMANDS,
     HANDLERS,
@@ -50,6 +51,7 @@ from harness.journal_writer.schema import (
     SCHEMA_VERSION,
     ensure_schema,
 )
+from harness.journal_writer.terminals import live_terminal_titles
 
 __all__ = [
     "BadQuery",
@@ -61,6 +63,7 @@ __all__ = [
     "OUTBOX_NAME",
     "QUERY_PRESETS",
     "REPLAYABLE",
+    "RECONCILE_SQL",
     "SCHEMA_VERSION",
     "Unavailable",
     "build_parser",
@@ -68,9 +71,11 @@ __all__ = [
     "default_state_dir",
     "drain_outbox",
     "ensure_schema",
+    "live_terminal_titles",
     "main",
     "outbox_path_of",
     "parse_args",
+    "reconcile",
     "replay_outbox",
     "state_dir_of",
 ]
