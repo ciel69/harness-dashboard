@@ -181,16 +181,18 @@ class TableTests(ReconcileCase):
             timeutil.parse_ts(self.row("d-20261127091916274-11b5ae")["finished_at"]),
             timeutil.parse_ts(_at(120)) + dt.timedelta(seconds=DISPATCH_AGE_SECONDS))
 
-    def test_a_task_stamp_missing_settles_the_row_at_now(self):
-        """Requirement 1.2 / the brief's table: no stamp -> `now`, never empty."""
+    def test_a_task_stamp_missing_leaves_finished_at_empty(self):
+        """Requirement 1.2: no task stamp -> the row settles, `finished_at` stays empty."""
         self.task("demo/t", "merged")
         self.dispatch("d-20261127091916274-11b5ae", "demo/t", _at(90))
 
-        self.reconcile([])
+        counts = self.reconcile([])
 
         row = self.row("d-20261127091916274-11b5ae")
         self.assertEqual(row["status"], "unknown")
-        self.assertEqual(sync.parse_ts(row["finished_at"]), NOW)
+        self.assertIsNone(row["finished_at"], "nothing invents a stamp for the row")
+        self.assertEqual(counts["byReason"], {"task-merged": 1},
+                         "the reason still names the task outcome")
 
     def test_the_ceiling_is_started_plus_one_hour(self):
         """A merge 90 minutes after the start cannot give the row 90 minutes."""
