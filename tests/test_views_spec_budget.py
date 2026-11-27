@@ -176,8 +176,12 @@ class ProviderOnlySpecTests(unittest.TestCase):
     """Requirement 3.4: no Kiro work is a known absence, not an incomplete total."""
 
     def test_a_provider_only_spec_prints_a_real_per_merge_figure(self):
-        rows = [ledger_row("provider-only", 10.0, 2.0),
-                ledger_row("provider-only", 6.0, 1.0, outcome="open")]
+        rows = [ledger_row("provider-only", 10.0, None),
+                ledger_row("provider-only", 6.0, None, outcome="open")]
+        for row in rows:
+            # Provider billing only: no Kiro estimate on the row at all, so the
+            # credit part is a genuine absence and not the both-prices defect.
+            row.pop("creditsEstimate")
         row = item_of(budget_view.build_spec_budget(
             rows, {"runs": [run_record("provider-only", 4.0)]}), "provider-only")
 
@@ -352,6 +356,13 @@ class ConductorAcrossRunsTests(unittest.TestCase):
         self.assertEqual(row["conductorStatus"], "running")
         self.assertEqual(row["runningSince"], "2026-11-27T20:00:00Z")
         self.assertEqual(row["conductorRub"], 5.0, "the running marker erases no money")
+        # The open run is not paid yet, so the total cannot be complete and no
+        # per-merge quotient may be printed from it (round-3 blocker: the old
+        # test stayed green when the `running` branch of `complete` was cut).
+        self.assertFalse(row["totalComplete"], "an open run is not a paid one")
+        self.assertIsNone(row["perMergeRub"], "no quotient from a partial total")
+        self.assertFalse(row["perMergeApprox"])
+        self.assertEqual(row["gates"], 2, "only the closed run's gates are counted")
 
     def test_an_unknown_record_is_null_never_zero(self):
         rows = [ledger_row("unknown", 10.0, 1.0)]
@@ -362,6 +373,26 @@ class ConductorAcrossRunsTests(unittest.TestCase):
         self.assertEqual(row["conductorStatus"], "unknown")
         self.assertIsNone(row["conductorRub"], "an unmeasured conductor is null, not 0")
         self.assertIn("conductor-unknown", budget["warnings"])
+
+    def test_an_unknown_run_is_unmeasured_even_when_it_carries_zero(self):
+        """A producer that writes `0` with `unknown` must not become a measurement.
+
+        The status is what decides, not the value: a zero with `unknown` is still
+        a run nobody priced, so the total stays incomplete.
+        """
+        rows = [ledger_row("unknown-zero", 10.0, 1.0)]
+        done = run_record("unknown-zero", 5.0, started="2026-11-26T10:00:00.0000000Z",
+                          finished="2026-11-26T12:00:00.0000000Z")
+        zero = run_record("unknown-zero", 0.0, status="unknown", sessions=(),
+                          started="2026-11-26T13:00:00.0000000Z",
+                          finished="2026-11-26T14:00:00.0000000Z")
+        row = item_of(budget_view.build_spec_budget(
+            rows, {"runs": [zero, done]}), "unknown-zero")
+
+        self.assertEqual(row["conductorStatus"], "partial", "one priced run, one not")
+        self.assertEqual(row["conductorRub"], 5.0, "the zero adds nothing, and is not money")
+        self.assertFalse(row["totalComplete"])
+        self.assertIsNone(row["perMergeRub"])
 
 
 class SpecRunsFileTests(unittest.TestCase):
