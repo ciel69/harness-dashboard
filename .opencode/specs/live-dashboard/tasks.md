@@ -26,7 +26,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
 
 ## Tasks
 
-- [~] 1. Срез A (backend): движок блоков — хранилище, планировщик, хаб, протокол, сокет `/api/live`
+- [x] 1. Срез A (backend): движок блоков — хранилище, планировщик, хаб, протокол, сокет `/api/live`
   - Файлы: `harness/app/blocks/__init__.py`, `store.py`, `revision.py` (перенос `revision_of` из `app/service.py` без удаления оригинала), `scheduler.py`, `hub.py`, `harness/app/realtime/live_protocol.py`, `harness/app/handlers/live.py`, `harness/app/realtime/ws.py` (только расширение из design), `harness/app/server.py` (маршрут `/api/live`, поле `ServerContext.blocks`, `ROUTES`).
   - Контракт: сигнатуры `BlockStore`, `Scheduler`, `Hub`, `Session`, функции `live_protocol` и кадры — дословно из `design.md`; ревизия — 53-битный хеш **маскированных** данных (`0 ≤ r < 2^53`), кадр только при её изменении; корзины часов `day`/`minute` лишь запускают пересборку; у соединения нет очереди кадров, только «последнее значение на блок»; в подписке нет `params`; лимиты 16/32/64 МиБ/4 МиБ/64 КиБ и срок записи 10 с из требований 2, 3 и 9.6; `job`-кадры идут **каждой** открытой сессии, `Hub.publish_job` не бросает и возвращает `True`/`False` по design; `Hub(legacy_job_sink=None)` пересылает конверт в шину, если приёмник задан.
   - `ws.py` сейчас ровно 400 строк (предел бюджета): расширение — запись через `sock.dup()` со своим сроком 10 с (объекты без `dup` пишут через тот же сокет) и `Connection.ping()` — оплачивается сокращением собственных docstring, итог ≤ 400 строк, новых классов нет. Кейсы `tests/test_ws.py`, перечисленные в design («`ws.py`: расширение и сохранение поведения»), проходят **без правки**; допустима единственная правка файла — один новый кейс на `socket.socketpair()`: кадр 2 МиБ целиком доходит до медленно читающего пира, пока читающий поток опрашивает `recv(idle_timeout=0.25)`.
@@ -40,7 +40,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.13, 3.1, 3.2, 3.3, 3.4, 3.5, 3.7, 3.8, 9.6, 10.1, 10.2_
   - _Tests: mvp_
 
-- [~] 2. Срез B (backend): реестр, чтения, производные, сборщики `meta.shell` и `overview.*`, boot-блок
+- [x] 2. Срез B (backend): реестр, чтения, производные, сборщики `meta.shell` и `overview.*`, boot-блок
   - Файлы: `harness/app/blocks/descriptor.py`, `registry.py`, `reads.py`, `guarded.py`, `derived.py`, `collectors/__init__.py`, `collectors/meta.py`, `collectors/overview.py`, заглушки `collectors/{projects,tasks,money,rules,review,evals}.py` с `BLOCKS = ()` (чтобы последующие задачи не правили `registry.py`), `harness/app/inline.py`, `harness/app/handlers/static.py` (индекс через `inline.inject`), `index.html` (строка `MARKER`).
   - Контракт: `BlockDescriptor`/`BlockResult`/`BlockContext`, `Reads`/`ReadResult`, `GuardedReads`/`UndeclaredRead`, таблицы «Реестр блоков», «Чтения: метка → отпечаток» и `DERIVED` — дословно из `design.md`; бюджет классов по модулям — из таблицы «Бюджет классов» (3/2/2). `registry.py` держит `COLLECTOR_MODULES` и `BLOCKS` как объединение кортежей `BLOCKS` модулей; при импорте отказывает на дубль id, id вне грамматики и конфликт путей (равные или вложенные `carries`, между блоками и внутри блока). Пока модуль — заглушка, реестр содержит только блоки готовых модулей (после этой задачи — 7: `meta.shell` и `overview.*`); это допустимо: тест реестра требует, чтобы `BLOCKS` модуля был пуст либо равен ожидаемому списку модуля из design, а «ровно 14» вводит задача 18. `GuardedReads`: `read`/`derived`/`snapshot` в пределах замыкания `needs`; производное доступно, только если его `needs` ⊆ замыкания; иначе `UndeclaredRead` (`undeclared_read`) с недостающими метками.
   - Владельцы путей: `meta.shell` несёт `allowRun`, `sources` целиком (пути и флаги наличия — из чтения `paths`, `dbPresent` из `journal`, `accountPresent` из `account`) и `summary.build`; `summary.efficiency` не производится никем (пустое состояние виджета определяется его отсутствием); `overview.trend` несёт и `summary.days` (производное `frame`), и `summary.spend` (производное `spend`), его `needs` включают `rules` — проверить в паритетном тесте, что оба пути произведены; штампы `generatedAt` (корневой и `summary.generatedAt`) блоки не несут. Сборщики `overview.*` вызывают views-билдеры с тем же содержимым, что `assemble` в `app/payload.py` (`views/*` не менять); `overview.money`, `overview.trend`, `overview.activity` делят производное `spend`; `summary["violations"]` получает `add_stale_claims`, как в `assemble`.
@@ -72,7 +72,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
     сверена с `live_protocol.py`. Оставшиеся замечания — микронит про `revisions` для отписанных id.
     Приёмка прогнана кондуктором: 442 теста, typecheck 0, check:fsd 0.
 
-- [ ] 4. Срез (backend): сборка процесса — `BlockRuntime`, проводка в `cli.py`, реальный сокет с реальным реестром, числа
+- [x] 4. Срез (backend): сборка процесса — `BlockRuntime`, проводка в `cli.py`, реальный сокет с реальным реестром, числа
   - Файлы: `harness/app/blocks/runtime.py` (`BlockRuntime`: registry + reads + store + scheduler + hub; принимает `legacy_job_sink`), `harness/app/cli.py` (`server_context` строит `BlockRuntime(legacy_job_sink=bus.publish)`, запускает планировщик до `serve_forever`, останавливает в `finally`; `evals.attach(runtime.hub.publish_job)` — **единственный издатель** `EvalJobs`, строка не меняется до конца спеки), `harness/app/server.py` (только `context_for(blocks=…)`, если не сделано в задаче 1), `tests/test_live_numbers.py`.
   - Решение по `cli.py`: файл правится дважды — здесь (добавляет `legacy_job_sink`) и в задаче 19 (убирает его вместе с шиной); `Hub.publish_job` сам пересылает конверт в шину до задачи 19.
   - Контракт: старые маршруты `/api/state`, `/api/events` работают как раньше (нет изменений поведения); `GET /` отдаёт boot из памяти без сборки; тёплое множество собирается на старте в фоне.
@@ -83,7 +83,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 2.11, 3.9, 4.1, 4.7, 6.6, 9.2, 9.3, 9.4, 9.5, 9.6, 10.1_
   - _Tests: mvp_
 
-- [ ] 5. Срез (ui): переключение `overview` на WS — оболочка подписывает блоки маршрута, boot до mount, баннер stale
+- [x] 5. Срез (ui): переключение `overview` на WS — оболочка подписывает блоки маршрута, boot до mount, баннер stale
   - Файлы: `web/src/app/App.vue` (подписка `meta.shell` + `route.blocks` через `useLiveBlocks`; `loadAll()` только для маршрутов без поля `blocks`; вид хранилища `{loadAll, refreshSections}` с пустыми операциями для `useRealtime` на маршрутах с `blocks`; баннер `app.bootStale`), `web/src/app/main.ts` (`readBoot` → `applyBoot` до `app.mount`; сокет открывается после первого коммита), `web/src/app/i18n-register.ts` и каталоги `app.*` (ключ `app.bootStale`, ru и en), `web/src/pages/overview/index.ts` (`route.blocks` — шесть блоков `overview.*`), `web/src/pages/overview/OverviewPage.vue` и `web/src/widgets/overview-charts/*.vue` (только `store.has` и пустые состояния вместо `store.data !== null`; `sources.pricing` по-прежнему читается из корня; разметка и тексты без изменений).
   - Контракт: на странице `overview` 0 запросов `/api/state`, 1 сокет, 7 подписок (6 блоков + `meta.shell`), по одной на блок; остальные страницы — прежний `loadAll()`; до первого коммита отрисовки нет `fetch` и `new WebSocket`.
   - Владеющие тесты: `web/src/app/main.test.ts` (boot читается до mount; ни `fetch`, ни `WebSocket` до коммита; замер `performance.now()` от начала до коммита отрисовки `OverviewPage` < 300 мс), `web/src/app/app.test.ts` (разность подписок, legacy-ветка для маршрута без `blocks`, баннер stale снимается живым кадром), `web/src/pages/overview/OverviewPage.test.ts` (рисуется из кадров блоков; без одного блока — пустое состояние, не падение).
@@ -94,7 +94,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 4.5, 4.6, 5.2, 5.7, 5.9, 6.1, 6.2, 6.4, 6.5, 9.1, 9.5_
   - _Tests: mvp_
 
-- [ ] 6. Блок `tasks.rows` (backend)
+- [x] 6. Блок `tasks.rows` (backend)
   - Файлы: `harness/app/blocks/collectors/tasks.py` (заполнить `BLOCKS`), `tests/test_blocks_tasks.py`.
   - Контракт: `carries=("ledger",)`, `needs=(ledger, journal, overhead, pricing)`, `clock="minute"` (в строках `claim.minutesSinceStart` и клокозависимые флаги claim; маскированный счётчик минут доезжает с ближайшим кадром, отдельно не доставляется); данные — `rows` + `attach_credit_estimates`, как в `assemble`.
   - Владеющий тест: паритет `ledger` с `build_payload(...)["ledger"]` на фикстуре; изменение ledger → новая ревизия; сдвиг часов на минуту при неизменных файлах → пересборка и 0 кадров.
@@ -103,7 +103,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 7.1, 7.3, 3.4_
   - _Tests: mvp_
 
-- [ ] 7. Блоки `rules.list` и `review.list` (backend)
+- [x] 7. Блоки `rules.list` и `review.list` (backend)
   - Файлы: `harness/app/blocks/collectors/rules.py`, `harness/app/blocks/collectors/review.py`, `tests/test_blocks_rules.py`.
   - Контракт: `rules.list` — `carries=("rules",)`, `needs=(rules)`; `review.list` — `carries=("reviews",)`, `needs=(reviews)`; отпечаток `reviews` — каталог; `clock="none"`.
   - Владеющий тест: паритет `rules` и `reviews` со старой сборкой; новый файл в каталоге reviews меняет ревизию `review.list`, не меняя `rules.list`.
@@ -112,7 +112,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 7.1, 7.3_
   - _Tests: mvp_
 
-- [ ] 8. Блоки `evals.runs` и `evals.setup` (backend)
+- [x] 8. Блоки `evals.runs` и `evals.setup` (backend)
   - Файлы: `harness/app/blocks/collectors/evals.py`, `tests/test_blocks_evals.py`.
   - Контракт: `evals.runs` — `carries=("evals", "summary.evals")`, `needs=(evals)`, `summary.evals` берётся из `views.summary.build_frame` над пустыми строками и чтением `evals`; `evals.setup` — `carries=("evalTasks", "orcaSpaces")`, `needs=(repos, eval-tasks)`, `clock="none"`, отпечатки файлов (метка `eval-tasks` — файл, который читает `load_eval_tasks`; путь записывает эта задача).
   - Владеющий тест: паритет четырёх путей со старой сборкой на фикстуре (пути `orcaSpaces`/`evalTasks` — в маске `views.volatile`, сравнение после нормализации); изменение файла задач меняет ревизию `evals.setup`.
@@ -121,7 +121,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 7.1, 7.3_
   - _Tests: mvp_
 
-- [ ] 9. Блок `projects.list` (backend)
+- [x] 9. Блок `projects.list` (backend)
   - Файлы: `harness/app/blocks/collectors/projects.py`, `tests/test_blocks_projects.py`.
   - Контракт: `carries=("summary.specs", "summary.projects")`, `needs=(ledger, journal, overhead, dispatches, pricing)`; один вызов `projects_view.build_projects_block`, как в `build_summary`; производные `rows`/`overhead_block`/`credits` — общие из `derived.py`.
   - Владеющий тест: паритет `summary.specs` и `summary.projects` со старой сборкой.
@@ -130,7 +130,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 7.1, 7.3_
   - _Tests: mvp_
 
-- [ ] 10. Блок `money.by-project` (backend, медленная полоса)
+- [x] 10. Блок `money.by-project` (backend, медленная полоса)
   - Файлы: `harness/app/blocks/collectors/money.py`, `tests/test_blocks_money.py`.
   - Контракт: `carries=("summary.spendByProject",)`, `needs=(sessions, pricing, account, ccusage, ledger, journal, rules, overhead, dispatches)`, `slow=True`, `clock="day"`; `confirmedRub` берётся из производного `spend`/`money` той же сборки; отпечаток `sessions` — хранилище, `ccusage` — корзина 300 с; `read_session_facts` не вызывается нигде.
   - Владеющие тесты: паритет `summary.spendByProject`; блок `money.by-project` с замершим чтением `sessions` не задерживает кадры `overview.money` (две полосы).
@@ -139,7 +139,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 3.3, 7.1, 7.3, 7.4, 7.5_
   - _Tests: mvp_
 
-- [ ] 11. Страница `tasks` на блоки (ui)
+- [x] 11. Страница `tasks` на блоки (ui)
   - Файлы: `web/src/pages/tasks/index.ts` (`route.blocks = ["tasks.rows"]`), `web/src/pages/tasks/TasksPage.vue` (`board.has("tasks.rows")` вместо `board.data !== null`), `web/src/pages/tasks/TasksPage.test.ts`.
   - Контракт: разметка и тексты без изменений; ни одного `loadAll`/`fetchState` в странице и в её тесте.
   - Владеющий тест: страница рисует строки из кадра `tasks.rows`; без кадра — существующее пустое состояние.
@@ -148,7 +148,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 5.9, 7.1, 7.2, 7.6_
   - _Tests: mvp_
 
-- [ ] 12. Страница `rules` на блоки (ui)
+- [x] 12. Страница `rules` на блоки (ui)
   - Файлы: `web/src/pages/rules/index.ts` (`route.blocks = ["rules.list", "overview.violations", "review.list"]`), `web/src/pages/rules/RulesPage.vue`, `web/src/pages/rules/RulesPage.test.ts`.
   - Контракт: чтение `summary.violations.byRule` и `reviews` — из блоков; разметка без изменений.
   - Владеющий тест: рендер из кадров трёх блоков; отсутствие `review.list` не роняет страницу.
@@ -157,7 +157,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 5.9, 7.1, 7.2, 7.6_
   - _Tests: mvp_
 
-- [ ] 13. Страница `review` на блоки (ui)
+- [x] 13. Страница `review` на блоки (ui)
   - Файлы: `web/src/pages/review/index.ts` (`route.blocks = ["review.list", "rules.list", "evals.runs", "overview.kpi"]`), `web/src/pages/review/ReviewPage.vue`, `web/src/pages/review/ReviewPage.test.ts`.
   - Контракт: пути `reviews`, `rules`, `summary.evals`, `summary.workP90`, `summary.fixShare` читаются из блоков; `sources.ledger`/`sources.reviews` — из корня `sources`, который несёт `meta.shell` (подписан оболочкой всегда); разметка без изменений.
   - Владеющий тест: рендер из кадров; отсутствие `evals.runs` — пустое состояние ветки «evals».
@@ -166,7 +166,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 5.9, 7.1, 7.2, 7.6_
   - _Tests: mvp_
 
-- [ ] 14. Страница `evals` на блоки (ui)
+- [x] 14. Страница `evals` на блоки (ui)
   - Файлы: `web/src/pages/evals/index.ts` (`route.blocks = ["evals.runs", "evals.setup"]`), `web/src/pages/evals/EvalsPage.vue`, `web/src/pages/evals/EvalsPage.test.ts`.
   - Контракт: `allowRun` и `sources.evals` из `meta.shell`; `POST /api/eval-run` и `job`-кадры (`features/eval-run`) без изменений.
   - Владеющий тест: рендер из кадров; кнопка запуска зависит от `allowRun` из кадра `meta.shell`.
@@ -175,7 +175,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 5.9, 7.1, 7.2, 7.6_
   - _Tests: mvp_
 
-- [ ] 15. Страница `projects` на блоки (ui)
+- [x] 15. Страница `projects` на блоки (ui)
   - Файлы: `web/src/pages/projects/index.ts` (`route.blocks = ["projects.list", "overview.specs", "tasks.rows"]`), `web/src/pages/projects/ProjectsPage.vue`, `web/src/pages/projects/ProjectsPage.test.ts`.
   - Контракт: `summary.projects`, `summary.specs`, `summary.specsOnDisk.items`, `ledger` по репозиторию читаются из блоков; разметка без изменений.
   - Владеющий тест: рендер из кадров; без `tasks.rows` список строк репозитория пуст, страница не падает.
@@ -184,7 +184,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 5.9, 7.1, 7.2, 7.6_
   - _Tests: mvp_
 
-- [ ] 16. Страница `money` на блоки (ui)
+- [x] 16. Страница `money` на блоки (ui)
   - Файлы: `web/src/pages/money/index.ts` (`route.blocks = ["overview.money", "overview.trend", "projects.list", "money.by-project", "tasks.rows"]`), `web/src/pages/money/MoneyPage.vue`, `web/src/pages/money/MoneyPage.test.ts`, `web/src/widgets/money-charts/*.vue` (только источник данных и пустые состояния).
   - Контракт: медленный `money.by-project` приходит позже остальных; страница показывает остальное сразу, а блок `spendByProject` — своё пустое состояние до кадра; `sources.pricing` читается из корня (`meta.shell`).
   - Владеющий тест: рендер из кадров; без `money.by-project` блок проектов показывает пустое состояние, остальная страница рисуется.
@@ -193,7 +193,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 5.9, 7.1, 7.2, 7.4, 7.6_
   - _Tests: mvp_
 
-- [ ] 17. Страницы `observability`, `agents`, `session`: `route.blocks = []` (ui)
+- [x] 17. Страницы `observability`, `agents`, `session`: `route.blocks = []` (ui)
   - Файлы: `web/src/pages/observability/index.ts`, `web/src/pages/agents/index.ts`, `web/src/pages/session/index.ts` (добавить `blocks: []` в `route`), тест `web/src/app/app.test.ts` (дополнение одним кейсом).
   - Контракт: страницы продолжают читать `/api/otel/query`, `/query_range`, `/config` (`otel-client.ts`, `useRangeQuery`, `usePolling`, `useGrafanaBase`) без изменений; их разметка, виджеты и тесты не меняются. Оболочка на этих маршрутах подписывает только `meta.shell` и не вызывает `loadAll()`.
   - Владеющий тест: на маршруте с `blocks: []` оболочка подписана на `meta.shell` и не загружает снимок.
@@ -202,7 +202,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 7.2, 7.7_
   - _Tests: mvp_
 
-- [ ] 18. Удаление REST-снимка (backend)
+- [x] 18. Удаление REST-снимка (backend)
   - Файлы: удалить `harness/app/handlers/state.py`, `harness/app/payload.py` (`build_payload`, `_MEMO`, `_content_stamps`), `harness/views/sections.py`, `harness/app/service.py`, `harness/app/container.py` (при отсутствии читателей), `SnapshotBuilder.build` в `harness/views/state.py`; править `harness/app/server.py` (маршрут `/api/state`, `ROUTES`), `harness/app/cli.py` (`--dump-state` через `harness/app/blocks/dump.py`, `--sections` → `--blocks`), `harness/selftest/support.py`, тесты, затронутые удалением; добавить `tests/test_blocks_complete.py` («ровно 14 блоков», перечень идентификаторов из design); обновить golden через `tests/fixtures/refresh_golden.py`.
   - **`--dump-state` — одна форма (новая):** слияние `data` всех блоков реестра, собранных один раз в память, плюс `generatedAt` и `summary.generatedAt` = часы дампа (`--now`), плюс `warnings` — объединение предупреждений блоков. Не воспроизведение `/api/state`. `tests/test_state_parity.py` сравнивает дамп с обновлённым golden; расхождение со старым golden — **только** по списку: `revision` удалён; удалены `summary.sessions`, `summary.sync`, `summary.freshness`, `summary.tokens`, `summary.warnings`, верхний `overhead`; `warnings` сравнивается как множество. Любое иное расхождение — дефект блока, а не правка golden; список этой задачей не меняется (его правит аудит задачи 2).
   - Каждый оставленный символ из удаляемого набора назван в отчёте вместе с читателем (требование 8.2).
@@ -214,7 +214,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 1.4, 1.7, 8.1, 8.2, 8.5, 8.6, 9.3, 10.4_
   - _Tests: mvp_
 
-- [ ] 19. Удаление SSE-канала (backend)
+- [~] 19. Удаление SSE-канала (backend)
   - Файлы: удалить `harness/app/handlers/events.py`, `harness/app/realtime/sse.py`, `harness/app/realtime/watcher.py` и `bus.py` (после проверки читателей: `job` идёт через `Hub.publish_job`; убрать `legacy_job_sink` из `Hub`/`BlockRuntime` и из вызова в `cli.py`; строка `evals.attach(runtime.hub.publish_job)` остаётся), сократить `harness/app/realtime/protocol.py` до `job_envelope`/`MAX_BYTES`; править `harness/app/server.py` и `harness/app/cli.py` (после задачи 18: `ROUTES`, снятие `watcher`/`bus` из `ServerContext`, если читателей нет); тесты `tests/test_realtime.py`, `tests/test_watcher.py`, `tests/test_bus.py`, `tests/test_jobs_events.py` и `EndpointTests` в `tests/test_ws.py` обновляются по затронутому поведению. `harness/app/handlers/otel.py` и маршруты `/api/otel/*` не затрагиваются.
   - Контракт: `GET /api/events` — 404; `job`-кадры по `/api/live` и `POST /api/eval-run` не затронуты; `/api/otel/query`, `/query_range`, `/config` и прокси работают как раньше.
   - Владеющие тесты: один тест на поведение «`/api/events` отвечает 404, `/api/otel/*` жив» в `tests/test_static_routes.py`; `job`-кадр доходит до сокета без шины в `tests/test_live_socket.py`; тесты удалённого поведения уходят вместе с ним.
