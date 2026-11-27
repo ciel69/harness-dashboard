@@ -48,7 +48,7 @@ if ROOT not in sys.path:
 
 from harness.app.realtime import protocol  # noqa: E402
 from harness.app.realtime.bus import Bus, CLOSED, Subscriber, QUEUE_SIZE  # noqa: E402
-from harness.views.sections import SECTION_REGISTRY, resolve  # noqa: E402
+from harness.app.blocks import registry  # noqa: E402
 
 AT = "2026-11-22T19:30:00Z"
 
@@ -394,9 +394,9 @@ class EnvelopeTests(unittest.TestCase):
         `invalidate`. The ceiling is not reached by a real change, which is
         what makes it a ceiling and not a tax.
         """
-        names = ["summary.%s" % key.split(".", 1)[1]
-                 for key in sorted(SECTION_REGISTRY) if key.startswith("summary.")]
-        self.assertGreaterEqual(len(names), 20)
+        names = sorted({path for block in registry.all().values()
+                        for path in block.carries})
+        self.assertGreaterEqual(len(names), 14, "the registry names fewer paths than blocks")
         message = protocol.invalidate_envelope(4711, names, AT)
         self.assertEqual(message["type"], protocol.INVALIDATE)
         self.assertEqual(len(json.loads(protocol.wire(message))["payload"]["sections"]),
@@ -449,60 +449,45 @@ class EnvelopeTests(unittest.TestCase):
 class SectionsTests(unittest.TestCase):
     """The bridge from a changed source to an `invalidate`, read from the registry."""
 
-    def test_a_changed_source_names_the_sections_it_reaches(self):
-        """`ledger` reaches the sections that read the ledger, and nothing else."""
+    def test_a_changed_source_names_the_paths_it_reaches(self):
+        """`ledger` reaches the blocks that read the ledger, and nothing else."""
         reached = protocol.sections_for(["ledger"])
-        self.assertIn("ledger", reached)
-        self.assertIn("summary.spend", reached)
-        self.assertIn("summary.credits", reached)
-        self.assertNotIn("overhead", reached)
-        self.assertNotIn("summary.overhead", reached)
-        # Nothing that reads only someone else's source is dragged in with it.
-        # `summary.sessions` reads the store and the session facts, never the
-        # ledger; `evals` reads its own JSONL. (`summary.agents`,
-        # `summary.specsOnDisk` and `summary.sync` *do* read the ledger - they
-        # are cut to the window its rows define - so they are expected rather
-        # than excluded, and `tests/test_sections.py` proves that by touching
-        # the file.)
-        self.assertNotIn("summary.sessions", reached)
+        for path in ("ledger", "summary.spend", "summary.credits",
+                     "summary.violations"):
+            self.assertIn(path, reached)
+        # A block that reads only its own file is not dragged in with the ledger.
         self.assertNotIn("evals", reached)
+        self.assertNotIn("reviews", reached)
+        self.assertNotIn("summary.evals", reached)
+        # `meta.shell` needs `journal`, not `ledger`: the shell's own paths are
+        # not a ledger answer.
+        self.assertNotIn("allowRun", reached)
+        self.assertNotIn("sources", reached)
 
     def test_a_nested_source_label_is_matched_by_its_parent(self):
-        """A producer's nested label is reached by the registry's parent one."""
+        """A producer's nested label is reached by a block's parent label."""
         self.assertIn("ledger", protocol.sections_for(["journal.events"]))
-        self.assertIn("summary.sync", protocol.sections_for(["journal.spans"]))
-        # A section that reads plain `sessionFacts` is reached by its own label
-        # exactly, and by a producer label nested under it.
-        self.assertIn("summary.sessions", protocol.sections_for(["sessionFacts"]))
-        self.assertIn("summary.sessions", protocol.sections_for(["sessionFacts.rows"]))
-        # A label the registry does not read reaches the sections it does read:
-        # `journal` is read by the ledger, sync and aggregation blocks.
-        self.assertIn("summary.sync", protocol.sections_for(["journal"]))
+        self.assertIn("ledger", protocol.sections_for(["ledger.rows"]))
+        # A label a block reads is reached by a producer label nested under it.
+        self.assertIn("summary.spend", protocol.sections_for(["ledger.rows"]))
+        self.assertIn("evalTasks", protocol.sections_for(["eval-tasks"]))
+        self.assertIn("sources", protocol.sections_for(["journal"]))
+        self.assertIn("sources", protocol.sections_for(["account"]))
 
     def test_nothing_changed_names_nothing(self):
         """The caller with nothing to say sends nothing."""
         self.assertEqual(protocol.sections_for([]), [])
         self.assertEqual(protocol.sections_for(None), [])
 
-    # The sections a changed *file* or journal entry never moves: the clock,
-    # the server context, the policy table and the build root are not inputs a
-    # producer writes. Naming them would be an `invalidate` the client cannot
-    # act on, which is exactly the lie requirement 3.1 forbids.
-    NOT_SOURCE_DRIVEN = frozenset({
-        "allowRun", "evalTasks", "generatedAt", "revision", "sources",
-        "summary.build", "summary.generatedAt", "summary.limits",
-    })
-
-    def test_every_answered_name_is_a_real_section(self):
-        """An `invalidate` can be handed to `?sections=` unchanged."""
+    def test_every_answered_name_is_a_block_s_path(self):
+        """An `invalidate` names paths the live registry actually carries."""
+        carried = {path for block in registry.all().values() for path in block.carries}
         reached = protocol.sections_for(["ledger", "journal", "overhead", "evals",
-                                         "rules", "reviews", "pricing", "account",
-                                         "orca", "sessionFacts", "agents", "logs",
-                                         "proposals", "specs", "repos"])
-        self.assertEqual(sorted(reached),
-                         sorted(set(SECTION_REGISTRY) - self.NOT_SOURCE_DRIVEN))
-        for name in reached:
-            self.assertEqual(resolve(name), name)
+                                        "rules", "reviews", "pricing", "account",
+                                        "repos", "specs", "sessions", "ccusage"])
+        self.assertTrue(reached)
+        self.assertEqual(set(reached) - carried, set(),
+                         "an invalidate named a path no block carries")
 
     def test_the_result_is_stable_whatever_the_order(self):
         """Two frames of one change are equal, so a client sees one change twice."""
@@ -511,15 +496,15 @@ class SectionsTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(first, sorted(first))
 
-    def test_the_briefs_scope_vocabulary_reaches_the_registry(self):
-        """The four names the brief uses as examples are registry keys."""
+    def test_every_producer_label_reaches_at_least_one_block(self):
+        """The four names the brief uses as examples reach a block's needs."""
         for label in ("journal", "ledger", "overhead", "pricing", "account",
-                      "rules", "reviews", "evals", "orca"):
-            self.assertTrue(any(label in spec.sources
-                                or any(source.startswith(label + ".")
-                                       for source in spec.sources)
-                                for spec in SECTION_REGISTRY.values()),
-                            "%r reaches no section" % label)
+                      "rules", "reviews", "evals", "repos", "specs", "sessions"):
+            self.assertTrue(any(label == need or label.startswith(need + ".")
+                                or need.startswith(label + ".")
+                                for block in registry.all().values()
+                                for need in block.needs),
+                            "%r reaches no block" % label)
 
 
 class ProtocolIsTransportFreeTests(unittest.TestCase):

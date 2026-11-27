@@ -18,7 +18,8 @@ Five behaviours, one test each:
    the clock-keyed `journal` read is re-executed when the minute moves.
 
 The state dir is a temporary one holding a two-row ledger and nothing else: a
-missing journal is the files path, exactly as `SnapshotBuilder` reads it.
+missing journal is the files path, exactly as the retired snapshot builder read
+it.
 
 Stdlib only, no network, writes only under a temp directory.
 """

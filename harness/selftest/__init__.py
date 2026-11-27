@@ -184,21 +184,16 @@ def run_all(paths):
                    summary["credits"]["total"] or 0.0))
         for warning in state["warnings"][:10]:
             print("       warning: %s" % warning)
-        freshness = summary["freshness"]
-        report(True, "freshness",
-               "ledger %s (%d rows) / orca %s (%d tasks); stale=%s behind=%s warnings=%s" % (
-                   freshness["ledgerAt"] or "missing", freshness["ledgerRows"],
-                   freshness["orcaAt"] or "missing", freshness["orcaTasks"],
-                   freshness["stale"],
-                   "n/a" if freshness["behind"] is None else freshness["behind"],
-                   ", ".join(freshness["warnings"]) or "none"))
     except DataError as exc:
         report(False, "summary", str(exc), sys.stderr)
 
     try:
+        # `summary.freshness` and `summary.tokens` left the document with their
+        # blocks (live-dashboard 18): the freshness group above already checks
+        # that behaviour on its own fixtures, and the cost line carries the
+        # priced rows the token counts were derived from.
         summary = _built_payload(paths, cache)["summary"]
         cost = summary["cost"]
-        tokens = summary["tokens"]
 
         def rub(value):
             return "n/a" if value is None else "%.4f" % value
@@ -214,13 +209,6 @@ def run_all(paths):
                    "n/a" if cost["foreignRequests"] is None else cost["foreignRequests"],
                    cost["unfilteredTasks"],
                    "n/a" if cost["unfilteredRequests"] is None else cost["unfilteredRequests"]))
-        report(True, "tokens",
-               "%s in / %s out / %s cache over %d row(s) (coverage %s)" % (
-                   "n/a" if tokens["in"] is None else int(tokens["in"]),
-                   "n/a" if tokens["out"] is None else int(tokens["out"]),
-                   "n/a" if tokens["cache"] is None else int(tokens["cache"]),
-                   tokens["tasksWithTokens"],
-                   "n/a" if tokens["coveragePct"] is None else "%.1f%%" % tokens["coveragePct"]))
     except DataError as exc:
         report(False, "cost", str(exc), sys.stderr)
 

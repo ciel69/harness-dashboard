@@ -4,22 +4,26 @@ Two things live here, and both are built by `app/cli.py` rather than set on a
 class:
 
 * `ServerContext` - the one container object a request needs. It carries the
-  resolved `paths` map, the `SourceCache`, the revision roots `/api/state`
-  hashes against, the `allow_run` decision, the static-file table and the
-  carrier's `EvalJobs`. Today those were `DashboardHandler.paths`, `.cache`,
-  `.allow_run` and `.started_at` - four globals by another name. A request now
+  resolved `paths` map, the `SourceCache`, the `allow_run` decision, the
+  static-file table and the carrier's `EvalJobs`. Today those were
+  `DashboardHandler.paths`, `.cache`, `.allow_run` and `.started_at` - four
+  globals by another name. A request now
   reads one object the process constructed, and a second server in the same
   process never shares it.
 * `DashboardServer` - the `ThreadingHTTPServer` that answers from that context,
   and `DEFAULT_CONTEXT`, the empty container a bare instantiation falls back to.
 
 `DashboardHandler` only routes: `/api/eval-job*` and `/api/eval-run` to
-`handlers/eval_runs.py`, `/api/state` to `handlers/state.py`, `/api/events` to
-`handlers/events.py`, `/api/live` to `handlers/live.py`, `/health` to
-`handlers/health.py`, `/api/otel/*` to `handlers/otel.py`, everything else to
-`handlers/static.py` or a 404. The
+`handlers/eval_runs.py`, `/api/events` to `handlers/events.py`, `/api/live` to
+`handlers/live.py`, `/health` to `handlers/health.py`, `/api/otel/*` to
+`handlers/otel.py`, everything else to `handlers/static.py` or a 404. The
 response helpers and the exception boundary live here so every route answers in
 one shape.
+
+The REST snapshot (`GET /api/state`) is gone (live-dashboard 18): every page
+subscribes to blocks over `/api/live`, so the route, its handler and the
+revision roots it hashed against are deleted rather than left answering an
+empty document.
 
 Read-only by construction: this module opens no file and writes nothing.
 """
@@ -39,7 +43,6 @@ from harness.app.handlers import health as health_handler
 from harness.app.handlers import live as live_handler
 from harness.app.handlers import otel as otel_handler
 from harness.app.handlers import static as static_handler
-from harness.app.handlers import state as state_handler
 from harness.app.realtime import sse as ssemod
 from harness.sources.cache import DataError, SourceCache
 
@@ -53,7 +56,7 @@ SERVER_NAME = "HarnessDashboard"
 # 404s and it is opened by the page, not typed by a visitor. `/api/live` is the
 # block socket (live-dashboard 1) and is named, because a plain GET to it is a
 # 426 and a typo in its spelling deserves a list to check against.
-ROUTES = ["/", "/api/state", "/api/live", "/health", "/app.js", "/app.js.map",
+ROUTES = ["/", "/api/live", "/health", "/app.js", "/app.js.map",
           "/README.md", "/api/otel/query", "/api/otel/query_range",
           "/api/otel/config", "/api/otel/prometheus/*", "/api/otel/tempo/*",
           "/api/otel/grafana/*"]
@@ -63,12 +66,9 @@ ROUTES = ["/", "/api/state", "/api/live", "/health", "/app.js", "/app.js.map",
 class ServerContext:
     """Everything one running server knows; nothing a class remembers.
 
-    `paths` is the resolved path map `resolve_paths` produces. `revision_roots`
-    are the directories `/api/state` folds out of its revision - the state dir
-    and, when the state dir lives inside one, the fixtures root, exactly as the
-    carrier's `_revision_roots` computes them. `allow_run` is the decision the
-    CLI already made: `--no-run`, a non-loopback bind, or a test asking for the
-    route to be closed.
+    `paths` is the resolved path map `resolve_paths` produces. `allow_run` is
+    the decision the CLI already made: `--no-run`, a non-loopback bind, or a test
+    asking for the route to be closed.
 
     `evals` is the carrier's `EvalJobs`, handed over by the CLI. It starts
     `None` so a context built without it can never start a process even when
@@ -81,7 +81,6 @@ class ServerContext:
 
     paths: dict = field(default_factory=dict)
     cache: SourceCache = field(default_factory=SourceCache)
-    revision_roots: tuple = ()
     allow_run: bool = False
     host: str = "127.0.0.1"
     started_at: dt.datetime | None = None
@@ -245,8 +244,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """A HEAD is a GET whose body is dropped: the one difference is the body.
 
         Without this, `curl -I` and every cache probe got a 501 from
-        `BaseHTTPRequestHandler`, which made the `ETag` of `/api/state`
-        unreadable without downloading 2 MB. The route decides, the response is
+        `BaseHTTPRequestHandler`. The route decides, the response is
         built exactly as for a GET, and only `send_body` is told not to write.
         """
         self._head_only = True
@@ -292,15 +290,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             events_handler.handle(self, ctx)
         elif live_handler.handles(route):
             live_handler.handle(self, ctx)
-        elif route == "/api/state":
-            state_handler.handle(self, ctx, self.path)
         elif route == "/health":
             health_handler.handle(self, ctx)
         elif not static_handler.handle(self, ctx, route):
             self.send_json(404, {"error": "not found: %s" % route, "routes": ROUTES})
 
 
-def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
+def context_for(paths, *, allow_run=False, host="127.0.0.1",
                 static=None, build_root="", evals=None, started_at=None, now=None,
                 cache=None, watcher=None, bus=None, blocks=None, otel_bases=None,
                 prometheus_base=None, grafana_base=None, otel_timeout=None):
@@ -322,7 +318,6 @@ def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
     return ServerContext(
         paths=dict(paths or {}),
         cache=cache or SourceCache(),
-        revision_roots=tuple(revision_roots or ()),
         allow_run=bool(allow_run),
         host=host,
         started_at=started_at or dt.datetime.now(dt.timezone.utc),

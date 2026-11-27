@@ -7,7 +7,7 @@
 
 Three behaviours, one test each:
 
-1. **parity** - the block's `ledger` equals `build_payload(...)["ledger"]` on
+1. **parity** - the block's `ledger` equals the frozen old document's `ledger` on
    `tests/fixtures/state-dir` with `NOW = 2026-11-20T12:00:00Z` (the same
    fixture and clock every parity test uses). The fixture carries a journal, so
    this is the "rows are the journal's" path;
@@ -33,10 +33,12 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+FIXTURES = ROOT / "tests" / "fixtures"
+for entry in (ROOT, FIXTURES):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
-from harness.app import server as web  # noqa: E402
+import legacy_state  # noqa: E402  (the frozen old document)
 from harness.app.blocks import registry  # noqa: E402
 from harness.app.blocks.descriptor import BlockContext  # noqa: E402
 from harness.app.blocks.guarded import GuardedReads  # noqa: E402
@@ -44,7 +46,6 @@ from harness.app.blocks.reads import Reads  # noqa: E402
 from harness.app.blocks.revision import block_revision  # noqa: E402
 from harness.app.blocks.scheduler import Scheduler  # noqa: E402
 from harness.app.blocks.store import BlockStore  # noqa: E402
-from harness.app.payload import _revision_roots, build_payload  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 20, 12, 0, 0, tzinfo=dt.timezone.utc)
@@ -78,9 +79,7 @@ class TaskParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.paths = paths_map()
-        ctx = web.context_for(cls.paths, revision_roots=_revision_roots(str(STATE_DIR)),
-                              allow_run=False, now=NOW)
-        cls.old = build_payload(ctx)
+        cls.old = legacy_state.load()
         cls.reads = Reads(cls.paths, clock=lambda: NOW)
         cls.result = collect(cls.paths, cls.reads)
 
@@ -95,7 +94,8 @@ class TaskParityTests(unittest.TestCase):
         self.assertFalse(block.warm)
 
     def test_the_ledger_equals_the_old_document(self):
-        self.assertEqual(self.result.data["ledger"], self.old["ledger"])
+        self.assertEqual(legacy_state.portable(self.result.data["ledger"]),
+                         self.old["ledger"])
 
     def test_every_row_carries_its_claim_through_the_masked_counter(self):
         """The row is the old one, and the clock-dependent part is a claim."""

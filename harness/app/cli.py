@@ -4,8 +4,8 @@ This module is the one place a running dashboard is assembled, and the only
 place that decides what a process may do:
 
 * `--dump-state` prints one JSON object for a state directory and never binds a
-  port; `--sections` cuts that dump the same way `?sections=` cuts a response and
-  `--now` makes it repeatable;
+  port; it is the union of every block's `data` (`app/blocks/dump.py`), `--blocks`
+  narrows it to the named block ids and `--now` makes it repeatable;
 * every other mode builds **one** `ServerContext` (`harness/app/server.py`) out
   of the flags and hands it to `DashboardServer`. Nothing is set on a class: the
   handler reads its server's context, so two servers in one process never share
@@ -20,10 +20,9 @@ place that decides what a process may do:
 outside loopback closes it too, because the page's run button must not be
 reachable from another machine.
 
-W5a: paths, revision roots, the base directory, the version and the eval runner
-all come from `harness/` now - `resolve_paths` from `harness.config`, the roots
-from `harness.app.payload` - so a dump and a server read the same resolver the
-package owns instead of the carrier's copy of it.
+W5a: paths, the base directory, the version and the eval runner all come from
+`harness/` now - `resolve_paths` from `harness.config` - so a dump and a server
+read the same resolver the package owns instead of the carrier's copy of it.
 """
 import argparse
 import datetime as dt
@@ -32,9 +31,9 @@ import os
 import sys
 
 from harness.app import server as web
+from harness.app.blocks.dump import dump_blocks
 from harness.app.blocks.runtime import BlockRuntime
 from harness.app.jobs import EvalJobs
-from harness.app.payload import _revision_roots, build_payload
 from harness.app.realtime.bus import Bus
 from harness.app.realtime.watcher import Watcher, watched
 from harness.config import (BASE_DIR, DEFAULT_EVALS, DEFAULT_STATE_DIR, GRAFANA_BASE,
@@ -81,18 +80,17 @@ def parse_now(value):
     return moment.astimezone(dt.timezone.utc)
 
 
-def dump_state(state_dir, evals, pricing, now, sections=None):
+def dump_state(state_dir, evals, pricing, now, blocks=None):
     """One JSON object for `state_dir`, on stdout, and never a port.
 
-    The context is built closed (`allow_run=False`) and with no static table: a
-    dump is data, not a server, so `allowRun` in it is false by construction -
-    not because some handler attribute was reset before the call.
+    The document is `app/blocks/dump.py`'s: every block collected once and
+    merged, with the dump clock as its two stamps. Nothing here is a server, so
+    `allowRun` is false by construction - not because some handler attribute was
+    reset before the call.
     """
     paths = resolve_paths(os.path.abspath(state_dir), os.path.abspath(evals),
                           pricing)
-    ctx = web.context_for(paths, revision_roots=_revision_roots(paths["state_dir"]),
-                          allow_run=False, now=parse_now(now))
-    state = build_payload(ctx, sections)
+    state = dump_blocks(paths, now=parse_now(now), blocks=blocks)
     payload = json.dumps(state, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
     # UTF-8 whatever the console codepage is: the board carries `→` and Cyrillic,
     # and the contract says UTF-8, not "whatever this terminal happens to be".
@@ -155,7 +153,6 @@ def server_context(paths, host, allow_run, now=None, evals=None, otel=None):
     evals.attach(blocks.hub.publish_job)
     return web.context_for(
         paths,
-        revision_roots=_revision_roots(paths["state_dir"]),
         allow_run=allow_run,
         host=host,
         static=STATIC_FILES,
@@ -213,11 +210,10 @@ def main(argv=None):
         parser.add_argument("--selftest-%s" % group, action="store_true",
                             help="run the %s selftest group alone" % group)
     parser.add_argument("--dump-state", metavar="DIR",
-                        help="print the /api/state payload for DIR as one JSON object and exit")
-    parser.add_argument("--sections", metavar="A,B",
-                        help="with --dump-state, print only these sections of the payload "
-                             "(e.g. ledger,reviews; a section is a payload key, so the task "
-                             "rows are 'ledger', not 'tasks'); 'generatedAt' is always included")
+                        help="print the block document for DIR as one JSON object and exit")
+    parser.add_argument("--blocks", metavar="A,B",
+                        help="with --dump-state, collect only these block ids "
+                             "(e.g. tasks.rows,overview.kpi); default is every block")
     parser.add_argument("--now", metavar="ISO8601",
                         help="reference clock for --dump-state (default: the real UTC clock)")
     args = parser.parse_args(argv)
@@ -225,7 +221,7 @@ def main(argv=None):
     if args.dump_state:
         try:
             return dump_state(args.dump_state, args.evals, args.credits_pricing, args.now,
-                              args.sections)
+                              args.blocks)
         except ValueError as exc:
             sys.stderr.write("serve.py: %s\n" % exc)
             return 2

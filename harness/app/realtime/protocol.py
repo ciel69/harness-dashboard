@@ -33,25 +33,25 @@ find in every message (the brief's `Envelope = {"type", "revision", "at",
 `hello`, `{"sections": [...]}` for `invalidate`, `{"reason": "..."}` for
 `reload`, `{}` for `ping`.
 
-`sections` names **payload keys** - the keys of `views/sections.py`
-`SECTION_REGISTRY`, dotted for a summary block (`summary.spend`) - so an
-`invalidate` can be handed to `GET /api/state?sections=` unchanged. Two frames
+`sections` names **document paths** - the paths a block's `carries` owns
+(`summary.spend`, `ledger`) - so an `invalidate` still says what answers
+differently, and it can be handed to a client as the keys that moved. Two frames
 assemble the list, and only these two:
 
 * `hello_envelope(revision, journal, ...)` - one message for a new connection;
 * `invalidate_envelope(revision, sections, ...)` - one message for a change.
 
 A caller with a long list of changed sources (`watcher`'s `stamps`) turns it
-into section names through `sections_for`, which reads `SECTION_REGISTRY`
-rather than a copy of it: a registry that grows a section is addressed by the
-next `invalidate` without a second list to keep in step.
+into document paths through `sections_for`, which reads the block registry
+(`app/blocks/registry.py`) rather than a copy of it: a block's `needs` are the
+read labels it declares, so a source a block does not need can never name one of
+its paths.
 
 A producer's own vocabulary is not this module's: `sections_for` matches a
-section's `sources` entries by equality *and* by prefix, so a source name the
-registry labels `journal.sessions` is found by the producer's `journal`, and a
-label the producer spells `evals.runs` is found by the registry's `evals`. The
-maps are otherwise someone else's contract, and guessing at them here would
-duplicate it.
+block's `needs` entry by equality *and* by prefix, so a source name a block
+labels `journal` is found by the producer's `journal.events`, and a label the
+producer spells `evals.runs` is found by a block's `evals`. The maps are
+otherwise someone else's contract, and guessing at them here would duplicate it.
 
 **The clock.** `at` is an ISO-8601 UTC stamp, `stamp()`'s `...Z` spelling, passed
 in by the caller: this module reads no clock of its own, so a test can pin the
@@ -67,7 +67,7 @@ from __future__ import annotations
 
 import json
 
-from harness.views.sections import SECTION_REGISTRY
+from harness.app.blocks import registry as block_registry
 
 # The one version this module writes. A client that reads `v` is told which
 # dialect it is being spoken to in; changing a field's meaning is version 2.
@@ -261,18 +261,19 @@ def reload_envelope(revision, reason=BEHIND, at=None, journal=None):
 
 
 def sections_for(names):
-    """The registry section keys that a producer's changed-source names reach.
+    """The document paths a producer's changed-source names reach.
 
     `names` is whatever the producer names its inputs - the keys of the
     watcher's `stamps` map are the `WATCHED_FILES` labels (`ledger`, `overhead`,
-    `journal` behind `harness.db`, ...). The answer is a sorted list of
-    `SECTION_REGISTRY` keys, `summary` blocks included under their dotted name.
+    `journal` behind `harness.db`, ...). The answer is a sorted list of the
+    `carries` paths of every block whose `needs` reach a changed name, so an
+    `invalidate` names what actually answers differently and nothing else.
 
-    A section matches when one of its `sources` equals a changed name or starts
-    with it followed by a dot (`journal` reaches `journal.sessions`), and the
-    same in the other direction (`ledger` is reached by a producer's
-    `ledger.rows`). The result is sorted so two calls with the same names in a
-    different order produce one frame, not two.
+    A block matches when one of its `needs` equals a changed name or starts with
+    it followed by a dot (`journal` reaches a producer's `journal.events`), and
+    the same in the other direction (a block that needs `ledger` is reached by a
+    producer's `ledger.rows`). The result is sorted so two calls with the same
+    names in a different order produce one frame, not two.
 
     `None` - or an empty set - changes nothing and answers `[]`: the caller with
     nothing to say sends nothing, rather than an `invalidate` naming no section
@@ -281,14 +282,14 @@ def sections_for(names):
     changed = {str(name) for name in (names or ()) if str(name)}
     if not changed:
         return []
-    found = []
-    for key, spec in SECTION_REGISTRY.items():
-        for source in spec.sources:
-            source = str(source)
-            if (source in changed
-                    or any(source.startswith(name + ".") for name in changed)
-                    or any(name.startswith(source + ".") for name in changed)):
-                found.append(key)
+    found = set()
+    for descriptor in block_registry.all().values():
+        for label in descriptor.needs:
+            label = str(label)
+            if (label in changed
+                    or any(label.startswith(name + ".") for name in changed)
+                    or any(name.startswith(label + ".") for name in changed)):
+                found.update(descriptor.carries)
                 break
     return sorted(found)
 

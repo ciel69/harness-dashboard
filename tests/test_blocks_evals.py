@@ -9,11 +9,13 @@ Four behaviours, one test each:
 
 1. **parity** - on `tests/fixtures/state-dir` with `NOW = 2026-11-20T12:00:00Z`
    (the fixture and clock `tests/test_state_parity.py` uses) every carried path
-   holds the old `app/payload.build_payload` document's value. `orcaSpaces` and
-   `evalTasks` are machine-local values the golden cannot carry, so the
-   comparison runs after `views.volatile.normalize`, which masks both; `evals`
-   and `summary.evals` are compared as they are. The blocks' `warnings` are the
-   old list as a set - the fixture's one `repo-missing` comes from `evals.setup`.
+   holds the **frozen** old document's value
+   (`tests/fixtures/golden/legacy-state.json`, folded through
+   `legacy_state.portable`). `orcaSpaces` and `evalTasks` are machine-local values
+   the golden cannot carry, so the comparison runs after `views.volatile.normalize`,
+   which masks both; `evals` and `summary.evals` are compared as they are. The
+   blocks' `warnings` are the old list as a set - the fixture's one `repo-missing`
+   comes from `evals.setup`.
 2. **the picker's own file** - `evalTasks` is the `eval-tasks` read, i.e. the
    `tasks.json` beside `EVAL_SCRIPT`; rewriting that file moves the read's
    fingerprint and the next build carries the new list. The block revision does
@@ -42,16 +44,17 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+FIXTURES = ROOT / "tests" / "fixtures"
+for entry in (ROOT, FIXTURES):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
-from harness.app import server as web  # noqa: E402
+import legacy_state  # noqa: E402  (the frozen old document)
 from harness.app.blocks import reads as reads_mod, registry  # noqa: E402
 from harness.app.blocks.descriptor import BlockContext  # noqa: E402
 from harness.app.blocks.guarded import GuardedReads  # noqa: E402
 from harness.app.blocks.reads import Reads  # noqa: E402
 from harness.app.blocks.revision import block_revision  # noqa: E402
-from harness.app.payload import _revision_roots, build_payload  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
 from harness.views import volatile  # noqa: E402
 
@@ -108,10 +111,7 @@ class ParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.paths = paths_map()
-        context = web.context_for(cls.paths,
-                                  revision_roots=_revision_roots(str(STATE_DIR)),
-                                  allow_run=False, now=NOW)
-        cls.old = volatile.normalize(build_payload(context))
+        cls.old = volatile.normalize(legacy_state.load())
         cls.results = {block_id: build(block_id, cls.paths)[1]
                        for block_id in RUNS}
 
@@ -119,7 +119,7 @@ class ParityTests(unittest.TestCase):
         produced = {}
         for block_id in RUNS:
             produced.update(self.results[block_id].data)
-        masked = volatile.normalize(produced)
+        masked = volatile.normalize(legacy_state.portable(produced))
         for block_id in RUNS:
             for path in registry.get(block_id).carries:
                 with self.subTest(block=block_id, path=path):

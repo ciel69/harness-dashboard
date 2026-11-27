@@ -1,7 +1,7 @@
 """`app/blocks/reads.py` - the one read of every source, shared by the blocks.
 
-The labels repeat `SnapshotBuilder`'s (`harness/views/state.py`) so a collector
-hands a view builder the same `Snapshot`-shaped read `assemble` always built:
+The labels are the retired snapshot builder's (`harness/views/state.py`), so a
+collector hands a view builder the same `Snapshot`-shaped read it always built:
 `ledger`, `rules`, `reviews`, `evals`, `overhead`, `dispatches`, `repos`,
 `specs`, `pricing`, `account`, `journal`, `orcaKeys` - plus the three the block
 world adds: `paths` (the resolved path map and the files' presence), `sessions`,
@@ -55,8 +55,8 @@ from harness.views import status as status_view
 from harness.views.state import Snapshot, _flatten
 
 # The labels a collector may declare, in the one order a snapshot fills them:
-# the `SnapshotBuilder`'s own read order, so two problem lists never disagree
-# about what came first.
+# the retired snapshot builder's own read order, so two problem lists never
+# disagree about what came first.
 LABELS = ("paths", "ledger", "rules", "reviews", "evals", "overhead",
           "dispatches", "repos", "specs", "pricing", "account", "orcaKeys",
           "journal", "sessions", "ccusage", "eval-tasks", "build-root")

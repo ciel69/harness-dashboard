@@ -9,9 +9,10 @@ The block is the expensive one - `read_sessions` is the multi-gigabyte store -
 so the task's own behaviours are the parity and the lane, not a view's numbers:
 
 1. **parity** - every path the block carries (`summary.spendByProject`) holds the
-   old `build_payload` document's value on `tests/fixtures/state-dir` with
-   `NOW = 2026-11-20T12:00:00Z`, and the residual's `confirmedRub` is the money
-   block's own figure from the same assembly;
+   **frozen** old document's value (`tests/fixtures/golden/legacy-state.json`) on
+   `tests/fixtures/state-dir` with `NOW = 2026-11-20T12:00:00Z`, folded through
+   `legacy_state.portable`, and the residual's `confirmedRub` is the money block's
+   own figure from the same assembly;
 2. **`read_session_facts` is never called** - the 11.8 s read nothing carries;
 3. **two lanes** - a `money.by-project` parked inside a frozen `sessions` read
    does not keep `overview.money` off the fast lane (requirement 3.3);
@@ -33,17 +34,18 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+FIXTURES = ROOT / "tests" / "fixtures"
+for entry in (ROOT, FIXTURES):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
-from harness.app import server as web  # noqa: E402
+import legacy_state  # noqa: E402  (the frozen old document)
 from harness.app.blocks import registry  # noqa: E402
 from harness.app.blocks.descriptor import BlockContext  # noqa: E402
 from harness.app.blocks.guarded import GuardedReads  # noqa: E402
 from harness.app.blocks.reads import Reads  # noqa: E402
 from harness.app.blocks.scheduler import Scheduler  # noqa: E402
 from harness.app.blocks.store import BlockStore  # noqa: E402
-from harness.app.payload import _revision_roots, build_payload  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
 from harness.sources import sessions as sessions_source  # noqa: E402
 from harness.sources.base import file_fingerprint  # noqa: E402
@@ -119,10 +121,7 @@ class ParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.paths = paths_map()
-        context = web.context_for(
-            cls.paths, revision_roots=_revision_roots(str(STATE_DIR)),
-            allow_run=False, now=NOW)
-        cls.old = build_payload(context)
+        cls.old = legacy_state.load()
         cls.block, cls.result = collect(cls.paths)
 
     def test_the_block_is_registered_with_the_design_s_contract(self):
@@ -135,7 +134,8 @@ class ParityTests(unittest.TestCase):
         self.assertEqual(self.block.clock, "day")
 
     def test_the_carried_path_equals_the_old_document(self):
-        self.assertEqual(at_path(self.result.data, "summary.spendByProject"),
+        produced = legacy_state.portable(self.result.data)
+        self.assertEqual(at_path(produced, "summary.spendByProject"),
                          at_path(self.old, "summary.spendByProject"))
 
     def test_the_residual_confirmation_is_the_money_block_s_own(self):

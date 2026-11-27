@@ -5,7 +5,6 @@ built the payload, read the static files and started the eval processes. That is
 four reasons to change in one place, so the routing stays in `app/server.py`
 (what a path *is*) and each module here answers what a route *does*:
 
-* `state.py`     - `GET /api/state`, `?sections=` and the `ETag`/304 contract;
 * `static.py`    - `GET /`, `index.html`, the built bundle and `/README.md`;
 * `health.py`    - `GET /health`;
 * `events.py`    - `GET /api/events`, the SSE stream (realtime task 3);
