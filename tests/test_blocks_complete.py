@@ -112,9 +112,10 @@ class CompleteRegistryTests(unittest.TestCase):
 
     Fourteen rows came from `live-dashboard`; `sessions.summary` is the fifteenth,
     added by `metrics-sections` 1 + `metrics-caller` 1-2 for the `summary.sessions`
-    section that lost its owner when the snapshot was deleted, and `agents.summary`
-    is the sixteenth, added by `metrics-sections` 2 for `summary.agents` (both rows
-    are in the design table with the same note).
+    section that lost its owner when the snapshot was deleted, `agents.summary`
+    is the sixteenth, added by `metrics-sections` 2 for `summary.agents`, and
+    `stall.summary` is the seventeenth, added by `metrics-sections` 3 for
+    `summary.stall` (all rows are in the design table with the same note).
     """
 
     @classmethod
@@ -122,8 +123,8 @@ class CompleteRegistryTests(unittest.TestCase):
         cls.text = DESIGN.read_text(encoding="utf-8")
         cls.rows, cls.order = table_rows(cls.text)
 
-    def test_the_design_table_has_sixteen_rows(self):
-        self.assertEqual(len(self.order), 16, "the design's table moved")
+    def test_the_design_table_has_seventeen_rows(self):
+        self.assertEqual(len(self.order), 17, "the design's table moved")
         self.assertEqual(len(set(self.order)), len(self.order), "a row is written twice")
 
     def test_the_registry_is_exactly_the_design_list_in_order(self):
