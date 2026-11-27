@@ -23,7 +23,7 @@ import re
 FAILED_SHARE_FLAG = 20.0          # `F`: failed / dispatches, in percent
 FAILED_MIN_DISPATCHES = 5         # `F` and `S` need a sample this large
 P90_FLAG_MINUTES = 30.0           # `S`: p90 above half an hour
-TOOL_ERRORS_FLAG = 0.5            # `T`: tool errors per assistant turn
+TOOL_ERRORS_FLAG = 0.5            # `T`: tool errors per measured session
 APPROVED_SHARE_FLAG = 50.0        # `G`: approved / total gates, in percent
 PROMPT_BYTES_FLAG = 24 * 1024     # `H`: a system prompt above 24 KiB
 WINDOW_DAYS = 30                  # `U`: "not used in the window" is the section's
@@ -82,7 +82,11 @@ def flags_of(section, profiles, moment, window_days):
 
 
 def is_profile_file(row):
-    """True for `agents/*.md` and `.kiro/agents/*.json`; an `agent` block is not."""
+    """True for `agents/*.md` and `.kiro/agents/*.json`; an `agent` block is not.
+
+    The owner of this rule: `D` (`_flag_d`) asks it, and `test_views_agents`
+    pins the three path shapes through it.
+    """
     path = row.get("path")
     return isinstance(path, str) and bool(_FILE_PATH.search(path))
 

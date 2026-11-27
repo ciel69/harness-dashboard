@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from harness.views import agents as agents_view  # noqa: E402
+from harness.views import agents_flags as flags_view  # noqa: E402
 
 NOW = "2026-11-27T12:00:00Z"
 
@@ -39,10 +40,14 @@ def profile(path, model=None, description=None, source="opencode", bytes_=900):
 
 
 def dispatch(role, started, finished=None, exit_code=0, status="exited",
-             task="repo/1", model=None, cost_rub=None, credits=None):
-    """One journal `dispatches` row: a dispatch of `role` from `started` to `finished`."""
-    return {"id": "%s-%s" % (role, started), "task_key": task, "role": role,
-            "agent": None, "runtime": None, "model": model, "started_at": started,
+             task="repo/1", model=None, cost_rub=None, credits=None, dispatch_role="work"):
+    """One journal `dispatches` row: a dispatch of `role` from `started` to `finished`.
+
+    `role` is the section's role, which the journal keeps as the row's `agent`
+    (a dispatch's own `role` column is only how the process was started).
+    """
+    return {"id": "%s-%s" % (role, started), "task_key": task, "role": dispatch_role,
+            "agent": role, "runtime": None, "model": model, "started_at": started,
             "finished_at": finished, "exit_code": exit_code, "status": status,
             "credits": credits, "cost_rub": cost_rub}
 
@@ -58,14 +63,28 @@ def fact(session_id, agent, origin="interactive", cost_rub=None, tool_errors=0,
             "liveness": "stale"}
 
 
+def task(key, status):
+    """One journal `tasks` row, as `load_db_state` hands it over."""
+    return {"key": key, "status": status}
+
+
+def gate(task_key, verdict, role="reviewer", started="2026-11-26T10:00:00Z",
+         finished="2026-11-26T10:30:00Z"):
+    """One journal `gates` row: no role column, only the task it judged."""
+    return {"id": "g-%s-%s" % (task_key, verdict), "task_key": task_key,
+            "role": role, "kind": "routine", "verdict": verdict,
+            "started_at": started, "finished_at": finished}
+
+
 def block(profiles=(), dispatches=(), gates=(), facts=(), journal_rows=(),
-          now=NOW):
+          tasks=(), now=NOW):
     """The section over the plain inputs, with the three roles of the design."""
     snapshot = SimpleNamespace(profiles={"profiles": list(profiles), "warnings": []},
                                session_facts={"sessions": list(facts), "warnings": []},
                                journal_sessions={"sessions": list(journal_rows),
                                                  "warnings": []})
-    journal = {"dispatches": list(dispatches), "gates": list(gates)}
+    journal = {"dispatches": list(dispatches), "gates": list(gates),
+               "tasks": list(tasks)}
     return agents_view.build_block(snapshot, journal, now)
 
 
@@ -169,12 +188,45 @@ class DispatchTests(unittest.TestCase):
                          "`None != 0` is true in Python, so the test names it")
 
     def test_tasks_and_merged_are_counted_once_per_task(self):
+        """`merged` is the journal's task status, never a dispatch's own status."""
         rows = self.rows() + [dispatch("backend", "2026-11-26T15:00:00Z",
                                        "2026-11-26T15:01:00Z", task="repo/2")]
-        rows[0]["status"] = "merged"
-        row = role(block(dispatches=rows), "backend")
+        row = role(block(dispatches=rows, tasks=[task("repo/1", "merged")]), "backend")
         self.assertEqual(row["tasks"], 2)
         self.assertEqual(row["merged"], 1)
+
+    def test_a_second_dispatch_on_the_same_task_does_not_double_merged(self):
+        rows = [dispatch("backend", "2026-11-26T10:00:00Z", "2026-11-26T10:10:00Z"),
+                dispatch("backend", "2026-11-26T11:00:00Z", "2026-11-26T11:10:00Z"),
+                dispatch("backend", "2026-11-26T12:00:00Z", "2026-11-26T12:10:00Z",
+                         task="repo/2")]
+        row = role(block(dispatches=rows,
+                         tasks=[task("repo/1", "merged"), task("repo/2", "active")]),
+                   "backend")
+        self.assertEqual(row["tasks"], 2)
+        self.assertEqual(row["merged"], 1)
+
+    def test_an_exited_dispatch_never_counts_as_merged(self):
+        rows = [dict(dispatch("backend", "2026-11-26T10:00:00Z",
+                              "2026-11-26T10:10:00Z"), status="merged")]
+        row = role(block(dispatches=rows), "backend")
+        self.assertEqual(row["merged"], 0, "a dispatch's status is how the process ended")
+
+    def test_rub_and_credits_are_summed_where_a_row_carries_one(self):
+        rows = [dispatch("backend", "2026-11-26T10:00:00Z", "2026-11-26T10:10:00Z",
+                         task="repo/1", cost_rub=1.5, credits=2.0),
+                dispatch("backend", "2026-11-26T11:00:00Z", "2026-11-26T11:10:00Z",
+                         task="repo/2", cost_rub=2.25, credits=None),
+                dispatch("backend", "2026-11-26T12:00:00Z", "2026-11-26T12:10:00Z",
+                         task="repo/3", cost_rub=None, credits=None)]
+        row = role(block(dispatches=rows), "backend")
+        self.assertEqual(row["rub"], 3.75, "the sum of the rows that carry a cost_rub")
+        self.assertEqual(row["credits"], 2.0, "the sum of the rows that carry credits")
+
+    def test_rub_and_credits_are_null_when_no_row_carries_one(self):
+        row = role(block(dispatches=self.rows()), "backend")
+        self.assertIsNone(row["rub"], "an unpriced dispatch is null RUB, never 0")
+        self.assertIsNone(row["credits"], "no credits row is null, never 0")
 
     def test_the_flags_f_and_s_need_the_sample(self):
         four = self.rows()[:4]
@@ -204,16 +256,21 @@ class DispatchTests(unittest.TestCase):
 
 
 class GateTests(unittest.TestCase):
-    """Requirement 1.5, `G`: approvals below half, and only above one gate."""
+    """Requirement 1.5, `G`: approvals below half, and only above one gate.
 
-    def gate(self, verdict):
-        return {"id": "g-%s" % verdict, "task_key": "repo/1", "role": "reviewer",
-                "kind": "routine", "verdict": verdict}
+    A gate is attributed through the task it judged: `gates.task_key` joins the
+    dispatch that worked the task, and its `agent` is the role.
+    """
+
+    def rows(self):
+        return [dispatch("reviewer", "2026-11-26T10:00:00Z", "2026-11-26T10:10:00Z",
+                         task="repo/1")]
 
     def test_g_fires_below_half_approvals(self):
-        row = role(block(gates=[self.gate("APPROVED"), self.gate("CHANGES REQUESTED"),
-                                self.gate("CHANGES REQUESTED")],
-                         facts=[fact("ses_a", "reviewer")]), "reviewer")
+        row = role(block(dispatches=self.rows(),
+                         gates=[gate("repo/1", "APPROVED"),
+                                gate("repo/1", "CHANGES REQUESTED"),
+                                gate("repo/1", "CHANGES REQUESTED")]), "reviewer")
         self.assertEqual(row["gates"]["approved"], 1)
         self.assertEqual(row["gates"]["total"], 3)
         self.assertEqual(row["gates"]["verdicts"],
@@ -221,8 +278,35 @@ class GateTests(unittest.TestCase):
         self.assertIn("G", row["flags"])
 
     def test_g_stays_off_when_every_gate_approves(self):
-        row = role(block(gates=[self.gate("APPROVED")],
-                         facts=[fact("ses_a", "reviewer")]), "reviewer")
+        row = role(block(dispatches=self.rows(),
+                         gates=[gate("repo/1", "APPROVED")]), "reviewer")
+        self.assertEqual(row["gates"]["total"], 1)
+        self.assertNotIn("G", row["flags"])
+
+    def test_no_gate_means_no_g(self):
+        row = role(block(dispatches=self.rows()), "reviewer")
+        self.assertEqual(row["gates"], {"approved": 0, "total": 0, "verdicts": {}})
+        self.assertNotIn("G", row["flags"])
+
+    def test_a_work_dispatch_outweighs_the_gate_s_own_reviewer_row(self):
+        """A `gate:routine` dispatch names the reviewer; the `work` one names the role."""
+        rows = [dispatch("backend", "2026-11-26T10:00:00Z", "2026-11-26T10:10:00Z",
+                         task="repo/1", dispatch_role="work"),
+                dispatch("reviewer", "2026-11-26T10:20:00Z", "2026-11-26T10:30:00Z",
+                         task="repo/1", dispatch_role="gate:routine")]
+        section = block(dispatches=rows, gates=[gate("repo/1", "CHANGES REQUESTED")])
+        self.assertEqual(role(section, "backend")["gates"]["total"], 1)
+        self.assertEqual(role(section, "reviewer")["gates"]["total"], 0)
+
+    def test_a_gate_outside_the_window_is_not_evidence(self):
+        """A gate is evidence about work in the window, so it is cut the same way."""
+        rows = [dispatch("reviewer", "2026-11-26T10:00:00Z", "2026-11-26T10:10:00Z",
+                         task="repo/1")]
+        row = role(block(dispatches=rows,
+                         gates=[gate("repo/1", "CHANGES REQUESTED",
+                                     started="2026-01-01T10:00:00Z",
+                                     finished="2026-01-01T10:30:00Z")]), "reviewer")
+        self.assertEqual(row["gates"]["total"], 0)
         self.assertNotIn("G", row["flags"])
 
 
@@ -283,6 +367,19 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(role(block(facts=facts), "backend")["lastUsed"],
                          "2026-11-26T09:00:00Z")
 
+    def test_a_dispatch_with_no_session_row_is_still_use(self):
+        """Kiro, or a launcher without a transcript: the dispatch's start is use."""
+        rows = [dispatch("kiro-worker", "2026-11-26T10:00:00Z", "2026-11-26T10:10:00Z")]
+        row = role(block(dispatches=rows), "kiro-worker")
+        self.assertEqual(row["lastUsed"], "2026-11-26T10:00:00Z")
+        self.assertNotIn("U", row["flags"], "a used role is never flagged unused")
+
+    def test_last_used_is_the_later_of_the_session_and_the_dispatch(self):
+        facts = [fact("ses_a", "backend", last_event_at="2026-11-20T09:00:00Z")]
+        rows = [dispatch("backend", "2026-11-25T10:00:00Z", "2026-11-25T10:10:00Z")]
+        self.assertEqual(role(block(dispatches=rows, facts=facts), "backend")["lastUsed"],
+                         "2026-11-25T10:00:00Z")
+
     def test_u_fires_when_the_role_was_not_used_in_the_window(self):
         facts = [fact("ses_a", "backend", last_event_at="2026-10-01T09:00:00Z")]
         row = role(block(facts=facts), "backend")
@@ -308,9 +405,9 @@ class ProfileFlagTests(unittest.TestCase):
 
     def test_an_opencode_config_file_key_is_not_a_profile_file(self):
         """`opencode.jsonc:agents.x` is a config entry, not a file: no `D`."""
-        self.assertFalse(agents_view._is_profile_file({"path": "opencode.jsonc:agents.x"}))
-        self.assertTrue(agents_view._is_profile_file({"path": "agents/x.md:x"}))
-        self.assertTrue(agents_view._is_profile_file({"path": "x.json:x"}))
+        self.assertFalse(flags_view.is_profile_file({"path": "opencode.jsonc:agents.x"}))
+        self.assertTrue(flags_view.is_profile_file({"path": "agents/x.md:x"}))
+        self.assertTrue(flags_view.is_profile_file({"path": "x.json:x"}))
 
 
 class EmptyTests(unittest.TestCase):

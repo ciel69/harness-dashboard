@@ -22,7 +22,12 @@ A role is one name and four sources of facts about it:
   and the last time the role was used; and the pair «model × caller» of
   `calls[]`, which is the role-call file's subject when that file exists;
 * the **gates** (the `journal` read's `gates`): `approved`/`total` and the
-  verdict tally, beside the role a gate of that kind was judged for.
+  verdict tally, beside the role a gate of that kind was judged for. A `gates`
+  row has no role column, so the role is read through the task the gate judged:
+  `task_key` joins the dispatches, and `dispatches.agent` (the profile name) is
+  the role - a `role == "work"` row outweighs a gate's own reviewer row. Gates
+  are cut by the same window as the dispatches: a gate is evidence about work
+  in that window.
 
 Neither a file nor a table is opened here: requirement 2.7 keeps
 `harness.sources` out of `views/`, so the profiles, the facts and the gates all
@@ -45,6 +50,8 @@ import datetime as dt
 from harness.util.numbers import percentile, round2, round4
 from harness.util.timeutil import parse_ts
 from harness.views import agents_flags as flags_view
+from harness.views import agents_window as window
+from harness.views.agents_window import in_window, row_stamp
 from harness.views.sessions import _index, caller_of
 
 # Requirement 1.7: the window the section reports over, in days.
@@ -63,18 +70,14 @@ UNKNOWN_STATUS = "unknown"
 FAILED_STATUSES = frozenset({"failed", "crashed"})
 
 
-def _is_profile_file(row):
-    """True for `agents/*.md` and `.kiro/agents/*.json`; an `agent` block is not."""
-    return flags_view.is_profile_file(row)
-
-
 def build_block(snapshot, journal, now):
     """The `summary.agents` section: one row per role, thirty days, `now` as the end.
 
     `snapshot` is the build's read of the profiles and the session facts,
-    `journal` the block's `journal` read (`{"dispatches", "gates", ...}`, the
-    same rows `load_db_state` answers) - the dispatches, which are the role's
-    work, and the gates, which judged it. `now` is the request clock the window
+    `journal` the block's `journal` read (`{"dispatches", "tasks", "gates", ...}`,
+    the same rows `load_db_state` answers) - the dispatches, which are the role's
+    work, the tasks, whose `merged` status is the `merged` count, and the gates,
+    which judged the work. `now` is the request clock the window
     counts back from; `calls[]`'s caller is resolved from the same facts the
     `summary.sessions` block resolved its own from, by the same resolver.
     """
@@ -87,18 +90,19 @@ def build_block(snapshot, journal, now):
     stats = {"missing": 0, "ambiguous": 0}
 
     state = journal or {}
-    dispatches = _dispatch_index(state.get("dispatches") or [], since)
-    gates = _gate_index(state)
+    rows = state.get("dispatches") or []
+    dispatches = window.dispatch_index(rows, since)
+    merged_tasks = window.merged_tasks(state.get("tasks") or ())
+    gates = window.gate_index(state, window.task_roles(rows), since)
     # `failed` in `calls[]` is the session's dispatch judged by 1.4's rule, so the
     # rows are indexed by id once (the dispatches are windowed; a session's
     # dispatch may sit outside it, which is why this index is over every row).
-    by_id = {row.get("id"): row for row in state.get("dispatches") or ()
-             if row.get("id")}
-    roles = _role_names(profiles, facts, state.get("dispatches") or [], since)
+    by_id = {row.get("id"): row for row in rows if row.get("id")}
+    roles = _role_names(profiles, facts, dispatches, since)
     return {"windowDays": WINDOW_DAYS,
             "roles": [_role(name, profiles.get(name, []), dispatches.get(name, []),
                             gates.get(name, []), facts, by_full, short, stats,
-                            by_id, moment)
+                            by_id, moment, merged_tasks, since)
                       for name in roles]}
 
 
@@ -156,56 +160,38 @@ def _fact_role(fact):
     return agent.strip() if isinstance(agent, str) and agent.strip() else None
 
 
-def _role_names(profiles, facts, rows, since):
+def _role_names(profiles, facts, dispatches, since):
     """Every role of the window, in one stable alphabetical order.
 
     Requirement 1.1: a role named only by a profile is a role; a role named only
     by a dispatch or a session of the window is one too. A session or dispatch
-    outside the window does not name a role. Case-insensitive order with the name
+    outside the window does not name a role. `dispatches` is the already windowed
+    index (`_dispatch_index`), keyed by the role its rows worked as. Case-insensitive order with the name
     itself breaking a case tie: the live store carries both `Sisyphus-Junior` and a
     lower-case twin, and they must not swap places between two builds.
     """
-    names = set(profiles)
-    for row in rows:
-        role = _text(row.get("role"))
-        if role and _in_window(_row_stamp(row), since, None):
-            names.add(role)
+    names = set(profiles) | set(dispatches)
     for fact in facts:
         role = _fact_role(fact)
-        if role and _in_window(_row_stamp(fact), since, None):
+        if role and in_window(row_stamp(fact), since):
             names.add(role)
     return sorted(names, key=lambda name: (name.lower(), name))
 
 
-def _dispatch_index(rows, since):
-    """`{role: [dispatch row, ...]}` for the dispatches the window holds."""
-    out = {}
-    for row in rows:
-        role = _text(row.get("role"))
-        if not role or not _in_window(_row_stamp(row), since, None):
-            continue
-        out.setdefault(role, []).append(row)
-    return out
-
-
-def _gate_index(state):
-    """`{role: [gate row, ...]}`: the journal's gates, by the role they judged."""
-    out = {}
-    for row in (state or {}).get("gates") or ():
-        role = _text(row.get("role"))
-        if role:
-            out.setdefault(role, []).append(row)
-    return out
-
-
-def _role(name, profiles, dispatches, gates, facts, by_full, short, stats, by_id, moment):
+def _role(name, profiles, dispatches, gates, facts, by_full, short, stats, by_id,
+          moment, merged_tasks, since):
     """One role's row: its profiles, models, dispatches, money, gates and flags."""
-    mine = [fact for fact in facts if _fact_role(fact) == name]
+    # Version 2 journal rows stamp `started_at`; the store's facts move with
+    # `last_event_at`, of which `row_stamp` prefers the start.
+    mine = [fact for fact in facts
+            if _fact_role(fact) == name and in_window(row_stamp(fact), since)]
     finished = [row for row in dispatches if _is_finished(row)]
     minutes = [value for value in (_minutes(row) for row in finished)
                if value is not None]
     failed = [row for row in dispatches if _failed(row)]
-    merged = sum(1 for row in dispatches if str(row.get("status") or "").lower() == "merged")
+    # One merged task counts once however many dispatches worked it.
+    merged = len({row.get("task_key") for row in dispatches
+                  if row.get("task_key") in merged_tasks})
     approved = sum(1 for row in gates if _approved(row))
     verdicts = {}
     for row in gates:
@@ -213,8 +199,12 @@ def _role(name, profiles, dispatches, gates, facts, by_full, short, stats, by_id
         if verdict:
             verdicts[verdict] = verdicts.get(verdict, 0) + 1
     tool_errors = _tool_errors_per_session(mine)
-    last_used = _iso(max((_stamp(_row_stamp(row)) for row in mine
-                          if _row_stamp(row)), default=None))
+    # Requirement 1.5, `U`: the session stamps *and* the dispatches' starts - a
+    # role with a dispatch and no session row (Kiro, a launcher without a
+    # transcript) was used, and must not read as unused.
+    stamps = [_stamp(row_stamp(row)) for row in mine] \
+        + [_stamp(row_stamp(row)) for row in dispatches]
+    last_used = _iso(max((stamp for stamp in stamps if stamp is not None), default=None))
     calls = _calls(mine, by_full, short, stats, by_id)
     models = _models(profiles, dispatches, mine)
     rub, credits = _money(dispatches)
@@ -318,9 +308,10 @@ def _tool_errors_per_session(facts):
 def _money(dispatches):
     """`(rub, credits)` over the dispatches, each `None` when nothing measured one.
 
-    A `dispatches` row prices nothing on its own (the journal writes `NULL` there,
-    the money lives in `costs`), so `rub` is `None` unless a row carries a
-    `cost_rub`; `credits` is summed where the row records them.
+    Two of the three journal columns are sparsely filled (the ingest prices a
+    dispatch only when it ran on a paid provider and recorded credits only for
+    Kiro), so each is summed over the rows that carry one and is `null` - not
+    `0` - when no row does: a zero would claim a measurement the journal lacks.
     """
     return (_summed(dispatches, "cost_rub"), _summed(dispatches, "credits"))
 
@@ -362,19 +353,6 @@ def _minutes(row):
 def _approved(row):
     """A gate whose verdict approves the work."""
     return str(row.get("verdict") or "").strip().upper() in ("APPROVED", "OK")
-
-
-def _in_window(stamp, since, moment):
-    """True when `stamp` is inside `[since, moment]`; an unknown stamp is out."""
-    when = parse_ts(stamp)
-    if when is None:
-        return False
-    return when >= since and (moment is None or when <= moment)
-
-
-def _row_stamp(row):
-    """The stamp a dispatch or session row is placed in the window by."""
-    return row.get("started_at") or row.get("startedAt") or row.get("last_event_at")
 
 
 def _stamp(value):
