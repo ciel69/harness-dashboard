@@ -77,20 +77,26 @@ class RevisionTests(unittest.TestCase):
         # The activity calendar's edges are the clock (`year_window` ends at
         # today and snaps to whole weeks), so a `day` tick re-labels `from`/`to`,
         # re-indexes `days` and can move its aggregates with no source changed:
-        # requirement 9.4 says such a rebuild frames nothing. The window beside
-        # the calendar is data-anchored and still moves the number.
+        # requirement 9.4 says such a rebuild frames nothing. `views.volatile.
+        # BLOCK_MASKS` masks the calendar as one value, so `days`, `activeDays`,
+        # `totalActions`, `maxActions` and `maxSpendRub` are all out of the hash
+        # by that single entry - they are aggregates over the re-indexed `days`
+        # list, which is the moving thing. The window beside the calendar
+        # (`summary.activity.range`) is data-anchored and still moves the number.
         early = {"summary": {"activity": {
             "days": [{"date": "2026-11-20", "dispatches": 1}],
             "range": {"from": "2026-11-07", "to": "2026-11-20"},
             "year": {"from": "2025-11-17", "to": "2026-11-20",
                      "days": [{"date": "2026-11-20", "actions": 1}],
-                     "activeDays": 1, "totalActions": 1, "maxActions": 1}}}}
+                     "activeDays": 1, "totalActions": 1, "maxActions": 1,
+                     "maxSpendRub": 12.5}}}}
         late = {"summary": {"activity": {
             "days": [{"date": "2026-11-20", "dispatches": 1}],
             "range": {"from": "2026-11-07", "to": "2026-11-20"},
             "year": {"from": "2025-11-24", "to": "2026-11-21",
                      "days": [{"date": "2026-11-21", "actions": 0}],
-                     "activeDays": 0, "totalActions": 0, "maxActions": 0}}}}
+                     "activeDays": 0, "totalActions": 0, "maxActions": 0,
+                     "maxSpendRub": 0.0}}}}
         self.assertEqual(block_revision(early), block_revision(late),
                          "a day tick moved the revision through the calendar")
         moved = {"summary": {"activity": dict(

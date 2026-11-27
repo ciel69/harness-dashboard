@@ -402,18 +402,24 @@ class IdleBudgetTests(EngineCase):
         self.assertLess(cpu, CPU_BUDGET_SECONDS,
                         "%.3fs of CPU over %.1fs of idle" % (cpu, elapsed))
 
-        # The clock moves past a minute and a day: rebuilds are allowed (the
-        # bucket changed), frames are still zero (the revision is masked).
+        # Requirement 9.4: a clock shift past a bucket boundary **may** rebuild -
+        # the bucket decides when a block is polled again - and must frame
+        # nothing, because the revision is masked. The assertion is therefore
+        # `frames == 0` while `built > 0`; asserting "no rebuild" instead would
+        # let the test pass by never exercising the mechanism it is about.
         built_before = len(self.runtime.scheduler.built)
         self.now = NOW + dt.timedelta(seconds=61)
         time.sleep(0.5)
         self.now = NOW + dt.timedelta(days=2)
         time.sleep(0.8)
-        moves = [message for message, _stamp in self._drain(wire)
-                 if message.get("type") == "block"]
-        self.assertEqual(moves, [], "a clock bucket change framed %d blocks" % len(moves))
-        self.assertGreater(len(self.runtime.scheduler.built), built_before,
-                           "a day bucket change rebuilt nothing at all")
+        frames = [message for message, _stamp in self._drain(wire)
+                  if message.get("type") == "block"]
+        rebuilt = len(self.runtime.scheduler.built) - built_before
+        self.assertGreater(rebuilt, 0,
+                           "a clock shift past a day boundary rebuilt nothing, "
+                           "so the frame assertion is vacuous")
+        self.assertEqual(frames, [], "a clock bucket change framed %d blocks"
+                         % len(frames))
 
     @staticmethod
     def _drain(wire, seconds=0.3):
