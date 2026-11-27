@@ -214,7 +214,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 1.4, 1.7, 8.1, 8.2, 8.5, 8.6, 9.3, 10.4_
   - _Tests: mvp_
 
-- [~] 19. Удаление SSE-канала (backend)
+- [x] 19. Удаление SSE-канала (backend)
   - Файлы: удалить `harness/app/handlers/events.py`, `harness/app/realtime/sse.py`, `harness/app/realtime/watcher.py` и `bus.py` (после проверки читателей: `job` идёт через `Hub.publish_job`; убрать `legacy_job_sink` из `Hub`/`BlockRuntime` и из вызова в `cli.py`; строка `evals.attach(runtime.hub.publish_job)` остаётся), сократить `harness/app/realtime/protocol.py` до `job_envelope`/`MAX_BYTES`; править `harness/app/server.py` и `harness/app/cli.py` (после задачи 18: `ROUTES`, снятие `watcher`/`bus` из `ServerContext`, если читателей нет); тесты `tests/test_realtime.py`, `tests/test_watcher.py`, `tests/test_bus.py`, `tests/test_jobs_events.py` и `EndpointTests` в `tests/test_ws.py` обновляются по затронутому поведению. `harness/app/handlers/otel.py` и маршруты `/api/otel/*` не затрагиваются.
   - Контракт: `GET /api/events` — 404; `job`-кадры по `/api/live` и `POST /api/eval-run` не затронуты; `/api/otel/query`, `/query_range`, `/config` и прокси работают как раньше.
   - Владеющие тесты: один тест на поведение «`/api/events` отвечает 404, `/api/otel/*` жив» в `tests/test_static_routes.py`; `job`-кадр доходит до сокета без шины в `tests/test_live_socket.py`; тесты удалённого поведения уходят вместе с ним.
