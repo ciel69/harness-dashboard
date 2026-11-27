@@ -295,6 +295,39 @@ describe("the shell on /api/live", () => {
     wrapper.unmount();
   });
 
+  it("lists the first four warnings and counts the rest, over the subscribed blocks", async () => {
+    // Requirement 5.4: the banner is the union of the open page's block
+    // warnings. Six distinct ones across two blocks - four spelled out, the
+    // remaining two as the counter - and a repeat never doubles the count.
+    const { wrapper, pinia } = await mountShell("/overview");
+    const store = useAppState(pinia);
+    store.applyBlock({
+      type: "block",
+      block: "overview.kpi",
+      revision: 3,
+      at: "2026-11-20T12:00:00Z",
+      data: { summary: { counts: {} } },
+      warnings: ["w-one", "w-two", "w-three", "w-four"],
+    });
+    // The same warning again in a sibling block stays one line, not two.
+    store.applyBlock({
+      type: "block",
+      block: "overview.money",
+      revision: 4,
+      at: "2026-11-20T12:00:01Z",
+      data: { summary: { money: {} } },
+      warnings: ["w-four", "w-five", "w-six"],
+    });
+    await flushPromises();
+
+    const banner = wrapper.findAll(".banner-warn").map((node) => node.text()).join("\n");
+    expect(banner).toContain("Source warnings (6)");
+    expect(banner).toContain("w-one\nw-two\nw-three\nw-four");
+    expect(banner).toContain("\u2026 2 more");
+    expect(banner).not.toContain("w-five\n");
+    wrapper.unmount();
+  });
+
   it("follows summary.build.status from the shell block: missing and stale name the command", async () => {
     const { wrapper, pinia } = await mountShell("/overview");
     const store = useAppState(pinia);

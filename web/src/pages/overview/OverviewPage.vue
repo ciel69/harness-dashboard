@@ -153,16 +153,35 @@ function figure(value: unknown): number | null {
 const summary = computed(summaryOf);
 /** The warnings the opened page's blocks carry (the shell's union, requirement 5.4). */
 const blockWarnings = computed<string[]>(() => store.warnings(Object.keys(store.blockStates)));
-const counts = computed(() => blockOf(summary.value?.["counts"]));
-const work = computed(() => blockOf(summary.value?.["workP90"]));
-const fix = computed(() => blockOf(summary.value?.["fixShare"]));
-const violations = computed(() => blockOf(summary.value?.["violations"]));
-const cost = computed(() => blockOf(summary.value?.["cost"]));
-const overhead = computed(() => blockOf(summary.value?.["overhead"]));
-const credits = computed(() => blockOf(summary.value?.["credits"]));
-const window = computed(() => blockOf(summary.value?.["window"]));
-const specsOnDisk = computed(() => blockOf(summary.value?.["specsOnDisk"]));
-const sources = computed(() => blockOf(store.data?.["sources"]));
+
+/**
+ * A `summary` path only when the block whose `carries` names it has arrived
+ * (requirement 5.9). Every figure on this page comes from exactly one block -
+ * the registry's own table - so a block that has not delivered leaves its paths
+ * `null` and the card, the hero or the verdict prints the dash the empty state
+ * always printed (`DASH`), never a sibling block's number standing in for a
+ * figure the golden payload does not carry.
+ *
+ * `summary.limits` is carried by `overview.kpi` too; the verdict reads the two
+ * numbers straight off `workP90`/`fixShare` (same block, same values), so the
+ * limit sentence names the block that measured it.
+ */
+function carriedBy(blockId: string, path: string): Record<string, unknown> | null {
+  return store.has([blockId]) ? blockOf(summary.value?.[path]) : null;
+}
+
+const counts = computed(() => carriedBy("overview.kpi", "counts"));
+const work = computed(() => carriedBy("overview.kpi", "workP90"));
+const fix = computed(() => carriedBy("overview.kpi", "fixShare"));
+const violations = computed(() => carriedBy("overview.violations", "violations"));
+const moneyBlock = computed(() => carriedBy("overview.money", "money"));
+const cost = computed(() => carriedBy("overview.money", "cost"));
+const overhead = computed(() => carriedBy("overview.money", "overhead"));
+const credits = computed(() => carriedBy("overview.money", "credits"));
+const window = computed(() => carriedBy("overview.kpi", "window"));
+const specsOnDisk = computed(() => carriedBy("overview.specs", "specsOnDisk"));
+/** `sources` is carried whole by `meta.shell`, which the shell always subscribes. */
+const sources = computed(() => (store.has(["meta.shell"]) ? blockOf(store.data?.["sources"]) : null));
 
 /** The status word the legacy chip carried; an unknown status says so. */
 function statusWord(status: unknown): string {
@@ -321,8 +340,7 @@ function valuationView(creditsBlock: Record<string, unknown> | null, warnings: u
 
 /** The estimate as the headline shows it, or the dash when no estimate exists. */
 const heroValue = computed(() => {
-  const moneyBlock = blockOf(summary.value?.["money"]);
-  const confirmed = moneyBlock === null ? null : finiteRub(moneyBlock["confirmedRub"]);
+  const confirmed = moneyBlock.value === null ? null : finiteRub(moneyBlock.value["confirmedRub"]);
   return confirmed === null ? DASH : moneyCell(confirmed);
 });
 
@@ -372,8 +390,8 @@ const heroLines = computed(() => {
     lines.push({ cls: "is-missing", text: t("money.heroMissing", { parts: missing.join(", ") }) });
   }
 
-  const moneyBlock = blockOf(summary.value?.["money"]);
-  const upperBoundRub = moneyBlock === null ? null : finiteRub(moneyBlock["upperBoundRub"]);
+  const moneyRow = moneyBlock.value;
+  const upperBoundRub = moneyRow === null ? null : finiteRub(moneyRow["upperBoundRub"]);
   if (upperBoundRub !== null) {
     lines.push({ cls: "is-estimate", text: t("money.heroUpper", { value: money(upperBoundRub) }) });
   }
@@ -391,7 +409,7 @@ const heroLines = computed(() => {
 
 /** The one line under the hero: confirmed, estimate, and who publishes no counter. */
 const heroRecon = computed(() =>
-  reconciliationLine(blockOf(summary.value?.["money"]) as ReconciliationBlock | null),
+  reconciliationLine(moneyBlock.value as ReconciliationBlock | null),
 );
 
 /** The expandable part: the overhead title when there is one, then the rates. */

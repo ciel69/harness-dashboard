@@ -136,7 +136,11 @@ const warningList = computed<unknown[]>(() =>
   isLive.value ? board.warnings(ids.value) : board.asArray(board.data?.warnings),
 );
 
-/** The payload's own warnings, as the legacy warn banner spelled them. */
+/**
+ * The payload's own warnings, as the legacy warn banner spelled them
+ * (requirement 5.4): the union of the subscribed blocks' warnings, counted
+ * once each, the first four spelled out and the rest as a `… N more` line.
+ */
 const warningsLine = computed<string | null>(() => {
   const list = warningList.value;
   if (list.length === 0) return null;

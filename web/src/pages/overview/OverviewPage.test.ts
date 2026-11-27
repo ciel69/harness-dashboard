@@ -191,6 +191,46 @@ describe("the golden page, from block frames", () => {
     expect(wrapper.find('[data-kpi="merged"]').find(".kpi-value").text()).toBe("1");
     expect(chartOf(wrapper, '[data-widget="spend"]')).not.toBeNull();
   });
+
+  it("prints the dash for a card whose own block never arrived, never a sibling's number", async () => {
+    // `overview.kpi` and `overview.money` are the two blocks the hero, the
+    // counted cards and the verdict read; without them every figure they carry
+    // is a dash, while `overview.violations` still answers for its own card.
+    wrapper = await mountPage(golden as unknown as Board, ["overview.kpi", "overview.money"]);
+
+    expect(wrapper.find("[data-hero]").find(".kpi-value").text()).toBe("\u2014");
+    expect(wrapper.find('[data-kpi="merged"]').find(".kpi-value").text()).toBe("\u2014");
+    const work = wrapper.find('[data-kpi="work"]');
+    expect(work.find(".kpi-value").text()).toContain("\u2014");
+    expect(work.attributes("data-status")).toBe("unknown");
+    expect(wrapper.find('[data-kpi="perMerge"]').find(".kpi-value").text()).toContain("\u2014");
+    // The verdict keeps the one limit that was measured, and prints dashes for
+    // the two its blocks never delivered.
+    expect(wrapper.find("[data-verdict]").find(".chip-red").text()).toBe("degrading: a limit is exceeded");
+    const detail = wrapper.find("[data-verdict-detail]").text();
+    expect(detail).toContain("time per task \u2014 min vs a \u2014 min target");
+    expect(detail).toContain("violation(s) vs a target of 0");
+    // The window line needs `overview.kpi`; its own block still counts.
+    expect(wrapper.find("[data-period]").text()).toContain("No data yet");
+    expect(wrapper.find('[data-kpi="violations"]').find(".kpi-value").text()).toBe("2");
+  });
+
+  it("answers the efficiency stat row from the blocks that carry each figure", async () => {
+    // Without `overview.trend` the day series is gone: the median and the last
+    // day print the dash and the chart says so, but the rework share (from
+    // `overview.kpi`) and the per-merge bill (from `overview.money`) still read
+    // their own blocks instead of vanishing with the trend.
+    wrapper = await mountPage(golden as unknown as Board, ["overview.trend"]);
+
+    const efficiency = wrapper.find('[data-widget="efficiency"]');
+    expect(efficiency.find(".empty-state--empty").exists()).toBe(true);
+    const values = efficiency.findAll(".eff-stat .v").map((cell) => cell.text());
+    expect(values[0]).toBe("\u2014"); // median: the day series is gone
+    expect(values[1]).toBe("\u2014"); // last day: same series
+    expect(values[2]).toBe("0%"); // rework share: overview.kpi answered
+    expect(values[3]).toBe("\u2014"); // per-merge bill: the fixture has no price
+    expect(efficiency.findAll(".eff-stat .n")[2].text()).toBe("limit 10%");
+  });
 });
 
 describe("a live frame re-feeds the charts", () => {
