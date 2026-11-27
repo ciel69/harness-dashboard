@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
@@ -48,12 +49,14 @@ if ROOT not in sys.path:
 
 from harness import selftest as selftest_package  # noqa: E402
 from harness.app import cli  # noqa: E402
+from harness.journal_writer import schema, tables  # noqa: E402
 
 # The ten groups `.opencode/specs/backend-structure/tasks.md` task 6 names, plus
 # `reconcile` (`.opencode/specs/metrics-reconcile` task 3), which reports the
-# dispatch reconcile's own numbers.
+# dispatch reconcile's own numbers, and `kiro` (`.opencode/specs/metrics-kiro-ingest`
+# task 4), the credit reconciliation against the store.
 SPEC_GROUPS = {"pricing", "spend", "sync", "specs", "account", "overhead",
-               "freshness", "status", "credit", "reconcile"}
+               "freshness", "status", "credit", "reconcile", "kiro"}
 
 # A group that prints without ending the process: `main` returns an int.
 RETURNS_CODE = re.compile(r"^\d+$")
@@ -231,6 +234,188 @@ class ReconcileGroupTests(unittest.TestCase):
 
         self.assertEqual(code, 1, buffer.getvalue())
         self.assertIn("[fail]", buffer.getvalue())
+
+
+class KiroCreditGroupTests(unittest.TestCase):
+    """`--selftest-kiro` reconciles the journal's Kiro credits against the store.
+
+    `.opencode/specs/metrics-kiro-ingest` task 4. The group reads the live state
+    directory and the live Kiro store, so every case below builds a **temp journal**
+    (the writer's own schema and `tables.upsert`) and a **temp Kiro store**
+    (`<root>/<hash>/<session>/messages.jsonl`), never the owner's. `now` is pinned
+    so the 30-day window is a fact of the fixture, not of the clock.
+    """
+
+    NOW = "2026-11-27T12:00:00Z"
+    # Inside the window (`now - 30 days`); a start before it is out of scope.
+    INSIDE = "2026-11-20T10:00:00.000Z"
+    OUTSIDE = "2026-01-01T10:00:00.000Z"
+
+    def build(self):
+        """A temp state dir with an empty journal; returns `(state_dir, db_path)`."""
+        holder = tempfile.mkdtemp(prefix="kiro-group-")
+        self.addCleanup(shutil.rmtree, holder, True)
+        db = os.path.join(holder, "harness.db")
+        connection = sqlite3.connect(db)
+        connection.row_factory = sqlite3.Row
+        try:
+            schema.ensure_schema(connection)
+            connection.commit()
+        finally:
+            connection.close()
+        root = os.path.join(holder, "sessions")
+        os.makedirs(root)
+        return holder, db, root
+
+    def add_store_session(self, root, session_id, split_values):
+        """A Kiro session directory whose stream carries `split_values` as splits.
+
+        The **last** value is the anchor; an earlier one proves the recount reads
+        the last and not the first. A folder-level session (no hash level) is
+        written, which the store reader accepts just as the adapter does.
+        """
+        directory = os.path.join(root, session_id)
+        os.makedirs(directory)
+        lines = [json.dumps({
+            "id": "%s-split-%d" % (session_id, index),
+            "timestamp": "2026-11-20T10:00:%02d.000Z" % index,
+            "payload": {"type": "session_metadata", "key": "creditSplit",
+                        "value": {"main": value}}})
+            for index, value in enumerate(split_values, start=1)]
+        with open(os.path.join(directory, "messages.jsonl"), "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+        with open(os.path.join(directory, "session.json"), "w", encoding="utf-8") as handle:
+            json.dump({"id": session_id}, handle)
+
+    def add_journal_row(self, db, session_id, credits, source, started_at=None):
+        """One `runtime='kiro'` row with the stored credits and its `credit_source`."""
+        connection = sqlite3.connect(db)
+        connection.row_factory = sqlite3.Row
+        try:
+            tables.upsert(connection, "sessions", {
+                "id": "kiro:" + session_id,
+                "runtime": "kiro",
+                "session_id": session_id,
+                "origin": "interactive",
+                "capability": "transcript",
+                "started_at": started_at or self.INSIDE,
+                "credits": credits,
+                "credit_kind": "measured",
+                "attrs_json": json.dumps({"credit_source": source}),
+            })
+            connection.commit()
+        finally:
+            connection.close()
+
+    def run_group(self, db, root):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = selftest_package.GROUPS["kiro"]({"db": db}, root=root, now=self.NOW)
+        out = buffer.getvalue()
+        marks = {line.split()[2]: line for line in out.splitlines()
+                 if line.startswith(("[ok]", "[fail]"))}
+        return code, out, marks
+
+    def test_the_two_sides_agree_when_the_journal_is_honest(self):
+        """Journal credits equal the store's last `creditSplit.main`: `delta% == 0`.
+
+        Two sessions, so the sum is a real two-term sum; the store's earlier splits
+        are lower than the last, so a reader taking the *first* value would fail.
+        """
+        state_dir, db, root = self.build()
+        self.add_store_session(root, "sess_a", [1.0, 2.5])
+        self.add_store_session(root, "sess_b", [0.5, 0.75, 1.5])
+        self.add_journal_row(db, "sess_a", 2.5, "creditSplit")
+        self.add_journal_row(db, "sess_b", 1.5, "creditSplit")
+
+        code, out, marks = self.run_group(db, root)
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("journal 4.0000 vs anchor 4.0000", out)
+        self.assertIn("delta% 0.0000", marks["delta%"])
+
+    def test_a_journal_credit_off_by_more_than_one_percent_fails(self):
+        """A stored figure 5% above the store's anchor is a failing `delta%` line."""
+        state_dir, db, root = self.build()
+        self.add_store_session(root, "sess_a", [100.0])
+        # The journal says 105 where the store's last split is 100: +5%, over 1%.
+        self.add_journal_row(db, "sess_a", 105.0, "creditSplit")
+
+        code, out, marks = self.run_group(db, root)
+
+        self.assertEqual(code, 1, out)
+        self.assertTrue(marks["delta%"].startswith("[fail]"), out)
+        self.assertIn("delta% 5.0000", out)
+
+    def test_usage_summary_and_unpriced_sessions_sit_outside_the_delta(self):
+        """`usageSummary` is a counter, `none` is `unpriced`, neither enters the delta.
+
+        The journal has one `creditSplit` session that agrees with the store, one
+        `usageSummary` session whose credits no anchor confirms, and one `none`
+        session whose credits are unknown. If either the summary or the unpriced
+        figure entered the delta, the sum would move and the line would leave 0%.
+        """
+        state_dir, db, root = self.build()
+        self.add_store_session(root, "sess_split", [3.0])
+        self.add_journal_row(db, "sess_split", 3.0, "creditSplit")
+        # No stream for these two: they are counted apart, never recounted.
+        self.add_journal_row(db, "sess_usage", 9.0, "usageSummary")
+        self.add_journal_row(db, "sess_none", None, "none")
+
+        code, out, marks = self.run_group(db, root)
+
+        self.assertEqual(code, 0, out)
+        # The delta covers the one split session and nothing else.
+        self.assertIn("journal 3.0000 vs anchor 3.0000", out)
+        self.assertIn("delta% 0.0000", marks["delta%"])
+        self.assertIn("1 session(s) from usage_summary, outside the delta",
+                      marks["usageSummarySessions"])
+        self.assertIn("1 session(s) with credit_source='none'", marks["unpriced"])
+        self.assertIn("warning: kiro-credits-unmeasured:1", out)
+
+    def test_a_session_outside_the_window_is_not_counted(self):
+        """The window is `started_at >= now - 30 days`; an older row is out of scope."""
+        state_dir, db, root = self.build()
+        self.add_store_session(root, "sess_old", [10.0])
+        self.add_journal_row(db, "sess_old", 10.0, "creditSplit", started_at=self.OUTSIDE)
+
+        code, out, marks = self.run_group(db, root)
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("journal 0.0000 vs anchor 0.0000", out)
+
+    def test_a_split_row_with_no_stream_is_not_quietly_confirmed(self):
+        """A `creditSplit` row whose stream is gone is left out of the anchor.
+
+        The journal claims credits; the store has nothing to recount. Counting the
+        row's own figure on the anchor side would make the two agree by
+        construction, so the anchor stays short and the `delta%` line fails.
+        """
+        state_dir, db, root = self.build()
+        self.add_journal_row(db, "sess_gone", 4.0, "creditSplit")
+
+        code, out, marks = self.run_group(db, root)
+
+        self.assertEqual(code, 1, out)
+        self.assertIn("journal 4.0000 vs anchor 0.0000", out)
+        self.assertTrue(marks["delta%"].startswith("[fail]"), out)
+
+    def test_an_absent_journal_or_store_is_the_empty_state(self):
+        """A state dir with no journal, and a journal with no store, both pass."""
+        holder = tempfile.mkdtemp(prefix="kiro-group-")
+        self.addCleanup(shutil.rmtree, holder, True)
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = selftest_package.GROUPS["kiro"](
+                {"db": os.path.join(holder, "none.db")}, now=self.NOW)
+        self.assertEqual(code, 0, buffer.getvalue())
+        self.assertIn("absent - empty state allowed", buffer.getvalue())
+
+        state_dir, db, root = self.build()
+        shutil.rmtree(root)
+        code, out, marks = self.run_group(db, root)
+        self.assertEqual(code, 0, out)
+        self.assertIn("store absent - empty state allowed", out)
 
 
 class OverheadFixtureTests(unittest.TestCase):

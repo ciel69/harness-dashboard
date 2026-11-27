@@ -49,9 +49,10 @@ EVAL_JOBS = EvalJobs()
 # The bind addresses that mean "this machine only".
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
-# The selftest groups that read the live state directory, so a `--selftest-<group>`
-# run hands them the resolved path map like `--selftest` does.
-PATH_GROUPS = ("pricing", "reconcile")
+# The selftest groups that read the live state directory (and, for `kiro`, the
+# live Kiro store), so a `--selftest-<group>` run hands them the resolved path map
+# like `--selftest` does.
+PATH_GROUPS = ("pricing", "reconcile", "kiro")
 
 # The static table: route -> (file relative to the repository root, content type).
 # Built here, once per process, and handed to the server in its context.

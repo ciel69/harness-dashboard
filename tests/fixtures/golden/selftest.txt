@@ -110,6 +110,11 @@
 [ok]   reconcile      threshold DISPATCH_AGE_SECONDS=3600 == sync.SYNC_LIVE_DISPATCH_AGE_SECONDS=3600
 [ok]   reconcile      fact     harness-dashboard running now: 0 of 0 journal row(s)
 [ok]   reconcile      idempotent throwaway journal: first pass settled 1 (task-merged), second settled 0
+[ok]   kiro      delta%               journal 0.0000 vs anchor 0.0000 credit(s) over 0 creditSplit session(s): delta% 0.0000 (tolerance 1%)
+[ok]   kiro      journal              0.0000 credit(s) from 0 session(s) with credit_source='creditSplit'
+[ok]   kiro      anchor               0.0000 credit(s) recounted as the last creditSplit.main of 0 session(s)
+[ok]   kiro      usageSummarySessions 0 session(s) from usage_summary, outside the delta
+[ok]   kiro      unpriced             0 session(s) with credit_source='none' (never counted as zero)
 [ok]   summary   merged=1 workP90=28.6 min (n=4, yellow) fixShare=0.0% (yellow) violations=2 credits=2.75
        warning: repo-missing:demo-showcase
 [ok]   cost      0 priced row(s), n/a RUB (work n/a, routine n/a, deep n/a = n/a of the bill); coverage n/a of 0 row(s); n/a foreign request(s); 0 task(s) with 0 unfiltered request(s)
