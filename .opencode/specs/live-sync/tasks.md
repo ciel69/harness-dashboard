@@ -22,7 +22,7 @@ _Tests: mvp_
     отдаёт JSON; база в несуществующей папке даёт код 3 и строку в outbox; `--dry-run` ничего не пишет.
   - _Requirements: 1.1, 1.2, 1.4, 1.6, 3.1, 3.2_
 
-- [~] 2. Хуки оркестратора
+- [x] 2. Хуки оркестратора
   - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` (вне git — снимок
     фрагмента в `.opencode/specs/live-sync/orca-hooks-snippet.ps1`).
   - По таблице хуков из `design.md`: `new-task`, `start`, фиксация выхода, `gate`, `close`,

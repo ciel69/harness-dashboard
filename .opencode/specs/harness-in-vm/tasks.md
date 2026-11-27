@@ -4,6 +4,8 @@ _Tests: mvp_
 
 Mode: stabilize
 
+Status: deferred (owner decision 2026-11-27) — do not gate or dispatch until harness stabilization is closed; tracked as item 10.
+
 ## Overview
 
 Целевое состояние: один docker compose в одной VM (`otelcol`, `prometheus`, `tempo`, `harness`, опционально `grafana` профилем), агенты и Orca в той же VM. Спека исполняется **после** сквозной проверки текущего окружения и после слияния `frontend-vue` (оттуда берутся `harness/app/handlers/otel.py`, `PROMETHEUS_BASE`, `GRAFANA_BASE`).
