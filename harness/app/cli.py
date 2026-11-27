@@ -52,8 +52,9 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 # The selftest groups that read the live state directory (and, for `kiro`, the
 # live Kiro store), so a `--selftest-<group>` run hands them the resolved path map
 # like `--selftest` does. `agents` reads the live journal's dispatches and gates,
-# which is what the section prints outside a fixture.
-PATH_GROUPS = ("pricing", "reconcile", "kiro", "agents", "stall")
+# `stall` its dispatches and tasks, and `kiro-section` the journal's sessions -
+# which is what those sections print outside a fixture.
+PATH_GROUPS = ("pricing", "reconcile", "kiro", "agents", "stall", "kiro-section")
 
 # The static table: route -> (file relative to the repository root, content type).
 # Built here, once per process, and handed to the server in its context.
@@ -203,7 +204,9 @@ def main(argv=None):
     for group in selftest_package.GROUPS:
         if group == "overhead":
             continue
-        parser.add_argument("--selftest-%s" % group, action="store_true",
+        parser.add_argument("--selftest-%s" % group,
+                            dest="selftest_%s" % group.replace("-", "_"),
+                            action="store_true",
                             help="run the %s selftest group alone" % group)
     parser.add_argument("--dump-state", metavar="DIR",
                         help="print the block document for DIR as one JSON object and exit")
@@ -232,10 +235,15 @@ def main(argv=None):
 
     # One group alone: `--selftest-overhead <dir>` keeps its own flag above (it
     # takes the fixture), and the rest are looked up in the package's `GROUPS`.
-    # `pricing` and `reconcile` read the live state directory, so they take the
-    # resolved path map; the others read their own fixtures.
+    # `PATH_GROUPS` read the live state directory, so they take the resolved
+    # path map; the others read their own fixtures. A group whose name has a
+    # dash parses to the same attribute name with underscores (`kiro-section`
+    # is `--selftest-kiro-section` and `args.selftest_kiro_section`).
     for group, runner in selftest_package.GROUPS.items():
-        if group == "overhead" or not getattr(args, "selftest_%s" % group, False):
+        if group == "overhead":
+            continue
+        dest = "selftest_%s" % group.replace("-", "_")
+        if not getattr(args, dest, False):
             continue
         return runner(paths) if group in PATH_GROUPS else runner()
 

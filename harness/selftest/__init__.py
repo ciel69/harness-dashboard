@@ -16,6 +16,8 @@ The layout follows the groups, not the old file:
 * `reconcile.py` - the dispatch reconcile's own numbers (reports, never judges);
 * `kiro.py`     - the Kiro credit reconciliation (journal vs an independent
   recount of the store's `creditSplit.main`; `metrics-kiro-ingest` 4);
+* `kiro_section.py` - the `summary.kiro` section's own numbers (group
+  `kiro-section`, its own flag `--selftest-kiro-section`; `metrics-sections` 4);
 * `support.py`   - the adapters and the summary call shape every group was
   written against (the output is pinned, so the shapes stay);
 * `fixtures.py`  - the module-level fixtures: commands, field lists, paths, DDL.
@@ -29,7 +31,9 @@ import sys
 
 from harness.selftest import account as account_group, agents as agents_group, \
     credit as credit_group, \
-    freshness as freshness_group, kiro as kiro_group, overhead as overhead_group, \
+    freshness as freshness_group, kiro as kiro_group, \
+    kiro_section, \
+    overhead as overhead_group, \
     pricing as pricing_group, reconcile as reconcile_group, specs as specs_group, \
     stall as stall_group, status as status_group
 from harness.selftest.spend import spend as spend_group
@@ -77,6 +81,12 @@ GROUPS = {
     # owner's own repositories and their idle hours, which would pin the
     # `--selftest` golden to this machine.
     "stall": stall_group.stall,
+    # The Kiro section's own numbers (metrics-sections task 4): what
+    # `summary.kiro` says about the live journal, one line per (kind, model). It
+    # reports, like `agents` and `stall`, and runs on its own flag only: the lines
+    # carry the owner's own Kiro calls, which would pin the `--selftest` golden to
+    # this machine and push the run past its 60 s budget.
+    "kiro-section": kiro_section.kiro_section,
 }
 
 

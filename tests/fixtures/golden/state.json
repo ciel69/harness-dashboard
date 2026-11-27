@@ -9557,6 +9557,18 @@
       "withFix": 0
     },
     "generatedAt": "2026-11-20T12:00:00Z",
+    "kiro": {
+      "days": [],
+      "estimated": false,
+      "groups": [],
+      "kiro-empty": true,
+      "method": "purpose",
+      "note": "Kiro credits are separate from cost.creditsRub; never add them",
+      "rubEstimated": 0.0,
+      "totalCredits": 0.0,
+      "totalSessions": 0,
+      "windowDays": 30
+    },
     "limits": {
       "firstGateMinutes": 90.0,
       "fixSharePct": 10.0,
