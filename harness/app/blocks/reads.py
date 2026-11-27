@@ -46,8 +46,9 @@ from harness.domain.money import currency_for_provider
 from harness.domain.violations import outcome_of, row_violations
 from harness.sources import account as account_source, evals as evals_source, \
     journal as journal_source, ledger as ledger_source, orca as orca_source, \
-    overhead as overhead_source, pricing as pricing_source, reviews as reviews_source, \
-    rules as rules_source, sessions as sessions_source, specs_on_disk as specs_source
+    overhead as overhead_source, pricing as pricing_source, profiles as profiles_source, \
+    reviews as reviews_source, rules as rules_source, sessions as sessions_source, \
+    specs_on_disk as specs_source
 from harness.sources.base import file_fingerprint
 from harness.sources.journal import DB_FILE
 from harness.sources.external import ccusage as ccusage_source
@@ -55,11 +56,12 @@ from harness.views import status as status_view
 from harness.views.state import Snapshot, _flatten
 
 # The labels a collector may declare, in the one order a snapshot fills them:
-# the retired snapshot builder's own read order, so two problem lists never
-# disagree about what came first.
+# the retired builder's read order, so two problem lists never disagree about
+# what came first. The two `metrics-sections` reads land last (not lifecycle reads).
 LABELS = ("paths", "ledger", "rules", "reviews", "evals", "overhead",
           "dispatches", "repos", "specs", "pricing", "account", "orcaKeys",
-          "journal", "sessions", "ccusage", "eval-tasks", "build-root")
+          "journal", "sessions", "ccusage", "eval-tasks", "build-root",
+          "profiles", "journalSessions")
 
 # A label's fingerprint includes the fingerprints of the labels it is computed
 # from, so a block that needs `journal` also sees a ledger edit (`journal` is
@@ -81,6 +83,11 @@ DIST_FILES = ("app.js", "app.css", "build.json")
 
 # The empty journal a snapshot carries when no block read one.
 EMPTY_JOURNAL = {"rows": [], "claims": {}, "specItems": [], "info": {}, "warning": None}
+# The empty state of the two `metrics-sections` reads (an unread label), and where
+# a Kiro agent profile lives - `~/.kiro/agents/*.json`, beside the checkout config.
+EMPTY_PROFILES = {"profiles": [], "warnings": []}
+EMPTY_JOURNAL_SESSIONS = {"sessions": [], "warnings": []}
+KIRO_AGENTS_DIR = os.path.join(os.path.expanduser("~"), ".kiro", "agents")
 
 
 class ReadResult(NamedTuple):
@@ -101,12 +108,16 @@ def _rendered(result):
 class Reads:
     """Every source read once, keyed by its fingerprint; the derived table above it."""
 
-    def __init__(self, paths, cache=None, clock=None):
+    def __init__(self, paths, cache=None, clock=None, repo_root=None, kiro_dir=None):
         from harness.sources.cache import SourceCache
 
         self.paths = dict(paths or {})
         self.cache = cache or SourceCache()
         self._clock = clock
+        # Where the two `metrics-sections` reads look: the checkout's config and
+        # the `~/.kiro/agents` directory (a test names its own).
+        self.repo_root = BASE_DIR if repo_root is None else repo_root
+        self.kiro_dir = KIRO_AGENTS_DIR if kiro_dir is None else kiro_dir
         self._memo = {}
         self._derived = {}
         self._locks = {}
@@ -187,6 +198,12 @@ class Reads:
             return pricing_source.fingerprint(paths["pricing"])
         if label == "ccusage":
             return self.clock_bucket(CCUSAGE_BUCKET_SECONDS)
+        if label == "profiles":
+            return profiles_source.fingerprint(self.repo_root, self.kiro_dir)
+        if label == "journalSessions":
+            # The journal's `MAX(events.id)` plus file fingerprint, as `journal` keys.
+            return (journal_source.fingerprint(paths["db"]),
+                    file_fingerprint(paths["db"]))
         source = _FILE_SOURCES.get(label)
         if source is None:
             raise KeyError("unknown read label: %s" % label)
@@ -258,6 +275,12 @@ class Reads:
         if label == "pricing":
             return _rendered(pricing_source.load_pricing(
                 self.cache, self.resolved_paths()["pricing"], pricing_day=pricing_day))
+        if label == "profiles":
+            return ReadResult(profiles_source.load_profiles(
+                self.repo_root, self.kiro_dir, cache=self.cache).data, ())
+        if label == "journalSessions":
+            return ReadResult(journal_source.read_journal_sessions(
+                self.resolved_paths()["db"]), ())
         return _rendered(_FILE_SOURCES[label][1](self))
 
     def _read_journal(self):
@@ -339,6 +362,8 @@ class Reads:
             agents=None,
             logs=None,
             proposals=None,
+            profiles=data.get("profiles") or dict(EMPTY_PROFILES),
+            journal_sessions=data.get("journalSessions") or dict(EMPTY_JOURNAL_SESSIONS),
         )
 
 

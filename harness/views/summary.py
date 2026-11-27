@@ -46,12 +46,11 @@ from harness.views import activity as activity_view, money as money_view, \
     project_spend as spend_project_view, reconcile as reconcile_view, sessions as sessions_view, \
     spend as spend_view, spend_days as spend_days_view, status as status_view, sync as sync_view
 from harness.views.freshness import build_freshness_block
+# The frame's limits and calendar rule live in `views/frame.py`; importing them
+# here changes which module owns them, not one number `build_frame` reads.
+from harness.views.frame import FIRST_GATE_LIMIT_MINUTES, FIX_SHARE_LIMIT_PCT, \
+    WORK_LIMIT_MINUTES, iso_week_start as _iso_week_start, limits_block
 
-# Limits are the ones the repo policy states, so the status chips and the
-# violation counts cannot drift apart from the numbers the UI prints.
-WORK_LIMIT_MINUTES = 30.0        # "no dispatch over 30 minutes"
-FIX_SHARE_LIMIT_PCT = 10.0       # fix-round share ceiling
-FIRST_GATE_LIMIT_MINUTES = 90.0  # time box to the first gate
 
 def _reference(now):
     """`now` as an aware UTC datetime; the wall clock when it is None.
@@ -384,16 +383,6 @@ def build_frame(snapshot, rows, spec_problems, now):
             "lastRunPassRate": round2(100.0 * last_pass / len(last_run_rows)) if last_run_rows else None,
             "lastRunRows": len(last_run_rows),
         },
-        "limits": {
-            "workMinutes": WORK_LIMIT_MINUTES,
-            "fixSharePct": FIX_SHARE_LIMIT_PCT,
-            "firstGateMinutes": FIRST_GATE_LIMIT_MINUTES,
-        },
+        "limits": limits_block(),
         "warnings": warnings,
     }
-
-
-def _iso_week_start(moment):
-    """The Monday of `moment`'s week, the key of the weekly buckets."""
-    day = moment.date() if isinstance(moment, dt.datetime) else moment
-    return day - dt.timedelta(days=day.weekday())

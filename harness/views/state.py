@@ -63,7 +63,8 @@ def stamp_text(moment):
 # snapshot's `problems` instead of disappearing.
 PROBLEM_ORDER = ("ledger", "rules", "reviews", "evals", "overhead", "dispatches",
                  "pricing", "repos", "specs", "account", "journal",
-                 "sessionFacts", "agents", "logs", "proposals")
+                 "sessionFacts", "agents", "logs", "proposals",
+                 "profiles", "journalSessions")
 
 
 def _flatten(problem_lists):
@@ -131,3 +132,13 @@ class Snapshot:
     # (`sources/proposals`), each under its own label (telemetry-plane 19).
     logs: dict | None = None
     proposals: list[dict] | None = None
+    # The agent profiles (`sources/profiles.load_profiles`: one row per profile,
+    # `{"source", "path", "model", "bytes", "skills", "description"}`), read under
+    # the `profiles` label. `summary.agents` renders them; a renderer never reads
+    # the config files itself (metrics-sections 1).
+    profiles: dict | None = None
+    # The journal's `sessions` rows (`sources/journal.read_journal_sessions`:
+    # `{"sessions", "warnings"}`), read once under `journalSessions`. `summary.kiro`
+    # and `summary.sessions` consume them off the snapshot, so the journal's session
+    # table is read once and never imported into `views` (metrics-sections 1).
+    journal_sessions: dict | None = None
