@@ -53,7 +53,7 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 # live Kiro store), so a `--selftest-<group>` run hands them the resolved path map
 # like `--selftest` does. `agents` reads the live journal's dispatches and gates,
 # which is what the section prints outside a fixture.
-PATH_GROUPS = ("pricing", "reconcile", "kiro", "agents")
+PATH_GROUPS = ("pricing", "reconcile", "kiro", "agents", "stall")
 
 # The static table: route -> (file relative to the repository root, content type).
 # Built here, once per process, and handed to the server in its context.

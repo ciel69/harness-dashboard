@@ -10377,6 +10377,14 @@
       "rub": 474.84,
       "warnings": []
     },
+    "stall": {
+      "repos": [],
+      "stuckRunning": {
+        "count": 0,
+        "oldestHours": 0.0
+      },
+      "windowDays": 7
+    },
     "violations": {
       "byKind": [
         {

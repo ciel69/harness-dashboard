@@ -31,7 +31,7 @@ from harness.selftest import account as account_group, agents as agents_group, \
     credit as credit_group, \
     freshness as freshness_group, kiro as kiro_group, overhead as overhead_group, \
     pricing as pricing_group, reconcile as reconcile_group, specs as specs_group, \
-    status as status_group
+    stall as stall_group, status as status_group
 from harness.selftest.spend import spend as spend_group
 from harness.selftest.sync import sync as sync_group
 from harness.selftest.support import (SourceCache, build_overhead, load_evals, load_ledger,
@@ -71,6 +71,12 @@ GROUPS = {
     # runs on its own flag only: its output is one line per role of the owner's
     # machine, which would pin `--selftest`'s golden to this machine's profiles.
     "agents": agents_group.agents,
+    # The stall section's own numbers (metrics-sections task 3): what
+    # `summary.stall` says about the live journal, one line per repository. It
+    # reports, like `agents`, and runs on its own flag only: the lines carry the
+    # owner's own repositories and their idle hours, which would pin the
+    # `--selftest` golden to this machine.
+    "stall": stall_group.stall,
 }
 
 
