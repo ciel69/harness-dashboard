@@ -40,6 +40,13 @@ ALLOWED: dict[str, str] = {
         "realtime task-7 job events both land here; the split belongs to the realtime wave "
         "that owns the job lifecycle, not to the frontend rebuild"
     ),
+    "journal_writer/backfill.py": (
+        "the dispatch reconcile of .opencode/specs/metrics-reconcile landed here because the "
+        "writer is the one layer that owns the journal's rows; it shares the module with the "
+        "ledger/overhead/state translation, and the natural split - a `reconcile.py` of its "
+        "own - belongs to the wave after this one, when the selftest group that reports the "
+        "counts exists and can be read against it"
+    ),
 }
 
 

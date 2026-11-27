@@ -3,7 +3,9 @@
 `.opencode/specs/backend-structure/design.md`: `util/timeutil.py`. The bodies came
 over from the old `serve.py` unchanged. `parse_ts` arrived with W1; `iso_week_start`
 with W5a, which moved it out of the carrier together with the rest of the reading
-helpers.
+helpers. `iso` is the write half of `parse_ts`: the ingest reconcile
+(`.opencode/specs/metrics-reconcile/design.md`) writes a computed `finished_at`
+back into the journal, and the column's shape is a `2026-11-27T09:19:16.334879Z`.
 """
 import datetime as dt
 import re
@@ -29,6 +31,15 @@ def parse_ts(value):
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt.timezone.utc)
     return parsed.astimezone(dt.timezone.utc)
+
+
+def iso(moment):
+    """An aware datetime as the journal's stamp shape (`2026-11-27T09:19:16.334879Z`).
+
+    `None` stays `None`: a value the journal does not know is written as an empty
+    column, never as the text `None`.
+    """
+    return None if moment is None else moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def iso_week_start(moment):

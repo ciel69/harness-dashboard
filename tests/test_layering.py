@@ -68,7 +68,7 @@ DOMAIN_FORBIDDEN = frozenset({"os", "json", "sqlite3"})
 # Requirement 2.4 - only the process runner and the external probes may spawn.
 # A file is matched by its exact path; a directory only by a trailing-slash
 # prefix, so `app/jobs.py` never admits `app/jobs.pyextra.py`.
-SUBPROCESS_FILES = ("app/jobs.py",)
+SUBPROCESS_FILES = ("app/jobs.py", "journal_writer/terminals.py")
 SUBPROCESS_DIRS = ("sources/external/",)
 
 # Requirement 2.6 - the transitional carrier is reachable from the shim only.

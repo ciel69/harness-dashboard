@@ -9,9 +9,38 @@ Every writing command of the CLI ends up here. The rules they share:
   value on disk proves the upsert ran;
 * `tests/test_harness_db.py` drives all of this through the script, so the
   statements are the ones that shipped.
+
+One column is written under a guard: a stored `dispatches.status` outside
+`DISPATCH_REOPENABLE_STATUSES` is never overwritten by `running`. The ingest
+reconcile (`.opencode/specs/metrics-reconcile/design.md`, «Идемпотентность»)
+settles a phantom dispatch to `unknown`; the backfill then writes that same
+dispatch again - a ledger row carries the ledger's `outcome`, which is
+`running` - and without the guard the row would be re-opened on every ingest,
+reconciled again, and would append a `dispatch-reconciled` event on each pass.
 """
 from harness.journal_writer.paths import now_iso
 from harness.journal_writer.schema import COLUMNS, CONFLICT_KEYS
+
+# The statuses an upsert may move a `dispatches` row *out of*, back to
+# `running`: only a row that is still `running` stays writable that way, and the
+# empty status is the not-yet-written row. Everything else is terminal evidence
+# - `exited`, `unknown`, `merged`, `closed` - and wins over `running`.
+DISPATCH_REOPENABLE_STATUSES = ("running", None)
+
+
+def _keep_settled_status(table, payload, stored):
+    """Drop `status='running'` when the stored dispatch has already moved on.
+
+    `stored` is the row the upsert read back, or None for a fresh insert. Only
+    `dispatches` has the guard: the journal's other tables have nothing that
+    reconcile settles, and a `tasks.status` rewrite stays the caller's call.
+    """
+    if table != "dispatches" or stored is None:
+        return
+    if str(payload.get("status") or "").strip().lower() != "running":
+        return
+    if stored["status"] not in DISPATCH_REOPENABLE_STATUSES:
+        payload.pop("status")
 
 
 def describe_upsert(table, values):
@@ -29,6 +58,11 @@ def upsert(conn, table, values, key_values=None):
     (`dispatch … --status exited --finished-at …`) must not blank the price and
     the role the earlier call recorded, so the INSERT carries what the stored row
     had and the DO UPDATE then overrides it with this call's columns.
+
+    One value is guarded rather than carried: a stored `dispatches.status` that
+    is neither `running` nor empty is not overwritten with `running`
+    (`_keep_settled_status`). A settled row stays settled; every other column
+    still lands.
     """
     key_columns = CONFLICT_KEYS[table]
     if key_values is None:
@@ -39,6 +73,7 @@ def upsert(conn, table, values, key_values=None):
         "SELECT * FROM %s WHERE %s"
         % (table, " AND ".join("%s = ?" % column for column in key_columns)),
         key_values).fetchone()
+    _keep_settled_status(table, payload, stored)
     insert_payload = dict(payload)
     if stored is not None:
         insert_payload = {column: stored[column] for column in COLUMNS[table]}
