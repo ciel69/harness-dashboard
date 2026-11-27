@@ -1,14 +1,18 @@
-// Owner test for item 22's «Ревью» half: the newest report on the golden
-// board, and the negatives - no review file yet (the command, the reviews
-// directory), a report whose markdown names no next actions (the derived list
-// over `rules` / `summary.evals` / `summary.workP90` / `summary.fixShare`),
-// and a board with neither `rules` nor `summary` at all (Requirement 9.7:
-// absent blocks never take the page down).
+// Owner test for item 22's «Ревью» half on `/api/live` (live-dashboard task
+// 13): the newest report drawn from the page's block frames, and the
+// negatives - no review file yet (the command, the reviews directory), a
+// report whose markdown names no next actions (the derived list over
+// `rules` / `summary.evals` / `summary.workP90` / `summary.fixShare`), a board
+// with neither `rules` nor `summary` (requirement 7.6: absent blocks never take
+// the page down), and `evals.runs` absent (the evals branch keeps its quiet
+// empty state instead of inventing a live count).
 //
-// The dictionary is registered the way the app's single loader registers it:
-// the legacy tables read from disk (a page test may not import `app/`, the
-// layer above it) folded with this slice's own catalogues, so every sentence
-// the page renders here is the one the runtime shows.
+// The store is seeded the way the shell seeds it: block frames through
+// `applyBoot`, not `fetchState` - a migrated page's data is block data
+// (requirement 7.2). The dictionary is registered the way the app's single
+// loader registers it: the legacy tables read from disk (a page test may not
+// import `app/`, the layer above it) folded with this slice's own catalogues,
+// so every sentence the page renders here is the one the runtime shows.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -19,9 +23,11 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { useAppState, type StatePayload } from "@/entities/app-state";
+import type { Boot } from "@/shared/api";
 import { registerMessages, setLanguage } from "@/shared/i18n";
 
 import goldenRaw from "@golden/state.json?raw";
+import { REVIEW_BLOCKS, route } from "./index";
 import pageEn from "./i18n/en.json";
 import pageRu from "./i18n/ru.json";
 import ReviewPage from "./ReviewPage.vue";
@@ -41,12 +47,41 @@ registerMessages("ru", { ...legacyTable("ru"), ...pageRu });
 /** The mounted wrappers `afterEach` unmounts, so no timer outlives a test. */
 const mounted: VueWrapper[] = [];
 
-/** Mounts the page over one board; the store is set directly, no transport. */
-function mountReview(payload: StatePayload): VueWrapper {
+/** The stamp every seeded frame carries. */
+const AT = "2026-11-20T12:00:00Z";
+
+/** One block as the boot block carries it. */
+function frame(revision: number, data: Record<string, unknown>): Boot["blocks"][string] {
+  return { revision, at: AT, stale: false, data };
+}
+
+/**
+ * Seeds the page's blocks from one legacy-shaped payload, the way the shell
+ * seeds the store: each block carries exactly the paths its `carries` names
+ * (design.md's registry table), so `summary.evals` arrives on `evals.runs` and
+ * the two KPI chips on `overview.kpi`. `skip` drops a block - the negative
+ * case a test wants to render without.
+ */
+function seed(payload: StatePayload, skip: readonly string[] = []): void {
+  const summary = (payload["summary"] ?? {}) as Record<string, unknown>;
+  const blocks: Boot["blocks"] = {
+    "meta.shell": frame(1, { sources: payload["sources"] ?? {} }),
+    "review.list": frame(2, { reviews: payload["reviews"] ?? [] }),
+    "rules.list": frame(3, { rules: payload["rules"] ?? [] }),
+    "evals.runs": frame(4, { summary: { evals: summary["evals"] } }),
+    "overview.kpi": frame(5, {
+      summary: { workP90: summary["workP90"], fixShare: summary["fixShare"] },
+    }),
+  };
+  for (const id of skip) delete blocks[id];
+  useAppState().applyBoot({ v: 1, builtAt: AT, stale: false, blocks });
+}
+
+/** Mounts the page over freshly seeded block frames; no transport is opened. */
+function mountReview(payload: StatePayload, skip: readonly string[] = []): VueWrapper {
   const pinia = createPinia();
   setActivePinia(pinia);
-  const board = useAppState();
-  board.data = payload;
+  seed(payload, skip);
   const wrapper = mount(ReviewPage, { global: { plugins: [pinia] } });
   mounted.push(wrapper);
   return wrapper;
@@ -159,7 +194,7 @@ describe("the negatives", () => {
     expect(text).toContain("2 review files present; this is the newest (2026-11-18).");
   });
 
-  it("renders a report over a board with neither rules nor summary, taking the actions from the markdown", () => {
+  it("renders a report with neither rules nor summary, taking the actions from the markdown", () => {
     const payload: StatePayload = {
       reviews: [
         {
@@ -174,7 +209,7 @@ describe("the negatives", () => {
         },
       ],
     };
-    const wrapper = mountReview(payload);
+    const wrapper = mountReview(payload, ["rules.list", "evals.runs", "overview.kpi"]);
     const text = wrapper.text();
     expect(text).toContain("Read the fixture numbers by hand.");
     expect(text).toContain("from the review markdown");
@@ -183,5 +218,21 @@ describe("the negatives", () => {
     expect(text).toContain("No decisions in this review.");
     expect(text).toContain("Nothing to revert.");
     expect(text).toContain("No eval regressions recorded.");
+  });
+
+  it("keeps the evals branch empty when `evals.runs` never arrived", () => {
+    // The review's own counters still print; the live half reads zero rather
+    // than a number no block delivered (requirement 5.9).
+    const wrapper = mountReview(golden, ["evals.runs"]);
+    expect(wrapper.text()).toContain(
+      "Evals at review time: 1 run(s), 0 row(s). Live now: 0 run(s), 0 row(s).",
+    );
+  });
+});
+
+describe("the route declaration", () => {
+  it("declares the four blocks the page reads and nothing else", () => {
+    expect(route.blocks).toEqual(["review.list", "rules.list", "evals.runs", "overview.kpi"]);
+    expect(route.blocks).toEqual([...REVIEW_BLOCKS]);
   });
 });
