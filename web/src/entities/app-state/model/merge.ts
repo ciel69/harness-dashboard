@@ -1,6 +1,6 @@
 // `mergeSections` - folds a `?sections=` answer into the board we hold.
 //
-// A partial answer (`GET /api/state?sections=summary.cost`) is a document of
+// A partial answer (one block frame's own paths) is a document of
 // its own: it carries `revision` and `generatedAt` as stamps plus **only** the
 // keys that were asked for (`harness/views/sections.py`, `select_sections`). The
 // page must not lose the rest of the board over it, so the answer is merged,

@@ -28,7 +28,7 @@
   that sentence was written for. After a run settles, the blocks the run moved
   (`evals.runs`, `evals.setup`) arrive on the socket by themselves, so the
   page appends the legacy Orca note from the frames it holds and refreshes it
-  when the next `evals.setup` frame lands - never with a `/api/state` read.
+  when the next `evals.setup` frame lands - never with a snapshot read.
 
   The outcome panel's head is this slice's own `evals.runOutcome` key: the
   legacy head printed the server's argv, which `useEvalRun`'s result does not
@@ -561,7 +561,7 @@ let pendingNote: { seq: number; mode: string; task: string } | null = null;
  * The board the run moved - `evals.runs` (a written row) and `evals.setup` (an
  * opened or closed space) - arrives on the socket by itself: the store holds
  * whatever frames it has, and this page reads the note off that. The note is
- * rewritten when the next `evals.setup` frame lands, and no `/api/state` read
+ * rewritten when the next `evals.setup` frame lands, and no snapshot read
  * is made from here (requirement 5.1/6.2).
  */
 function afterSettle(seq: number, mode: string, task: string): void {

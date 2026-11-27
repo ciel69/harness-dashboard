@@ -4,7 +4,7 @@
 //
 // The store is seeded the way the shell seeds it: `applyBoot` with the three
 // blocks the slice declares (`pages/projects/index.ts`), never a whole
-// `/api/state` document. The board is then mounted behind a real hash router
+// board document. The board is then mounted behind a real hash router
 // with the route the slice declares, so the deep route is exercised exactly as
 // the collector will register it (`:repo(.*)?` carrying the whole tail, the
 // page splitting the `/spec/` segment). The catalogues are registered with the

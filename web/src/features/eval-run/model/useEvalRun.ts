@@ -5,10 +5,9 @@
 // `{ jobId, ... }` with 202, so the outcome arrives on another road. This file
 // owns both halves of that road and the seam between them (Requirement 9.5):
 //
-//   * progress arrives as a `job` frame. The realtime feature and this feature
-//     must not import each other, so the frame reaches this one through
-//     `subscribeJobs` in `shared/api` - the junction - and never through
-//     `features/realtime`.
+//   * progress arrives as a `job` frame. The page must not own a socket, so
+//     the frame reaches this feature through `subscribeJobs` in `shared/api` -
+//     the junction - and never through a socket of its own.
 //   * a terminal frame normally ends the wait. A frame is a notice, not a
 //     promise: a dropped connection, a tab that subscribed late, or a bus that
 //     refused an oversized tail leaves the panel waiting forever on a run that
@@ -114,7 +113,7 @@ function messageOf(cause: unknown): string {
 /**
  * Narrows a `job` payload to what this feature reads.
  *
- * The frame is `unknown` by contract (`EventFrame`), so every field is checked:
+ * The frame is `unknown` by contract, so every field is checked:
  * a frame from a newer server, or from another tab's job with a shape this
  * client does not know, is ignored rather than trusted into an exception. The
  * `started` state carries no `output_tail` key at all, so `output` is `""`

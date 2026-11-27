@@ -3,8 +3,8 @@
 //
 // `shared/api` is the junction this feature is allowed to reach - `requestJson`
 // and `subscribeJobs` - so it is the module the test replaces. Frames are
-// played through the captured subscriber, the way `openEventStream` would call
-// it from `GET /api/events`; every request is a mocked promise, and fake timers
+// played through the captured subscriber, the way a `job` frame arrives on
+// `/api/live`; every request is a mocked promise, and fake timers
 // make "10 seconds" a number rather than a wait.
 //
 // Each negative the item names has its own case:

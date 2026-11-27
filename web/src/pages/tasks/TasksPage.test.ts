@@ -154,7 +154,7 @@ describe("the route declaration", () => {
     // ten-point scale leaves every later page a slot of its own.
     expect(route.order).toBe(20);
     // The live contract (requirement 5.9): the shell subscribes this block and
-    // the page reads the ledger from it - no `/api/state` for this route.
+    // the page reads the ledger from it - no snapshot read for this route.
     expect(route.blocks).toEqual(["tasks.rows"]);
   });
 });

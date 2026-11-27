@@ -19,7 +19,6 @@
   "app.freshness.unknown": "snapshot not read",
   "app.generated": "generated {time}Z",
   "app.lang": "Interface language",
-  "app.loadError": "Cannot load /api/state: {msg}",
   "app.loading": "loading…",
   "app.more": "… {n} more",
   "app.refresh": "Refresh",

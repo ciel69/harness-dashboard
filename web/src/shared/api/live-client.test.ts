@@ -330,22 +330,6 @@ describe("createLiveClient: frames and the job junction", () => {
     expect(jobs).toEqual([{ id: "j", state: "started" }]);
     live.close();
   });
-
-  it("reaches the SSE channel's subscribers too, so one registration hears both transports", () => {
-    // `subscribeJobs` from `live-client` registers on both fan-outs: a frame
-    // that arrived on the old stream reaches a subscriber, and one that
-    // arrived on the socket does as well - `features/eval-run` therefore does
-    // not care which transport is live.
-    const heard: unknown[] = [];
-    offs.push(subscribeJobs((payload) => heard.push(payload)));
-    const live = client();
-    live.subscribe(["x.y"]);
-    const socket = FakeSocket.made[0];
-    socket.open();
-    socket.push({ type: "job", payload: 1 });
-    expect(heard).toEqual([1]);
-    live.close();
-  });
 });
 
 describe("createLiveClient: close is final", () => {

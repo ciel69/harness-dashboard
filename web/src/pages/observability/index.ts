@@ -12,8 +12,8 @@
 //
 // `blocks: []` (live-dashboard task 17) declares that the page reads no board
 // block: its numbers come from `/api/otel/*` (query, query_range, config), not
-// from `/api/state`. The shell subscribes `meta.shell` alone and loads no
-// snapshot for this route (requirement 5.7); the otel client and the widgets
+// from a board document. The shell subscribes `meta.shell` alone for this
+// route (requirement 5.7); the otel client and the widgets
 // are untouched.
 
 /** The route this slice owns: `/observability`, the last tab of the strip. */

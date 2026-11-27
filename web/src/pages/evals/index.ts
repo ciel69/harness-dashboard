@@ -8,7 +8,7 @@
 //
 // `blocks` (live-dashboard task 14) is the page's declaration that it reads
 // `/api/live`: the shell subscribes `meta.shell` plus these two ids and makes
-// no `/api/state` request for this route (requirement 5.1/6.2). The ids are
+// no snapshot request for this route (requirement 5.1/6.2). The ids are
 // the registry's own (`harness/app/blocks/collectors/evals.py`): the run rows
 // with `summary.evals`, and the picker with the Orca spaces. `meta.shell` is
 // the shell's, so it is not repeated here - it carries `allowRun` and

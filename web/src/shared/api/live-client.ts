@@ -32,9 +32,8 @@
 //     nothing here needs a jitter beyond the doubling - and a test can assert
 //     the exact retry rhythm it promises.
 //   * **`job` frames are someone else's business.** The eval-run feature must
-//     not import this one (or the realtime feature), so a `job` frame's payload
-//     is handed to every `subscribeJobs` subscriber - the same junction the SSE
-//     channel used, unchanged, so `features/eval-run` sees no difference.
+//     not import this one (or the shell), so a `job` frame's payload is handed
+//     to every `subscribeJobs` subscriber: one junction, one socket.
 //
 // `on(handler)` is the raw stream: every parsed frame of a known type reaches it
 // (a `block`, an `error`, a `hello`, a `ping`, a `job`), and the caller decides
@@ -45,31 +44,19 @@
 
 import type { LiveFrame } from "./contracts";
 
-// The `job` junction, on **any** live transport (requirement 5.8): a subscriber
-// registered here is called by this module for a `job` frame on the socket and
-// by `events.ts` for one on the SSE stream, which still carries the eval-run
-// frames until task 19 removes it. Registering in both sets is what keeps
-// `features/eval-run` from noticing which transport is live - it subscribes
-// once, through `shared/api`, and hears the frame either way.
-import { subscribeJobs as subscribeSseJobs } from "./events";
-
 /** The subscribers this transport fans a `job` frame out to. */
 const jobSubscribers = new Set<(payload: unknown) => void>();
 
 /**
  * Subscribes to `job` frame payloads; returns the unsubscribe.
  *
- * The registration also reaches the SSE channel's own fan-out while that
- * channel exists (`events.ts`), so one subscriber hears a job from whichever
- * transport is open. Task 20 drops that second registration when `events.ts`
- * goes: it is the one line in this module the deletion touches.
+ * The socket is the only transport: `features/eval-run` registers once, through
+ * `shared/api`, and hears every `job` frame.
  */
 export function subscribeJobs(cb: (payload: unknown) => void): () => void {
   jobSubscribers.add(cb);
-  const offSse = subscribeSseJobs(cb);
   return () => {
     jobSubscribers.delete(cb);
-    offSse();
   };
 }
 

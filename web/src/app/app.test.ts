@@ -1,16 +1,16 @@
-// Owner test for live-dashboard task 5: the shell on `/api/live`.
+// Owner test for the shell on `/api/live`: one socket, the open route's ids,
+// and no other way for a page to get its data.
 //
-// One `it` per sentence of the task's shell contract:
+// One `it` per sentence of the shell contract:
 //
+//   * every page slice on disk declares `route.blocks` - that declaration is
+//     the only thing the shell follows (task 20: the branch for a page that
+//     declared none, and with it the snapshot read, is gone);
 //   * the open route's declared blocks are subscribed on one socket -
-//     `meta.shell` plus the page's own ids, and nothing else;
+//     `meta.shell` plus the page's own ids, and nothing else, with no board
+//     read on any route;
 //   * a navigation is the difference of the two id sets: the dropped blocks are
 //     unsubscribed, the shared `meta.shell` is not re-subscribed;
-//   * a route that declares no `blocks` at all is still on `/api/state`: the
-//     shell reads the whole board with `loadAll()` and subscribes only
-//     `meta.shell`. After tasks 11-17 every page on disk declares `blocks`, so
-//     that branch is reached only through a synthetic route here - task 20
-//     removes it together with `/api/state`;
 //   * a route that declares `blocks: []` (the `/api/otel/*` pages) wants only
 //     `meta.shell` and reads no board at all (live-dashboard task 17);
 //   * the boot-stale banner (`app.bootStale`) is up while a block is the boot
@@ -20,8 +20,9 @@
 //
 // The socket is a fake in the global scope: the shell creates its client from
 // the real `WebSocket`, exactly as the browser does, so the double has to stand
-// where the browser's constructor stands. `fetch` stays a double: the legacy
-// branch is the one place it is still read from.
+// where the browser's constructor stands. `fetch` stays a double: a board read
+// anywhere here would be the defect this task removed (`/api/otel/config` is
+// the one request a page still makes).
 
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia, type Pinia } from "pinia";
@@ -29,19 +30,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h } from "vue";
 
 import { type Boot } from "@/shared/api";
-import { type StatePayload, useAppState } from "@/entities/app-state";
+import { useAppState } from "@/entities/app-state";
 import { liveIdsFor } from "@/features/live";
 import { MONEY_BLOCKS } from "@/pages/money";
 import { OVERVIEW_BLOCKS } from "@/pages/overview";
-import goldenRaw from "@golden/state.json?raw";
 
 import App from "./App.vue";
 import { registerCatalogues } from "./i18n-register";
 import { normaliseHash } from "./legacy-hash";
 import { collectRoutes, collectTabs, createAppRouter, pageModules, type PageModules } from "./router";
-
-/** The golden board, parsed once: 200 KB of JSON is data here, not a literal type. */
-const golden = JSON.parse(goldenRaw) as StatePayload;
 
 /** The fake socket: open/close, and the frames it was sent. */
 class FakeSocket {
@@ -87,20 +84,6 @@ class FakeSocket {
 /** The latest socket the shell opened. */
 function lastSocket(): FakeSocket {
   return FakeSocket.made[FakeSocket.made.length - 1];
-}
-
-/** Installs a `fetch` that answers every read with one canned board. */
-function serveBoard(body: unknown, status = 200): void {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      async () =>
-        new Response(JSON.stringify(body), {
-          status,
-          headers: { "Content-Type": "application/json" },
-        }),
-    ),
-  );
 }
 
 /**
@@ -173,24 +156,24 @@ const livePages: PageModules = {
   },
 };
 
-/**
- * A page that has not migrated: it declares no `blocks` at all, which is the
- * only shape that still reads the whole board. Every page on disk declares
- * `blocks` after tasks 11-17, so this branch is reachable only through a
- * synthetic route - task 20 removes it together with `/api/state`.
- */
-const unmigrated: PageModules = {
-  "../../pages/legacy/index.ts": {
-    route: { path: "/legacy", name: "legacy", order: 1, labelKey: "tab.overview" },
-    component: page,
-  },
-};
-
 /** The id set a page of `pages` declares: `meta.shell` plus its own blocks. */
 function wantedBy(pages: PageModules, name: string): string[] {
   const found = Object.values(pages).find((module) => module.route.name === name);
   if (found === undefined) throw new Error(`no page named ${name}`);
   return liveIdsFor(found.route.blocks);
+}
+
+/** A `fetch` double that answers the one request a page may still make. */
+function otelConfigOnly(): ReturnType<typeof vi.fn> {
+  const spy = vi.fn(
+    async () =>
+      new Response(JSON.stringify({ grafanaBase: "http://grafana.test" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+  );
+  vi.stubGlobal("fetch", spy);
+  return spy;
 }
 
 beforeEach(() => {
@@ -255,12 +238,22 @@ describe("router: pages collected, not declared", () => {
 });
 
 describe("the shell on /api/live", () => {
+  it("every page on disk declares its blocks - the only source the shell follows", () => {
+    // Task 20's contract: with the snapshot path gone there is no page left to
+    // read a board for, so every slice names its ids (`[]` for `/api/otel/*`).
+    const pages = pageModules();
+    expect(Object.keys(pages).length).toBeGreaterThan(0);
+    for (const [file, module] of Object.entries(pages)) {
+      expect(Array.isArray(module.route.blocks), `${file} declares route.blocks`).toBe(true);
+    }
+  });
+
   it("subscribes meta.shell plus the overview page's six blocks on one socket", async () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
     const { wrapper } = await mountShell("/overview");
 
-    // One socket, one subscription per id, and no `/api/state` read at all.
+    // One socket, one subscription per id, and no board read at all.
     expect(FakeSocket.made).toHaveLength(1);
     expect(fetchSpy).not.toHaveBeenCalled();
     const socket = lastSocket();
@@ -276,8 +269,8 @@ describe("the shell on /api/live", () => {
     socket.open();
     socket.sent.length = 0;
 
-    // overview -> money: both pages are on `/api/live` now (tasks 14-16), so
-    // the difference is computed from the two declarations, not guessed.
+    // overview -> money: both pages are on `/api/live`, so the difference is
+    // computed from the two declarations, not guessed.
     const from = wantedBy(livePages, "overview");
     const to = wantedBy(livePages, "money");
     const dropped = from.filter((id) => !to.includes(id));
@@ -297,40 +290,24 @@ describe("the shell on /api/live", () => {
     wrapper.unmount();
   });
 
-  it("reads the whole board only for a route that declares no blocks", async () => {
-    const fetchSpy = vi.fn(
-      async (path: string) =>
-        new Response(
-          JSON.stringify(
-            String(path).includes("/api/otel/config")
-              ? { grafanaBase: "http://grafana.test" }
-              : { summary: { build: { status: "ok" } } },
-          ),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-    );
-    vi.stubGlobal("fetch", fetchSpy);
-
-    // No `blocks` declared at all: the shell reads the whole board, once.
-    const { wrapper } = await mountShell("/legacy", unmigrated);
+  it("reads no board on any route: the socket is the only source", async () => {
+    // The negative this task owns: navigating the whole tab strip makes no
+    // request for a board document - the only reads allowed are a page's own
+    // `/api/otel/*` calls.
+    const fetchSpy = otelConfigOnly();
+    const { wrapper } = await mountShell("/overview");
     await flushPromises();
 
-    const boardReads = () =>
-      fetchSpy.mock.calls.filter(([path]) => String(path).startsWith("/api/state"));
-    expect(boardReads()).toHaveLength(1);
-    // The page declares no blocks, so the shell wants only the shell block.
-    const socket = lastSocket();
-    socket.open();
-    expect(socket.blocksOf("subscribe")).toEqual(["meta.shell"]);
+    const router = wrapper.vm.$router as unknown as { push: (path: string) => Promise<void> };
+    for (const path of ["/money", "/tasks", "/projects", "/rules", "/review", "/evals", "/observability", "/agents", "/session"]) {
+      await router.push(path);
+      await flushPromises();
+    }
+
+    const asked = fetchSpy.mock.calls.map((call) => String(call[0]));
+    // Whatever the pages asked for, none of it is a board document.
+    expect(asked.filter((path) => path.includes("/state"))).toEqual([]);
     wrapper.unmount();
-
-    // `blocks: []` is the other side of the rule: a live page with no board
-    // data (`/session` reads `/api/otel/*`) loads no snapshot at all.
-    fetchSpy.mockClear();
-    const live = await mountShell("/session");
-    await flushPromises();
-    expect(boardReads()).toHaveLength(0);
-    live.wrapper.unmount();
   });
 
   it("subscribes only meta.shell on a `blocks: []` route and loads no snapshot", async () => {
@@ -348,14 +325,7 @@ describe("the shell on /api/live", () => {
     // The page still asks the server for the dashboard's address - that is
     // `/api/otel/config`, not a board read - so `fetch` answers it and the
     // assertion is about which paths were asked, not about `fetch` being idle.
-    const fetchSpy = vi.fn(
-      async (_path: string) =>
-        new Response(JSON.stringify({ grafanaBase: "http://grafana.test" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-    );
-    vi.stubGlobal("fetch", fetchSpy);
+    const fetchSpy = otelConfigOnly();
     const { wrapper } = await mountShell("/session");
     await flushPromises();
 
@@ -364,7 +334,7 @@ describe("the shell on /api/live", () => {
     socket.open();
     expect(socket.blocksOf("subscribe")).toEqual(["meta.shell"]);
     const asked = fetchSpy.mock.calls.map((call) => String(call[0]));
-    expect(asked.some((path) => path.startsWith("/api/state"))).toBe(false);
+    expect(asked.some((path) => path.includes("/state"))).toBe(false);
     expect(wrapper.find('[data-block="session"]').exists()).toBe(true);
     wrapper.unmount();
   });
@@ -475,27 +445,5 @@ describe("the shell on /api/live", () => {
     await flushPromises();
     expect(second.wrapper.text()).toContain("out of date (2");
     second.wrapper.unmount();
-  });
-
-  it("reports a failed legacy read with the server's own message, over an empty board", async () => {
-    serveBoard({ error: "store unreachable" }, 500);
-    const { wrapper } = await mountShell("/legacy", unmigrated);
-    await flushPromises();
-    expect(wrapper.text()).toContain("Cannot load /api/state: store unreachable");
-    wrapper.unmount();
-  });
-});
-
-// The golden board still parses into a payload a legacy page can render: the
-// shell's chrome is the same one, fed by `/api/state` on the routes that have
-// not migrated. Asserting it here keeps the legacy branch honest; every page on
-// disk has migrated, so the route is the synthetic one.
-describe("the shell on the legacy board", () => {
-  it("renders the golden board on a legacy route without throwing", async () => {
-    serveBoard(golden);
-    const { wrapper } = await mountShell("/legacy", unmigrated);
-    await flushPromises();
-    expect(wrapper.find("h1").text()).toBe("Harness dashboard");
-    wrapper.unmount();
   });
 });
