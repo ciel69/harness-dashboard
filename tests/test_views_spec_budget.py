@@ -35,18 +35,36 @@ BROKEN = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 def ledger_row(spec, cost, credits_rub, outcome="merged", repo="harness-dashboard",
                session_id="ses_task"):
-    """One priced ledger row: provider cost, the parallel estimate, its session."""
+    """One priced ledger row: provider cost, the parallel estimate, its session.
+
+    The merge stamp is present unless named blank: a `merged` row without one is
+    the `merge-stamp-missing` defect, which a test asks for on purpose.
+    """
     return {"repo": repo,
             "spec": "E:\\my-projects\\harness-dashboard\\.opencode\\specs\\%s\\tasks.md" % spec,
             "costRub": cost, "creditsEstimate": {"rub": credits_rub},
-            "outcome": outcome, "sessionId": session_id}
+            "outcome": outcome, "sessionId": session_id,
+            "mergedAt": "2026-11-27T21:00:00.0000000Z" if outcome == "merged" else None,
+            "mergeHead": "abc1234" if outcome == "merged" else ""}
+
+
+def kiro_row(spec, credits_rub, outcome="merged", repo="harness-dashboard",
+             stamp=True):
+    """One Kiro-billed row: no measured `costRub`, only the credits estimate."""
+    row = ledger_row(spec, None, credits_rub, outcome=outcome, repo=repo,
+                     session_id="ses_kiro")
+    if not stamp:
+        row["mergedAt"] = None
+        row["mergeHead"] = ""
+    return row
 
 
 def run_record(spec, conductor_rub, status="ok", finished="2026-11-27T23:00:00.0000000Z",
-               gates=2, sessions=("ses_conductor",)):
-    return {"key": "harness-dashboard\\%s\\2026-11-27T20:00:00.0000000Z" % spec,
+               gates=2, sessions=("ses_conductor",), started="2026-11-27T20:00:00.0000000Z"):
+    stamp = started if isinstance(started, str) else "2026-11-27T20:00:00.0000000Z"
+    return {"key": "harness-dashboard\\%s\\%s" % (spec, stamp),
             "repo": "harness-dashboard", "spec": spec,
-            "startedAt": "2026-11-27T20:00:00.0000000Z", "finishedAt": finished,
+            "startedAt": started, "finishedAt": finished,
             "status": "running" if finished is None else "done",
             "sessionIds": list(sessions), "conductorRub": conductor_rub,
             "conductorStatus": status, "gates": gates}
@@ -63,15 +81,16 @@ class MarkedSpecTests(unittest.TestCase):
     """A closed marker: the conductor's rubles are part of the total."""
 
     def build(self):
-        rows = [ledger_row("v3-x", 10.0, 2.0), ledger_row("v3-x", 5.0, 1.0, outcome="open")]
+        rows = [ledger_row("v3-x", 10.0, 2.0),
+                kiro_row("v3-x", 1.0, outcome="open")]
         return budget_view.build_spec_budget(rows, {"runs": [run_record("v3-x", 5.0)]})
 
     def test_the_three_parts_add_up_and_the_provenance_names_them(self):
         row = item_of(self.build(), "v3-x")
 
         self.assertEqual((row["tasksRub"], row["tasksCreditsRub"], row["conductorRub"]),
-                         (15.0, 3.0, 5.0))
-        self.assertEqual(row["totalRub"], 23.0, "the three parts are disjoint and add up")
+                         (10.0, 1.0, 5.0))
+        self.assertEqual(row["totalRub"], 16.0, "the three parts are disjoint and add up")
         self.assertTrue(row["totalComplete"])
         self.assertEqual(row["conductorStatus"], "ok")
         self.assertEqual(row["provenance"],
@@ -81,17 +100,21 @@ class MarkedSpecTests(unittest.TestCase):
         row = item_of(self.build(), "v3-x")
 
         self.assertEqual(row["merged"], 1, "one merged row of the two")
-        self.assertEqual(row["perMergeRub"], 23.0)
+        self.assertEqual(row["perMergeRub"], 16.0)
+        self.assertIs(row["perMergeApprox"], True,
+                      "the quotient is an estimate and says so")
 
     def test_gates_come_from_the_marker_window(self):
         self.assertEqual(item_of(self.build(), "v3-x")["gates"], 2)
 
-    def test_a_task_credit_estimate_is_never_added_to_the_provider_bill(self):
-        """`tasksCreditsRub` is a parallel estimate, not an addition to `tasksRub`."""
+    def test_a_provider_bill_and_a_kiro_estimate_do_not_double_count(self):
+        """A row is provider-billed or Kiro-credited; both parts of the build are split."""
         row = item_of(self.build(), "v3-x")
 
-        self.assertNotEqual(row["tasksRub"], row["tasksRub"] + row["tasksCreditsRub"])
-        self.assertEqual(row["tasksRub"], 15.0, "the provider bill is the ledger's costRub")
+        self.assertEqual(row["tasksRub"], 10.0, "the provider bill is the ledger's costRub")
+        self.assertEqual(row["tasksCreditsRub"], 1.0,
+                         "only the row without costRub contributes credits")
+        self.assertEqual(row["totalRub"], 10.0 + 1.0 + 5.0)
 
 
 class UnmarkedSpecTests(unittest.TestCase):
@@ -106,7 +129,10 @@ class UnmarkedSpecTests(unittest.TestCase):
         self.assertIsNone(row["gates"], "no window, no gate count")
         self.assertEqual(row["provenance"]["conductor"], "unmarked")
         self.assertFalse(row["totalComplete"], "the total is missing a piece")
-        self.assertEqual(row["totalRub"], 5.0, "the known parts are still summed")
+        self.assertEqual(row["totalRub"], 4.0, "only the provider-billed row is summed")
+        self.assertIsNone(row["perMergeRub"],
+                          "an unmeasurable total prints no quotient, null not a partial")
+        self.assertIs(row["perMergeApprox"], False)
 
     def test_an_explicitly_unmarked_marker_answers_the_same_way(self):
         rows = [ledger_row("plain", 4.0, 1.0)]
@@ -127,20 +153,33 @@ class RunningMarkerTests(unittest.TestCase):
 
         self.assertEqual(row["conductorStatus"], "running")
         self.assertEqual(row["runningSince"], "2026-11-27T20:00:00Z")
-        self.assertIsNone(row["conductorRub"])
+        self.assertIsNone(row["conductorRub"], "an open run measured no conductor yet")
 
 
-class DisjointnessTests(unittest.TestCase):
-    """The parts split disjoint session sets: a shared id is never counted twice."""
+class RowExclusivityTests(unittest.TestCase):
+    """A ledger row is provider-billed **or** Kiro-credited, never both.
 
-    def test_a_session_on_both_sides_does_not_double_the_total(self):
-        rows = [ledger_row("shared", 10.0, 1.0, session_id="ses_both")]
-        record = run_record("shared", 2.0, sessions=("ses_both",))
-        row = item_of(budget_view.build_spec_budget(rows, {"runs": [record]}), "shared")
+    Requirement 3.6 and the design read together: `costRub` is provider billing,
+    Kiro never passes through the provider, so a row's `creditsEstimate.rub` is a
+    comparison figure on a billed row and the only bill on an unbilled one.
+    """
 
-        self.assertEqual(row["totalRub"], row["tasksRub"] + row["tasksCreditsRub"]
-                         + row["conductorRub"])
-        self.assertEqual(row["totalRub"], 13.0, "the shared session is priced once")
+    def test_a_row_with_both_bills_does_not_add_its_credits(self):
+        rows = [ledger_row("both", 10.0, 4.0)]
+        budget = budget_view.build_spec_budget(rows, {"runs": [run_record("both", 2.0)]})
+        row = item_of(budget, "both")
+
+        self.assertEqual(row["tasksRub"], 10.0)
+        self.assertIsNone(row["tasksCreditsRub"], "the estimate is not a second bill")
+        self.assertEqual(row["totalRub"], 12.0, "10 + 2, the credits are not added")
+        self.assertIn("credits-also-measured", budget["warnings"])
+
+    def test_a_kiro_only_row_adds_its_credits_and_leaves_the_bill(self):
+        rows = [ledger_row("mixed", 10.0, 4.0), kiro_row("mixed", 3.0)]
+        row = item_of(budget_view.build_spec_budget(rows, {"runs": []}), "mixed")
+
+        self.assertEqual(row["tasksRub"], 10.0, "the Kiro row carries no costRub")
+        self.assertEqual(row["tasksCreditsRub"], 3.0, "the Kiro row's estimate is the credit part")
 
     def test_totals_are_the_sum_of_the_rows(self):
         rows = [ledger_row("a", 10.0, 2.0), ledger_row("b", 4.0, 1.0)]
@@ -148,10 +187,115 @@ class DisjointnessTests(unittest.TestCase):
             rows, {"runs": [run_record("a", 5.0)]})
 
         self.assertAlmostEqual(budget["totals"]["tasksRub"], 14.0)
-        self.assertAlmostEqual(budget["totals"]["tasksCreditsRub"], 3.0)
+        self.assertIsNone(budget["totals"]["tasksCreditsRub"],
+                          "no credit-only row: requirement 3.5, null not 0")
         self.assertAlmostEqual(budget["totals"]["conductorRub"], 5.0)
         self.assertAlmostEqual(budget["totals"]["totalRub"],
                                sum(item["totalRub"] for item in budget["items"]))
+
+
+class PerMergeTests(unittest.TestCase):
+    """`perMergeRub` is `null` unless the total is complete **and** something merged."""
+
+    def test_no_merged_task_prints_no_figure(self):
+        rows = [ledger_row("nothing-merged", 10.0, 1.0, outcome="open")]
+        row = item_of(budget_view.build_spec_budget(rows, {"runs": [run_record("x", 2.0)]}),
+                      "nothing-merged")
+        self.assertEqual(row["merged"], 0)
+        self.assertIsNone(row["perMergeRub"], "nothing merged, no denominator")
+        self.assertIs(row["perMergeApprox"], False)
+
+    def test_an_unmarked_spec_prints_no_quotient(self):
+        rows = [ledger_row("unmarked-q", 10.0, 1.0)]
+        row = item_of(budget_view.build_spec_budget(rows, {"runs": []}), "unmarked-q")
+
+        self.assertIsNone(row["perMergeRub"], "the total is incomplete: no partial quotient")
+        self.assertIs(row["perMergeApprox"], False, "no number, no approximate flag")
+
+    def test_a_complete_total_prints_the_number_with_the_approx_flag(self):
+        rows = [ledger_row("exact", 10.0, 2.0), kiro_row("exact", 2.0, outcome="open")]
+        row = item_of(budget_view.build_spec_budget(rows, {"runs": [run_record("exact", 2.0)]}),
+                      "exact")
+
+        self.assertEqual(row["perMergeRub"], 14.0)  # (10 + 2 + 2) / 1 merged row
+        self.assertIs(row["perMergeApprox"], True,
+                      "an estimate is never printed as an exact value")
+
+    def test_an_incomplete_total_prints_no_quotient_even_when_tasks_merged(self):
+        row = item_of(budget_view.build_spec_budget(
+            [ledger_row("half", 6.0, 1.0)], {"runs": []}), "half")
+
+        self.assertEqual(row["merged"], 1)
+        self.assertIsNone(row["perMergeRub"])
+
+
+class MergeStampTests(unittest.TestCase):
+    """A `merged` outcome without a merge stamp is not a merge the board can price."""
+
+    def test_an_unstamped_merge_is_not_counted_and_warns(self):
+        rows = [ledger_row("nostamp", 10.0, 1.0)]
+        rows[0]["mergedAt"] = None
+        rows[0]["mergeHead"] = ""
+        budget = budget_view.build_spec_budget(rows, {"runs": [run_record("nostamp", 1.0)]})
+
+        self.assertEqual(item_of(budget, "nostamp")["merged"], 0)
+        self.assertIn("merge-stamp-missing", budget["warnings"])
+
+
+class ConductorAcrossRunsTests(unittest.TestCase):
+    """Several runs of one spec: their rubles add up, an open one keeps the money."""
+
+    def test_two_done_runs_sum_their_rubles(self):
+        rows = [ledger_row("twice", 10.0, 1.0)]
+        first = run_record("twice", 3.0, started="2026-11-26T10:00:00.0000000Z",
+                           finished="2026-11-26T12:00:00.0000000Z")
+        second = run_record("twice", 4.0, started="2026-11-27T10:00:00.0000000Z",
+                            finished="2026-11-27T12:00:00.0000000Z")
+        row = item_of(budget_view.build_spec_budget(rows, {"runs": [first, second]}), "twice")
+
+        self.assertEqual(row["conductorRub"], 7.0, "every done run paid")
+        self.assertEqual(row["conductorStatus"], "ok")
+
+    def test_runs_are_ordered_by_parsed_time_not_the_raw_string(self):
+        rows = [ledger_row("mixed", 10.0, 1.0)]
+        # Seven fractional digits vs six, written so the raw strings sort the
+        # opposite way: `...00.9Z` > `...00.10Z` as text, but 23:59 is the later
+        # run once parsed. A raw-string sort would read `early` as the last run.
+        early = run_record("mixed", 1.0, started="2026-11-27T20:00:00.9000000Z",
+                           finished="2026-11-27T21:00:00.0000000Z")
+        late = run_record("mixed", 2.0, started="2026-11-27T23:59:00.100000Z",
+                          finished="2026-11-28T00:30:00.000000Z")
+        row = item_of(budget_view.build_spec_budget(rows, {"runs": [late, early]}), "mixed")
+
+        self.assertEqual(row["conductorRub"], 3.0)
+        # The grouping sorts by `parse_ts(startedAt)`, so `early` comes first;
+        # a raw-string sort would put `...00.9Z` after `...00.100000Z`.
+        groups = budget_view._run_groups([late, early])
+        ordered = groups[("harness-dashboard", "mixed")]
+        self.assertEqual([r["conductorRub"] for r in ordered], [1.0, 2.0])
+
+    def test_a_running_record_keeps_the_closed_runs_money(self):
+        rows = [ledger_row("live-again", 10.0, 1.0)]
+        done = run_record("live-again", 5.0, started="2026-11-26T10:00:00.0000000Z",
+                          finished="2026-11-26T12:00:00.0000000Z")
+        running = run_record("live-again", None, status="ok", gates=None, finished=None,
+                             started="2026-11-27T20:00:00.0000000Z")
+        budget = budget_view.build_spec_budget(rows, {"runs": [running, done]})
+        row = item_of(budget, "live-again")
+
+        self.assertEqual(row["conductorStatus"], "running")
+        self.assertEqual(row["runningSince"], "2026-11-27T20:00:00Z")
+        self.assertEqual(row["conductorRub"], 5.0, "the running marker erases no money")
+
+    def test_an_unknown_record_is_null_never_zero(self):
+        rows = [ledger_row("unknown", 10.0, 1.0)]
+        record = run_record("unknown", None, status="unknown", sessions=())
+        budget = budget_view.build_spec_budget(rows, {"runs": [record]})
+        row = item_of(budget, "unknown")
+
+        self.assertEqual(row["conductorStatus"], "unknown")
+        self.assertIsNone(row["conductorRub"], "an unmeasured conductor is null, not 0")
+        self.assertIn("conductor-unknown", budget["warnings"])
 
 
 class SpecRunsFileTests(unittest.TestCase):
@@ -193,6 +337,33 @@ class SpecRunsFileTests(unittest.TestCase):
         self.assertEqual([row["spec"] for row in rows],
                          ["bit-rotted", "bit-rotted-after"], "both good lines survive")
         self.assertEqual(len(problems), 1, "exactly the broken line is reported")
+
+    def test_rewriting_the_file_between_two_reads_changes_the_fingerprint(self):
+        """The block-invalidation check: a moved runs file invalidates `specRuns`.
+
+        `Reads` keys this label on `sources/spec_runs.fingerprint` (the file's
+        `(mtime_ns, size)`), exactly as it keys the ledger, so rewriting the
+        file must move the key and force a re-read; an unchanged one must not.
+        """
+        from harness.app.blocks.reads import Reads
+
+        path = os.path.join(self.tmp, "harness-spec-runs.jsonl")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"spec": "one", "repo": "r", "status": "done"}) + "\n")
+        paths = {"state_dir": self.tmp, "specRuns": path}
+        reads = Reads(paths)
+        first = reads.stamped("specRuns")[0]
+        self.assertEqual([row["spec"] for row in reads.read("specRuns").data["runs"]], ["one"])
+
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"spec": "one", "repo": "r", "status": "done"}) + "\n")
+            handle.write(json.dumps({"spec": "two-much-longer-name", "repo": "r",
+                                     "status": "done"}) + "\n")
+        second = reads.stamped("specRuns")[0]
+
+        self.assertNotEqual(first, second, "the fingerprint must move with the file")
+        self.assertEqual([row["spec"] for row in reads.read("specRuns").data["runs"]],
+                         ["one", "two-much-longer-name"], "the moved file is read again")
 
 
 if __name__ == "__main__":

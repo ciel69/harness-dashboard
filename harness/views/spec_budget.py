@@ -5,30 +5,34 @@ the contract and this module is the whole of it. The section answers one
 question - what a spec cost in total, split into the three disjoint pieces that
 paid for it - and it names the one trap it may never fall into:
 
-**the three parts are disjoint session sets.** The task half is the ledger's
-provider billing (`costRub`); the credits half is the same rows' Kiro *estimate*
-(`creditsEstimate.rub`) - a parallel valuation, never an addition to `costRub`,
-because Kiro never passes through the provider; the conductor half comes from
-the spec-run record. The producer's window search is bounded by the repository
-root and excludes the task worktree paths (`orca-orch.ps1 spec-run -Done`), so a
-session is billed to exactly one of the three. This module does not re-check the
-sets - it takes the record as the producer measured it - but it keeps the two
-halves of the task side apart so nothing here can add the estimate to the bill.
+**the three parts are disjoint session sets.** A ledger row is either
+provider-billed (`costRub`) or Kiro-credited (`creditsEstimate.rub`) - Kiro never
+passes through the provider, so the two never describe the same work; the
+conductor half comes from the spec-run records. The producer's window search is
+bounded by the repository root and excludes the task worktree paths
+(`orca-orch.ps1 spec-run -Done`), so a session is billed to exactly one of the
+three. A row that carries **both** a measured `costRub` and a
+`creditsEstimate.rub` is a producer defect: its credits are *not* added (the
+estimate is a comparison figure) and the spec says so (`credits-also-measured`).
 
 Rules, verbatim from the design:
 
-* `tasksRub` = the sum of `costRub` over the spec's priced ledger rows;
-* `tasksCreditsRub` = the sum of `creditsEstimate.rub` over the same rows - a
-  parallel Kiro estimate, **never** an addition to `tasksRub`;
-* `conductorRub` from the run record, `null` for `unmarked`/`unknown`
-  (`runningSince` while the marker is still open);
+* `tasksRub` = the sum of `costRub` over the spec's ledger rows;
+* `tasksCreditsRub` = the sum of `creditsEstimate.rub` over the rows that carry
+  **no** measured `costRub` (Kiro-billed work only) - never an addition to
+  `tasksRub`; `null` when there is no such row (requirement 3.5);
+* `conductorRub` from the run records, `null` for `unmarked`/`unknown`; the
+  rubles of every `done` run add up, a `running` record sets `runningSince` and
+  keeps the closed runs' money;
 * `provenance` = `{"tasks": "ledger", "credits": "estimate", "conductor": ...}`,
   where the conductor's provenance is `"spec-run"`, `"unmarked"` or `"unknown"`;
 * `gates` = the count of the spec's `gates` rows inside the run window, `null`
   without a marker;
 * `totalRub` = the sum of the three only when all three are known, else the sum
   of what is known with a warning;
-* `perMergeRub` = `totalRub / merged`, `null` when nothing was merged.
+* `perMergeRub` = `totalRub / merged`, `null` (never `0`, never a partial
+  quotient) when nothing was merged or a part is unknown, and
+  `perMergeApprox=True` beside every number.
 
 No file is opened here: the ledger's rows arrive on the `Snapshot`, the run
 records in the block's `specRuns` read, and the repositories' `gates` in the
@@ -42,47 +46,36 @@ import re
 from harness.util.numbers import as_num, round2
 from harness.util.timeutil import parse_ts
 
-# The provenances the section prints, one per part (`provenance`).
-PROVENANCE_TASKS = "ledger"
-PROVENANCE_CREDITS = "estimate"
+# The provenance word the conductor part carries when a run measured it.
 PROVENANCE_CONDUCTOR_RUN = "spec-run"
 
-# The conductor statuses a record may carry. `ok`/`done` are a closed marker with
-# a measured conductor; `unknown` measured nothing; a missing marker is
-# `unmarked`. `running` is an open marker (`finishedAt` null).
 STATUS_OK = "ok"
 STATUS_UNKNOWN = "unknown"
 STATUS_UNMARKED = "unmarked"
 STATUS_RUNNING = "running"
 
-# The warning the total carries when one of its parts is unknown: a `totalRub`
-# cut short is still printed, and the list says which piece is missing.
+# The warning the total carries when one of its parts is unknown, and the two
+# row-level producer defects: a row priced twice, a merge without its stamp.
 WARNING_UNMARKED = "spec-unmarked"
 WARNING_CONDUCTOR_UNKNOWN = "conductor-unknown"
+WARNING_CREDITS_MEASURED = "credits-also-measured"
+WARNING_MERGE_STAMP = "merge-stamp-missing"
 
 
 def build_spec_budget(rows, spec_runs):
     """The `summary.specBudget` section: `{items, totals, warnings}`.
 
-    `rows` is the ledger's rows (the `Snapshot`); `spec_runs` is the block's
-    `specRuns` read (`{"runs", "warnings"}` or a bare list of records).
-
-    A spec that has ledger rows is one `items[]` row; a spec that has a run
-    record but no ledger row is one too (its task half is zero, not missing).
-    The rows are grouped by `(repo, spec name)` - the same join `summary.specs`
-    uses - so an absolute `...\\specs\\<name>\\tasks.md` and a bare `<name>` meet.
+    `rows` is the ledger's rows (the `Snapshot`); `spec_runs` is the `specRuns`
+    read (`{"runs", "warnings"}` or a bare list). The rows are grouped by
+    `(repo, spec name)` - the same join `summary.specs` uses - so an absolute
+    `...\\specs\\<name>\\tasks.md` and a bare `<name>` meet.
     """
     runs = _records(spec_runs)
-    task_groups = _task_groups(rows)
+    task_groups = _groups_by_spec(rows or ())
     run_groups = _run_groups(runs)
-    keys = _ordered_keys(task_groups, run_groups)
     items = [_item(key, task_groups.get(key) or [], run_groups.get(key))
-             for key in keys]
-    warnings = _warnings(items)
-    return {"items": items, "totals": _totals(items), "warnings": warnings}
-
-
-# -- the records ---------------------------------------------------------- #
+             for key in sorted(set(task_groups) | set(run_groups))]
+    return {"items": items, "totals": _totals(items), "warnings": _warnings(items)}
 
 
 def _records(spec_runs):
@@ -95,70 +88,32 @@ def _records(spec_runs):
 
 
 def _run_groups(runs):
-    """`(repo, spec-name) -> [record, ...]`, oldest first.
+    """`(repo, spec-name) -> [record, ...]` in **parsed** start order, open last.
 
-    A spec may have several completed runs (each its own window); the section
-    attributes them all to the spec, but only an **open** marker changes the
-    conductor's meaning - so the last completed record and any open one are
-    what `_conductor_of` reads.
+    A spec may have several completed runs and one open marker: `_conductor_of`
+    sums every closed run's rubles and reads the open marker for `runningSince`.
+    The sort is on `parse_ts(startedAt)`, never the raw string - the producer
+    writes seven fractional digits and a hand-written stamp six.
     """
-    groups = {}
-    for record in runs:
-        if not isinstance(record, dict):
-            continue
-        key = _spec_identity(record.get("repo"), record.get("spec"))
-        if key[1] == "":
-            continue
-        groups.setdefault(key, []).append(record)
+    groups = _groups_by_spec(runs)
     for records in groups.values():
-        records.sort(key=_record_sort_key)
+        records.sort(key=lambda record: (parse_ts(record.get("startedAt"))
+                                        or parse_ts("1970-01-01T00:00:00Z"),
+                                        1 if _is_open(record) else 0))
     return groups
 
 
-def _record_sort_key(record):
-    """The order two runs of one spec are read in: by start, then by status rank."""
-    return (str(record.get("startedAtParsed") or record.get("startedAt") or ""),
-            _status_rank(record))
-
-
-def _status_rank(record):
-    """An open marker sorts after every closed one: it is the current run."""
-    return 1 if _is_open(record) else 0
-
-
-def _is_open(record):
-    """True when a record is an open marker: `status="running"` or no finish."""
-    status = str(record.get("status") or "").strip().lower()
-    if status == STATUS_RUNNING:
-        return True
-    return parse_ts(record.get("finishedAt")) is None and status not in ("done", "closed")
-
-
-# -- the task side -------------------------------------------------------- #
-
-
-def _task_groups(rows):
-    """`(repo, spec-name) -> [ledger row, ...]` over the ledger's priced rows."""
+def _groups_by_spec(values):
+    """`[{repo, spec}] -> {(repo, spec-name): [row, ...]}`: the one join key."""
     groups = {}
-    for row in rows or ():
-        if not isinstance(row, dict):
+    for value in values:
+        if not isinstance(value, dict):
             continue
-        key = _spec_identity(row.get("repo"), row.get("spec"))
-        if key[1] == "":
-            continue
-        groups.setdefault(key, []).append(row)
+        key = ((value.get("repo") or "").strip().lower(),
+               spec_join_name(value.get("spec")).lower())
+        if key[1]:
+            groups.setdefault(key, []).append(value)
     return groups
-
-
-def _spec_identity(repo, spec):
-    """`(repo lower, spec name)` - the join key matching a path against a name.
-
-    The ledger stores a spec as a path (`...\\specs\\<name>\\tasks.md`), the run
-    record as a directory name (`<name>`), and the same spec may be spelled with
-    any separator or case: both go through `spec_join_name` so a path and a name
-    land on the same row instead of a row apiece.
-    """
-    return ((repo or "").strip().lower(), spec_join_name(spec).lower())
 
 
 def spec_join_name(spec):
@@ -169,69 +124,84 @@ def spec_join_name(spec):
     """
     if spec is None:
         return ""
-    text = str(spec).strip().rstrip("/\\")
-    if not text:
-        return ""
-    parts = [part for part in re.split(r"[\\/]+", text) if part and part != "."]
+    parts = [part for part in re.split(r"[\\/]+", str(spec).strip().rstrip("/\\"))
+             if part and part != "."]
     if not parts:
         return ""
-    if parts[-1].endswith(".md") and len(parts) > 1:
-        return parts[-2]
-    return parts[-1]
+    return parts[-2] if parts[-1].endswith(".md") and len(parts) > 1 else parts[-1]
+
+
+def _is_open(record):
+    """True for an open marker: `status="running"`, or a finish that does not parse."""
+    status = str(record.get("status") or "").strip().lower()
+    return status == STATUS_RUNNING or (
+        status not in ("done", "closed")
+        and parse_ts(record.get("finishedAt")) is None)
+
+
+def _probe_known(record):
+    """True when a record's `conductorStatus` says it measured nothing."""
+    return str(record.get("conductorStatus") or "").strip().lower() in (
+        STATUS_UNKNOWN, STATUS_UNMARKED)
+
+
+def has_merge_stamp(row):
+    """True when a row carries the stamp its merge wrote (`mergedAt`/`mergeHead`)."""
+    return bool(str(row.get("mergedAt") or "").strip()
+                or str(row.get("mergeHead") or "").strip())
 
 
 def _tasks_of(task_rows):
-    """`(tasksRub, tasksCreditsRub, merged)` for one spec's ledger rows."""
-    tasks_rub = 0.0
-    has_tasks = False
-    credits_rub = 0.0
-    has_credits = False
-    merged = 0
-    for row in task_rows:
-        cost = as_num(row.get("costRub"))
-        if cost is not None:
-            tasks_rub += cost
-            has_tasks = True
-        estimate = row.get("creditsEstimate")
-        if isinstance(estimate, dict):
-            rub = as_num(estimate.get("rub"))
-            if rub is not None:
-                credits_rub += rub
-                has_credits = True
-        if str(row.get("outcome") or "").strip().lower() == "merged":
-            merged += 1
-    return (round2(tasks_rub) if has_tasks else 0.0,
-            round2(credits_rub) if has_credits else 0.0,
-            merged)
+    """`(tasksRub, creditsRub, merged, both, unstamped)` for a spec's rows.
 
-
-# -- the conductor side --------------------------------------------------- #
+    A row is provider-billed or Kiro-credited, never both: `tasksCreditsRub`
+    sums `creditsEstimate.rub` **only** over the rows with no measured
+    `costRub`, and is `null` when no such row exists. A row with both is the
+    producer defect counted in `both` - credits are never added to a bill.
+    """
+    cost = [as_num(row.get("costRub")) for row in task_rows]
+    credit = [as_num(row["creditsEstimate"].get("rub"))
+              if isinstance(row.get("creditsEstimate"), dict) else None
+              for row in task_rows]
+    kiro = [rub for rub, billed in zip(credit, cost)
+            if billed is None and rub is not None]
+    merged = [row for row in task_rows
+              if str(row.get("outcome") or "").strip().lower() == "merged"]
+    return (round2(sum(rub for rub in cost if rub is not None)),
+            round2(sum(kiro)) if kiro else None,
+            sum(1 for row in merged if has_merge_stamp(row)),
+            sum(1 for rub, billed in zip(cost, credit)
+                if rub is not None and billed is not None),
+            sum(1 for row in merged if not has_merge_stamp(row)))
 
 
 def _conductor_of(records):
-    """`(conductorRub, conductorStatus, runningSince, provenanceWord)` for a spec.
+    """`(conductorRub, conductorStatus, runningSince, provenance)` for a spec.
 
-    An open marker answers `runningSince` and a `null` conductor: the run has no
-    measured total yet. A closed marker with `conductorStatus="ok"` (or a
-    numeric `conductorRub`) answers its rubles. A record that measured nothing -
-    `conductorStatus="unknown"`, or a `null` ruble with a finish - is `unknown`.
-    A spec with no record at all is `unmarked`.
+    The rubles of **every** closed run add up: a spec run twice paid twice, not
+    only on its last run. An open record sets `runningSince` and keeps the
+    closed runs' money - a running marker erases nothing. A run that explicitly
+    measured nothing is `unknown` with `null`, never `0`; no record is
+    `unmarked`.
     """
     if not records:
         return None, STATUS_UNMARKED, None, STATUS_UNMARKED
-    latest = records[-1]
-    if _is_open(latest):
-        started = latest.get("startedAt")
-        return None, STATUS_RUNNING, _stamp(started), PROVENANCE_CONDUCTOR_RUN
-    status = str(latest.get("conductorStatus") or "").strip().lower()
-    conductor = as_num(latest.get("conductorRub"))
-    if conductor is not None and status not in (STATUS_UNKNOWN, STATUS_UNMARKED):
-        return round2(conductor), STATUS_OK, None, PROVENANCE_CONDUCTOR_RUN
-    if status == STATUS_UNMARKED:
-        # An explicit "the marker did not measure the conductor": no figure.
-        return None, STATUS_UNMARKED, None, STATUS_UNMARKED
-    # No figure and not an explicit `unmarked`: the conductor was not measured.
-    return None, STATUS_UNKNOWN, None, STATUS_UNKNOWN
+    closed = [record for record in records if not _is_open(record)]
+    measured = [as_num(record.get("conductorRub")) for record in closed
+                if not _probe_known(record)]
+    measured = [value for value in measured if value is not None]
+    if measured:
+        answer = (round2(sum(measured)), STATUS_OK, PROVENANCE_CONDUCTOR_RUN)
+    elif closed and all(str(record.get("conductorStatus") or "").strip().lower()
+                        == STATUS_UNMARKED for record in closed):
+        answer = (None, STATUS_UNMARKED, STATUS_UNMARKED)
+    else:
+        answer = (None, STATUS_UNKNOWN, STATUS_UNKNOWN)
+    running = [record for record in records if _is_open(record)]
+    if running:
+        stamp = _stamp(running[0].get("startedAt"))
+        return answer[0], STATUS_RUNNING, stamp, answer[2]
+    return answer[0], answer[1], None, answer[2]
 
 
 def _stamp(value):
@@ -247,132 +217,88 @@ def as_int(value):
 
 
 def _gates_of(records):
-    """The gate count inside the run window, `null` without a marker.
+    """The gate count of the run window, `null` without a marker.
 
-    The producer counts the spec's gates inside `[startedAt, finishedAt]` at
-    `-Done` and writes the number on the record (`spec-run.ps1`: "Gates inside
-    the run window: without the marker there is no window, so the count stays
-    null"), so the section reads that figure rather than re-walking the state
-    file: one owner for the window, and a gate added after the run does not
-    retroactively change a closed row's count.
+    The producer counts the gates inside `[startedAt, finishedAt]` at `-Done`
+    and writes the number on the record, so the section reads that figure
+    rather than re-walking the state file: a gate added later does not change a
+    closed row's count.
     """
-    if not records:
-        return None
-    marker = _window_record(records)
-    if marker is None:
-        return None
-    return as_int(marker.get("gates"))
-
-
-def _window_record(records):
-    """The record whose window gates are counted against: the latest closed one."""
     closed = [record for record in records if not _is_open(record)]
-    if closed:
-        return closed[-1]
-    return records[-1] if records else None
-
-
-# -- the row -------------------------------------------------------------- #
-
-
-def _ordered_keys(task_groups, run_groups):
-    """Every spec key, a spec with a run record first, then by repo and name."""
-    keys = set(task_groups) | set(run_groups)
-    return sorted(keys, key=lambda key: (key[0], key[1]))
+    marker = closed[-1] if closed else (records[-1] if records else None)
+    return None if marker is None else as_int(marker.get("gates"))
 
 
 def _item(key, task_rows, records):
     """One `items[]` row: the three parts, the total and the provenance."""
-    tasks_rub, tasks_credits_rub, merged = _tasks_of(task_rows)
+    tasks_rub, credits_rub, merged, both, unstamped = _tasks_of(task_rows)
     conductor_rub, conductor_status, running_since, conductor_prov = _conductor_of(records)
-    gates = _gates_of(records or [])
-    total, complete = _total(tasks_rub, tasks_credits_rub, conductor_rub)
+    parts = (tasks_rub, credits_rub, conductor_rub)
+    complete = all(value is not None for value in parts)
+    total = round2(sum(value for value in parts if value is not None))
+    per_merge = round2(total / merged) if merged and complete else None
     return {
         "repo": _repo_of(key, task_rows, records),
         "spec": _name_of(key, task_rows, records),
         "tasksRub": tasks_rub,
-        "tasksCreditsRub": tasks_credits_rub,
+        "tasksCreditsRub": credits_rub,
         "conductorRub": conductor_rub,
+        # A total cut short by an unknown part is still printed; the flag says
+        # the sum is missing a piece (the client prints the `≈`).
         "totalRub": total,
-        # A total cut short by an unknown conductor is still printed; the flag
-        # beside it says the sum is missing a piece (the client prints the `≈`).
         "totalComplete": complete,
         "merged": merged,
-        "perMergeRub": round2(total / merged) if merged and total is not None else None,
+        "perMergeRub": per_merge,
+        # Never `0` and never a partial quotient: no figure, no estimate flag.
+        "perMergeApprox": per_merge is not None,
         "conductorStatus": conductor_status,
         "runningSince": running_since,
-        "gates": gates,
-        "provenance": {
-            "tasks": PROVENANCE_TASKS,
-            "credits": PROVENANCE_CREDITS,
-            "conductor": conductor_prov,
-        },
+        "gates": _gates_of(records or []),
+        # The specs whose rows raised a warning, so a warning names its spec.
+        "creditsAlsoMeasured": both,
+        "mergedUnstamped": unstamped,
+        "provenance": {"tasks": "ledger", "credits": "estimate",
+                       "conductor": conductor_prov},
     }
-
-
-def _total(tasks_rub, tasks_credits_rub, conductor_rub):
-    """`(totalRub, complete)`: the sum of the three, or of what is known.
-
-    All three known -> the full sum, `complete=True`. The conductor unknown
-    (`null`) -> the sum of the two task halves, `complete=False`: a total cut
-    short is printed and the section's `warnings` names the missing piece.
-    """
-    parts = [tasks_rub, tasks_credits_rub, conductor_rub]
-    known = [value for value in parts if value is not None]
-    total = round2(sum(known)) if known else None
-    return total, all(value is not None for value in parts)
 
 
 def _repo_of(key, task_rows, records):
     """The repository's original spelling: from a row if there is one, else the record."""
-    for row in task_rows:
-        repo = str(row.get("repo") or "").strip()
-        if repo:
-            return repo
-    for record in records or ():
-        repo = str(record.get("repo") or "").strip()
-        if repo:
-            return repo
-    return key[0]
+    return next((str(src.get("repo")).strip() for src in list(task_rows) + list(records or ())
+                 if str(src.get("repo") or "").strip()), key[0])
 
 
 def _name_of(key, task_rows, records):
     """The spec name as written: a task row's own spelling, else the record's."""
-    for row in task_rows:
-        name = spec_join_name(row.get("spec"))
-        if name:
-            return name
-    for record in records or ():
-        name = spec_join_name(record.get("spec"))
-        if name:
-            return name
-    return key[1]
-
-
-# -- the section totals --------------------------------------------------- #
+    return next((spec_join_name(src.get("spec"))
+                 for src in list(task_rows) + list(records or ())
+                 if spec_join_name(src.get("spec"))), key[1])
 
 
 def _totals(items):
     """`totals` of the section: the three parts summed, `null` when nothing is known."""
-    tasks_rub = sum(item["tasksRub"] for item in items)
-    tasks_credits_rub = sum(item["tasksCreditsRub"] for item in items)
-    conductor_values = [item["conductorRub"] for item in items
-                        if item["conductorRub"] is not None]
-    conductor_rub = round2(sum(conductor_values)) if conductor_values else None
-    total = sum(item["totalRub"] for item in items if item["totalRub"] is not None)
+    conductor = [item["conductorRub"] for item in items if item["conductorRub"] is not None]
+    credits = [item["tasksCreditsRub"] for item in items
+               if item["tasksCreditsRub"] is not None]
+    total = [item["totalRub"] for item in items if item["totalRub"] is not None]
     return {
-        "tasksRub": round2(tasks_rub),
-        "tasksCreditsRub": round2(tasks_credits_rub),
-        "conductorRub": conductor_rub,
-        "totalRub": round2(total) if items else None,
+        "tasksRub": round2(sum(item["tasksRub"] for item in items)),
+        # Requirement 3.5: no credits is `null`, never `0`.
+        "tasksCreditsRub": round2(sum(credits)) if credits else None,
+        "conductorRub": round2(sum(conductor)) if conductor else None,
+        "totalRub": round2(sum(total)) if items else None,
     }
 
 
 def _warnings(items):
     """The section's own warnings: which specs a total could not be completed for."""
-    warnings = []
+    flags = []
     if any(item["conductorStatus"] == STATUS_UNMARKED for item in items):
-        warnings.append(WARNING_UNMARKED)
+        flags.append(WARNING_UNMARKED)
     if any(item["conductorStatus"] == STATUS_UNKNOWN for item in items):
-        warnings.append(WARNING_CONDUCTOR_UNKNOWN)
-    return warnings
+        flags.append(WARNING_CONDUCTOR_UNKNOWN)
+    if any(item["creditsAlsoMeasured"] for item in items):
+        flags.append(WARNING_CREDITS_MEASURED)
+    if any(item["mergedUnstamped"] for item in items):
+        flags.append(WARNING_MERGE_STAMP)
+    return flags
