@@ -267,7 +267,7 @@ def cmd_telemetry_meta(conn, args):
 def cmd_backfill(conn, args):
     if not (args.ledger or args.overhead or args.state):
         raise BadQuery("backfill needs --ledger, --overhead or --state")
-    plan, warnings = plan_with_warnings(args)
+    plan, warnings = plan_with_warnings(args, conn=conn)
     if args.dry_run:
         return {"ok": True, "dryRun": True, "table": "costs", "key": "",
                 "tables": sorted({entry[0] for entry in plan}),

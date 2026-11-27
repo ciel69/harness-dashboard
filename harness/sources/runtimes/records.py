@@ -70,6 +70,10 @@ class RawSession:
     # Appended last so the positional order the earlier callers were written
     # against does not move (metrics-kiro-ingest 1).
     title: Optional[str] = None
+    # A session the adapter proved unchanged against the journal's own stamp: the
+    # writer plans no row for it, so `updated_at` does not move either
+    # (metrics-kiro-ingest 2, Requirement 1.6).
+    unchanged: bool = False
 
 
 @dataclass

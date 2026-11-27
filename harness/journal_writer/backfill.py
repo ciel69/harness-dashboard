@@ -64,13 +64,19 @@ RECONCILE_STUCK_SQL = (
 # `kiro-store-missing`, no rows, and everything else still processed.
 KIRO_STORE_MISSING = "kiro-store-missing"
 
-# The `attrs_json` keys this task owns: the adapter's own provenance and the
-# session's title. Task 2 adds `agentSource` and `kiroModifiedAt` through this
-# same list, so the file keeps one statement of what it writes there.
-ATTR_KEYS = ("credit_source", "workspace")
+# The stamp the incremental pass compares, and the one convention of it: the
+# adapter writes `kiroModifiedAt` into a stored row's attrs when it skips it, and
+# the writer writes the same key, so a session is skipped by one name only.
+STAMP_KEY = "kiroModifiedAt"
+
+# The `attrs_json` keys this task owns: the adapter's own provenance, the
+# session's title, and the incremental stamp. `_attrs_of` states the set once, so
+# the file keeps one statement of what it writes there.
+ATTR_KEYS = ("credit_source", "workspace", "agentSource", "run", "credits",
+             "creditKind", "creditRemainder", STAMP_KEY, "title")
 
 
-def _kiro_sessions(root=None):
+def _kiro_sessions(root=None, stored=None, conn=None):
     """`(RawSessions, with_store)` from the Kiro adapter - the store's one reader.
 
     The adapter (`sources/runtimes/kiro.py`) is asked instead of a second parser
@@ -79,27 +85,60 @@ def _kiro_sessions(root=None):
     the only seam a test needs: `None` means `~/.kiro/sessions`. Its `probe()`
     answers an unavailable store without raising: that answer is the
     `kiro-store-missing` warning, and no session is read.
+
+    `stored` is what makes the pass incremental: the `attrs` the journal already
+    holds per bare `session_id`, so a session whose `kiroModifiedAt` did not move
+    is not re-read. `conn` is the journal connection a caller hands in, and
+    `_stored_attrs` reads the map from it; an explicit `stored` wins.
     """
     from harness.sources.runtimes.kiro import KiroAdapter
 
     instance = KiroAdapter(root=root)
     if not instance.probe().available:
         return [], False
-    return instance.sessions(None), True
+    return instance.sessions(None, stored=_stored_attrs(conn) if stored is None
+                             else stored), True
+
+
+def _stored_attrs(conn):
+    """`{session_id: attrs}` of the stored Kiro rows - the `kiroModifiedAt` source.
+
+    A writer-layer read of the journal's own rows, not a second parser of the
+    store: `attrs_json` is a JSON object column, and a row without one maps to
+    `{}`, which never matches a `lastModifiedAt` and is therefore re-read. No
+    connection means nothing is known, so every session is read.
+    """
+    if conn is None:
+        return {}
+    found = {}
+    for row in conn.execute(
+            "SELECT session_id, attrs_json FROM sessions WHERE runtime = 'kiro'"):
+        try:
+            attrs = json.loads(row[1]) if row[1] else {}
+        except ValueError:
+            attrs = {}
+        found[row[0]] = attrs if isinstance(attrs, dict) else {}
+    return found
 
 
 def _attrs_of(source):
     """The `attrs_json` of a Kiro session row, built from what the adapter read.
 
-    Task 1 writes only the adapter's own provenance keys plus the title. The
-    by-key merge with the stored column (and the `kiroModifiedAt` stamp) is task 2's:
-    `tables.upsert` drops `None` values and carries every column this row does not
-    name, so a stored key survives a pass that does not mention it.
+    The adapter's provenance keys plus the title, and the `kiroModifiedAt` stamp
+    the incremental pass compares (the session's `lastModifiedAt`, which the
+    adapter carries as `ended_at` because the design makes the two one field).
+    The by-key merge with the stored column is `tables.upsert`'s
+    (`JSON_OBJECT_COLUMNS`): a foreign key the row already carries survives this
+    pass, because the payload is merged over what is stored, never written whole.
     """
     attrs = {key: value for key, value in dict(source.attrs or {}).items()
              if value is not None and key in ATTR_KEYS}
     if source.title:
         attrs["title"] = source.title
+    if source.ended_at:
+        # The stamp is the session's own `lastModifiedAt`: the design makes
+        # `ended_at` that field, so no second read and no second name for it.
+        attrs[STAMP_KEY] = source.ended_at
     return json.dumps(attrs, ensure_ascii=False, sort_keys=True) if attrs else None
 
 
@@ -115,6 +154,10 @@ def _kiro_session_row(source):
         "repo": source.repo,
         "models_json": json.dumps([source.model] if source.model else []),
         "purpose": source.title,
+        "agent": source.agent,
+        "role": source.role,
+        "credits": source.credits,
+        "credit_kind": source.credit_kind,
         "started_at": source.started_at or None,
         "ended_at": source.ended_at,
         "join_kind": source.join_kind,
@@ -289,7 +332,7 @@ def _other_rows(args):
     return plan
 
 
-def plan_with_warnings(args, kiro_root=None):
+def plan_with_warnings(args, kiro_root=None, conn=None):
     """`(plan, warnings)` from **one** store read, so the two can never disagree.
 
     The Kiro half comes from `KiroAdapter.sessions()`: one `sessions` row per
@@ -297,17 +340,26 @@ def plan_with_warnings(args, kiro_root=None):
     write zero new rows. `kiro_root` is the adapter's own store override (a test
     fixture); `None` means `~/.kiro/sessions`, and a store that is not there is
     the `kiro-store-missing` warning - no row, no raise.
+
+    `conn` is the journal the plan will be applied to, and it is read for the
+    `kiroModifiedAt` of every stored Kiro row: a session whose file did not move
+    since the previous pass is planned **without a row of its own** - so its
+    `updated_at` does not move and Requirement 1.6 holds - and without its
+    `messages.jsonl` being opened (`design.md`, «Инкрементальность»). `None` means
+    nothing is known and every session is read, which is the first pass.
     """
     plan = _other_rows(args)
-    sources, present = _kiro_sessions(kiro_root)
+    sources, present = _kiro_sessions(kiro_root, conn=conn)
     for source in sources:
+        if getattr(source, "unchanged", False):
+            continue
         plan.append(("sessions", "upsert", _kiro_session_row(source)))
     return plan, ([] if present else [KIRO_STORE_MISSING])
 
 
-def plan_backfill(args, kiro_root=None):
+def plan_backfill(args, kiro_root=None, conn=None):
     """The rows `backfill` would write, as (table, op, values), without writing them."""
-    return plan_with_warnings(args, kiro_root)[0]
+    return plan_with_warnings(args, kiro_root, conn)[0]
 
 
 

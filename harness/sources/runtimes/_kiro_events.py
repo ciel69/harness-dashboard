@@ -35,6 +35,13 @@ SESSION_FILE, MESSAGES_FILE = "session.json", "messages.jsonl"
 # The `payload.type` values that matter to the credit figure.
 USAGE, METADATA = "usage_summary", "session_metadata"
 
+# The `payload.type` values that become spans (section 3.1), beside the kinds they
+# are read as: the event vocabulary belongs to the module that decodes the stream.
+TURN_START, TURN_END = "turn_start", "turn_end"
+TOOL_CALL, TOOL_RESULT = "tool_call", "tool_result"
+PENDING, RESOLVED = "pending_interaction", "interaction_resolved"
+ASSISTANT = "assistant"
+
 # The metadata key whose value is Kiro's own running credit total for the session.
 CREDIT_SPLIT = "creditSplit"
 

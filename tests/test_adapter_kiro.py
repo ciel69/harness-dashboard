@@ -343,5 +343,71 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(spans, [])
 
 
+class AttributionTests(unittest.TestCase):
+    """`metrics-kiro-ingest` task 2: `agent`/`role`/`agentSource` from the marker.
+
+    A dispatch marker is the one place a profile name and a role live; a session
+    started by hand carries only `agentMode`, which is a mode rather than a role.
+    """
+
+    def test_a_marker_names_the_agent_and_carries_the_role(self):
+        """`agent`/`role` are the marker's, `agentSource` says so, `run` is its launch."""
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace, session_dir = _marked_session(tmp)
+            session = one_in(session_dir.parent, session_dir.name)
+
+            self.assertEqual((session.agent, session.role), ("backend", "backend"))
+            self.assertEqual(session.attrs["agentSource"], "marker")
+            self.assertEqual(session.attrs["run"], "run-7", "the marker's own launch")
+
+    def test_without_a_marker_agent_mode_names_the_agent_and_role_is_null(self):
+        """No marker: `agentMode` is the agent, `role` is NULL, `run` names the chat."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session_dir = root / "sess_plain"
+            session_dir.mkdir()
+            (session_dir / "session.json").write_text(
+                json.dumps({"id": "sess_plain", "agentMode": "spec",
+                            "createdAt": "2026-11-22T10:00:00.000Z",
+                            "lastModifiedAt": "2026-11-22T10:10:00.000Z"}),
+                encoding="utf-8")
+            (session_dir / "messages.jsonl").write_text("", encoding="utf-8")
+
+            session = one_in(root, "sess_plain")
+
+            self.assertEqual(session.agent, "spec")
+            self.assertIsNone(session.role, "a role exists only for a dispatch")
+            self.assertEqual(session.attrs["agentSource"], "agentMode")
+            self.assertEqual(session.attrs["run"], "chat:sess_plain")
+
+
+def _marked_session(tmp):
+    """A session directory whose workspace carries a launcher marker; `(ws, dir)`."""
+    workspace = Path(tmp) / "repo"
+    (workspace / ".harness").mkdir(parents=True)
+    (workspace / ".harness" / "dispatch.json").write_text(
+        json.dumps({"dispatchId": "d-20261127091916278-fe9293", "taskKey": "demo/2",
+                    "role": "backend", "agent": "backend", "run": "run-7"}),
+        encoding="utf-8")
+    session_dir = Path(tmp) / "sess_marked"
+    session_dir.mkdir()
+    (session_dir / "session.json").write_text(
+        json.dumps({"id": "sess_marked", "agentMode": "vibe",
+                    "createdAt": "2026-11-22T09:00:00.000Z",
+                    "lastModifiedAt": "2026-11-22T09:30:00.000Z",
+                    "workspacePaths": [str(workspace)]}),
+        encoding="utf-8")
+    (session_dir / "messages.jsonl").write_text("", encoding="utf-8")
+    return workspace, session_dir
+
+
+def one_in(root, name):
+    """The one `RawSession` called `name` under `root`."""
+    adapter(root)
+    sessions = [item for item in REGISTRY["kiro"].sessions(None) if item.id == name]
+    assert sessions, "session %s not listed" % name
+    return sessions[0]
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
