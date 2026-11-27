@@ -59,6 +59,70 @@ RECONCILE_STUCK_SQL = (
     "WHERE id = ? AND status = 'running' AND finished_at IS NOT NULL"
 )
 
+# The warning a pass carries when `~/.kiro/sessions` is not there. A missing store
+# is a fact about this machine, not a failure of the ingest: the requirement says
+# `kiro-store-missing`, no rows, and everything else still processed.
+KIRO_STORE_MISSING = "kiro-store-missing"
+
+# The `attrs_json` keys this task owns: the adapter's own provenance and the
+# session's title. Task 2 adds `agentSource` and `kiroModifiedAt` through this
+# same list, so the file keeps one statement of what it writes there.
+ATTR_KEYS = ("credit_source", "workspace")
+
+
+def _kiro_sessions(root=None):
+    """`(RawSessions, with_store)` from the Kiro adapter - the store's one reader.
+
+    The adapter (`sources/runtimes/kiro.py`) is asked instead of a second parser
+    being written here - the one writer-side edge into `sources`
+    (`tests/test_layering.py`, W8 note). `root` is the adapter's own override and
+    the only seam a test needs: `None` means `~/.kiro/sessions`. Its `probe()`
+    answers an unavailable store without raising: that answer is the
+    `kiro-store-missing` warning, and no session is read.
+    """
+    from harness.sources.runtimes.kiro import KiroAdapter
+
+    instance = KiroAdapter(root=root)
+    if not instance.probe().available:
+        return [], False
+    return instance.sessions(None), True
+
+
+def _attrs_of(source):
+    """The `attrs_json` of a Kiro session row, built from what the adapter read.
+
+    Task 1 writes only the adapter's own provenance keys plus the title. The
+    by-key merge with the stored column (and the `kiroModifiedAt` stamp) is task 2's:
+    `tables.upsert` drops `None` values and carries every column this row does not
+    name, so a stored key survives a pass that does not mention it.
+    """
+    attrs = {key: value for key, value in dict(source.attrs or {}).items()
+             if value is not None and key in ATTR_KEYS}
+    if source.title:
+        attrs["title"] = source.title
+    return json.dumps(attrs, ensure_ascii=False, sort_keys=True) if attrs else None
+
+
+def _kiro_session_row(source):
+    """One `sessions` row of a `RawSession` per the design's «Сессия» table."""
+    return {
+        "id": "kiro:" + source.id,
+        "runtime": "kiro",
+        "session_id": source.id,
+        "origin": source.origin,
+        "dispatch_id": source.dispatch_id,
+        "task_key": source.task_key,
+        "repo": source.repo,
+        "models_json": json.dumps([source.model] if source.model else []),
+        "purpose": source.title,
+        "started_at": source.started_at or None,
+        "ended_at": source.ended_at,
+        "join_kind": source.join_kind,
+        "join_confidence": source.join_confidence,
+        "capability": "transcript",
+        "attrs_json": _attrs_of(source),
+    }
+
 
 def _rows_from_jsonl(path):
     rows = []
@@ -205,8 +269,8 @@ def _state_records(args):
     return found
 
 
-def plan_backfill(args):
-    """The rows `backfill` would write, as (table, op, values), without writing them."""
+def _other_rows(args):
+    """The rows that need no runtime: ledger, overhead and the orca state file."""
     plan = []
     if args.ledger and os.path.exists(args.ledger):
         for row in _rows_from_jsonl(args.ledger):
@@ -225,12 +289,34 @@ def plan_backfill(args):
     return plan
 
 
+def plan_with_warnings(args, kiro_root=None):
+    """`(plan, warnings)` from **one** store read, so the two can never disagree.
+
+    The Kiro half comes from `KiroAdapter.sessions()`: one `sessions` row per
+    session, upserted on `id` (`kiro:<id>`), which is what makes a second pass
+    write zero new rows. `kiro_root` is the adapter's own store override (a test
+    fixture); `None` means `~/.kiro/sessions`, and a store that is not there is
+    the `kiro-store-missing` warning - no row, no raise.
+    """
+    plan = _other_rows(args)
+    sources, present = _kiro_sessions(kiro_root)
+    for source in sources:
+        plan.append(("sessions", "upsert", _kiro_session_row(source)))
+    return plan, ([] if present else [KIRO_STORE_MISSING])
+
+
+def plan_backfill(args, kiro_root=None):
+    """The rows `backfill` would write, as (table, op, values), without writing them."""
+    return plan_with_warnings(args, kiro_root)[0]
+
+
+
 def apply_plan(conn, plan, insert_missing):
     """Write a plan inside one savepoint; a failed write rolls the whole batch back.
 
     Returns the keys it touched, per table, so the command can report the counts.
     """
-    cost_keys, task_keys, dispatch_ids = set(), set(), set()
+    cost_keys, task_keys, dispatch_ids, session_ids = set(), set(), set(), set()
     conn.execute("SAVEPOINT bf")
     try:
         for table, _op, values in plan:
@@ -240,6 +326,9 @@ def apply_plan(conn, plan, insert_missing):
             elif table == "costs":
                 upsert(conn, "costs", values)
                 cost_keys.add(values["key"])
+            elif table == "sessions":
+                upsert(conn, "sessions", values)
+                session_ids.add(values["id"])
             elif table == "dispatches":
                 upsert(conn, "dispatches", values)
                 dispatch_ids.add(values["id"])
@@ -248,7 +337,7 @@ def apply_plan(conn, plan, insert_missing):
         conn.execute("RELEASE bf")
         raise
     conn.execute("RELEASE bf")
-    return task_keys, cost_keys, dispatch_ids
+    return task_keys, cost_keys, dispatch_ids, session_ids
 
 
 def _iso(moment):

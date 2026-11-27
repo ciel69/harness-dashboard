@@ -46,9 +46,14 @@ ALLOWED_EDGES: dict[str, frozenset[str]] = {
     "telemetry": frozenset({"util", "domain", "sources.base", "telemetry"}),
     "app": frozenset({"util", "domain", "sources", "views", "telemetry", "app"}),
     # W8: the writer is its own layer and imports nothing but itself and `util`.
-    # It is not `app`: it may not reach views, sources or the HTTP transport, and
+    # It is not `app`: it may not reach views or the HTTP transport, and
     # it opens the journal for writing, which no other layer is allowed to do.
-    "journal_writer": frozenset({"util", "journal_writer"}),
+    # metrics-kiro-ingest 1: one read-only edge into `sources`, for one module -
+    # `backfill.plan_backfill` writes the `sessions` rows a runtime adapter read
+    # (`KiroAdapter.sessions()`), and the alternative is a second store parser
+    # inside the writer. `sources` never imports `journal_writer`, so the edge is
+    # acyclic; nothing else in the layer may use it.
+    "journal_writer": frozenset({"util", "sources", "journal_writer"}),
     # W5b: the selftests exercise the whole package - a check builds a `Snapshot`
     # through `app/payload.py`, reads a source through its adapter and renders the
     # blocks the page renders - so the layer reaches everything it tests. It is

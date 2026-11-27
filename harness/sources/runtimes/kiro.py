@@ -253,6 +253,7 @@ def _raw_session(directory):
         agent=text(row.get("agentMode")),
         model=text(row.get("modelId")),
         repo=joined["repo"],
+        title=text(row.get("title")),
         task_key=joined["task_key"],
         dispatch_id=joined["dispatch_id"],
         credits=credit_value,
