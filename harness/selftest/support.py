@@ -325,17 +325,26 @@ def scan_specs(repos, spec_dirs=SPEC_DIRS, cache=None):
     return result.data, [problem.render() for problem in result.problems]
 
 
-def _built_payload(paths, cache=None, now=None):
+# The blocks the `summary` line of `--selftest` reads: the counts, the two
+# percentiles, the violation total and the credits. The four section blocks that
+# came with `metrics-sections` are not among them - `summary.agents` alone builds
+# the 81 roles and their profiles in 12 s and `summary.sessions` walks the store in
+# 10 s, which is most of the design's 60 s budget for a line that never prints them.
+SUMMARY_BLOCKS = ("meta.shell", "overview.kpi", "overview.violations",
+                  "overview.money", "overview.trend", "overview.activity",
+                  "overview.specs", "projects.list")
+
+
+def _built_payload(paths, cache=None, now=None, blocks=SUMMARY_BLOCKS):
     """The block document for a check, built exactly as `--dump-state` builds it.
 
-    Every block is collected once and merged (`harness/app/blocks/dump.py`) - the
-    very function the CLI dumps with - so a property is checked on the document a
-    client is served rather than on a second copy of the assembly. The dump is
-    closed (`allowRun` false): a selftest is not a server. `now` is the dump
-    clock, and `cache` is accepted for the call shape its readers had; the block
-    reads own their own cache.
+    Every named block is collected once and merged (`harness/app/blocks/dump.py`) -
+    the very function the CLI dumps with - so a property is checked on the document
+    a client is served rather than on a second copy of the assembly. `blocks`
+    defaults to the seven the summary line reads; a check that needs a section hands
+    its ids in. The dump is closed (`allowRun` false): a selftest is not a server.
     """
-    return dump_blocks(dict(paths), now=now)
+    return dump_blocks(dict(paths), now=now, blocks=blocks)
 
 
 # `rate_at` is re-exported: the pricing and spend groups compute their expected
