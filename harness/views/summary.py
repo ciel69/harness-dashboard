@@ -130,7 +130,8 @@ def build_summary(snapshot, overhead, spec_items, spec_problems=None, now=None,
             snapshot, spend, [bucket["start"] for bucket in state["days"]], now,
             rows=rows),
         "tokens": state["tokens"],
-        "sessions": sessions_view.build_sessions_block(snapshot.session_facts),
+        "sessions": sessions_view.build_sessions_block(
+            snapshot.session_facts, snapshot.journal_sessions),
         # Per project off the snapshot; `account` and `ccusage` are its reads (2.3).
         "spendByProject": spend_project_view.build_block(
             session_rows, money.get("confirmedRub"),
