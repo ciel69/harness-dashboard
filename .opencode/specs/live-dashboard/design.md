@@ -146,6 +146,9 @@ pages/<name>/index.ts             route.blocks по таблице «Мигра�
 | `agents.summary` | `summary.agents` | profiles, journal, sessionFacts, journalSessions | minute | нет | нет | agents |
 | `stall.summary` | `summary.stall` | journal | minute | нет | нет | overview |
 | `kiro.summary` | `summary.kiro` | journalSessions, journal, ledger, overhead, pricing | minute | нет | нет | agents |
+| `budget.summary` | `summary.specBudget` | ledger, specRuns | minute | нет | нет | projects |
+
+> Строка `budget.summary` добавлена спекой `spec-budget` (задача 2): полная цена спеки — задачи (`ledger`), параллельная оценка кредитов тех же строк и стоимость кондуктора из маркера прогона (`specRuns`, файл `harness-spec-runs.jsonl`, который пишет `spec-run`); три части разбивают непересекающиеся множества сессий, поэтому складываются, а не дублируются. Идентификатор блока — `budget.summary` (грамматика реестра допускает только `[a-z]+` в области), путь документа — `summary.specBudget`. `clock="minute"` — окно прогона и открытый маркер двигаются с часами.
 
 > Строка `sessions.summary` добавлена спекой `metrics-sections` (задача 1) и `metrics-caller` (задачи 1-2): секция `summary.sessions` осталась без владельца после удаления снимка, и её публикует отдельный блок с двумя чтениями `sessionFacts`/`journalSessions`.
 

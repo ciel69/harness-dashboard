@@ -37,7 +37,7 @@ from harness.sources import account as account_source, evals as evals_source, \
     journal as journal_source, ledger as ledger_source, orca as orca_source, \
     overhead as overhead_source, pricing as pricing_source, profiles as profiles_source, \
     reviews as reviews_source, rules as rules_source, sessions as sessions_source, \
-    specs_on_disk as specs_source
+    spec_runs as spec_runs_source, specs_on_disk as specs_source
 from harness.sources.base import file_fingerprint
 from harness.sources.journal import DB_FILE
 from harness.sources.external import ccusage as ccusage_source
@@ -50,7 +50,7 @@ from harness.views.state import Snapshot, _flatten
 LABELS = ("paths", "ledger", "rules", "reviews", "evals", "overhead",
           "dispatches", "repos", "specs", "pricing", "account", "orcaKeys",
           "journal", "sessions", "sessionFacts", "ccusage", "eval-tasks",
-          "build-root", "profiles", "journalSessions")
+          "build-root", "profiles", "journalSessions", "specRuns")
 
 # A label's fingerprint includes the fingerprints of the labels it is computed
 # from, so a block that needs `journal` also sees a ledger edit (`journal` is
@@ -143,11 +143,11 @@ class Reads:
     # -- paths -------------------------------------------------------------- #
 
     def resolved_paths(self):
-        """The path map with the three optional files filled in, as `assemble` does."""
+        """The path map with the optional files filled in, as `assemble` does."""
         state_dir = self.paths.get("state_dir") or ""
         resolved = dict(self.paths)
         for key, name in (("pricing", PRICING_FILE), ("account", ACCOUNT_FILE),
-                          ("db", DB_FILE)):
+                          ("db", DB_FILE), ("specRuns", spec_runs_source.SPEC_RUNS_FILE)):
             if not resolved.get(key):
                 resolved[key] = os.path.join(state_dir, name)
         return resolved
@@ -195,8 +195,7 @@ class Reads:
             return profiles_source.fingerprint(self.repo_root, self.kiro_dir)
         if label == "journalSessions":
             # The journal's `MAX(events.id)` plus file fingerprint, as `journal` keys.
-            return (journal_source.fingerprint(paths["db"]),
-                    file_fingerprint(paths["db"]))
+            return (journal_source.fingerprint(paths["db"]), file_fingerprint(paths["db"]))
         source = _FILE_SOURCES.get(label)
         if source is None:
             raise KeyError("unknown read label: %s" % label)
@@ -278,8 +277,7 @@ class Reads:
             return ReadResult(profiles_source.load_profiles(
                 self.repo_root, self.kiro_dir, cache=self.cache).data, ())
         if label == "journalSessions":
-            return ReadResult(journal_source.read_journal_sessions(
-                self.resolved_paths()["db"]), ())
+            return ReadResult(journal_source.read_journal_sessions(self.resolved_paths()["db"]), ())
         return _rendered(_FILE_SOURCES[label][1](self))
 
     def _read_journal(self):
@@ -363,6 +361,7 @@ class Reads:
             proposals=None,
             profiles=data.get("profiles") or dict(EMPTY_PROFILES),
             journal_sessions=data.get("journalSessions") or dict(EMPTY_JOURNAL_SESSIONS),
+            spec_runs=data.get("specRuns") or {"runs": [], "warnings": []},
         )
 
 
@@ -389,6 +388,8 @@ _FILE_SOURCES = {
         reads.cache, reads.resolved_paths()["orca"])),
     "orcaKeys": (orca_source.fingerprint, lambda reads: orca_source.load_orca_task_keys(
         reads.cache, reads.resolved_paths()["orca"])),
+    "specRuns": (spec_runs_source.fingerprint, lambda reads: spec_runs_source.read_spec_runs(
+        reads.cache, reads.resolved_paths()["specRuns"])),
 }
 
 

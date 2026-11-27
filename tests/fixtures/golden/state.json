@@ -6205,7 +6205,7 @@
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 19724,
+              "bytes": 20580,
               "description": "Orca execution orchestrator: turns an approved spec (or a plain task) into a wave DAG, runs one worker per worktree, gates diffs, merges in dependency order and closes worktrees. Does not write code or specs.",
               "model": "deepseek/deepseek-flash",
               "path": "opencode.jsonc:agents.conductor",
@@ -8796,15 +8796,99 @@
             "profile": "plusvibe/deepseek-v4.1-flash-1017",
             "used": "plusvibe/deepseek-v4.1-flash-1017"
           },
+          "name": "spec-analyze",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 2017,
+              "description": "Pre-gate consistency pass on a Kiro spec: traceability both ways, contracts, negative cases, vocabulary. Read-only, cheap, runs before spec-check/spec-oracle so the paid gate judges design instead of bookkeeping.",
+              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "path": "opencode.jsonc:agents.spec-analyze",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/deepseek-v4.1-flash-1017"
+            ],
+            "profile": "plusvibe/deepseek-v4.1-flash-1017",
+            "used": "plusvibe/deepseek-v4.1-flash-1017"
+          },
           "name": "spec-check",
           "p50Minutes": null,
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 2616,
+              "bytes": 2804,
               "description": "Routine spec gate on DeepSeek V4.1 Flash for small and medium specs: mechanical completeness check, no design judgement. Escalates to spec-oracle when the spec touches contracts, money, auth, migrations or concurrency.",
               "model": "plusvibe/deepseek-v4.1-flash-1017",
               "path": "opencode.jsonc:agents.spec-check",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/deepseek-v4.1-flash-1017"
+            ],
+            "profile": "plusvibe/deepseek-v4.1-flash-1017",
+            "used": "plusvibe/deepseek-v4.1-flash-1017"
+          },
+          "name": "spec-converge",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 1990,
+              "description": "Post-merge conformance pass: compares the merged code against the spec and returns appended tasks for real gaps. Read-only; the conductor appends, never the agent.",
+              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "path": "opencode.jsonc:agents.spec-converge",
               "skills": [],
               "source": "opencode"
             }
@@ -8843,7 +8927,7 @@
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 1143,
+              "bytes": 1329,
               "description": "Legacy PlusVibe fallback for the spec gate. Not used by default: the gate runs on Kiro via `orca-orch.ps1 spec -Model claude-opus-5.5`. Kept only for when Kiro is unavailable.",
               "model": "plusvibe/claude-opus-5.5",
               "path": "opencode.jsonc:agents.spec-oracle",
@@ -9822,6 +9906,38 @@
         "unknown": 6
       },
       "warnings": []
+    },
+    "specBudget": {
+      "items": [
+        {
+          "conductorRub": null,
+          "conductorStatus": "unmarked",
+          "gates": null,
+          "merged": 3,
+          "perMergeRub": 0.0,
+          "provenance": {
+            "conductor": "unmarked",
+            "credits": "estimate",
+            "tasks": "ledger"
+          },
+          "repo": "demo-showcase",
+          "runningSince": null,
+          "spec": "demo-green",
+          "tasksCreditsRub": 0.0,
+          "tasksRub": 0.0,
+          "totalComplete": false,
+          "totalRub": 0.0
+        }
+      ],
+      "totals": {
+        "conductorRub": null,
+        "tasksCreditsRub": 0.0,
+        "tasksRub": 0.0,
+        "totalRub": 0.0
+      },
+      "warnings": [
+        "spec-unmarked"
+      ]
     },
     "specs": [
       {
