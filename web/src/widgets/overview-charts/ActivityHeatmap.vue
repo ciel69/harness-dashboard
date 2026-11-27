@@ -104,14 +104,20 @@ function chooseMetric(next: ActivityMetric): void {
   }
 }
 
+/** The blocks that carry the calendar's own numbers (requirement 5.9). */
+const ACTIVITY_BLOCK = "overview.activity";
+const TREND_BLOCK = "overview.trend";
+
 /** The `summary` block as a record, or null. */
 function summaryOf(): Record<string, unknown> | null {
   const summary = store.data?.["summary"];
   return summary !== null && typeof summary === "object" ? (summary as Record<string, unknown>) : null;
 }
 
-const activity = computed<unknown>(() => summaryOf()?.["activity"]);
-const spend = computed<unknown>(() => summaryOf()?.["spend"]);
+const activity = computed<unknown>(() =>
+  store.has([ACTIVITY_BLOCK]) ? summaryOf()?.["activity"] : undefined,
+);
+const spend = computed<unknown>(() => (store.has([TREND_BLOCK]) ? summaryOf()?.["spend"] : undefined));
 
 /** True when the visitor asked for fewer animations; read per option build. */
 function reducedMotion(): boolean {

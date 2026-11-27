@@ -9,13 +9,33 @@
 //
 // What the shell knows about the board is exactly what its own chrome needs:
 //
-//   * the load-error banner - a failed read is reported over the last good
-//     board, never instead of it (`app.loadError`);
+//   * the boot-stale banner - the page was painted from the inlined boot block
+//     and the live frames have not caught up yet (`app.bootStale`, with the
+//     age); it blocks nothing and comes down on the first live frame of every
+//     block the page subscribed to (requirement 4.6);
+//   * the load-error banner - a failed `/api/state` read is reported over the
+//     last good board, never instead of it (`app.loadError`), and only on the
+//     routes that still read it;
 //   * the build banner - `summary.build.status !== 'ok'` names the command
 //     that fixes it (`build.stale` / `build.missing`), and never blocks the
 //     pages: the `<RouterView>` renders whatever the board says;
-//   * the source-warnings line - the payload's own `warnings[]`, first four
-//     spelled out and a count for the rest, the legacy sentence as is.
+//   * the source-warnings line - the union of the subscribed blocks' own
+//     warnings (requirement 5.4), first four spelled out and a count for the
+//     rest, the legacy sentence as is.
+//
+// **Where the page's data comes from is the page's own declaration.** A slice
+// that declares `route.blocks` (requirement 5.1) is on `/api/live`: this shell
+// subscribes `meta.shell` plus those ids through `useLiveBlocks`, and the
+// route's frames reach the store. A slice that declares none is still on
+// `/api/state`, and the shell reads the whole board with `loadAll()` as it
+// always did - until task 20 removes that branch. `blocks: []` is a page whose
+// data is `/api/otel/*`: `meta.shell` only, and no board read at all
+// (requirement 5.7).
+//
+// `useRealtime` (the SSE channel the un-migrated pages still hear) gets a view
+// of the store whose `loadAll`/`refreshSections` do nothing on a migrated
+// route: a frame on the old channel must not drag a live page back to
+// `/api/state`.
 //
 // Every read of the board goes through the store's guards, so a golden
 // payload whose blocks are the `<volatile>` sentinel - or absent, or of the
@@ -23,18 +43,20 @@
 // The status dot, the generated-at stamp and the freshness lines belong to
 // the views that own those numbers; the shell does not half-draw them.
 
-import { computed, onMounted } from "vue";
+import { computed, effectScope, onMounted, onUnmounted, watch } from "vue";
 import { useRoute } from "vue-router";
 
-import { useAppState } from "@/entities/app-state";
+import { bootAgeMs, bootStale, useAppState } from "@/entities/app-state";
 import { LangSwitch } from "@/features/lang-switch";
+import { liveIdsFor, useLiveBlocks } from "@/features/live";
 import { useRealtime } from "@/features/realtime";
 import { t } from "@/shared/i18n";
 
-import { collectTabs, pageModules } from "./router";
+import { collectTabs, pageModules, type PageModules } from "./router";
 
 /** The tab strip, collected once per mount from the page slices on disk. */
-const tabs = collectTabs(pageModules());
+const pages: PageModules = pageModules();
+const tabs = collectTabs(pages);
 
 /** The one tab panel the routed view owns; the tabs address it. */
 const VIEW_ID = "app-view";
@@ -42,12 +64,85 @@ const VIEW_ID = "app-view";
 const board = useAppState();
 const route = useRoute();
 
+/**
+ * The blocks the open route declares, or `undefined` for a page that has not
+ * migrated: `route.blocks` is the page slice's own statement (requirement 5.1),
+ * carried on the route record nothing else reads.
+ */
+function blocksOf(name: unknown): string[] | undefined {
+  if (typeof name !== "string") return undefined;
+  for (const page of Object.values(pages)) {
+    if (page.route.name === name) return page.route.blocks;
+  }
+  return undefined;
+}
+
+const routeBlocks = computed(() => blocksOf(route.name));
+/** Whether the open page is on `/api/live` (it declares `blocks`, even `[]`). */
+const isLive = computed(() => routeBlocks.value !== undefined);
+/** The full id set the open route wants: `meta.shell` plus its own blocks. */
+const ids = computed(() => liveIdsFor(routeBlocks.value));
+
+// The socket is created on the first `sync()`, never in setup: the contract is
+// that no `new WebSocket` - and no `fetch` - happens before the first render
+// commit (requirement 4.5). `immediate: false` holds it back; `onMounted` below
+// is where the first commit has happened (`main.ts` mounts after the boot).
+const live = useLiveBlocks(() => ids.value, { immediate: false });
+
+/**
+ * `useRealtime`'s view of the store: on a migrated route its reads are no-ops,
+ * so an SSE frame cannot pull a live page back onto `/api/state`.
+ */
+const realtimeBoard = {
+  loadAll: (): Promise<boolean> => (isLive.value ? Promise.resolve(false) : board.loadAll()),
+  refreshSections: (names: readonly string[]): Promise<boolean> =>
+    isLive.value ? Promise.resolve(false) : board.refreshSections(names),
+};
+
+/**
+ * The old SSE channel is opened only for the pages that still read it (the
+ * ones that declare no `blocks`). A migrated route has its frames on the
+ * socket, so keeping a second stream open would be a second connection doing
+ * nothing (requirement 5.7). `useRealtime`'s `stop()` is final, so entering a
+ * legacy route after a live one creates a fresh channel.
+ */
+let realtime: ReturnType<typeof useRealtime> | null = null;
+let disposeRealtime: (() => void) | null = null;
+
+function syncRealtime(): void {
+  if (typeof EventSource === "undefined") return;
+  if (isLive.value) {
+    realtime?.stop();
+    realtime = null;
+    return;
+  }
+  if (realtime !== null) return;
+  const scope = effectScope();
+  scope.run(() => {
+    realtime = useRealtime(realtimeBoard);
+  });
+  disposeRealtime = () => {
+    realtime?.stop();
+    realtime = null;
+    scope.stop();
+  };
+}
+
 /** `/api/state` could not be read: the server's own message, or its status line. */
 const loadError = computed(() => board.error);
 
-/** The payload's own warnings, as the legacy warn banner spelled them. */
+/** The warnings the chrome lists: the subscribed blocks' own, deduplicated. */
+const warningList = computed<unknown[]>(() =>
+  isLive.value ? board.warnings(ids.value) : board.asArray(board.data?.warnings),
+);
+
+/**
+ * The payload's own warnings, as the legacy warn banner spelled them
+ * (requirement 5.4): the union of the subscribed blocks' warnings, counted
+ * once each, the first four spelled out and the rest as a `… N more` line.
+ */
 const warningsLine = computed<string | null>(() => {
-  const list = board.asArray(board.data?.warnings);
+  const list = warningList.value;
   if (list.length === 0) return null;
   const head = list.slice(0, 4).map((item) => String(item)).join("\n");
   const more = list.length > 4 ? `\n${t("app.more", { n: list.length - 4 })}` : "";
@@ -85,23 +180,59 @@ const buildBanner = computed<string | null>(() => {
   return t("build.missing");
 });
 
+/**
+ * The boot-stale line: shown while the inlined boot block is older than the
+ * server's own 300 s mark, or while a block the page subscribed to is still the
+ * boot version the server flagged stale (requirement 4.6). It blocks nothing -
+ * the pages draw from whatever the store holds - and it comes down as the live
+ * frames replace each block.
+ */
+const bootStaleLine = computed<string | null>(() => {
+  const boot = board.boot;
+  const states = board.blockStates;
+  const order = ids.value;
+  const now = Date.now();
+  if (!bootStale(boot, states, order, now)) return null;
+  const seconds = Math.round(bootAgeMs(boot?.builtAt ?? "", now) / 1000);
+  return t("app.bootStale", { age: Number.isFinite(seconds) ? seconds : 0 });
+});
+
 /** The id of the tab that names the current view, for the panel's label. */
 const panelLabelledBy = computed(() =>
   route.name === undefined ? undefined : `tab-${String(route.name)}`,
 );
 
-// The live channel (`features/realtime` owns the frame-to-read mapping) is an
-// enhancement, not a dependency: a host without `EventSource` - a test
-// runner, a very old browser - still gets the full board, it just stops
-// refreshing on its own. Where a channel exists, it is opened and will be
-// closed by the scope's dispose, exactly as the feature's contract says.
-if (typeof EventSource !== "undefined") {
-  useRealtime(board);
+/**
+ * What the open route does now: subscribe its id set (a no-op difference for
+ * the blocks two routes share), and read the old board only where the page has
+ * not migrated.
+ */
+function followRoute(): void {
+  // The router resolves its first route asynchronously (`main.ts` mounts after
+  // `isReady`), so an unresolved name is not a legacy page - it is no answer
+  // yet, and nothing is read or subscribed on a guess.
+  if (route.name === undefined) return;
+  if (!isLive.value) void board.loadAll();
+  syncRealtime();
+  live.sync();
 }
 
+// A navigation is a new id set: the difference is subscribed, the dropped ids
+// are unsubscribed, and a legacy page gets its board read. `flush: "post"` is
+// the contract with the first paint: the route's frames are asked for only
+// after its render has committed (requirement 4.5 - no socket before paint).
+// The first run is left to `onMounted`, so no request or socket precedes it.
+watch(() => route.name, followRoute, { flush: "post" });
+
 onMounted(() => {
-  // The shell reads the board once, for every view; the pages read the store.
-  void board.loadAll();
+  // The first commit has happened (the boot block was applied before mount):
+  // only now does the page's data start arriving.
+  followRoute();
+});
+
+onUnmounted(() => {
+  disposeRealtime?.();
+  disposeRealtime = null;
 });
 </script>
 
@@ -115,6 +246,7 @@ onMounted(() => {
     </div>
   </header>
 
+  <div v-if="bootStaleLine" class="banner banner-warn" data-boot-stale>{{ bootStaleLine }}</div>
   <div v-if="loadError" class="banner banner-error">{{ t("app.loadError", { msg: loadError }) }}</div>
   <div v-if="warningsLine" class="banner banner-warn">{{ warningsLine }}</div>
   <div v-if="buildBanner" class="banner banner-warn">{{ buildBanner }}</div>

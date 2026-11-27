@@ -7,7 +7,11 @@
 
   A payload without `summary.efficiency` is the empty chart with its own
   sentence, never an exception, while the stat row under the chart stays
-  alive: the stats read the day-level series, not the block.
+  alive: the stats read the day-level series, not the block. Each figure is
+  read through the block whose `carries` names it (`overview.trend` for the
+  days and spend, `overview.kpi` for the rework share, `overview.money` for
+  the per-merge bill), so a block that never arrived dashes its own cells and
+  never blanks a sibling's.
 -->
 <template>
   <section class="panel efficiency" data-widget="efficiency">
@@ -62,10 +66,30 @@ const props = defineProps<EfficiencyTrendProps>();
 
 const store = useAppState();
 
+/** The block that carries the day axis and the spend days. */
+const TREND_BLOCK = "overview.trend";
+/** The block that carries `summary.fixShare` (the rework-share stat). */
+const KPI_BLOCK = "overview.kpi";
+/** The block that carries `summary.cost` (the per-merge bill and coverage). */
+const MONEY_BLOCK = "overview.money";
+
 /** The `summary` block as a record, or null. */
 function summaryOf(): Record<string, unknown> | null {
   const summary = store.data?.["summary"];
   return summary !== null && typeof summary === "object" ? (summary as Record<string, unknown>) : null;
+}
+
+/**
+ * A `summary` path only when the block whose `carries` names it has arrived
+ * (requirement 5.9). The panel draws three blocks' figures: the day axis and
+ * spend days (`overview.trend`), the rework share (`overview.kpi`) and the
+ * per-merge bill (`overview.money`). Each read goes through its own block, so a
+ * missing trend block leaves the spend-derived cells at the dash while the two
+ * money cells still answer from the blocks that did arrive - and a missing
+ * money block never borrows the trend's number.
+ */
+function carriedBy(blockId: string, path: string): unknown {
+  return store.has([blockId]) ? summaryOf()?.[path] : undefined;
 }
 
 /** True when the visitor asked for fewer animations; read per option build. */
@@ -73,13 +97,19 @@ function reducedMotion(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-const summary = computed(summaryOf);
-const reading = computed(() => efficiencyReadingOf(summary.value?.["efficiency"]));
-const stats = computed(() => efficiencyStatsOf(summary.value));
+const reading = computed(() => efficiencyReadingOf(summaryOf()?.["efficiency"]));
+const stats = computed(() =>
+  efficiencyStatsOf({
+    spend: carriedBy(TREND_BLOCK, "spend"),
+    days: carriedBy(TREND_BLOCK, "days"),
+    fixShare: carriedBy(KPI_BLOCK, "fixShare"),
+    cost: carriedBy(MONEY_BLOCK, "cost"),
+  }),
+);
 
 /** The day axis the trend shares with the spend chart, and the day facts. */
-const axis = computed(() => efficiencyDaysOf(summary.value?.["spend"], summary.value?.["days"]));
-const facts = computed(() => trendFactsOf(summary.value?.["days"]));
+const axis = computed(() => efficiencyDaysOf(carriedBy(TREND_BLOCK, "spend"), carriedBy(TREND_BLOCK, "days")));
+const facts = computed(() => trendFactsOf(carriedBy(TREND_BLOCK, "days")));
 
 const texts = computed<TrendTexts>(() => ({
   breakLabel: t("eff.breakLabel"),

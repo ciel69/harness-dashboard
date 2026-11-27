@@ -56,8 +56,15 @@ const props = defineProps<SpendChartProps>();
 
 const store = useAppState();
 
+/** The block that carries `summary.spend`; the widget waits for it. */
+const SPEND_BLOCK = "overview.trend";
+
 /** The `summary.spend` block as the payload carried it, or `undefined`. */
 const spend = computed<unknown>(() => {
+  // `store.has` is the page's presence test (requirement 5.9): a block that has
+  // not arrived (neither the boot nor a frame) leaves the chart in its own
+  // empty state instead of drawing a half-board.
+  if (!store.has([SPEND_BLOCK])) return undefined;
   const summary = store.data?.["summary"];
   if (summary === null || typeof summary !== "object") return undefined;
   return (summary as Record<string, unknown>)["spend"];

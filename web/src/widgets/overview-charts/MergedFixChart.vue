@@ -66,8 +66,12 @@ const store = useAppState();
 /** The legacy default: the weekly view opens first. */
 const grain = ref<FixGrain>("week");
 
+/** The block that carries the ledger's day/week buckets (requirement 5.9). */
+const TREND_BLOCK = "overview.trend";
+
 /** The `summary` block as a record, or null. */
 function summaryOf(): Record<string, unknown> | null {
+  if (!store.has([TREND_BLOCK])) return null;
   const summary = store.data?.["summary"];
   return summary !== null && typeof summary === "object" ? (summary as Record<string, unknown>) : null;
 }

@@ -34,8 +34,12 @@ const props = defineProps<ViolationsChartProps>();
 
 const store = useAppState();
 
+/** The block that carries the violation counts (requirement 5.9). */
+const VIOLATIONS_BLOCK = "overview.violations";
+
 /** The `summary` block as a record, or null. */
 function summaryOf(): Record<string, unknown> | null {
+  if (!store.has([VIOLATIONS_BLOCK])) return null;
   const summary = store.data?.["summary"];
   return summary !== null && typeof summary === "object" ? (summary as Record<string, unknown>) : null;
 }

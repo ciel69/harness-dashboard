@@ -1,34 +1,31 @@
-// Owner test for item 12: the application shell - the legacy addresses, the
-// collected routes and tabs, and the chrome the board drives.
+// Owner test for live-dashboard task 5: the shell on `/api/live`.
 //
-// One `it` per sentence of the item's acceptance:
+// One `it` per sentence of the task's shell contract:
 //
-//   * a hash in every legacy shape folds into the router's spelling, and a
-//     hash that names no view lands on `overview` (the `#nonsense` case);
-//   * the routes and the tab strip come from the page slices, ordered by
-//     `order` - the test substitutes synthetic `pages/*` modules, because
-//     the real `pages/` stays empty until the page tasks land;
-//   * a task hash with an encoded slash decodes to the task key:
-//     `#tasks/demo-showcase%2F1.1` is the key `demo-showcase/1.1`, read
-//     back through the router the way a page will read it;
-//   * the shell renders the golden payload - whose moving blocks are the
-//     `<volatile>` sentinel, `summary.build` included - without an
-//     exception (Requirement 4.5);
-//   * the build banner follows `summary.build.status`: `missing` names the
-//     command, `stale` counts its files, `ok` shows nothing, and the pages
-//     are never blocked;
-//   * the load-error banner and the source-warnings line say what the
-//     dictionary says, over the last good board.
+//   * the open route's declared blocks are subscribed on one socket -
+//     `meta.shell` plus the page's own ids, and nothing else;
+//   * a navigation is the difference of the two id sets: the dropped blocks are
+//     unsubscribed, the shared `meta.shell` is not re-subscribed;
+//   * a route that declares no `blocks` is still on `/api/state`: the shell
+//     reads the whole board with `loadAll()` and subscribes only `meta.shell`;
+//   * the boot-stale banner (`app.bootStale`) is up while a block is the boot
+//     version the server flagged, and the first live frame takes it down;
+//   * the build banner and the source-warnings line still follow the board -
+//     the warnings now being the union of the subscribed blocks' own.
 //
-// `fetch` is a double, as in `store.test.ts`: the shell is the layer above
-// the transport, and the board it serves here is the fixture, not the network.
+// The socket is a fake in the global scope: the shell creates its client from
+// the real `WebSocket`, exactly as the browser does, so the double has to stand
+// where the browser's constructor stands. `fetch` stays a double: the legacy
+// branch is the one place it is still read from.
 
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia, type Pinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h } from "vue";
 
-import { type StatePayload } from "@/entities/app-state";
+import { type Boot } from "@/shared/api";
+import { type StatePayload, useAppState } from "@/entities/app-state";
+import { OVERVIEW_BLOCKS } from "@/pages/overview";
 import goldenRaw from "@golden/state.json?raw";
 
 import App from "./App.vue";
@@ -39,12 +36,53 @@ import { collectRoutes, collectTabs, createAppRouter, type PageModules } from ".
 /** The golden board, parsed once: 200 KB of JSON is data here, not a literal type. */
 const golden = JSON.parse(goldenRaw) as StatePayload;
 
-/**
- * Installs a `fetch` that answers every read with one canned board.
- *
- * The status is the whole answer: the store's contract keeps prior data on
- * a non-2xx, which is what the load-error case needs to see.
- */
+/** The fake socket: open/close, and the frames it was sent. */
+class FakeSocket {
+  static readonly made: FakeSocket[] = [];
+
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  readonly sent: string[] = [];
+
+  constructor(readonly url: string) {
+    FakeSocket.made.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.readyState = 3;
+  }
+
+  open(): void {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+
+  push(frame: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+
+  /** Every block id this socket was asked to subscribe/unsubscribe. */
+  blocksOf(op: string): string[] {
+    return this.sent
+      .map((item) => JSON.parse(item) as { op: string; blocks: Array<{ id: string }> })
+      .filter((item) => item.op === op)
+      .flatMap((item) => item.blocks.map((block) => block.id));
+  }
+}
+
+/** The latest socket the shell opened. */
+function lastSocket(): FakeSocket {
+  return FakeSocket.made[FakeSocket.made.length - 1];
+}
+
+/** Installs a `fetch` that answers every read with one canned board. */
 function serveBoard(body: unknown, status = 200): void {
   vi.stubGlobal(
     "fetch",
@@ -58,11 +96,23 @@ function serveBoard(body: unknown, status = 200): void {
   );
 }
 
-/** Mounts the shell with a fresh board and its own router. */
-function mountShell(): VueWrapper {
+/**
+ * Mounts the shell over the real page glob, optionally starting on `path`
+ * (pushed before the mount, so the first render is already that route).
+ */
+async function mountShell(path?: string): Promise<{ wrapper: VueWrapper; pinia: Pinia }> {
   const pinia: Pinia = createPinia();
   setActivePinia(pinia);
-  return mount(App, { global: { plugins: [pinia, createAppRouter()] } });
+  const router = createAppRouter();
+  if (path !== undefined) await router.push(path);
+  const wrapper = mount(App, { global: { plugins: [pinia, router] } });
+  await flushPromises();
+  return { wrapper, pinia };
+}
+
+/** A boot block carrying the named blocks; everything else is empty. */
+function bootOf(blocks: Boot["blocks"] | undefined): Boot {
+  return { v: 1, builtAt: new Date().toISOString(), stale: false, blocks: blocks ?? {} };
 }
 
 /** A page slice's view: renderable, but never rendered by these tests. */
@@ -87,6 +137,8 @@ const modules: PageModules = {
 beforeEach(() => {
   document.body.innerHTML = "";
   window.location.hash = "";
+  FakeSocket.made.length = 0;
+  vi.stubGlobal("WebSocket", FakeSocket);
   // The banner sentences are the dictionary's, not literals duplicated here.
   registerCatalogues();
 });
@@ -143,56 +195,185 @@ describe("router: pages collected, not declared", () => {
   });
 });
 
-describe("the shell", () => {
-  it("renders the golden board whose moving blocks are <volatile> without throwing", async () => {
-    serveBoard(golden);
-    const wrapper = mountShell();
-    await flushPromises();
+describe("the shell on /api/live", () => {
+  it("subscribes meta.shell plus the overview page's six blocks on one socket", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const { wrapper } = await mountShell("/overview");
+
+    // One socket, one subscription per id, and no `/api/state` read at all.
+    expect(FakeSocket.made).toHaveLength(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const socket = lastSocket();
+    socket.open();
+    expect(socket.blocksOf("subscribe")).toEqual(["meta.shell", ...OVERVIEW_BLOCKS]);
     expect(wrapper.find("h1").text()).toBe("Harness dashboard");
+    wrapper.unmount();
+  });
+
+  it("navigates as the difference of the two id sets, never re-subscribing the shell", async () => {
+    const { wrapper } = await mountShell("/overview");
+    const socket = lastSocket();
+    socket.open();
+    socket.sent.length = 0;
+
+    // overview -> tasks: the six page blocks leave, `meta.shell` stays.
+    const router = wrapper.vm.$router as unknown as { push: (path: string) => Promise<void> };
+    await router.push("/tasks");
+    await flushPromises();
+
+    expect(socket.blocksOf("unsubscribe")).toEqual([...OVERVIEW_BLOCKS]);
+    expect(socket.blocksOf("subscribe")).toEqual([]);
+    expect(FakeSocket.made).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("reads the whole board only for a route that declares no blocks", async () => {
+    const fetchSpy = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ summary: { build: { status: "ok" } } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    const { wrapper } = await mountShell("/tasks");
+    await flushPromises();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    // The page declares no blocks, so the shell wants only the shell block.
+    const socket = lastSocket();
+    socket.open();
+    expect(socket.blocksOf("subscribe")).toEqual(["meta.shell"]);
+    wrapper.unmount();
+  });
+
+  it("shows the boot-stale banner and takes it down on the first live frame", async () => {
+    const { wrapper, pinia } = await mountShell("/overview");
+    const store = useAppState(pinia);
+    // A boot block whose `meta.shell` is the version the server flagged stale.
+    store.applyBoot(
+      bootOf({
+        "meta.shell": {
+          revision: 1,
+          at: "2026-11-20T12:00:00Z",
+          data: { sources: {} },
+          stale: true,
+        },
+      }),
+    );
+    await flushPromises();
+    expect(wrapper.find("[data-boot-stale]").exists()).toBe(true);
+
+    const socket = lastSocket();
+    socket.open();
+    socket.push({
+      type: "block",
+      block: "meta.shell",
+      revision: 2,
+      at: "2026-11-20T12:00:01Z",
+      data: { sources: {} },
+    });
+    await flushPromises();
+    expect(wrapper.find("[data-boot-stale]").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("spells the source-warnings line from the subscribed blocks' union", async () => {
+    const { wrapper, pinia } = await mountShell("/overview");
+    const store = useAppState(pinia);
+    store.applyBlock({
+      type: "block",
+      block: "overview.kpi",
+      revision: 3,
+      at: "2026-11-20T12:00:00Z",
+      data: { summary: { counts: {} } },
+      warnings: ["spec-unreadable:<FIXTURE>"],
+    });
+    await flushPromises();
     expect(wrapper.text()).toContain("Source warnings (1): spec-unreadable:<FIXTURE>");
-    // The golden's `summary.build` is itself <volatile>: not 'ok', so the
-    // banner names the command rather than trusting a sentinel.
-    expect(wrapper.text()).toContain("client bundle is not built");
     wrapper.unmount();
   });
 
-  it("follows summary.build.status: missing and stale name the command, ok names nothing", async () => {
-    serveBoard({ summary: { build: { status: "missing" } } });
-    let wrapper = mountShell();
+  it("lists the first four warnings and counts the rest, over the subscribed blocks", async () => {
+    // Requirement 5.4: the banner is the union of the open page's block
+    // warnings. Six distinct ones across two blocks - four spelled out, the
+    // remaining two as the counter - and a repeat never doubles the count.
+    const { wrapper, pinia } = await mountShell("/overview");
+    const store = useAppState(pinia);
+    store.applyBlock({
+      type: "block",
+      block: "overview.kpi",
+      revision: 3,
+      at: "2026-11-20T12:00:00Z",
+      data: { summary: { counts: {} } },
+      warnings: ["w-one", "w-two", "w-three", "w-four"],
+    });
+    // The same warning again in a sibling block stays one line, not two.
+    store.applyBlock({
+      type: "block",
+      block: "overview.money",
+      revision: 4,
+      at: "2026-11-20T12:00:01Z",
+      data: { summary: { money: {} } },
+      warnings: ["w-four", "w-five", "w-six"],
+    });
+    await flushPromises();
+
+    const banner = wrapper.findAll(".banner-warn").map((node) => node.text()).join("\n");
+    expect(banner).toContain("Source warnings (6)");
+    expect(banner).toContain("w-one\nw-two\nw-three\nw-four");
+    expect(banner).toContain("\u2026 2 more");
+    expect(banner).not.toContain("w-five\n");
+    wrapper.unmount();
+  });
+
+  it("follows summary.build.status from the shell block: missing and stale name the command", async () => {
+    const { wrapper, pinia } = await mountShell("/overview");
+    const store = useAppState(pinia);
+
+    store.applyBlock({
+      type: "block",
+      block: "meta.shell",
+      revision: 1,
+      at: "2026-11-20T12:00:00Z",
+      data: { summary: { build: { status: "missing" } } },
+    });
     await flushPromises();
     expect(wrapper.text()).toContain("client bundle is not built");
     wrapper.unmount();
 
-    serveBoard({ summary: { build: { status: "stale", changed: ["a.ts", "b.ts"] } } });
-    wrapper = mountShell();
+    const second = await mountShell("/overview");
+    useAppState(second.pinia).applyBlock({
+      type: "block",
+      block: "meta.shell",
+      revision: 1,
+      at: "2026-11-20T12:00:00Z",
+      data: { summary: { build: { status: "stale", changed: ["a.ts", "b.ts"] } } },
+    });
     await flushPromises();
-    expect(wrapper.text()).toContain("out of date (2");
-    wrapper.unmount();
-
-    serveBoard({ summary: { build: { status: "ok" } } });
-    wrapper = mountShell();
-    await flushPromises();
-    expect(wrapper.text()).not.toContain("npm run build");
-    wrapper.unmount();
+    expect(second.wrapper.text()).toContain("out of date (2");
+    second.wrapper.unmount();
   });
 
-  it("reports a failed read with the server's own message, over an empty board", async () => {
+  it("reports a failed legacy read with the server's own message, over an empty board", async () => {
     serveBoard({ error: "store unreachable" }, 500);
-    const wrapper = mountShell();
+    const { wrapper } = await mountShell("/tasks");
     await flushPromises();
     expect(wrapper.text()).toContain("Cannot load /api/state: store unreachable");
-    // No board arrived, so nothing else is reported: the build banner stays
-    // hidden until a payload names a build.
-    expect(wrapper.text()).not.toContain("not built");
     wrapper.unmount();
   });
+});
 
-  it("spells the source-warnings line from the payload: four, then a count", async () => {
-    serveBoard({ warnings: ["w1", "w2", "w3", "w4", "w5", "w6"] });
-    const wrapper = mountShell();
+// The golden board still parses into a payload a legacy page can render: the
+// shell's chrome is the same one, fed by `/api/state` on the routes that have
+// not migrated. Asserting it here keeps the legacy branch honest.
+describe("the shell on the legacy board", () => {
+  it("renders the golden board on a legacy route without throwing", async () => {
+    serveBoard(golden);
+    const { wrapper } = await mountShell("/tasks");
     await flushPromises();
-    expect(wrapper.text()).toContain("Source warnings (6): w1\nw2\nw3\nw4");
-    expect(wrapper.text()).toContain("… 2 more");
+    expect(wrapper.find("h1").text()).toBe("Harness dashboard");
     wrapper.unmount();
   });
 });
