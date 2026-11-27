@@ -8,6 +8,8 @@
 //     unsubscribed, the shared `meta.shell` is not re-subscribed;
 //   * a route that declares no `blocks` is still on `/api/state`: the shell
 //     reads the whole board with `loadAll()` and subscribes only `meta.shell`;
+//   * a route that declares `blocks: []` (the `/api/otel/*` pages) wants only
+//     `meta.shell` and reads no board at all (live-dashboard task 17);
 //   * the boot-stale banner (`app.bootStale`) is up while a block is the boot
 //     version the server flagged, and the first live frame takes it down;
 //   * the build banner and the source-warnings line still follow the board -
@@ -31,7 +33,7 @@ import goldenRaw from "@golden/state.json?raw";
 import App from "./App.vue";
 import { registerCatalogues } from "./i18n-register";
 import { normaliseHash } from "./legacy-hash";
-import { collectRoutes, collectTabs, createAppRouter, type PageModules } from "./router";
+import { collectRoutes, collectTabs, createAppRouter, pageModules, type PageModules } from "./router";
 
 /** The golden board, parsed once: 200 KB of JSON is data here, not a literal type. */
 const golden = JSON.parse(goldenRaw) as StatePayload;
@@ -247,6 +249,42 @@ describe("the shell on /api/live", () => {
     const socket = lastSocket();
     socket.open();
     expect(socket.blocksOf("subscribe")).toEqual(["meta.shell"]);
+    wrapper.unmount();
+  });
+
+  it("subscribes only meta.shell on a `blocks: []` route and loads no snapshot", async () => {
+    // live-dashboard task 17: observability, agents and session read
+    // `/api/otel/*` instead of the board, so each of them declares an empty
+    // block list - the declaration, not the page's own code, is what the shell
+    // follows.
+    const declared = new Map(
+      Object.values(pageModules()).map((page) => [page.route.name, page.route.blocks]),
+    );
+    expect(declared.get("observability")).toEqual([]);
+    expect(declared.get("agents")).toEqual([]);
+    expect(declared.get("session")).toEqual([]);
+
+    // The page still asks the server for the dashboard's address - that is
+    // `/api/otel/config`, not a board read - so `fetch` answers it and the
+    // assertion is about which paths were asked, not about `fetch` being idle.
+    const fetchSpy = vi.fn(
+      async (_path: string) =>
+        new Response(JSON.stringify({ grafanaBase: "http://grafana.test" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    const { wrapper } = await mountShell("/session");
+    await flushPromises();
+
+    expect(FakeSocket.made).toHaveLength(1);
+    const socket = lastSocket();
+    socket.open();
+    expect(socket.blocksOf("subscribe")).toEqual(["meta.shell"]);
+    const asked = fetchSpy.mock.calls.map((call) => String(call[0]));
+    expect(asked.some((path) => path.startsWith("/api/state"))).toBe(false);
+    expect(wrapper.find('[data-block="session"]').exists()).toBe(true);
     wrapper.unmount();
   });
 
