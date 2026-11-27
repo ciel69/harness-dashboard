@@ -97,6 +97,7 @@ const BLOCK_CUTS: ReadonlyArray<readonly [string, (board: Board) => Board]> = [
   ["projects.list", (board) => slice(board, ["projects", "specs"])],
   ["overview.specs", (board) => slice(board, ["specsOnDisk"])],
   ["tasks.rows", (board) => ({ ledger: Array.isArray(board["ledger"]) ? board["ledger"] : [] })],
+  ["budget.summary", (board) => slice(board, ["specBudget"])],
 ];
 
 /** The boot block: every declared block except the ones `skip` names. */
@@ -288,6 +289,28 @@ describe("the detail route", () => {
     // chart, and nothing renders as a sentinel or a NaN.
     expect(wrapper.text()).not.toContain("NaN");
     expect(wrapper.find("[data-project-specs-disk]").exists()).toBe(true);
+  });
+
+  it("prices a spec from `budget.summary`, and leaves the table alone without a row", async () => {
+    const item = {
+      repo: "demo-showcase", spec: "demo-green", tasksRub: 4, tasksCreditsRub: null, conductorRub: null,
+      totalRub: 4, totalComplete: false, merged: 1, perMergeRub: null, conductorStatus: "unmarked",
+      runningSince: null, gates: 5, provenance: { tasks: "ledger", credits: "estimate", conductor: "unmarked" },
+    };
+    const board = { ...(golden as object), summary: { ...summaryOf(golden as Board), specBudget: { items: [item] } } } as Board;
+    const wrapper = await mountProjects(board, "/projects/demo-showcase");
+    const row = wrapper.find("[data-project-specs]").find("tbody tr");
+
+    expect(row.find("[data-budget-total]").text()).toBe("\u2265 4.00 \u20bd");
+    expect(row.find("[data-budget-total]").attributes("title")).toContain("tasks 4.00 \u20bd (ledger)");
+    expect(row.find("[data-budget-conductor]").text()).toContain("conductor not marked");
+    expect(row.find("[data-budget-loop]").attributes("title")).toContain("5");
+    expect(row.find("[data-budget-credits]").text()).toBe("\u2014");
+
+    const none = { ...(golden as object), summary: { ...summaryOf(golden as Board), specBudget: { items: [] } } } as Board;
+    const bare = await mountProjects(none, "/projects/demo-showcase");
+    expect(bare.find("[data-budget-total]").exists()).toBe(false);
+    expect(bare.find("[data-project-specs]").find("tbody tr").text()).toContain("demo-green");
   });
 
   it("keeps the page upright when `tasks.rows` never arrives", async () => {

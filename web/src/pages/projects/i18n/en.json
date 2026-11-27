@@ -1,4 +1,20 @@
 {
   "page.projects.pending": "Reading the board…",
-  "projects.specCardHead": "Spec"
+  "projects.specCardHead": "Spec",
+  "projects.colFullPrice": "full price ≈",
+  "projects.colConductor": "conductor",
+  "projects.colCredits": "credits",
+  "projects.conductorUnmarked": "conductor not marked",
+  "projects.conductorUnknown": "unknown",
+  "projects.conductorPartial": "partial",
+  "projects.conductorRunning": "running since {since}",
+  "projects.conductorWindow": "Conductor run window: {window}",
+  "projects.conductorWindowOpen": "since {since}, still open",
+  "projects.conductorWindowClosed": "closed runs, source: {source}",
+  "projects.conductorWindowNone": "no run, source: {source}",
+  "projects.totalIncomplete": "Incomplete total: not all three parts are known.",
+  "projects.totalParts": "tasks {tasks} ({tasksSource}) · credits {credits} ({creditsSource}) · conductor {conductor} ({conductorSource})",
+  "projects.totalPerMerge": "≈ {n} ₽ per merged task",
+  "projects.loopBadge": "costly loop",
+  "projects.loopBadgeTitle": "Gates inside the run window: {n} (more than 3)"
 }
