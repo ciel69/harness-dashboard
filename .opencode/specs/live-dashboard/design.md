@@ -143,8 +143,11 @@ pages/<name>/index.ts             route.blocks по таблице «Мигра�
 | `evals.runs` | `evals`, `summary.evals` | evals | none | нет | нет | evals, review |
 | `evals.setup` | `evalTasks`, `orcaSpaces` | repos, eval-tasks | none | нет | нет | evals |
 | `sessions.summary` | `summary.sessions` | sessionFacts, journalSessions | minute | нет | нет | tasks, projects |
+| `agents.summary` | `summary.agents` | profiles, journal, sessionFacts, journalSessions | minute | нет | нет | agents |
 
 > Строка `sessions.summary` добавлена спекой `metrics-sections` (задача 1) и `metrics-caller` (задачи 1-2): секция `summary.sessions` осталась без владельца после удаления снимка, и её публикует отдельный блок с двумя чтениями `sessionFacts`/`journalSessions`.
+
+> Строка `agents.summary` добавлена спекой `metrics-sections` (задача 2): секция `summary.agents` (роли, их профили, флаги и `calls`) собирается из чтения `profiles`, диспатчей и гейтов журнала (`journal`) и тех же двух чтений сессий; `clock="minute"` — окно секции «сейчас минус 30 дней».
 
 Тёплое множество (собирается без подписчиков): `meta.shell` и `overview.*`. Страницы `observability`, `agents`, `session` блоков не подписывают (`route.blocks = []`).
 
