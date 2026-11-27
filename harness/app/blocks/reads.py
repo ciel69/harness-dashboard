@@ -1,33 +1,22 @@
 """`app/blocks/reads.py` - the one read of every source, shared by the blocks.
 
-The labels are the retired snapshot builder's (`harness/views/state.py`), so a
-collector hands a view builder the same `Snapshot`-shaped read it always built:
-`ledger`, `rules`, `reviews`, `evals`, `overhead`, `dispatches`, `repos`,
-`specs`, `pricing`, `account`, `journal`, `orcaKeys` - plus the three the block
-world adds: `paths` (the resolved path map and the files' presence), `sessions`,
-`ccusage`, `eval-tasks` and `build-root`.
+The labels are the retired snapshot builder's, so a collector hands a view builder
+the same `Snapshot`-shaped read it always built - `ledger`, `rules`, `journal`,
+`sessions`, `sessionFacts` and the rest - plus the block world's own.
 
-**A read is keyed by its fingerprint.** `read(label)` computes the label's
-fingerprint (a file's `(mtime_ns, size)`, the journal's `MAX(events.id)`, a
-directory listing, the paths' presence tuple, the `dist/` stamps), adds the
-dependency fingerprints and the clock bucket where the data depends on "now",
-and only re-reads when that key moved. One lock per label makes the two blocks
-that want the same read wait for one execution instead of paying twice
-(single-flight). `journal` and `account` are keyed by the minute - they print
-"now" - and `ccusage` by 300 s, because that read runs a subprocess and must
-never sit on the fingerprint poll.
+**A read is keyed by its fingerprint**: a file's `(mtime_ns, size)`, the journal's
+`MAX(events.id)`, a listing and the clock bucket - only a moved key re-reads, and one
+lock per label makes two blocks share one execution (single-flight). `journal` and
+`account` are keyed by the minute, `ccusage` by 300 s: that read runs a subprocess.
 
 **A derived value is keyed by its needs.** `derived(name)` is the same idea one
 level up: the value `DERIVED[name]` builds is cached against the fingerprints of
 the labels it declares, so `overview.money`, `overview.trend` and
 `overview.activity` share one `spend` computation.
 
-**A snapshot is a view of the reads, not a second read.** `snapshot(labels)`
-asks `read` for exactly the labels it is given and fills a `Snapshot` from them;
-a label nobody named is the empty value, never a read. That is what keeps a
-collector inside its `needs`: `overview.kpi` cannot reach `read_sessions`
-because `sessions` is not in its closure and the snapshot it gets has nothing
-there either.
+**A snapshot is a view of the reads, not a second read.** `snapshot(labels)` fills
+a `Snapshot` from exactly those labels; a label nobody named is the empty value,
+never a read, which is what keeps a collector inside its `needs`.
 
 Read-only by construction: every source it calls opens a file `mode=ro` or not
 at all.
@@ -60,8 +49,8 @@ from harness.views.state import Snapshot, _flatten
 # what came first. The two `metrics-sections` reads land last (not lifecycle reads).
 LABELS = ("paths", "ledger", "rules", "reviews", "evals", "overhead",
           "dispatches", "repos", "specs", "pricing", "account", "orcaKeys",
-          "journal", "sessions", "ccusage", "eval-tasks", "build-root",
-          "profiles", "journalSessions")
+          "journal", "sessions", "sessionFacts", "ccusage", "eval-tasks",
+          "build-root", "profiles", "journalSessions")
 
 # A label's fingerprint includes the fingerprints of the labels it is computed
 # from, so a block that needs `journal` also sees a ledger edit (`journal` is
@@ -70,7 +59,7 @@ DEPENDS = {"journal": ("ledger", "orcaKeys"), "specs": ("repos",)}
 
 # Reads whose data is "now minus a stamp", keyed by the minute they were read
 # in; `ccusage` runs a subprocess, so it is keyed by its own five-minute bucket.
-MINUTE_LABELS = ("journal", "account")
+MINUTE_LABELS = ("journal", "account", "sessionFacts")
 CCUSAGE_BUCKET_SECONDS = 300
 
 # The files whose presence is what `paths` is about: a source appearing or
@@ -198,6 +187,10 @@ class Reads:
             return pricing_source.fingerprint(paths["pricing"])
         if label == "ccusage":
             return self.clock_bucket(CCUSAGE_BUCKET_SECONDS)
+        if label == "sessionFacts":
+            # The store file `sessions` keys on: one answer to "which file is read".
+            return file_fingerprint(sessions_source.resolve_store(
+                store=paths.get("store"), state_dir=paths.get("state_dir")))
         if label == "profiles":
             return profiles_source.fingerprint(self.repo_root, self.kiro_dir)
         if label == "journalSessions":
@@ -261,6 +254,12 @@ class Reads:
         if label == "sessions":
             return ReadResult(sessions_source.read_sessions(
                 state_dir=self.paths.get("state_dir")), ())
+        if label == "sessionFacts":
+            # The store's second reader. A minute read: `liveness` is "now minus
+            # `last_event_at`", so a stale session must not stay cached as live.
+            return _rendered(sessions_source.read_session_facts(
+                store=self.paths.get("store"), state_dir=self.paths.get("state_dir"),
+                now=self.now()))
         if label == "ccusage":
             return ReadResult(ccusage_source.read(), ())
         if label == "eval-tasks":
@@ -357,7 +356,7 @@ class Reads:
             problem_lists=problems,
             pricing_problems=list(pricing_problems),
             sessions=data.get("sessions"),
-            session_facts=None,
+            session_facts=data.get("sessionFacts"),
             ccusage=data.get("ccusage"),
             agents=None,
             logs=None,

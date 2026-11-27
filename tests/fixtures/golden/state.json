@@ -6681,6 +6681,70 @@
         "workRub": null
       }
     ],
+    "sessions": {
+      "byCaller": {
+        "automation": 0,
+        "conductor": 1,
+        "owner": 5,
+        "probe": 0,
+        "unknown": 0
+      },
+      "byOrigin": {
+        "automation": 0,
+        "dispatch": 1,
+        "interactive": 5,
+        "probe": 0,
+        "subagent": 0
+      },
+      "byRepo": [
+        {
+          "live": 0,
+          "repo": "cinderhold",
+          "sessions": 1,
+          "stale": 0
+        },
+        {
+          "live": 0,
+          "repo": "harness-dashboard",
+          "sessions": 1,
+          "stale": 0
+        },
+        {
+          "live": 0,
+          "repo": "kanji-flow",
+          "sessions": 2,
+          "stale": 0
+        },
+        {
+          "label": "(catalog)",
+          "live": 0,
+          "repo": null,
+          "sessions": 2,
+          "stale": 0
+        }
+      ],
+      "callerStats": {
+        "ambiguous": 0,
+        "missing": 0
+      },
+      "capability": {
+        "envelope": 6
+      },
+      "catalog": {
+        "label": "(catalog)",
+        "live": 0,
+        "repo": null,
+        "sessions": 2,
+        "stale": 0
+      },
+      "count": 6,
+      "liveness": {
+        "live": 0,
+        "stale": 0,
+        "unknown": 6
+      },
+      "warnings": []
+    },
     "specs": [
       {
         "costRub": null,

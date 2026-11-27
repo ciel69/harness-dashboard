@@ -35,7 +35,7 @@ ALWAYS_CALLERS = ("automation", "probe", "unknown")
 # and its `(role call)`s, then the two that are their own caller, then `unknown`
 # last. A caller the table does not name sorts after every named one,
 # alphabetically, so two runs with the same rows print byte-identical keys.
-CALLER_ORDER = ("owner", "owner (via ", "conductor (", "conductor", "automation",
+CALLER_ORDER = ("owner", "owner (via ", "conductor", "conductor (", "automation",
                 "probe", "unknown")
 
 # The liveness vocabulary the brief fixed for this task (requirement 1.6).
