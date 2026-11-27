@@ -19,15 +19,15 @@ import os
 from typing import Optional
 
 from harness.util.timeutil import parse_ts
+from . import _kiro_spans
 from ._kiro_events import (
-    ASSISTANT, MESSAGES_FILE, PENDING, RESOLVED,
-    TOOL_CALL, TOOL_RESULT, TURN_END, TURN_START,
-    by_id, credits, events, listdir, millis, of_kind, payload, read_stream,
-    session_row, stamp, text, turn_key as _turn_key, workspace,
+    MESSAGES_FILE, TURN_START,
+    credits, events, listdir, of_kind, read_stream,
+    session_row, text, turn_key as _turn_key, workspace,
 )
 from .base import Probe, RawSession, adapter
 from .join import join_of
-from .records import CAPABILITY_TRANSCRIPT, Span
+from .records import CAPABILITY_TRANSCRIPT
 
 # The runtime's own name, the one value the registry keys on.
 NAME = "kiro"
@@ -36,11 +36,12 @@ NAME = "kiro"
 # estimate from the turn's clocks; the stream carries no token counters at all.
 CAPABILITY = {"ttft": "estimated", "tokens": "none", "tools": "direct"}
 
-# The three span kinds this adapter produces (section 3.1).
-TURN, TOOL, INTERACTION = "turn", "tool", "interaction"
-
-# The status vocabulary of section 3.1, and the class of a failed tool call.
-STATUS_OK, STATUS_ERROR, ERROR_CLASS_TOOL = "ok", "error", "tool-error"
+# The three span kinds this adapter produces (section 3.1), and the status
+# vocabulary with the class of a failed tool call - re-exported from the builder
+# half so a caller of this module still names them here.
+TURN, TOOL, INTERACTION = _kiro_spans.TURN, _kiro_spans.TOOL, _kiro_spans.INTERACTION
+STATUS_OK, STATUS_ERROR = _kiro_spans.STATUS_OK, _kiro_spans.STATUS_ERROR
+ERROR_CLASS_TOOL = _kiro_spans.ERROR_CLASS_TOOL
 
 # `attrs.agentSource`: which source named the agent (`metrics-kiro-ingest`).
 # Only a dispatch marker keeps a role; `agentMode` is a mode, not a profile.
@@ -77,126 +78,32 @@ def span_id(session_id, kind_name, *identity_parts) -> str:
     return "%s:%s:%s:%s" % (NAME, session_id, kind_name, _digest(*identity_parts))
 
 
-def _base(session, joined, span_id_value, kind_name, parent=None):
-    """The fields every span of one session shares, in record form (`_form` is idempotent)."""
-    return dict(
-        span_id=_form(span_id_value), session_id=_form(session.id), kind=kind_name,
-        capability=CAPABILITY_TRANSCRIPT, parent_span_id=parent,
-        origin=session.origin, dispatch_id=session.dispatch_id,
-        task_key=session.task_key, repo=session.repo, runtime=NAME,
-        model=session.model, join_kind=joined["join_kind"],
-        join_confidence=joined["join_confidence"],
-    )
-
-
-def _ttft(start_at, assistants, key):
-    """The turn-start to first-`assistant` gap, or None; `estimated`, never a 0 (P1)."""
-    for record, body in assistants:
-        if start_at is not None and _turn_key(body) == key:
-            return millis(start_at, stamp(record))
-    return None
-
-
-def _turn_spans(session, records, joined):
-    """One `turn` span per `turn_start`, ended by its `turn_end` of the same id.
-
-    An unfinished turn keeps a start and no end; a negative span is a clock anomaly,
-    so it becomes "no end" rather than a value.
-    """
-    ends = by_id([record for record, _ in of_kind(records, TURN_END)], "turnId")
-    assistants = of_kind(records, ASSISTANT)
-    spans = []
-    for record, body in of_kind(records, TURN_START):
-        key = _turn_key(body) or text(record.get("id"))
-        if not key:
-            continue
-        start_at = stamp(record)
-        end_record = ends.get(key)
-        end_at = stamp(end_record) if end_record is not None else None
-        if end_at is not None and start_at is not None and end_at < start_at:
-            end_at = None
-        spans.append(Span(**_base(session, joined, span_id(session.id, TURN, key), TURN),
-                          started_at=text(record.get("timestamp")),
-                          ended_at=text(end_record.get("timestamp")) if end_record else None,
-                          duration_ms=millis(start_at, end_at), status=STATUS_OK,
-                          finish_reason=(text(payload(end_record).get("stopReason"))
-                                         if end_record else None),
-                          ttft_ms=_ttft(start_at, assistants, key)))
-    return spans
-
-
-def _tool_spans(session, records, turns, joined):
-    """One `tool` span per `tool_call`, its outcome from the matching `tool_result`.
-
-    `success` is the stream's own verdict (no result yet is neither ok nor failed,
-    so None, not a guessed True); `durationMs`, else the call-to-result gap.
-    """
-    results = by_id([record for record, _ in of_kind(records, TOOL_RESULT)], "toolCallId")
-    spans = []
-    for record, body in of_kind(records, TOOL_CALL):
-        call_id = text(body.get("toolCallId"))
-        if not call_id:
-            continue
-        result = results.get(call_id)
-        outcome = payload(result) if result else {}
-        success = outcome.get("success")
-        failed = success is False
-        duration = outcome.get("durationMs")
-        if isinstance(duration, bool) or not isinstance(duration, (int, float)):
-            duration = millis(stamp(record), stamp(result) if result else None)
-        key = _turn_key(body)
-        spans.append(Span(
-            **_base(session, joined, span_id(session.id, TOOL, call_id), TOOL,
-                    turns.get(key) if key else None),
-            started_at=text(record.get("timestamp")),
-            ended_at=text(result.get("timestamp")) if result else None,
-            duration_ms=int(duration) if duration is not None else None,
-            status=STATUS_ERROR if failed else (STATUS_OK if success is True else None),
-            error_class=ERROR_CLASS_TOOL if failed else None,
-            tool_name=text(body.get("toolName")), tool_call_id=call_id,
-            tool_ok=(failed is False) if success is not None else None))
-    return spans
-
-
-def _interaction_spans(session, records, turns, joined):
-    """One `interaction` span per `pending_interaction`, linked to its turn."""
-    resolutions = by_id([record for record, _ in of_kind(records, RESOLVED)], "toolCallId")
-    spans = []
-    for record, body in of_kind(records, PENDING):
-        call_id = text(body.get("toolCallId")) or text(record.get("id"))
-        if not call_id:
-            continue
-        resolved = resolutions.get(text(body.get("toolCallId")))
-        key = _turn_key(body)
-        spans.append(Span(
-            **_base(session, joined, span_id(session.id, INTERACTION, call_id), INTERACTION,
-                    turns.get(key) if key else None),
-            started_at=text(record.get("timestamp")),
-            ended_at=text(resolved.get("timestamp")) if resolved else None,
-            status=STATUS_OK, tool_call_id=text(body.get("toolCallId")),
-            attrs={"interaction_type": text(body.get("interactionType")),
-                   "question": text(body.get("question")),
-                   "selected_option": (text(payload(resolved).get("selectedOption"))
-                                       if resolved else None)}))
-    return spans
+# The span builders live in `_kiro_spans.py` (the module budget): they are the
+# same reading this file does, called from `spans()` and `session_spans()` below,
+# so one stream gives one set of spans whichever door it is read through. These
+# names are kept for a caller that reaches them through the adapter module.
+_turn_spans, _tool_spans, _interaction_spans = (
+    _kiro_spans.turn_spans, _kiro_spans.tool_spans, _kiro_spans.interaction_spans)
+_ttft = _kiro_spans._ttft
 
 
 def _attribution(row, joined):
-    """`(agent, role, agent_source, run)`: the marker's name, else the `agentMode` mode.
+    """`(agent, role, agent_source, run, repo)`: the marker's name, else `agentMode`.
     Only a launcher marker keeps a profile and a role; the mode never becomes one.
     """
     marker = joined.get("marker") or {}
+    repo = text(joined.get("repo"))
     if not joined["dispatch_id"]:
         return (text(row.get("agentMode")), None, AGENT_FROM_MODE,
-                "chat:" + (text(row.get("id")) or ""))
+                "chat:" + (text(row.get("id")) or ""), repo)
     named = text(marker.get("agent"))
     if not named:
         # A marker that names no agent proves no profile: the mode names the agent
         # and the role stays empty, so a mode is never dressed as a profile + role.
         return (text(row.get("agentMode")), None, AGENT_FROM_MODE,
-                text(marker.get("run")) or "dispatch:" + joined["dispatch_id"])
+                text(marker.get("run")) or "dispatch:" + joined["dispatch_id"], repo)
     return (named, text(marker.get("role")), AGENT_FROM_MARKER,
-            text(marker.get("run")) or "dispatch:" + joined["dispatch_id"])
+            text(marker.get("run")) or "dispatch:" + joined["dispatch_id"], repo)
 
 
 def _raw_session(directory, stored=None):
@@ -206,6 +113,11 @@ def _raw_session(directory, stored=None):
     file's `lastModifiedAt`, an earlier pass read the stream and it has not moved:
     `messages.jsonl` is **not opened again**, the credit half is restated from those
     attrs, and the session is marked `unchanged` so no row is written for it.
+
+    The stream a read session needs is read **once** here and carried on the record
+    (`_stream`): the credit figure, the span rows and the stream's own `turn_start`
+    count are three answers from one open of `messages.jsonl`, so the writer never
+    opens the file a second time for its spans (`metrics-kiro-ingest` 3).
     """
     row = session_row(directory)
     area = workspace(row)
@@ -220,14 +132,16 @@ def _raw_session(directory, stored=None):
     if unchanged:
         credit = (known.get("credits"), known.get("creditKind"))
         source, remainder = known.get("credit_source"), known.get("creditRemainder")
+        stream = []
     else:
-        credit_value, credit_kind, source = credits(events(directory))
+        stream = events(directory)
+        credit_value, credit_kind, source = credits(stream)
         credit = (credit_value, credit_kind)
         # `usage_summary` never enters a `creditSplit` total (`design.md`,
         # «Кредиты»): the sum path's share is kept beside the figure, so a skipped
         # pass states the same numbers a re-read would.
         remainder = float(credit_value) if source == "usageSummary" else 0.0
-    agent, role, agent_source, run = _attribution(row, joined)
+    agent, role, agent_source, run, repo = _attribution(row, joined)
     attributes = {"credit_source": source, "workspace": area, "run": run,
                   "agentSource": agent_source, "credits": credit[0],
                   "creditKind": credit[1], "creditRemainder": remainder}
@@ -245,7 +159,7 @@ def _raw_session(directory, stored=None):
         agent=agent,
         role=role,
         model=text(row.get("modelId")),
-        repo=joined["repo"],
+        repo=repo,
         title=text(row.get("title")),
         task_key=joined["task_key"],
         dispatch_id=joined["dispatch_id"],
@@ -256,7 +170,23 @@ def _raw_session(directory, stored=None):
         source_path=os.path.join(str(directory), MESSAGES_FILE).replace("\\", "/"),
         attrs=attributes,
         unchanged=unchanged,
+        stream=stream,
     )
+
+
+def _stream_of(session):
+    """The events one `sessions()` record already holds, reading them only if absent.
+
+    `_raw_session` reads a moved stream once and carries it on the record; a record
+    built by a caller (`registry.raw_session(fact)`, a test's own `RawSession`) has
+    no `stream`, so the directory is read then. A record whose `unchanged` flag is
+    set carries none, and its stream is not read either.
+    """
+    held = getattr(session, "stream", None)
+    if held is not None:
+        return held
+    directory = _session_dir(session)
+    return events(directory) if directory and not getattr(session, "unchanged", False) else []
 
 
 def _session_dir(session):
@@ -342,17 +272,33 @@ class KiroAdapter:
         is opened once per session, not once per pass. Without it every session is
         read, which is the first pass.
         """
+        return list(self.iter_sessions(since, stored))
+
+    def iter_sessions(self, since: Optional[str] = None, stored=None):
+        """The same records, one at a time - the writer's own read.
+
+        `sessions()` materialises the list, and each record carries the events its
+        stream decoded (`RawSession.stream`). A pass over 465 sessions and ~70 MB of
+        `messages.jsonl` would hold every decoded event at once; the writer walks
+        this iterator instead and drops each stream after planning one session, so
+        the pass's memory is one session, not the store (`metrics-kiro-ingest` 3).
+        """
         lookup = stored if isinstance(stored, dict) else {}
         cutoff = parse_ts(since) if since else None
-        out = []
+        # Order is decided from `session.json` alone - the stream is not needed to
+        # place a session - so nothing is decoded until the caller asks for a record.
+        found = []
         for directory in self.session_dirs():
-            session = _raw_session(directory, lookup.get(_dir_session_id(directory)))
-            started = parse_ts(session.started_at)
-            if cutoff is not None and (started is None or started < cutoff):
+            row = session_row(directory)
+            found.append((text(row.get("createdAt")) or "",
+                          text(row.get("id")) or os.path.basename(str(directory).rstrip("/\\")),
+                          directory))
+        found.sort()
+        for started, _session_id, directory in found:
+            moment = parse_ts(started)
+            if cutoff is not None and (moment is None or moment < cutoff):
                 continue
-            out.append(session)
-        out.sort(key=lambda item: (item.started_at, item.id))
-        return out
+            yield _raw_session(directory, lookup.get(_dir_session_id(directory)))
 
     def problems(self, session) -> list:
         """Malformed `messages.jsonl` lines of one session, as reportable strings.
@@ -370,31 +316,64 @@ class KiroAdapter:
         """The turn, tool and interaction spans of one session, in stream order.
 
         A session whose directory is gone or empty gives `[]`, never an exception;
-        a duplicate `span_id` is kept once.
+        a duplicate `span_id` is kept once. The read is `session_spans()`'s own, so
+        one stream gives one set of spans whichever entry point is used.
+        """
+        return self.session_spans(session)[0]
+
+    def session_spans(self, session: RawSession) -> tuple:
+        """`(spans, turn_starts)` of one `sessions()` record - the ingest's read.
+
+        The record already carries what `session.json` and the marker say, so the
+        pass re-reads neither: the join is restated from the record
+        (`_join_of_record`), and the stream is opened once, here, by the same
+        builders `spans()` returns. The builders live in one place; this method
+        only names the record's own fields, which is what keeps a written span
+        identical to the one the adapter's `spans()` produces.
+
+        `turn_starts` is what the stream itself proves - a `turn_start` carrying a
+        turn identity, the event a turn span is made of - so the writer compares
+        the two counts without reading the stream a second time
+        (`kiro-spans-mismatch`). A session an earlier pass already read
+        (`unchanged`) gives `([], None)`: nothing was opened, so nothing is
+        claimed about it.
         """
         directory = _session_dir(session)
-        records = events(directory) if directory else []
+        if not directory:
+            return [], None
+        if getattr(session, "unchanged", False):
+            return [], None
+        # `_stream_of` hands back the events `_raw_session` already decoded for this
+        # session, so credits and spans come from **one** open of the stream; it
+        # reads the directory only for a record built elsewhere (a test, a caller's
+        # own `RawSession`).
+        records = _stream_of(session)
+        starts = _kiro_spans.turn_start_count(records)
         if not records:
-            return []
-        joined = join_of(workspace(session_row(directory)))
-        turns = _turn_spans(session, records, joined)
-        by_key = {}
-        for record, body in of_kind(records, TURN_START):
-            key = _turn_key(body)
-            if not key:
-                continue
-            identity = _form(span_id(session.id, TURN, key))
-            # A tool or interaction names its turn by `turnId` or by `executionId`;
-            # both ids point at the one turn span.
-            for alias in (text(body.get("turnId")), text(body.get("executionId"))):
-                if alias:
-                    by_key[alias] = identity
-        spans, seen = [], set()
-        ordered = (turns + _tool_spans(session, records, by_key, joined)
-                   + _interaction_spans(session, records, by_key, joined))
-        for span in ordered:
-            if span.span_id not in seen:
-                seen.add(span.span_id)
-                spans.append(span)
-        spans.sort(key=lambda span: (span.started_at or "", span.kind, span.span_id))
-        return spans
+            return [], starts
+        return _spans_of(session, records, _join_of_record(session)), starts
+
+
+def _join_of_record(session):
+    """The join a `sessions()` record was made with, restated from its own fields.
+
+    `_raw_session` asked `join_of` once and kept the answer on the record. The
+    marker is only believed when a dispatch id is there, which is the same
+    condition `_attribution` makes, so a session joined by neither path carries
+    no invented agent.
+    """
+    joined = {"repo": getattr(session, "repo", None),
+              "task_key": getattr(session, "task_key", None),
+              "dispatch_id": getattr(session, "dispatch_id", None),
+              "join_kind": getattr(session, "join_kind", None),
+              "join_confidence": getattr(session, "join_confidence", None), "marker": {}}
+    if joined["dispatch_id"]:
+        joined["marker"] = {"agent": getattr(session, "agent", None),
+                            "role": getattr(session, "role", None),
+                            "run": (getattr(session, "attrs", None) or {}).get("run")}
+    return joined
+
+
+def _spans_of(session, records, joined):
+    """Every span of one already-decoded stream, from the builder half (`_kiro_spans`)."""
+    return _kiro_spans.spans_of(session, records, joined)

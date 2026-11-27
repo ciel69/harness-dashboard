@@ -274,14 +274,14 @@ def cmd_backfill(conn, args):
                 "columns": sorted({col for entry in plan for col in entry[2]}),
                 "params": {"rows": len(plan)}, "warnings": warnings,
                 "plan": [{"table": table, "op": op,
-                          "key": values.get("key") or values.get("id")}
+                          "key": values.get("key") or values.get("id")
+                          or values.get("span_id")}
                          for table, op, values in plan]}
-    task_keys, cost_keys, dispatch_ids, session_ids = apply_plan(
-        conn, plan, insert_missing_task)
-    return {"ok": True, "table": "costs", "key": str(len(cost_keys)),
-            "tasks": len(task_keys), "costs": len(cost_keys),
-            "dispatches": len(dispatch_ids), "sessions": len(session_ids),
-            "warnings": warnings}
+    written = apply_plan(conn, plan, insert_missing_task)
+    return {"ok": True, "table": "costs", "key": str(len(written.costs)),
+            "tasks": len(written.tasks), "costs": len(written.costs),
+            "dispatches": len(written.dispatches), "sessions": len(written.sessions),
+            "spans": len(written.spans), "warnings": warnings}
 
 
 def cmd_query(conn, args):

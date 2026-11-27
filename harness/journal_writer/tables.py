@@ -36,6 +36,25 @@ JSON_OBJECT_COLUMNS = {"sessions": "attrs_json"}
 # - `exited`, `unknown`, `merged`, `closed` - and wins over `running`.
 DISPATCH_REOPENABLE_STATUSES = ("running", None)
 
+# The columns a span row is written whole, in `schema.COLUMNS["spans"]` order.
+# A span is not upserted: it is `INSERT OR REPLACE`d on its own `span_id`
+# (`design.md` «Спаны»), so a re-ingest lands on the same row. The list lives here
+# because the statement is the writer's, and a caller plans a row, never SQL.
+SPAN_COLUMNS = (
+    "span_id", "session_id", "dispatch_id", "task_key", "repo", "spec", "runtime",
+    "agent", "model", "kind", "ordinal", "parent_span_id", "started_at", "ended_at",
+    "duration_ms", "status", "error_class", "finish_reason", "tokens_in",
+    "tokens_out", "cache_read", "cache_write", "reasoning_tokens", "cost_rub",
+    "credits", "ttft_ms", "tool_name", "tool_call_id", "tool_ok",
+    "join_kind", "join_confidence", "capability",
+)
+
+# The span columns `SPAN_COLUMNS` does not name, written as NULL by the same
+# statement: `REPLACE` writes the row whole, and a column left out of the INSERT
+# would be the previous row's value rather than this span's. Together the two
+# tuples are exactly `schema.COLUMNS["spans"]` - `tests/test_ingest.py` pins it.
+SPAN_COLUMNS_EXTRA = ("ttft_kind", "source_path", "source_offset", "attrs_json")
+
 
 def _keep_settled_status(table, payload, stored):
     """Drop `status='running'` when the stored dispatch has already moved on.

@@ -85,9 +85,9 @@ def write_facts(conn, facts, problems):
 
     Each fact already carries `id = runtime:session_id` (the key `cmd_session`
     builds and the writer upserts on), so a second pass over the same window
-    rewrites the same rows and the counts do not move. The pass writes sessions
-    only: the `spans` table is frozen (`SPANS_WRITABLE`), so `spans` counts what
-    `write_spans` returned and is always zero here.
+    rewrites the same rows and the counts do not move. A fact may also carry its
+    transcript spans under `spans`; those go through `write_spans`, which counts
+    what it wrote (`SPANS_WRITABLE` decides whether anything lands).
     """
     sessions = spans = 0
     for fact in facts:
@@ -141,26 +141,27 @@ def _moment(now):
     return parse_ts(now)
 
 
-# The `spans` write-freeze. An ingest pass leaves the table exactly as it found
-# it - no `INSERT`, no `UPDATE`, no `DELETE` - because the trace halves are still
-# being re-plumbed and a writer that keeps moving the table makes their rows
-# impossible to compare. The table stays readable (a frozen historical read), so
-# a snapshot that reads it gets the rows it already had, and nothing downstream
-# that only reads `spans` changes behaviour.
+# The `spans` write-freeze, lifted (`metrics-kiro-ingest` task 3). It was kept
+# false while the trace halves were being re-plumbed, so an ingest pass left the
+# table exactly as it found it and the two halves' rows stayed comparable; the
+# switch's own comment said it was meant to be turned back on once they settled,
+# and Requirement 2 of `metrics-kiro-ingest` is the thing that needs written
+# spans (a turn span per `turn_start`, `spans.runtime='kiro'`).
 #
-# This switch is the one place the ingest's span writer passes through:
-# `telemetry/ingest.py` calls `write_spans` for every span it reads, so freezing
-# here freezes the table, and it cannot move behind the reader's back.
-SPANS_WRITABLE = False
+# This is still the **one** place the ingest's span writer passes through:
+# `telemetry/ingest.py` calls `write_spans` for every span it reads, so the switch
+# decides whether the table moves, and there is no second write path. A pass now
+# writes `tool` and `interaction` spans beside the Kiro `sessions` rows and
+# `backfill`'s own span plan; nothing else about a pass changed.
+SPANS_WRITABLE = True
 
 
 def write_spans(conn, fact, problems):
     """The spans one record contributes, through `cmd_span`; the count written.
 
-    While `SPANS_WRITABLE` is false this writes nothing and returns 0 for every
-    shape, so a pass leaves the `spans` table untouched. The shapes are kept
-    below because the switch is meant to be turned back on once the trace halves
-    settle, and because the reader still has to know what it would have written.
+    `SPANS_WRITABLE` is the one switch this passes through (`True` since
+    `metrics-kiro-ingest` task 3); while it was false the function wrote nothing
+    and returned 0 for every shape, so a pass left the `spans` table untouched.
 
     Two shapes reach here, and both upsert on `span_id`, so a repeated write
     rewrites one row:

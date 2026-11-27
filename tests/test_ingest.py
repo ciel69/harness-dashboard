@@ -16,14 +16,11 @@ Five properties of the pass, and each is a case the brief names:
 * the cursor advances to the newest record written, not to `now`, so a record
   older than the pass's clock is not skipped on the next run.
 
-And the `spans` write-freeze, one test per clause: a pass leaves `SELECT count(*)
-FROM spans` exactly as it found it, `sessions` is still written by that same pass,
-a second pass moves neither, and a read of `spans` after the freeze still returns
-the frozen rows. The freeze is *one* mechanism - `ingest.py` calls `write_spans`,
-`SPANS_WRITABLE = False` makes it a no-op - so `FlippedSwitchTests` forces the
-switch on and shows the same clauses failing the other way: the count grows, the
-second pass rewrites, and the read sees the new row. A freeze pinned only by the
-frozen run is a freeze nobody tests.
+And the `spans` table, one clause per test since `metrics-kiro-ingest` task 3
+turned `SPANS_WRITABLE` on: a pass writes an adapter's spans beside the `sessions`
+rows, a second pass rewrites the same rows instead of duplicating them, a stored
+history is never deleted, and with the switch forced back off the same pass writes
+no span at all - so the switch is pinned as the mechanism, not assumed.
 
 And the reconcile the pass ends with (`ReconcileWiringTests`): a `running`
 dispatch whose task is merged settles, an aged one settles only when the
@@ -149,9 +146,9 @@ class IngestTests(unittest.TestCase):
     def test_two_passes_over_one_window_do_not_change_the_row_counts(self):
         """Idempotency is the acceptance: a re-run rewrites, it never duplicates.
 
-        The first pass writes the session and - with `spans` frozen - no span;
-        the second, with the cursor on the record it just wrote, finds nothing
-        new and adds nothing.
+        The first pass writes the session and its one turn span; the second, with
+        the cursor on the record it just wrote, finds nothing new and adds nothing
+        - and the span it already holds is not rewritten either.
         """
         store = _make_store(self.tmp, [("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:30:00Z")])
         journal = _make_journal(self.tmp)
@@ -161,12 +158,12 @@ class IngestTests(unittest.TestCase):
 
         self.assertEqual(first["problems"], [])
         self.assertEqual(first["sessions"], 1)
-        self.assertEqual(first["spans"], 0, "the spans table is frozen")
+        self.assertEqual(first["spans"], 1, "one turn span for the one message")
         self.assertEqual(second["sessions"], 0, "the second pass found nothing new")
         self.assertEqual(second["spans"], 0, "and wrote no span either")
         self.assertEqual(second["problems"], [])
         sessions, spans, _ = _counts(journal)
-        self.assertEqual((sessions, spans), (1, 0), "the re-run added no row")
+        self.assertEqual((sessions, spans), (1, 1), "the re-run added no row")
         self.assertEqual(first["cursor"], second["cursor"], "the window did not move")
 
     def test_a_record_landing_after_the_first_pass_is_picked_up(self):
@@ -413,16 +410,17 @@ def _session_count(journal_path):
         conn.close()
 
 
-class SpansFreezeTests(unittest.TestCase):
-    """The `spans` table is frozen while `sessions` keeps writing.
+class SpansWriteTests(unittest.TestCase):
+    """The `spans` table moves again: `SPANS_WRITABLE` is on (`metrics-kiro-ingest` 3).
 
     The pass reads a real store whose adapter produces spans for every session; a
-    pass over it must still leave `spans` exactly as it found it and still write
-    the `sessions` rows. One test per clause of the freeze contract.
+    pass over it must write them beside the `sessions` rows, keyed by the
+    adapter's own `span_id`, so a re-run rewrites the same rows instead of adding
+    a duplicate set. Each test is one clause of that contract.
     """
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-freeze-")
+        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-spans-")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -441,23 +439,22 @@ class SpansFreezeTests(unittest.TestCase):
         self.journal = _make_journal(self.tmp)
         return self.journal
 
-    def test_a_pass_leaves_the_spans_count_exactly_as_it_found_it(self):
-        """Clause 1: `SELECT count(*) FROM spans` is equal before and after."""
+    def test_a_pass_writes_the_adapter_spans_beside_the_session_row(self):
+        """Clause 1: one turn and its `tools` tool spans land, and the session is written."""
         store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z")],
                            tools=2)
         journal = self.setUp_journal()
-        _seed_spans(journal, [("opencode:ses_a:turn:0", "opencode:ses_a", "turn")])
-        before = _counts(journal)[1]
 
         summary = self.run_pass(store)
 
         self.assertEqual(summary["problems"], [])
-        self.assertEqual(summary["spans"], 0, "no span was written")
-        self.assertEqual(_counts(journal)[1], before,
-                         "the adapter produced spans, and none of them landed")
+        self.assertEqual(summary["sessions"], 1)
+        self.assertEqual(summary["spans"], 3, "one turn and its two tool parts")
+        self.assertEqual(_counts(journal)[1], 3, "the spans reached the table")
+        self.assertEqual(_kind_counts(journal), {"turn": 1, "tool": 2})
 
     def test_the_same_pass_still_updates_its_session_row(self):
-        """Clause 2: `sessions` is written by the pass that freezes `spans`."""
+        """Clause 2: `sessions` is written by the same pass that writes spans."""
         store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z")],
                            tools=1)
         journal = self.setUp_journal()
@@ -477,22 +474,19 @@ class SpansFreezeTests(unittest.TestCase):
                             ("ses_b", "2026-11-22T11:00:00Z", "2026-11-22T11:00:00Z")],
                            tools=1)
         journal = self.setUp_journal()
-        _seed_spans(journal, [("opencode:ses_a:turn:0", "opencode:ses_a", "turn")])
 
         self.run_pass(store)
-        frozen = _span_rows(journal)
+        written = _span_rows(journal)
         sessions = _session_count(journal)
 
         second = self.run_pass(store)
 
         self.assertEqual(second["spans"], 0)
-        self.assertEqual(_span_rows(journal), frozen, "not one span row moved")
+        self.assertEqual(_span_rows(journal), written, "not one span row moved")
         self.assertEqual(_session_count(journal), sessions, "no duplicate session row")
 
-    def test_a_read_of_spans_after_the_freeze_returns_the_frozen_rows(self):
-        """Clause 4: the freeze is not a deletion - the row is still there."""
-        # The whole rows, not just the count: a delete-then-reinsert would pass a
-        # count check and fail this one.
+    def test_the_rows_survive_and_a_stored_history_is_kept(self):
+        """Clause 4: the history a read holds is untouched, and the new spans are read."""
         store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z")],
                            tools=1)
         journal = self.setUp_journal()
@@ -501,9 +495,11 @@ class SpansFreezeTests(unittest.TestCase):
 
         self.run_pass(store)
 
-        self.assertEqual(_span_rows(journal), before, "the frozen history is readable")
-        self.assertEqual(_kind_counts(journal).get("turn"), 1,
-                         "the frozen turn is still what a read returns")
+        after = _span_rows(journal)
+        self.assertTrue(set(before) <= set(after), "a stored row is never deleted")
+        self.assertGreater(len(after), len(before), "and the pass's own spans are read")
+        self.assertEqual(_kind_counts(journal).get("turn"), 2,
+                         "the stored turn and the pass's own")
 
     def test_a_new_record_advances_the_byte_offset_and_not_the_session(self):
         """The offset invariant that outlived the removed spans test.
@@ -513,7 +509,7 @@ class SpansFreezeTests(unittest.TestCase):
         that sees a newer record moves the cursor to that record's stamp and
         reports exactly one session written. It must not move to `now`, and it
         must not re-report the record the first pass already wrote: that is
-        "read only the tail", with `spans` frozen and no span count to lean on.
+        "read only the tail", not a second read of the whole store.
         """
         store = self.store([("ses_a", "2026-11-22T10:00:00Z", "2026-11-22T10:30:00Z")])
         journal = self.setUp_journal()
@@ -649,76 +645,55 @@ class ReconcileWiringTests(unittest.TestCase):
                          "the aged row is named, not silently kept")
 
 
-class FlippedSwitchTests(unittest.TestCase):
-    """The same four clauses with `SPANS_WRITABLE` forced on: they must all fail.
+class FrozenSwitchTests(unittest.TestCase):
+    """The switch still decides: forced off, the same pass writes no span at all.
 
-    `SpansFreezeTests` proves the table does not move while the switch is off.
-    Alone that is not evidence the switch is the mechanism - a pass that never
-    called `write_spans` would pass every one of those clauses too. Here the
-    module attribute is set to `True` for the duration of one test and restored
-    in `finally`, and each clause is asked the opposite way: the count grows,
-    the second pass rewrites a row, and a read after the pass sees the span the
-    frozen run could not store. If the pass stopped calling the writer, every
-    test in this class stays red - which is exactly the defect it guards.
+    `SpansWriteTests` proves the table moves with the switch on. Alone that is not
+    evidence the switch is the mechanism - a pass writing spans down a second path
+    would pass those clauses too. Here `SPANS_WRITABLE` is set to `False` for the
+    duration of one test and restored afterwards, and the same pass must write its
+    `sessions` rows and no span: if a second write path existed, this stays red.
     """
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-flipped-")
+        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-frozen-")
         self._saved = ingest_target.SPANS_WRITABLE
-        ingest_target.SPANS_WRITABLE = True
+        ingest_target.SPANS_WRITABLE = False
 
     def tearDown(self):
         ingest_target.SPANS_WRITABLE = self._saved
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def run_pass(self, store, journal, **kwargs):
-        """One wired pass with the switch forced on, pointed at this store."""
+        """One wired pass with the switch forced off, pointed at this store."""
         return ingest(journal, store=store, now=NOW, journal=ingest_target,
                       reader=sessions_module, registry=_bound(store, self.tmp),
                       **kwargs)
 
-    def test_the_count_grows_when_the_switch_is_on(self):
-        """The frozen run writes 0; with the switch on the same run writes its spans."""
+    def test_the_switch_off_writes_no_span(self):
+        """The same run that writes three spans with the switch on writes none."""
         store = _make_store(self.tmp, [("ses_a", "2026-11-22T10:00:00Z",
                                         "2026-11-22T10:00:00Z")], tools=2)
         journal = _make_journal(self.tmp)
 
         summary = self.run_pass(store, journal)
 
-        self.assertEqual(summary["problems"], [])
-        self.assertEqual(summary["spans"], 3, "one turn and its two tool parts")
-        self.assertEqual(_counts(journal)[1], 3, "the spans reached the table")
-        self.assertEqual(_kind_counts(journal), {"turn": 1, "tool": 2})
+        self.assertEqual(summary["problems"], [], "a frozen writer is not a problem")
+        self.assertEqual(summary["sessions"], 1, "the session row still lands")
+        self.assertEqual(summary["spans"], 0, "and no span does")
+        self.assertEqual(_counts(journal)[1], 0, "the table stayed untouched")
 
-    def test_the_second_pass_rewrites_the_same_rows(self):
-        """Upsert, not duplicate: a re-run with nothing new adds no row."""
+    def test_a_seeded_history_is_never_touched_while_the_switch_is_off(self):
+        """No row is added, changed or removed: the history reads as it was."""
         store = _make_store(self.tmp, [("ses_a", "2026-11-22T10:00:00Z",
                                         "2026-11-22T10:00:00Z")], tools=1)
-        journal = _make_journal(self.tmp)
-
-        self.run_pass(store, journal)
-        after_first = _span_rows(journal)
-        second = self.run_pass(store, journal)
-
-        self.assertEqual(second["sessions"], 0, "the cursor moved past the record")
-        self.assertEqual(second["spans"], 0, "and the second pass wrote no span")
-        self.assertEqual(_span_rows(journal), after_first,
-                         "the rows are the same rows, not a duplicate set")
-
-    def test_the_read_sees_the_new_row(self):
-        """The frozen read returns the seeded history; the flipped read returns more."""
-        store = _make_store(self.tmp, [("ses_a", "2026-11-22T10:00:00Z",
-                                        "2026-11-22T10:00:00Z")], tools=0)
         journal = _make_journal(self.tmp)
         _seed_spans(journal, [("opencode:ses_a:turn:0", "opencode:ses_a", "turn")])
         before = _span_rows(journal)
 
         self.run_pass(store, journal)
-        after = _span_rows(journal)
 
-        self.assertGreater(len(after), len(before),
-                           "the pass stored a span the frozen table never would")
-        self.assertTrue(set(before) <= set(after), "and left the frozen row alone")
+        self.assertEqual(_span_rows(journal), before, "not one span row moved")
 
 
 def _bound(store, state_dir):
@@ -846,10 +821,16 @@ class KiroSessionTests(unittest.TestCase):
         return sessions, warnings
 
     def test_two_sessions_carry_the_designs_table(self):
-        """One row each: prefixed `id`, bare `session_id`, the model, title, origin."""
+        """One row each: prefixed `id`, bare `session_id`, the model, title, origin.
+
+        Both fixture streams are empty, so the pass carries one aggregated
+        `kiro-spans-empty:2` - Requirement 2.1 names a count, not one line per
+        session - and that is a fact, not an error.
+        """
         touched, warnings = self.run_plan(_kiro_store(self.tmp))
 
-        self.assertEqual(warnings, [], "a store that exists carries no warning")
+        self.assertEqual(warnings, ["kiro-spans-empty:2"],
+                         "two empty streams, one counted fact")
         self.assertEqual(touched, {"kiro:" + KIRO_JOINED, "kiro:" + KIRO_PLAIN})
         rows = _kiro_rows(self.journal)
         self.assertEqual(set(rows), touched)
@@ -1019,13 +1000,23 @@ class KiroSessionTests(unittest.TestCase):
         _write_stream(plain, _usage_summary_events(0.25, 0.75))
         self.store = root
 
-        self.run_pass()
+        first, _result = _opens_during(self.journal, self.store, lambda: self.run_pass())
         row = _kiro_rows(self.journal)["kiro:" + KIRO_PLAIN]
         self.assertAlmostEqual(row["credits"], 1.0, msg="the stream was read")
         self.assertEqual(_attrs(row)["credit_source"], "usageSummary")
+        self.assertGreater(first, 0, "the first pass read the stream")
+
+        second, _result = _opens_during(self.journal, self.store, lambda: self.run_pass())
+        self.assertEqual(second, first, "read every pass: no stamp, no skip")
+
+    def test_a_stamped_session_is_not_opened_again(self):
+        """With a stamp, the second pass opens no stream at all."""
+        self.setUp_two_sessions()
+        self.run_pass()
 
         opens, _result = _opens_during(self.journal, self.store, lambda: self.run_pass())
-        self.assertEqual(opens, 1, "an unstamped session is never skipped")
+
+        self.assertEqual(opens, 0, "a stamped, unchanged session was re-read")
 
     def test_the_second_pass_does_not_open_an_unchanged_stream(self):
         """`kiroModifiedAt` skips the stream, so a re-pass opens no `messages.jsonl`."""
@@ -1124,6 +1115,177 @@ def _opens_during(journal, store, action):
     finally:
         builtins.open = real
     return len(seen), result
+
+
+# The committed Kiro fixtures (`tests/fixtures/kiro`, cut from real streams): two
+# sessions, one with a running credit total, both with turns and tools.
+KIRO_FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "kiro")
+
+
+def _fixture_turn_starts():
+    """Every `turn_start` stamp of the fixture store, read from the files themselves."""
+    stamps = []
+    for name in os.listdir(KIRO_FIXTURES):
+        path = os.path.join(KIRO_FIXTURES, name, "messages.jsonl")
+        if not os.path.exists(path):
+            continue
+        with open(path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                if (event.get("payload") or {}).get("type") == "turn_start":
+                    stamps.append(event["timestamp"])
+    return stamps
+
+
+class KiroSpansTests(unittest.TestCase):
+    """Requirements 2.1-2.5: an ingested Kiro session's spans, end to end.
+
+    The pass is the real one (`plan_with_warnings` + `apply_plan`), the store is the
+    committed fixture, and every assertion is a clause of Requirement 2: one `turn`
+    row per `turn_start`, the writer's own `runtime` column, a stable key so a
+    repeat adds nothing, and `max(started_at)` of the turn rows equal to the last
+    `turn_start` of the stream.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-kiro-spans-")
+        self.journal = _make_journal(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_pass(self, store=KIRO_FIXTURES):
+        """One plan applied to the journal; `(rows written, warnings)`."""
+        conn = schema.connect(_KiroTarget(self.journal))
+        try:
+            plan, warnings = backfill.plan_with_warnings(
+                _kiro_args(), kiro_root=str(store), conn=conn)
+            _tasks, _costs, _dispatches, sessions = backfill.apply_plan(
+                conn, plan, tables.insert_missing_task)
+        finally:
+            schema.shutdown(conn)
+        return sessions, warnings
+
+    def spans(self):
+        """Every stored span row, as dicts, oldest first."""
+        conn = sqlite3.connect(self.journal)
+        conn.row_factory = sqlite3.Row
+        try:
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM spans ORDER BY started_at, span_id")]
+        finally:
+            conn.close()
+
+    def test_one_turn_row_per_turn_start_and_the_writers_own_runtime(self):
+        """2.1 + 2.5: N `turn_start` events give N `turn` rows carrying `runtime='kiro'`."""
+        self.run_pass()
+
+        turns = [row for row in self.spans() if row["kind"] == "turn"]
+        self.assertEqual(len(turns), len(_fixture_turn_starts()),
+                         "one turn row per fixture turn_start")
+        for row in turns:
+            self.assertEqual(row["runtime"], "kiro", "the writer states the runtime column")
+            self.assertTrue(row["session_id"].startswith("kiro:"),
+                            "a span's session_id is the record id")
+
+    def test_the_last_turn_row_equals_the_streams_last_turn_start(self):
+        """2.5: `max(started_at)` over `runtime='kiro' AND kind='turn'` is the last turn."""
+        self.run_pass()
+
+        conn = sqlite3.connect(self.journal)
+        try:
+            newest = conn.execute(
+                "SELECT max(started_at) FROM spans WHERE runtime = 'kiro' AND kind = 'turn'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+        self.assertIsNotNone(newest, "the fixture has turns to compare")
+        self.assertEqual(newest, max(_fixture_turn_starts()))
+
+    def test_a_tool_event_becomes_a_row_and_one_without_a_name_does_not(self):
+        """2.3: tool rows carry `tool_name`; an event with none creates no row."""
+        self.run_pass()
+
+        tools = [row for row in self.spans() if row["kind"] == "tool"]
+        self.assertTrue(tools, "the fixture has tool calls")
+        for row in tools:
+            self.assertTrue(row["tool_name"], "a tool row without a name says nothing")
+
+    def test_a_second_pass_adds_no_span(self):
+        """2.4: the adapter's `span_id` is the key, so a repeat rewrites the same rows."""
+        self.run_pass()
+        before = len(self.spans())
+
+        self.run_pass()
+
+        self.assertEqual(len(self.spans()), before, "a repeat duplicated spans")
+
+    def test_a_session_with_no_turn_start_is_a_warning_not_an_error(self):
+        """2.1: zero turn rows, `kiro-spans-empty:1`, and the rest of the pass stands."""
+        root = os.path.join(self.tmp, "kiro-sessions")
+        plain = _kiro_session(root, KIRO_PLAIN, "No turns", "claude-sonnet-4.5",
+                              "2026-11-22T10:00:00.000Z", "2026-11-22T10:20:00.000Z")
+        _write_stream(plain, _usage_summary_events(0.25, 0.75))
+
+        sessions, warnings = self.run_pass(root)
+
+        self.assertEqual(len(sessions), 1, "the session row is still written")
+        self.assertEqual(warnings, ["kiro-spans-empty:1"])
+        self.assertEqual([row for row in self.spans() if row["kind"] == "turn"], [],
+                         "no turn, no turn row")
+
+    def test_the_iterator_decodes_only_what_it_is_asked_for(self):
+        """`iter_sessions` is lazy: taking one record decodes one stream, not the store."""
+        from unittest import mock
+
+        from harness.sources.runtimes import kiro as kiro_module
+
+        store = os.path.join(self.tmp, "kiro-copy-lazy")
+        shutil.copytree(KIRO_FIXTURES, store)
+        adapter = kiro_module.KiroAdapter(root=store)
+        real = kiro_module.events
+        calls = []
+
+        def counting(directory):
+            calls.append(directory)
+            return real(directory)
+
+        with mock.patch.object(kiro_module, "events", counting):
+            walk = adapter.iter_sessions(None, stored={})
+            first = next(walk)
+
+        self.assertTrue(first.id, "the first record is a session")
+        self.assertEqual(len(calls), 1, "the rest of the store is still undecoded")
+
+    def test_one_changed_session_is_opened_exactly_once(self):
+        """Credits and spans come from **one** open of the stream, not two."""
+        store = os.path.join(self.tmp, "kiro-copy")
+        shutil.copytree(KIRO_FIXTURES, store)
+        session_dir = next(name for name in os.listdir(store)
+                           if os.path.isdir(os.path.join(store, name)))
+        self.run_pass(store)                      # the first pass stores the stamps
+        moved = os.path.join(store, session_dir, "session.json")
+        with open(moved, "r", encoding="utf-8") as handle:
+            row = json.load(handle)
+        row["lastModifiedAt"] = "2026-11-20T00:00:00.000Z"
+        with open(moved, "w", encoding="utf-8") as handle:
+            json.dump(row, handle)
+
+        opens, _result = _opens_during(self.journal, store, lambda: self.run_pass(store))
+
+        self.assertEqual(opens, 1, "one changed session, one open of its stream")
+
+    def test_the_span_statement_names_every_column_of_the_table(self):
+        """`REPLACE` writes the row whole: the two lists are the table's columns."""
+        from harness.journal_writer import schema as journal_schema
+
+        written = set(tables.SPAN_COLUMNS) | set(tables.SPAN_COLUMNS_EXTRA)
+        # `span_id` is the conflict key, so the schema's column list leaves it out.
+        self.assertEqual(written - {"span_id"}, set(schema.COLUMNS["spans"]),
+                         "a span column the statement omits keeps the previous row's value")
 
 
 if __name__ == "__main__":

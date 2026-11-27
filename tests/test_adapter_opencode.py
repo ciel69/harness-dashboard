@@ -436,7 +436,9 @@ class RecordJoinTests(StoreCase):
             record = conn.execute("SELECT id FROM sessions").fetchone()[0]
         finally:
             conn.close()
-        self.assertEqual(summary["spans"], 0, "the pass itself wrote no span")
+        # `metrics-kiro-ingest` 3 turned the span freeze off (`ingest_target.SPANS_WRITABLE`):
+        # a pass now writes the adapter's own spans beside the planted history.
+        self.assertGreater(summary["spans"], 0, "the pass wrote the adapter's spans")
         self.assertEqual(total, joined, "every planted span joins its session record")
         self.assertGreater(total, 0, "the planted history is there to join")
         self.assertEqual(record, "opencode:ses_a")
