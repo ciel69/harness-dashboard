@@ -29,6 +29,24 @@ _Tests: mvp_
   - Приёмка: `node --check app.js`; на живом `/api/state` строка `spec-budget` показывает разбивку, спека без метки — «не помечен».
   - _Requirements: 3.2, 3.4, 4.1, 4.2, 4.3_
 
+- [x] 4. Свести «за слитую задачу» и Money к полной цене спеки (волна 3)
+  - Файлы: `web/src/pages/overview/OverviewPage.vue`, `web/src/widgets/overview-charts/EfficiencyTrend.vue`, `web/src/pages/money/MoneyPage.vue`, `web/src/pages/*/i18n/*.json`.
+  - KPI «за слитую задачу» на Overview и стат «cost per merge» в тренде эффективности берут `summary.specBudget` (`build_spec_budget` → `items[].perMergeRub`) с «≈» и подсказкой «задачи / кредиты / кондуктор» с провенансом, а не `summary.cost.perMergedRub`.
+  - Money: блок «итог по трём частям» из `summary.specBudget.totals` (задачи, кредиты, кондуктор; сумма с «≈» при неполноте), блок `budget.summary` прочитан через `carried(...)`.
+  - Приёмка: при `conductorRub`, отличном от `null`, KPI и блок Money показывают ту же полную цену с «≈»; `npm test`, `npm run typecheck`, `npm run check:fsd`, `npm run build` = 0; скриншот Overview и Money.
+  - _Requirements: 3.4, 3.6_
+  - _Type: ui_
+  - _Tests: mvp_
+
+- [x] 5. Описать контракт метки и правило трёх частей в README (волна 3)
+  - Файл: `README.md`, раздел «Data contract».
+  - Подраздел `harness-spec-runs.jsonl`: поля записи (`key, repo, spec, specPath, startedAt, finishedAt, status, sessionId, sessionIds, conductorRub, conductorCredits, credits, tokensIn, tokensOut, cacheRead, metricsSource, runtime, conductorStatus, gates, sharedSessions`), команда `spec-run -Start|-Done [-Session]`, окно `[startedAt-120s, finishedAt]` и исключение worktree-путей задач.
+  - Подраздел `summary.specBudget`: три непересекающиеся части, `null` вместо нуля, «≈» у `perMergeRub`, провенанс.
+  - Приёмка: README называет файл, команду и все три части; ни одно имя не расходится с `harness/views/spec_budget.py` и `web/src/pages/projects/ProjectsPage.vue`.
+  - _Requirements: 1.1, 1.5, 3.1, 3.6_
+  - _Type: docs_
+  - _Tests: no_
+
 ## Task Dependency Graph
 
 ```json
@@ -36,7 +54,8 @@ _Tests: mvp_
   "waves": [
     { "id": 0, "tasks": ["1"] },
     { "id": 1, "tasks": ["2"] },
-    { "id": 2, "tasks": ["3"] }
+    { "id": 2, "tasks": ["3"] },
+    { "id": 3, "tasks": ["4", "5"] }
   ]
 }
 ```
