@@ -217,9 +217,11 @@ describe("the shell on /api/live", () => {
     socket.open();
     socket.sent.length = 0;
 
-    // overview -> tasks: the six page blocks leave, `meta.shell` stays.
+    // overview -> money: the six page blocks leave, `meta.shell` stays. The
+    // tasks page declares `tasks.rows` now (live-dashboard task 11), so a
+    // still-legacy page is the difference case's target.
     const router = wrapper.vm.$router as unknown as { push: (path: string) => Promise<void> };
-    await router.push("/tasks");
+    await router.push("/money");
     await flushPromises();
 
     expect(socket.blocksOf("unsubscribe")).toEqual([...OVERVIEW_BLOCKS]);
@@ -237,7 +239,7 @@ describe("the shell on /api/live", () => {
         }),
     );
     vi.stubGlobal("fetch", fetchSpy);
-    const { wrapper } = await mountShell("/tasks");
+    const { wrapper } = await mountShell("/money");
     await flushPromises();
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -358,7 +360,7 @@ describe("the shell on /api/live", () => {
 
   it("reports a failed legacy read with the server's own message, over an empty board", async () => {
     serveBoard({ error: "store unreachable" }, 500);
-    const { wrapper } = await mountShell("/tasks");
+    const { wrapper } = await mountShell("/money");
     await flushPromises();
     expect(wrapper.text()).toContain("Cannot load /api/state: store unreachable");
     wrapper.unmount();
@@ -371,7 +373,7 @@ describe("the shell on /api/live", () => {
 describe("the shell on the legacy board", () => {
   it("renders the golden board on a legacy route without throwing", async () => {
     serveBoard(golden);
-    const { wrapper } = await mountShell("/tasks");
+    const { wrapper } = await mountShell("/money");
     await flushPromises();
     expect(wrapper.find("h1").text()).toBe("Harness dashboard");
     wrapper.unmount();

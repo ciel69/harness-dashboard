@@ -1,11 +1,13 @@
-// Owner test for frontend-vue item 21's page half: the ledger table on the
-// golden board. One `it` per sentence of the item's acceptance:
+// Owner test for frontend-vue item 21's page half, on the live path
+// (live-dashboard task 11): the ledger table reads the `tasks.rows` block the
+// shell subscribes for this route. One `it` per sentence of the item's
+// acceptance:
 //
-//   * six rows on `@golden/state.json`, with the legacy numbers formatted
-//     the legacy way - and a board that arrived recursively frozen renders
-//     the same six rows while the ledger's own rows gain no keys (the
-//     Requirement 4.6 negative: derived fields are computed, never written
-//     back);
+//   * the route declares the one block the page draws from;
+//   * six rows on the golden board, with the legacy numbers formatted the
+//     legacy way - and a ledger that arrived recursively frozen renders the
+//     same six rows while its own rows gain no keys (the Requirement 4.6
+//     negative: derived fields are computed, never written back);
 //   * the column set is the legacy one: six columns compact, twenty-three
 //     full, and the density switch moves between them;
 //   * a filter that matches nothing leaves one empty-state row;
@@ -14,12 +16,13 @@
 //     deep link `#/tasks/<key>` opens the panel cold;
 //   * the selected row's panel carries the Tempo trace link with the
 //     predicate and the key - and no Grafana base means no link, with the
-//     panel working (the acceptance's negative).
+//     panel working (the acceptance's negative);
+//   * without the block at all the page keeps its existing blank state.
 //
-// The board is served through the store's own transport over a doubled
-// `fetch` (the same seam `app.test.ts` uses), and the Grafana base through a
-// doubled `otelConfig` - the page reads both the way production does, and no
-// real network is touched. The router is built from this slice's own route
+// The ledger is fed the way the shell feeds it: one `tasks.rows` block frame
+// through `applyBlock`, never a snapshot request. The Grafana base comes
+// through a doubled `otelConfig` - that is the OTel path, not the board - and
+// no real network is touched. The router is built from this slice's own route
 // declaration, so the test judges exactly the contract the collector sees.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,6 +51,9 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 /** The golden board, parsed once; a frozen copy is made per negative test. */
 const golden = JSON.parse(goldenRaw) as StatePayload;
 
+/** The stamp every seeded frame carries; the page never reads it. */
+const AT = "2026-11-20T12:00:00Z";
+
 /**
  * This slice's catalogue, registered the way the app's single loader does.
  *
@@ -61,18 +67,15 @@ const golden = JSON.parse(goldenRaw) as StatePayload;
 registerMessages("en", pageEn);
 registerMessages("ru", pageRu);
 
-/** A board served by a doubled `fetch`: the store's real transport runs over it. */
-function serveBoard(body: unknown, status = 200): void {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      async () =>
-        new Response(JSON.stringify(body), {
-          status,
-          headers: { "Content-Type": "application/json" },
-        }),
-    ),
-  );
+/** Seeds the store with one `tasks.rows` frame, as the shell's subscription does. */
+function seedRows(ledger: unknown): void {
+  useAppState().applyBlock({
+    type: "block",
+    block: "tasks.rows",
+    revision: 1,
+    at: AT,
+    data: { ledger },
+  });
 }
 
 /** Freezes a board all the way down, the way a guarded transport could. */
@@ -94,21 +97,23 @@ function makeRouter(): Router {
   });
 }
 
-/** The page mounted on the served board, and the pieces its assertions read. */
+/** The page mounted on the seeded store, and the pieces its assertions read. */
 interface Mounted {
   wrapper: VueWrapper;
   router: Router;
   pinia: Pinia;
 }
 
-/** Mounts the page on the served board, at the address the caller names. */
-async function mountPage(initial = "/tasks"): Promise<Mounted> {
+/**
+ * Mounts the page at the address the caller names, after seeding the ledger
+ * block. `null` seeds no block at all - the "frame has not arrived" case.
+ */
+async function mountPage(initial = "/tasks", ledger: unknown | null = golden["ledger"]): Promise<Mounted> {
   const pinia = createPinia();
   setActivePinia(pinia);
   const router = makeRouter();
   await router.push(initial);
-  const board = useAppState();
-  await board.loadAll();
+  if (ledger !== null) seedRows(ledger);
   const wrapper = mount(TasksPage, { global: { plugins: [pinia, router] } });
   await flushPromises();
   await nextTick();
@@ -132,7 +137,6 @@ beforeEach(() => {
 afterEach(() => {
   for (const { wrapper } of mounted.splice(0)) wrapper.unmount();
   setLanguage("en");
-  vi.unstubAllGlobals();
   vi.mocked(otelConfig).mockReset();
   resetGrafanaBase();
   document.body.innerHTML = "";
@@ -140,7 +144,7 @@ afterEach(() => {
 });
 
 describe("the route declaration", () => {
-  it("owns the legacy address: an optional key on /tasks, second tab", () => {
+  it("owns the legacy address and declares the one block it draws from", () => {
     // The collector's contract: the deep link is `#/tasks/<key>` with the key
     // optional, and the tab drops the param to address `/tasks`.
     expect(route.path).toBe("/tasks/:key?");
@@ -149,12 +153,14 @@ describe("the route declaration", () => {
     // Tasks sat second in the legacy strip, between overview and money; the
     // ten-point scale leaves every later page a slot of its own.
     expect(route.order).toBe(20);
+    // The live contract (requirement 5.9): the shell subscribes this block and
+    // the page reads the ledger from it - no `/api/state` for this route.
+    expect(route.blocks).toEqual(["tasks.rows"]);
   });
 });
 
 describe("the ledger table on the golden board", () => {
   it("renders six rows with the legacy numbers and the newest first", async () => {
-    serveBoard(golden);
     noGrafana();
     const { wrapper } = await mountPage();
 
@@ -180,13 +186,12 @@ describe("the ledger table on the golden board", () => {
     );
   });
 
-  it("renders a frozen board without a throw, and the ledger rows gain no keys", async () => {
+  it("renders a frozen ledger without a throw, and the ledger rows gain no keys", async () => {
     const frozen = deepFreeze(JSON.parse(goldenRaw) as StatePayload);
     const ledgerRows = frozen["ledger"] as Record<string, unknown>[];
     const before = Object.keys(ledgerRows[0]);
-    serveBoard(frozen);
     noGrafana();
-    const { wrapper } = await mountPage();
+    const { wrapper } = await mountPage("/tasks", ledgerRows);
 
     expect(wrapper.findAll("tbody tr")).toHaveLength(6);
     // Requirement 4.6: the payload stays exactly as the server wrote it.
@@ -197,7 +202,6 @@ describe("the ledger table on the golden board", () => {
   });
 
   it("keeps the legacy column set: six compact, twenty-three full", async () => {
-    serveBoard(golden);
     noGrafana();
     const { wrapper } = await mountPage();
 
@@ -222,7 +226,6 @@ describe("the ledger table on the golden board", () => {
   });
 
   it("sorts by a clicked header, keeping missing values last", async () => {
-    serveBoard(golden);
     noGrafana();
     const { wrapper } = await mountPage();
 
@@ -246,7 +249,6 @@ describe("the ledger table on the golden board", () => {
   });
 
   it("leaves one empty-state row for a filter that matches nothing", async () => {
-    serveBoard(golden);
     noGrafana();
     const { wrapper } = await mountPage();
 
@@ -264,7 +266,6 @@ describe("the ledger table on the golden board", () => {
   });
 
   it("narrows by the outcome the way the legacy filter did", async () => {
-    serveBoard(golden);
     noGrafana();
     const { wrapper } = await mountPage();
 
@@ -277,11 +278,22 @@ describe("the ledger table on the golden board", () => {
     expect(rows[0].text()).toContain("2.1");
     expect(rows[0].find(".chip-green").text()).toBe("merged");
   });
+
+  it("keeps its existing blank state until the block arrives", async () => {
+    noGrafana();
+    // No `tasks.rows` frame: the page is upright, titled, and draws no table -
+    // the legacy view before its first payload (requirement 5.9's negative).
+    const { wrapper } = await mountPage("/tasks", null);
+
+    expect(wrapper.find(".panel-head h2").text()).toBe("Tasks");
+    expect(wrapper.findAll(".seg button")).toHaveLength(2);
+    expect(wrapper.find("table").exists()).toBe(false);
+    expect(wrapper.findAll("tbody tr")).toHaveLength(0);
+  });
 });
 
 describe("selection: the URL is the panel", () => {
   it("selects a row on click, and Escape closes it", async () => {
-    serveBoard(golden);
     noGrafana();
     const { wrapper, router } = await mountPage();
 
@@ -305,7 +317,6 @@ describe("selection: the URL is the panel", () => {
   });
 
   it("opens the panel cold from the deep link, encoded slash and all", async () => {
-    serveBoard(golden);
     noGrafana();
     const { wrapper } = await mountPage(`/tasks/${encodeURIComponent("demo-showcase/1.2")}`);
 
@@ -314,7 +325,6 @@ describe("selection: the URL is the panel", () => {
   });
 
   it("closes the panel when the filters hide the selected row", async () => {
-    serveBoard(golden);
     noGrafana();
     const { wrapper } = await mountPage();
 
@@ -334,7 +344,6 @@ describe("selection: the URL is the panel", () => {
 
 describe("the trace link in the panel", () => {
   it("carries the Tempo predicate and the row key when the base exists", async () => {
-    serveBoard(golden);
     vi.mocked(otelConfig).mockResolvedValue({ grafanaBase: "http://grafana.test:3000" });
     const { wrapper } = await mountPage();
 
@@ -351,7 +360,6 @@ describe("the trace link in the panel", () => {
   });
 
   it("renders no link without a Grafana base, and the panel still works", async () => {
-    serveBoard(golden);
     noGrafana();
     const { wrapper } = await mountPage();
 
@@ -368,7 +376,6 @@ describe("the trace link in the panel", () => {
 
 describe("language", () => {
   it("speaks Russian when the language is Russian", async () => {
-    serveBoard(golden);
     noGrafana();
     setLanguage("ru");
     const { wrapper } = await mountPage();

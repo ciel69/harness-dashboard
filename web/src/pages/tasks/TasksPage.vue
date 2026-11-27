@@ -8,7 +8,8 @@
   What changed is the plumbing, not the behaviour:
 
     * the board comes from the store (`entities/app-state`), never fetched
-      here - the shell loads it once for every view;
+      here - the shell subscribes `meta.shell` plus this route's blocks, and
+      the `tasks.rows` block carries the whole `ledger` the table renders;
     * the three fields legacy decorated into every row are computed on copies
       by `entities/task` (Requirement 4.6), so the payload stays as the server
       wrote it - the owner test freezes one to prove it;
@@ -18,10 +19,11 @@
       A key whose row the filters hide closes the panel - the legacy rule -
       and a key that names no row at all keeps its URL and shows nothing.
 
-  The table renders while a board exists; before that it is blank, exactly as
-  the legacy view was before its first payload. A filter that matches nothing
-  is one row with the empty-state sentence, never "no data" over a table that
-  simply has nothing to show.
+  The table renders once the `tasks.rows` block has arrived (`store.has`,
+  requirement 5.9); before that it is blank, exactly as the legacy view was
+  before its first payload. A filter that matches nothing is one row with the
+  empty-state sentence, never "no data" over a table that simply has nothing
+  to show.
 -->
 <template>
   <section class="panel">
@@ -212,10 +214,10 @@ const router = useRouter();
 const grafanaBase = useGrafanaBase();
 
 /** A board exists: the table renders, and never half-draws before that. */
-const hasBoard = computed(() => board.data !== null);
+const hasBoard = computed(() => board.has(["tasks.rows"]));
 
 /** The ledger through the store's guard: a block of the wrong shape reads empty. */
-const ledger = computed(() => board.asArray(board.data?.ledger));
+const ledger = computed(() => (hasBoard.value ? board.asArray(board.data?.["ledger"]) : []));
 
 /** The rows with the legacy fields derived on copies (Requirement 4.6). */
 const rows = useTaskRows(ledger);
