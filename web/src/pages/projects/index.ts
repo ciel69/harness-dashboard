@@ -11,12 +11,25 @@
 // param absent, and the collector's tab link drops the param segment
 // (`tabPath`), so the tab still addresses `/projects`.
 
+// `blocks` (live-dashboard task 15) is the page's declaration that it reads
+// `/api/live`: the shell subscribes `meta.shell` plus these three ids, and no
+// `/api/state` request is made for this route. The ids are the registry's own
+// and their `carries` are exactly the paths this page reads:
+//
+//   * `projects.list` - `summary.projects` (the index cards, the detail's own
+//     record) and `summary.specs` (the specs table and the deep route's card);
+//   * `overview.specs` - `summary.specsOnDisk.items` (the disk table and the
+//     card's "n not dispatched" note);
+//   * `tasks.rows` - the top-level `ledger` (the per-day merges chart).
+export const PROJECTS_BLOCKS = ["projects.list", "overview.specs", "tasks.rows"] as const;
+
 export const route = {
   path: "/projects/:repo(.*)?",
   name: "projects",
   /** Tab position: the legacy strip order is ..., money, telemetry, projects, ... */
   order: 50,
   labelKey: "tab.projects",
+  blocks: [...PROJECTS_BLOCKS],
 } as const;
 
 export { default as component } from "./ProjectsPage.vue";

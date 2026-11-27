@@ -257,9 +257,31 @@ function count(value: unknown): number | null {
   return asNumber(value);
 }
 
-const payload = computed(() => board.data ?? null);
-const summary = computed(() => asRecord(payload.value?.["summary"]));
-const pending = computed(() => payload.value === null);
+/*
+ * The page is on `/api/live` (live-dashboard task 15): every figure it prints
+ * comes from one of the three blocks its slice declares, and a path is read
+ * only when the block whose `carries` names it has arrived - `store.has`, not
+ * `store.data !== null`. A block that has not reached the client leaves its
+ * section in the empty state it always had on a board without the figure,
+ * never a sibling block's number standing in for it.
+ */
+
+/** The block that carries `summary.projects` and `summary.specs`. */
+const PROJECTS_BLOCK = "projects.list";
+/** The block that carries `summary.specsOnDisk`. */
+const SPECS_ON_DISK_BLOCK = "overview.specs";
+/** The block that carries the top-level `ledger`. */
+const LEDGER_BLOCK = "tasks.rows";
+
+const summary = computed(() => asRecord(board.data?.["summary"]));
+
+/** Whether the named block has arrived (boot or live) - requirement 5.9. */
+const projectsCarried = computed(() => board.has([PROJECTS_BLOCK]));
+const diskCarried = computed(() => board.has([SPECS_ON_DISK_BLOCK]));
+const ledgerCarried = computed(() => board.has([LEDGER_BLOCK]));
+
+/** Nothing this page owns has arrived yet: the quiet first-paint state. */
+const pending = computed(() => !projectsCarried.value);
 const pendingText = computed(() => t("page.projects.pending"));
 
 /* ------------------------------------------------------------------ *
@@ -304,10 +326,12 @@ interface ProjectCard {
 
 /** The project records, in the payload's own order. */
 const projects = computed<Array<Record<string, unknown>>>(() =>
-  asArray(summary.value?.["projects"]).flatMap((raw) => {
-    const record = asRecord(raw);
-    return record !== null && typeof record["repo"] === "string" ? [record] : [];
-  }),
+  !projectsCarried.value
+    ? []
+    : asArray(summary.value?.["projects"]).flatMap((raw) => {
+        const record = asRecord(raw);
+        return record !== null && typeof record["repo"] === "string" ? [record] : [];
+      }),
 );
 
 /** The project the address names, or `null` when the ledger does not know it. */
@@ -344,6 +368,7 @@ function cardSpend(item: Record<string, unknown>): { spend: string; title: strin
 
 /** This repo's specs on disk, for the card's "(n not dispatched)" note. */
 function diskItemsOf(repo: string): unknown[] {
+  if (!diskCarried.value) return [];
   const items = asArray(asRecord(summary.value?.["specsOnDisk"])?.["items"]);
   return items.filter((raw) => asRecord(raw)?.["repo"] === repo);
 }
@@ -463,9 +488,11 @@ const specCard = computed<SpecCard>(() => {
   const disk = diskItemsOf(repoName.value).find(
     (raw) => asRecord(raw)?.["spec"] === name,
   );
-  const ledgerSpec = asArray(summary.value?.["specs"]).find(
-    (raw) => asRecord(raw)?.["name"] === name && asRecord(raw)?.["repo"] === repoName.value,
-  );
+  const ledgerSpec = projectsCarried.value
+    ? asArray(summary.value?.["specs"]).find(
+        (raw) => asRecord(raw)?.["name"] === name && asRecord(raw)?.["repo"] === repoName.value,
+      )
+    : undefined;
   if (disk === undefined) {
     return {
       name,
@@ -637,6 +664,7 @@ interface SpecRow {
 
 const specRows = computed<SpecRow[]>(() => {
   const repo = repoName.value;
+  if (!projectsCarried.value) return [];
   return asArray(summary.value?.["specs"]).flatMap((raw) => {
     const spec = asRecord(raw);
     if (spec === null || spec["repo"] !== repo) return [];
@@ -716,8 +744,9 @@ const specsDiskCountText = computed(() => t("projects.specsCount", { n: int(disk
 
 /** This repo's ledger rows, for the chart; the payload itself is untouched. */
 const projectRows = computed(() => {
+  if (!ledgerCarried.value) return [];
   const repo = repoName.value;
-  return asArray(payload.value?.["ledger"]).filter((raw) => asRecord(raw)?.["repo"] === repo);
+  return asArray(board.data?.["ledger"]).filter((raw) => asRecord(raw)?.["repo"] === repo);
 });
 </script>
 
