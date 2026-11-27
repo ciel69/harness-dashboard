@@ -23,13 +23,13 @@ from harness.journal_writer import kiro_spans, tables as journal_tables
 from harness.journal_writer.tables import append_event, upsert
 # `journal_tables` is the span statement's own need (`SPAN_COLUMNS`, `now_iso`):
 # a span row is written whole on its `span_id`, which no `upsert` does.
+from harness.util.dispatch_age import DISPATCH_AGE_SECONDS
 from harness.util.timeutil import iso, parse_ts
-# The dispatch age this pass applies, in seconds. `harness/views/sync.py` keeps
-# `SYNC_LIVE_DISPATCH_AGE_SECONDS` for `summary.sync`, and the two must agree -
-# but the writer layer may not import `views` (tests/test_layering.py), so the
-# agreement is pinned by a test instead of an import. That is the design's own
-# note for this number (`.opencode/specs/metrics-reconcile/design.md`, «Порог 3600»).
-DISPATCH_AGE_SECONDS = 3600
+# The dispatch age this pass applies, in seconds - imported from its one
+# definition in `harness/util/dispatch_age.py`. `harness/views/sync.py` re-exports
+# the same object as `SYNC_LIVE_DISPATCH_AGE_SECONDS` for `summary.sync`; the
+# writer reads `util`, never `views` (`tests/test_layering.py`), so the shared
+# module is how the two agree without an import edge.
 
 
 # The task outcomes that prove a dispatch cannot still be in flight. Read off the
@@ -550,7 +550,8 @@ def reconcile(conn, now=None, titles=None, ask_titles=None):
       `finished_at = max(started_at, min(task stamp, started_at + 1 h))`, the
       task stamp missing means `now`, and the reason names the task outcome;
     * a row older than `DISPATCH_AGE_SECONDS` whose id is in no live
-      terminal becomes `unknown` with `finished_at = started_at + 1 h`.
+      terminal becomes `unknown` with `finished_at = started_at + 1 h`. The id
+      is named as a whole token (`_id_tokens`), never as a substring of a title.
 
     The first rule reads «`finished_at` present -> untouched», which cannot tell
     a row that has already settled from one whose stamp exists while the status
@@ -598,6 +599,9 @@ def reconcile(conn, now=None, titles=None, ask_titles=None):
         if any(_judged(row, _outcome(row), now) for row in found):
             live = ask_titles()
     claims = [title for title in (live or []) if _claims_an_id(title)]
+    claimed_ids = set()
+    for title in claims:
+        claimed_ids.update(_id_tokens(title))
     blind = _blind(found, live, now)
     for row in found:
         outcome = _outcome(row)
@@ -609,7 +613,7 @@ def reconcile(conn, now=None, titles=None, ask_titles=None):
             counts["kept"] += 1
             counts["unverifiable"] += 1
             continue
-        if _judged(row, outcome, now) and any(row["id"] in claim for claim in claims):
+        if _judged(row, outcome, now) and row["id"].lower() in claimed_ids:
             counts["kept"] += 1
             continue
         finished_at, reason = _decision(row, outcome, now) or (None, None)
@@ -634,29 +638,40 @@ def reconcile(conn, now=None, titles=None, ask_titles=None):
     return counts
 
 
+def _id_tokens(title):
+    """The dispatch ids a title carries as whole tokens, lower-cased, in order.
+
+    A title is the launcher's own `<key> :: <role> d-<utc>-<rand>` form (the
+    prefix `terminals.titles_of` strips) or a human label, and its tokens are
+    split on whitespace after that prefix and on `|`. A token is an id only when
+    it is exactly `d-` + 17 digits of the stamp + `-` + 6 hex characters - the
+    whole token, never a fragment of a longer word, so an id-like run buried
+    inside a label or a path names nothing. One reader of the shape, for both
+    `_claims_an_id` and the keep-rule.
+    """
+    if not isinstance(title, str):
+        return []
+    rest = title.split(" :: ", 1)[1] if " :: " in title else title
+    found = []
+    for token in rest.replace("|", " ").split():
+        parts = token.split("-")
+        if (len(parts) == 3 and parts[0] == "d" and len(parts[1]) == 17
+                and parts[1].isdigit() and len(parts[2]) == 6
+                and all(ch in "0123456789abcdef" for ch in parts[2].lower())):
+            found.append(token.lower())
+    return found
+
+
 def _claims_an_id(title):
     """True when a title names its dispatch id, False when it is a bare label.
 
     The measured payload's titles are human labels; a claim is the launcher's own
     `<key> :: <role> d-<utc>-<rand>` form (the prefix `terminals.titles_of`
     strips) or a title that starts with the id. An id buried inside a label - a
-    shell path, a prompt fragment - is not a claim.
+    shell path, a prompt fragment - is not a claim. The shape is `_id_tokens`'
+    alone; this is just the yes/no a caller asks.
     """
-    if not isinstance(title, str):
-        return False
-    rest = title.split(" :: ", 1)[1] if " :: " in title else title
-    # The launcher's own form is `<key> :: <role> d-<utc>-<rand>`: the id is the
-    # last token, not the first, so a bare `startswith` missed every real claim and
-    # turned every answer into "unverifiable". An id token is `d-` + 17 digits of
-    # the stamp + `-` + 6 hex characters.
-    for token in rest.replace("|", " ").split():
-        parts = token.split("-")
-        if (len(parts) == 3 and parts[0] == "d" and len(parts[1]) == 17
-                and parts[1].isdigit() and len(parts[2]) == 6
-                and all(ch in "0123456789abcdef" for ch in parts[2].lower())):
-            return True
-    return False
-
+    return bool(_id_tokens(title))
 
 
 def _blind(found, live, now=None):

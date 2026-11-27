@@ -16,12 +16,14 @@ whose id no live terminal claims. It never invents a `finished_at` before
 `tables.upsert` no longer re-opens a settled row when the backfill writes the
 ledger's `running` over it.
 
-`SYNC_LIVE_DISPATCH_AGE_SECONDS` is written once, in `views/sync.py`, and the
-writer imports it: a repository search finds no second definition (task 2, the
-`test_one_constant` pair below). The design's table, one test per clause, then the
-boundary pair, then the idempotence that needs *both* halves: a settled row
-survives a second ingest that writes it again, and the reconcile after that ingest
-finds nothing.
+`SYNC_LIVE_DISPATCH_AGE_SECONDS` is written once, as `DISPATCH_AGE_SECONDS` in
+`harness/util/dispatch_age.py`; `views/sync.py` re-exports that object under its
+public name and the writer imports it: a repository search finds no second
+definition (task 5, the `test_changing_the_number...` test below). The design's
+table, one test per clause, then the boundary pair, then the id-token claim (each
+change's own negative check), then the idempotence that needs *both* halves: a
+settled row survives a second ingest that writes it again, and the reconcile after
+that ingest finds nothing.
 
 The journal is a throwaway SQLite file in a temp directory, built by the
 writer's own `schema`; the live-terminal list is injected (a bare list), and the
@@ -47,7 +49,7 @@ if str(ROOT) not in sys.path:
 
 from harness.journal_writer import backfill, schema, tables, terminals  # noqa: E402
 from harness.journal_writer.backfill import DISPATCH_AGE_SECONDS  # noqa: E402
-from harness.util import timeutil  # noqa: E402
+from harness.util import dispatch_age, timeutil  # noqa: E402
 from harness.views import sync  # noqa: E402
 
 # The pass's clock: every fixture stamp below is relative to this, so the 59- and
@@ -381,21 +383,23 @@ class BoundaryTests(ReconcileCase):
             text = path.read_text(encoding="utf-8")
             for line in text.splitlines():
                 stripped = line.strip()
-                if stripped.startswith("SYNC_LIVE_DISPATCH_AGE_SECONDS"):
+                if stripped.startswith("DISPATCH_AGE_SECONDS =") or (
+                        stripped.startswith("SYNC_LIVE_DISPATCH_AGE_SECONDS")
+                        and " = " in stripped):
                     definitions.append((path.relative_to(ROOT).as_posix(), stripped))
         self.assertEqual(definitions, [(
-            "harness/views/sync.py",
-            "SYNC_LIVE_DISPATCH_AGE_SECONDS = 3600.0",
-        )], "the dispatch age must be defined once, in views/sync.py")
-        sync_source = (package / "views" / "sync.py").read_text(encoding="utf-8")
-        self.assertIn("metrics-reconcile/design.md", sync_source,
+            "harness/util/dispatch_age.py",
+            "DISPATCH_AGE_SECONDS = 3600",
+        )], "the dispatch age must be defined once, in harness/util/dispatch_age.py")
+        # One object, reached by both readers: `views/sync.py` re-exports it under
+        # its public name and the writer imports it directly, so no copy can drift.
+        self.assertEqual(sync.SYNC_LIVE_DISPATCH_AGE_SECONDS,
+                         dispatch_age.DISPATCH_AGE_SECONDS)
+        self.assertIs(backfill.DISPATCH_AGE_SECONDS, dispatch_age.DISPATCH_AGE_SECONDS,
+                      "the writer and summary.sync must read the one dispatch age")
+        util_source = (package / "util" / "dispatch_age.py").read_text(encoding="utf-8")
+        self.assertIn("metrics-reconcile/design.md", util_source,
                       "the constant carries its unit and its reference")
-        # The writer may not import `views` (tests/test_layering.py forbids the
-        # edge), so the agreement is pinned by value instead of by import: one
-        # number, read by both sides, and this test is what keeps them equal.
-        self.assertEqual(backfill.DISPATCH_AGE_SECONDS,
-                         int(sync.SYNC_LIVE_DISPATCH_AGE_SECONDS),
-                         "the writer and summary.sync must agree on the dispatch age")
     """Requirement 1.7: a second pass, and a second ingest, change nothing."""
 
     def test_a_second_reconcile_changes_nothing_and_writes_no_event(self):
@@ -523,6 +527,38 @@ class TerminalTests(ReconcileCase):
                                 r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe"])
 
         self.assertEqual(counts["unverifiable"], 1)
+        self.assertEqual(counts["settled"], 0)
+        self.assertEqual(self.row("d-20261127091916274-11b5ae")["status"], "running")
+
+    def test_an_id_fragment_of_another_dispatch_claims_nothing(self):
+        """Task 5: a claim is a whole token - an id-like run inside a word is not one.
+
+        A label carrying `d-20261127091916274-11b5ae` folded into a longer word
+        names no dispatch. With a real claim on some *other* dispatch in the list
+        (so the answer is a real answer, not `unverifiable`), an aged row whose
+        own id merely appears as a substring of that label is still `stale`: a
+        substring test would have kept it alive.
+        """
+        self.task("demo/t", "active")
+        # The row's id is a strict prefix of a longer token in the label.
+        self.dispatch("d-20261127091916274-11b5ae", "demo/t", _at(61))
+
+        counts = self.reconcile([
+            "Terminal 1",
+            "mr-1 :: backend d-20261127091916275-bbbbbb",
+            "mr-1 :: backend xd-20261127091916274-11b5aeextra"])
+
+        self.assertEqual(counts["byReason"], {"stale": 1})
+        self.assertEqual(self.row("d-20261127091916274-11b5ae")["status"], "unknown")
+
+    def test_a_title_naming_exactly_the_row_id_keeps_it_alive(self):
+        """The positive half: the row's own id, as a whole token, keeps it."""
+        self.task("demo/t", "active")
+        self.dispatch("d-20261127091916274-11b5ae", "demo/t", _at(61))
+
+        counts = self.reconcile(
+            ["mr-1 :: backend d-20261127091916274-11b5ae"])
+
         self.assertEqual(counts["settled"], 0)
         self.assertEqual(self.row("d-20261127091916274-11b5ae")["status"], "running")
 
