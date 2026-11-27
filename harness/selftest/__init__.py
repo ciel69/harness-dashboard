@@ -13,11 +13,12 @@ The layout follows the groups, not the old file:
 * `spend/`       - `summary.spend` and `summary.activity`, split by block;
 * `sync/`        - the journal read path, split by concern;
 * `specs.py`, `freshness.py`, `status.py`, `account.py`, `overhead.py`;
+* `reconcile.py` - the dispatch reconcile's own numbers (reports, never judges);
 * `support.py`   - the adapters and the summary call shape every group was
   written against (the output is pinned, so the shapes stay);
 * `fixtures.py`  - the module-level fixtures: commands, field lists, paths, DDL.
 
-`run_all(paths)` is what `--selftest` calls; `GROUPS` names the nine groups and
+`run_all(paths)` is what `--selftest` calls; `GROUPS` names the ten groups and
 maps each to its callable, so `--selftest-<group>` in `harness/app/cli.py` and
 this dispatcher never disagree about what a group is called.
 """
@@ -26,7 +27,7 @@ import sys
 
 from harness.selftest import account as account_group, credit as credit_group, \
     freshness as freshness_group, overhead as overhead_group, pricing as pricing_group, \
-    specs as specs_group, status as status_group
+    reconcile as reconcile_group, specs as specs_group, status as status_group
 from harness.selftest.spend import spend as spend_group
 from harness.selftest.sync import sync as sync_group
 from harness.selftest.support import (SourceCache, build_overhead, load_evals, load_ledger,
@@ -53,6 +54,9 @@ GROUPS = {
     "freshness": freshness_group.freshness,
     "status": status_group.status,
     "credit": credit_group.credit,
+    # A group that reports rather than judges (metrics-reconcile task 3): it
+    # prints the reconcile's own counts and has no ceiling to fail against.
+    "reconcile": reconcile_group.reconcile,
 }
 
 
@@ -167,6 +171,9 @@ def run_all(paths):
     failures += status_group.status()
     failures += account_group.account()
     failures += spend_group(live_pricing)
+    # The reconcile's numbers, so the blind spot the ingest can only name once
+    # per pass (`.opencode/specs/metrics-reconcile` task 3) is visible here too.
+    failures += reconcile_group.reconcile(paths)
 
     try:
         state = _built_payload(paths, cache)

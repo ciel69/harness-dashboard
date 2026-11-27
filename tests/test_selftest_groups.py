@@ -28,9 +28,13 @@ import contextlib
 import io
 import os
 import re
+import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -45,9 +49,11 @@ if ROOT not in sys.path:
 from harness import selftest as selftest_package  # noqa: E402
 from harness.app import cli  # noqa: E402
 
-# The nine groups `.opencode/specs/backend-structure/tasks.md` task 6 names.
+# The ten groups `.opencode/specs/backend-structure/tasks.md` task 6 names, plus
+# `reconcile` (`.opencode/specs/metrics-reconcile` task 3), which reports the
+# dispatch reconcile's own numbers.
 SPEC_GROUPS = {"pricing", "spend", "sync", "specs", "account", "overhead",
-               "freshness", "status", "credit"}
+               "freshness", "status", "credit", "reconcile"}
 
 # A group that prints without ending the process: `main` returns an int.
 RETURNS_CODE = re.compile(r"^\d+$")
@@ -112,6 +118,119 @@ class GroupRuntimeTests(unittest.TestCase):
             code = selftest_package.GROUPS["pricing"](paths)
         self.assertIsInstance(code, int)
         self.assertIn("empty state allowed", buffer.getvalue())
+
+
+class ReconcileGroupTests(unittest.TestCase):
+    """`--selftest-reconcile` reports the reconcile's numbers, and never judges them.
+
+    `.opencode/specs/metrics-reconcile` task 3. The group is the one in
+    `SPEC_GROUPS` that reads the live journal, so every case below runs it
+    against a temp state dir whose `harness.db` the test writes itself - never
+    against the owner's.
+    """
+
+    def state_dir(self, running_status="running"):
+        """A temp state dir with a one-row journal: `demo/t` settled, `d-live` running."""
+        holder = tempfile.mkdtemp(prefix="reconcile-group-")
+        self.addCleanup(shutil.rmtree, holder, True)
+        path = os.path.join(holder, "harness.db")
+        connection = sqlite3.connect(path)
+        try:
+            connection.executescript(
+                "CREATE TABLE tasks (key TEXT PRIMARY KEY, repo TEXT, status TEXT, "
+                "merged_at TEXT, closed_at TEXT, updated_at TEXT NOT NULL);"
+                "CREATE TABLE dispatches (id TEXT PRIMARY KEY, task_key TEXT NOT NULL, "
+                "status TEXT, started_at TEXT, finished_at TEXT, updated_at TEXT NOT NULL);"
+                "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, "
+                "kind TEXT, task_key TEXT, payload TEXT);"
+                "CREATE TABLE schema_meta (version INTEGER NOT NULL);")
+            connection.execute("INSERT INTO schema_meta VALUES (2)")
+            connection.execute(
+                "INSERT INTO tasks VALUES ('demo/t', 'harness-dashboard', 'merged', "
+                "'2026-11-27T10:30:00.000000Z', NULL, '2026-11-27T10:30:00.000000Z')")
+            connection.execute(
+                "INSERT INTO dispatches VALUES ('d-live', 'demo/t', ?, "
+                "'2026-11-27T10:00:00.000000Z', NULL, '2026-11-27T10:00:00.000000Z')",
+                (running_status,))
+            connection.execute(
+                "INSERT INTO events (at, kind, task_key, payload) VALUES "
+                "('2026-11-27T11:00:00Z', 'dispatch-reconciled', 'demo/t', ?)",
+                ('{"dispatch": "d-old", "reason": "task-closed"}',))
+            connection.commit()
+        finally:
+            connection.close()
+        return {"db": path, "state_dir": holder}
+
+    def run_group(self, paths):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = selftest_package.GROUPS["reconcile"](paths)
+        out = buffer.getvalue()
+        marks = [line.split()[2] for line in out.splitlines()
+                 if line.startswith(("[ok]", "[fail]"))]
+        return code, out, marks
+
+    def test_reconcile_group_reports_its_numbers_without_a_ceiling(self):
+        """Counts, reasons, threshold - and a running row is a fact, not a failure."""
+        code, out, marks = self.run_group(self.state_dir())
+
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(marks),
+                         ["fact", "idempotent", "left", "running", "settled", "threshold"],
+                         out)
+        self.assertIn("1 running now (harness-dashboard=1)", out)
+        self.assertIn("settled so far 1 (task-merged=0, task-closed=1, stale=0)", out)
+        self.assertIn("1 left running after a pass", out)
+        self.assertIn(
+            "DISPATCH_AGE_SECONDS=3600 == sync.SYNC_LIVE_DISPATCH_AGE_SECONDS=3600", out)
+        self.assertIn("harness-dashboard running now: 1 of 1 journal row(s)", out)
+
+    def test_reconcile_group_is_a_report_not_a_verdict(self):
+        """Zero running rows and zero events still pass: there is no ceiling."""
+        paths = self.state_dir(running_status="exited")
+        connection = sqlite3.connect(paths["db"])
+        try:
+            connection.execute("DELETE FROM events")
+            connection.commit()
+        finally:
+            connection.close()
+
+        code, out, marks = self.run_group(paths)
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("0 running now (none)", out)
+        self.assertIn("settled so far 0 (task-merged=0, task-closed=0, stale=0)", out)
+
+    def test_an_absent_journal_is_the_empty_state(self):
+        """A state dir with no `harness.db` is allowed, and says so."""
+        holder = tempfile.mkdtemp(prefix="reconcile-group-")
+        self.addCleanup(shutil.rmtree, holder, True)
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = selftest_package.GROUPS["reconcile"]({"db": os.path.join(holder, "none.db")})
+
+        self.assertEqual(code, 0, buffer.getvalue())
+        self.assertIn("absent - empty state allowed", buffer.getvalue())
+
+    def test_a_broken_journal_is_a_failure(self):
+        """A journal that exists but cannot be read is reported, not read as absent."""
+        holder = tempfile.mkdtemp(prefix="reconcile-group-")
+        self.addCleanup(shutil.rmtree, holder, True)
+        path = os.path.join(holder, "harness.db")
+        with io.open(path, "wb") as handle:
+            handle.write(b"this is not a sqlite file at all")
+        # `db_available` presents any file `sqlite3` can open; a header that is
+        # not SQLite's is the one it refuses, so the file is staged to be opened
+        # and the read of its tables is what fails.
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), \
+                mock.patch("harness.selftest.reconcile.db_available",
+                           return_value={"present": True}):
+            code = selftest_package.GROUPS["reconcile"]({"db": path})
+
+        self.assertEqual(code, 1, buffer.getvalue())
+        self.assertIn("[fail]", buffer.getvalue())
 
 
 class OverheadFixtureTests(unittest.TestCase):

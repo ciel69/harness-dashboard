@@ -51,6 +51,10 @@ EXCEPTIONS: dict[str, str] = {
     "selftest/status.py": "W5b: the build-status check builds a synthetic repository",
     "selftest/sync/claims.py": "W5b: the sync check removes a temp journal to prove 'files'",
     "selftest/sync/journal.py": "W5b: the sync check creates its throwaway journal for writing",
+    # metrics-reconcile 3: the report's idempotence line is a real second pass,
+    # so it needs the ingest's write path on a throwaway journal (temp dir,
+    # created and removed by the check); the live journal is only ever read.
+    "selftest/reconcile.py": "metrics-reconcile 3: the reconcile check writes its throwaway journal",
 }
 
 WRITE_MODES = ("w", "a", "x", "+")
