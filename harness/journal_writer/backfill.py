@@ -351,13 +351,21 @@ def reconcile(conn, now=None, titles=None, ask_titles=None):
 
 
 def _running_rows(conn):
-    """Every `dispatches` row still `running`, with its task joined in."""
-    return conn.execute(
+    """Every `dispatches` row still `running`, with its task joined in.
+
+    Rows come back as plain dicts: `_outcome`, `_judged` and `_decision` index by
+    name, and the connection the ingest hands us is a plain `sqlite3.connect` with
+    the default (positional) row factory - indexing those rows by name raised
+    `TypeError` on the first row and the whole pass settled nothing.
+    """
+    cursor = conn.execute(
         "SELECT d.id, d.task_key, d.status, d.started_at, d.finished_at, "
         "       t.status AS task_status, t.merged_at, t.closed_at "
         "  FROM dispatches d LEFT JOIN tasks t ON t.key = d.task_key "
         " WHERE d.status = 'running' "
-        " ORDER BY d.started_at, d.id").fetchall()
+        " ORDER BY d.started_at, d.id")
+    names = [column[0] for column in cursor.description]
+    return [dict(zip(names, row)) for row in cursor.fetchall()]
 
 
 def _outcome(row):

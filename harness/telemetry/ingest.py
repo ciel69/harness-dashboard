@@ -5,13 +5,15 @@
 *idempotent* - running it twice over the same window leaves the same rows - and
 must never raise, because a crash on a timer is how the plane silently stops.
 
-Five decisions, and each is why this module is shaped the way it is:
+Six decisions, and each is why this module is shaped the way it is:
 
 * **The write plumbing is `journal_writer`'s** (`journal_writer/ingest_target.py`),
   injected as `journal` and never imported here. The ingest opens no connection
   and holds no SQL: one place owns the schema, and `test_readonly.py`'s `mode=ro`
   rule and `test_layering.py`'s `telemetry` row both hold. The app-level
-  `harness/telemetry_wiring.py` is the one place that supplies the three halves.
+  `harness/telemetry_wiring.py` supplies the three halves. The reconcile at the
+  end of the pass goes through the same half (`journal.reconcile`), which owns
+  the live-terminal lookup: this layer calls the writer, never `backfill`.
 * **The cursor is one `telemetry_meta` row** under `CURSOR_KEY`, holding the
   newest `last_event_at` (UTC ISO) already written. A pass reads only what is
   newer than it and advances it to the newest record it actually wrote - never
@@ -23,17 +25,16 @@ Five decisions, and each is why this module is shaped the way it is:
   session; the injected registry may only *raise* a fact (a readable adapter is
   stronger than an envelope), and an absent, unavailable or throwing adapter
   leaves it alone. The pass never names a concrete runtime.
-* **An available adapter is asked for its spans, and the writer alone freezes
-  them.** The transcript the fact came from also holds the turn and tool rows,
-  so the registry is asked `spans(session)` for each session of a runtime it can
-  read, and every span is handed to `journal.write_spans` - but the `spans`
-  table is frozen (`journal_writer.ingest_target.SPANS_WRITABLE`), so the writer
-  returns 0 for all of them and the rows are left exactly as they were found.
-  There is one mechanism: the call is here, the switch is there, and flipping
-  the switch writes the spans the pass read. The envelope path (no adapter,
-  unavailable, or throwing) has no spans to read and is not a failure: it is
-  what a runtime nothing can read gets. The table stays a readable frozen
-  history, so a snapshot that reads it gets the rows it already had.
+* **An available adapter is asked for its spans; the writer alone freezes
+  them.** Every span the registry reads goes to `journal.write_spans`, but the
+  table is frozen (`SPANS_WRITABLE`), so the writer returns 0 and the rows stay
+  as found; flipping the switch writes what the pass read. The envelope path
+  (no adapter, unavailable, throwing) has no spans and is not a failure.
+* **The pass ends with the reconcile.** After the facts are written, the journal
+  half runs one `backfill.reconcile` pass: a `running` dispatch whose task is
+  `merged`/`closed`, or one older than an hour whose id is in no live terminal,
+  becomes `unknown`. Without a readable terminal list the age rule is off and the
+  task-based rules still settle. The counters go into the summary.
 
 The store is read through `sources.sessions.read_session_facts`, whose own
 store-open is already `mode=ro`; this module never opens the store.
@@ -73,30 +74,30 @@ def ingest(db_path, store=None, state_dir=None, now=None, since=None, journal=No
            reader=None, registry=None):
     """One pass: read what is new since the cursor, write it, advance the cursor.
 
-    Returns `{"sessions": n, "spans": n, "cursor": ..., "problems": [...]}` and
-    never raises. `since` overrides the stored cursor (a test or a backfill); the
-    production caller passes nothing and the cursor in `telemetry_meta` decides
-    the window. `now` is the pass's clock and never advances the cursor - only
-    the newest record actually written does. `spans` is always 0 while the table
-    is frozen (the pass writes sessions only).
+    Returns `{"sessions", "spans", "cursor", "reconciled", "reconcileReasons",
+    "reconcileUnverifiable", "problems"}` and never raises. `since` overrides the
+    stored cursor; production passes nothing and the cursor decides the window.
+    `now` is the pass's clock: only written records advance the cursor, and `now`
+    is what the reconcile's age rule reads. `spans` is 0 while the table is
+    frozen; the three reconcile keys count what the pass settled, per rule, and
+    the aged rows left `running` because no live-terminal list was readable.
 
-    `journal` is the writer half, `reader` the store half and `registry` the
-    adapter registry. All three are injected by the caller: `test_layering.py`
-    keeps this layer off `journal_writer`, `sources.sessions` and
-    `sources.runtimes`, and the app-level entry point (`scripts/harness-ingest.py`,
-    through `harness/telemetry_wiring.py`) is the one place that may reach them.
-    A pass without them returns an `ingest-unwired` problem instead of guessing.
+    `journal` is the writer half, `reader` the store half, `registry` the
+    adapters. All three are injected: `test_layering.py` keeps this layer off
+    `journal_writer`, `sources.sessions` and `sources.runtimes`, and
+    `harness/telemetry_wiring.py` is the one place that may reach them. A pass
+    without them returns an `ingest-unwired` problem instead of guessing.
     """
     problems = []
     try:
-        return _pass(db_path, store, state_dir, since, journal, reader, registry,
-                     problems)
+        return _pass(db_path, store, state_dir, now, since, journal, reader,
+                     registry, problems)
     except Exception as exc:  # noqa: BLE001 - a timer's pass never crashes it
         problems.append("ingest-failed: %s: %s" % (type(exc).__name__, exc))
         return _summary(None, problems)
 
 
-def _pass(db_path, store, state_dir, since, journal, reader, registry, problems):
+def _pass(db_path, store, state_dir, now, since, journal, reader, registry, problems):
     """The body of one pass; every failure below is recorded, never raised."""
     if journal is None or reader is None:
         problems.append("ingest-unwired: journal and reader must be passed in")
@@ -123,7 +124,12 @@ def _pass(db_path, store, state_dir, since, journal, reader, registry, problems)
         advanced = _newest([fact.get("last_event_at") for fact in safe], cursor)
         if advanced and advanced != cursor:
             journal.write_cursor(conn, CURSOR_KEY, advanced, problems)
-        return _summary(advanced, problems, counts)
+        # The reconcile is the pass's last act: it reads the dispatches and tasks
+        # the facts just wrote and settles the `running` rows nobody owns. It goes
+        # through the journal half the pass was given, so this layer never reaches
+        # `backfill` or `terminals`, and reads the pass's `now` like a replay would.
+        reconciled = journal.reconcile(conn, now, problems)
+        return _summary(advanced, problems, counts, reconciled)
     finally:
         journal.close(conn)
 
@@ -132,23 +138,17 @@ def _spans(conn, fresh, registry, journal, problems, counts):
     """Hand every span of every session an available adapter covers to the writer.
 
     The `spans` table is frozen by one switch, not two: the spans are read here
-    exactly as they always were and are handed to `journal.write_spans`, which
-    returns 0 for every one of them while
+    and handed to `journal.write_spans`, which returns 0 while
     `journal_writer.ingest_target.SPANS_WRITABLE` is false. That is the *only*
-    mechanism that keeps the table untouched - remove the call and the freeze
-    holds with the switch flipped, which is two switches and a freeze nobody
-    pins. The read half stays too, so a caller still sees which sessions an
-    adapter could read and a broken transcript is still named under
-    `spans-unreadable`; `counts["spans"]` counts what the writer actually wrote,
-    so it is 0 while the switch is off and the real count when it is on.
+    mechanism keeping the table untouched - a removed call would leave the
+    freeze holding with the switch flipped, which is two switches and a freeze
+    nobody pins. The read half stays, so `counts["spans"]` is 0 while the switch
+    is off and the real count when it is on.
 
     A span the writer could not store (0 with the switch on) is a
-    `spans-failed` problem at the same boundary the live pass uses: the cursor
-    stops before the session whose span did not land. While the switch is off
-    every span returns 0 by design, so nothing is named and nothing is held.
-
-    Returns the index of the first session whose spans did not all land, or
-    `None` when every span did (or the table is frozen).
+    `spans-failed` problem and the cursor stops before that session; with the
+    switch off every span returns 0 by design, so nothing is held. Returns the
+    held session's index, or `None` when every span landed or is frozen.
     """
     failed = None
     for index, fact in enumerate(fresh):
@@ -315,11 +315,20 @@ def _enrich(fact, registry):
     return upgraded
 
 
-def _summary(cursor, problems, counts=None):
-    """The one dict a pass returns; `problems` is always a list, never `None`."""
+def _summary(cursor, problems, counts=None, reconciled=None):
+    """The one dict a pass returns; `problems` is always a list, never `None`.
+
+    A pass that never reached the reconcile (a missing db, an unwired half)
+    reports zeros, so a caller reads the same keys every time.
+    """
     counts = counts or {"sessions": 0, "spans": 0}
+    reconciled = reconciled or {}
     return {"sessions": counts["sessions"], "spans": counts["spans"],
-            "cursor": cursor, "problems": list(problems)}
+            "cursor": cursor,
+            "reconciled": reconciled.get("settled", 0),
+            "reconcileReasons": dict(reconciled.get("byReason") or {}),
+            "reconcileUnverifiable": reconciled.get("unverifiable", 0),
+            "problems": list(problems)}
 
 
 def _registry(reader, registry, store, state_dir):
