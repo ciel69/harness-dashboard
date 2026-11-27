@@ -1,0 +1,48 @@
+# Implementation Plan: metrics-reconcile
+
+Mode: stabilise
+
+_Tests: mvp_
+
+## Overview
+
+Одна функция reconcile в ingest, порог импортом из `views/sync.py`, отчёт в selftest. Новых секций нет: число `summary.sync.runningDispatches` начинает совпадать с журналом.
+
+## Tasks
+
+- [x] 1. Reconcile в ingest (волна 0)
+  - Файлы: `harness/journal_writer/backfill.py`, `harness/journal_writer/tables.py`, `tests/test_reconcile.py`, `tests/test_ingest.py`.
+  - Правила из design: `unknown` для `merged`/`closed`/`stale`, `finished_at = max(started_at, min(задача, started_at + 3600s))`, `COALESCE(finished_at, ?)` и «`finished_at` не перезаписывается», строка без `started_at` не тронута, событие при `rowcount=1`.
+  - Список живых терминалов **инжектируется параметром** (тест подаёт его напрямую), продакшн-путь берёт `orca terminal list --json` -> `result.terminals[].title`; формат подтверждается один раз и вписывается в design примером; до подтверждения продакшн-путь отключает правило по возрасту.
+  - Проверка: `tests/test_reconcile.py` — фикстура «merged + closed + живая 59 мин + мёртвая 61 мин + строка с настоящим `finished_at` + строка без `started_at` + пост-мердж-строка» даёт ровно четыре изменения и четыре события (merged, closed, stale, пост-мердж); повторный **полный ingest** — ноль изменений и ноль событий (страж `upsert` не возвращает `running`); отрицательных длительностей нет (`finished_at ≥ started_at`).
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 3.1, 3.2, 3.3, 3.4_
+
+- [x] 2. Единая константа и четыре случая границы (волна 1)
+  - Файлы: `harness/views/sync.py` (docstring), `harness/journal_writer/backfill.py` (импорт), `tests/test_reconcile.py`.
+  - Docstring константы с единицами и ссылкой на спеку; тест проверяет таблицу четырёх случаев из Requirement 2.3 (59/61 мин × есть/нет терминал) и фиксирует ожидаемое расхождение в последней строке.
+  - Проверка: тест зелёный; поиск по репозиторию не находит второго определения возраста диспатча.
+  - _Requirements: 2.1, 2.2, 2.3, 2.4_
+
+- [x] 3. Отчёт reconcile в selftest (волна 2)
+  - Файлы: `harness/selftest/reconcile.py` (новый), `harness/selftest/__init__.py`, `tests/test_selftest_groups.py`.
+  - Группа печатает `before/after` числа `running` по репозиториям, число закрытых по каждой причине (`task-merged`, `task-closed`, `stale`) и порог; на живом сторе число `harness-dashboard` зафиксировано в отчёте как факт, без заданного потолка.
+  - Проверка: `py -3 serve.py --selftest` зелёный, в выводе есть строка `reconcile` с тремя счётчиками причин.
+  - _Requirements: 1.9_
+
+## Task Dependency Graph
+
+```json
+{
+  "waves": [
+    { "id": 0, "tasks": ["1"] },
+    { "id": 1, "tasks": ["2"] },
+    { "id": 2, "tasks": ["3"] }
+  ]
+}
+```
+
+## Notes
+
+- Порог 3600 с берётся существующий; менять значение не нужно, менять можно только docstring.
+- `tasks.updated_at` и `dispatches.updated_at` как `finished_at` запрещены: писатель обновляет их при каждой записи.
+- До подтверждения формата подписи терминала правило по возрасту отключено — это осознанно консервативный выбор, а не забытая ветка.

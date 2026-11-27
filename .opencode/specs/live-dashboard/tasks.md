@@ -224,7 +224,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 8.3, 8.6, 10.1_
   - _Tests: mvp_
 
-- [ ] 20. Удаление клиентского пути «снимок + пулл» (ui)
+- [x] 20. Удаление клиентского пути «снимок + пулл» (ui)
   - Файлы: удалить `web/src/shared/api/state-client.ts`(+тест), `events.ts`(+тест), `web/src/features/realtime/`, `loadAll`/`refreshSections`/`forgetTags` в `store.ts`, ветку оболочки для маршрутов без поля `blocks` в `App.vue`; обновить `web/src/shared/api/index.ts`, `web/src/entities/app-state/index.ts` и их тесты. **Не удалять:** `otel-client.ts`, `useRangeQuery.ts`, `usePolling.ts`, виджеты `otel-*`.
   - Контракт: после удаления у каждой страницы есть `route.blocks`; `rg "fetchState|refreshSections|loadAll|openEventStream|useRealtime|/api/state|/api/events" web/src` пусто.
   - Владеющий тест: `web/src/app/app.test.ts` — оболочка не вызывает загрузку снимка ни на одном маршруте; тесты удалённых модулей удаляются вместе с ними.
@@ -234,7 +234,7 @@ Mode: stabilize · Tests: mvp у каждой задачи · Tier T3
   - _Requirements: 8.4_
   - _Tests: mvp_
 
-- [ ] 21. Документация и финальный поиск (docs)
+- [x] 21. Документация и финальный поиск (docs)
   - Файлы: `README.md` (протокол `/api/live`, boot-блок, список остающегося REST включая `/api/otel/*`, `--dump-state --blocks`), докстринги и комментарии с упоминанием `/api/state`/SSE, `.opencode/specs/live-dashboard/design.md` (строка итога аудита нечитаемых ключей, если не записана задачей 2).
   - Контракт: финальный поиск `rg "build_payload|select_sections|SECTION_REGISTRY|without_lazy|fetchState|refreshSections|loadAll|openEventStream|/api/state|/api/events"` даёт только документацию-свидетель, перечисленную в отчёте; прогон `tests/test_live_numbers.py` — последний приёмочный.
   - Приёмка: `py -3 -m unittest tests.test_live_numbers`, `py -3 -m unittest discover -s tests`, `npm test`.
