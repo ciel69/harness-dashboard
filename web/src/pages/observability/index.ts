@@ -9,6 +9,12 @@
 // 40, projects 50, rules 60, evals 70, review 80, session 90, observability
 // 100. Neighbours keep a decade of room; a page that must sit between two of
 // them lands on a free number without renumbering anyone.
+//
+// `blocks: []` (live-dashboard task 17) declares that the page reads no board
+// block: its numbers come from `/api/otel/*` (query, query_range, config), not
+// from `/api/state`. The shell subscribes `meta.shell` alone and loads no
+// snapshot for this route (requirement 5.7); the otel client and the widgets
+// are untouched.
 
 /** The route this slice owns: `/observability`, the last tab of the strip. */
 export const route = {
@@ -16,6 +22,7 @@ export const route = {
   name: "observability",
   order: 100,
   labelKey: "obs.tab",
+  blocks: [],
 };
 
 export { default as component } from "./ObservabilityPage.vue";

@@ -11,7 +11,17 @@
 //
 // `order` 90 puts the tab after Review: this page is a destination a link
 // addresses (`#/session/<id>`), not a stop in the daily round.
+//
+// `blocks: []` (live-dashboard task 17): the page carries links, not board
+// numbers - the two destinations are built from `/api/otel/config` - so the
+// shell subscribes `meta.shell` alone and loads no snapshot (requirement 5.7).
 
-export const route = { path: "/session/:id?", name: "session", order: 90, labelKey: "session.tab" };
+export const route = {
+  path: "/session/:id?",
+  name: "session",
+  order: 90,
+  labelKey: "session.tab",
+  blocks: [],
+};
 
 export { default as component } from "./SessionPage.vue";
