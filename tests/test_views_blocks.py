@@ -6,17 +6,20 @@
     py -3 tests/test_views_blocks.py
 
 The carrier's `build_summary` is now one builder per block, each taking a
-`Snapshot`. The parity gate (`tests/test_state_parity.py`) owns the payload byte
-for byte; this file owns the blocks themselves, on the committed fixture:
+`Snapshot`. The parity gate (`tests/test_state_parity.py`) owns the document
+byte for byte; this file owns the blocks themselves, on the committed fixture:
 
 * every block returns its slice of `summary` with the numbers the payload
   carries today - two or three concrete values per block, so a silent change of
   a number fails here and not only in the golden;
 * a block built twice from the same `Snapshot` is equal, and the assembly's key
-  set is exactly the golden's, so a renamed or dropped block cannot pass silently.
+  set is exactly the frozen pre-block document's, so a renamed or dropped block
+  cannot pass silently.
 
-Stdlib only, no network. The fixture is read through `SnapshotBuilder`, exactly
-as `/api/state` reads it.
+Stdlib only, no network. The `Snapshot` is filled by the block reader
+(`app/blocks/reads.py`) for the labels a block declares, plus the four sources
+the retired `SnapshotBuilder` read for these views (session facts, logs, agents,
+proposals) - this is the one test that still renders them.
 """
 import datetime as dt
 import os
@@ -32,9 +35,19 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+if str(HERE / "fixtures") not in sys.path:
+    sys.path.insert(0, str(HERE / "fixtures"))
 
-import test_state_parity as parity  # noqa: E402  (the golden reader and the clock)
+import legacy_state  # noqa: E402  (the frozen pre-block document)
+from harness.app.blocks import reads as reads_mod  # noqa: E402
+from harness.app.blocks.reads import Reads  # noqa: E402
+from harness.domain.money import currency_for_provider  # noqa: E402
+from harness.sources import agents_contract as agents_source  # noqa: E402
+from harness.sources import logs as logs_source  # noqa: E402
+from harness.sources import proposals as proposals_source  # noqa: E402
+from harness.sources import sessions as sessions_source  # noqa: E402
 from harness.sources.cache import SourceCache  # noqa: E402
+from harness.views.outcomes import with_outcomes  # noqa: E402
 from harness.views import activity as activity_view, money as money_view, \
     overhead as overhead_view, projects as projects_view, specs as specs_view, \
     spend as spend_view, spend_days as spend_days_view, status as status_view, \
@@ -63,15 +76,39 @@ def paths_for(state_dir):
     }
 
 
+def snapshot_for(paths):
+    """A `Snapshot` for the views: the block labels plus the builder-only reads.
+
+    `Reads.snapshot` fills exactly the labels a block declares - the live path -
+    and leaves `session_facts`, `agents`, `logs` and `proposals` empty because no
+    block reads them. These views render them, so this file reads the four
+    sources directly, the way the retired builder did (including the journal's
+    `outcome` join on the facts).
+    """
+    from dataclasses import replace
+
+    reads = Reads(paths, clock=lambda: NOW)
+    base = reads.snapshot(reads_mod.LABELS)
+    facts = sessions_source.read_session_facts(
+        state_dir=paths.get("state_dir"), now=NOW, costs=base.sessions,
+        currency_of=currency_for_provider)
+    facts = with_outcomes(facts, base.journal, base.ledger)
+    logs = logs_source.collect(*logs_source.resolve_logs(paths["state_dir"])).data
+    agents = agents_source.load_agents(
+        SourceCache(), os.path.join(paths["state_dir"], agents_source.AGENTS_FILE)).data
+    proposals = proposals_source.load_proposals(SourceCache(), paths["state_dir"]).data
+    return replace(base, session_facts=facts, agents=agents, logs=logs,
+                   proposals=proposals)
+
+
 class BlockTests(unittest.TestCase):
-    """One block at a time, against the numbers the golden payload carries."""
+    """One block at a time, against the numbers the frozen old document carries."""
 
     @classmethod
     def setUpClass(cls):
-        from harness.views.state import SnapshotBuilder
         cls.paths = paths_for(STATE_DIR)
-        cls.snapshot = SnapshotBuilder(NOW).build(cls.paths)
-        cls.golden = parity.read_golden_state()["summary"]
+        cls.snapshot = snapshot_for(cls.paths)
+        cls.golden = legacy_state.load()["summary"]
         cls.rows = cls.snapshot.journal["rows"]
         cls.overhead = overhead_view.build_overhead_block(cls.snapshot)
         cls.dates = [bucket["start"] for bucket in cls.golden["days"]]

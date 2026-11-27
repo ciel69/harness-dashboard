@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Owner test for `meta.shell` and the six `overview.*` blocks: parity with `/api/state`.
+"""Owner test for `meta.shell` and the six `overview.*` blocks: parity with the old document.
 
 `.opencode/specs/live-dashboard/tasks.md` task 2, the parity half:
 
     py -3 tests/test_blocks_overview.py
 
-The old document is built once by `app/payload.build_payload` on
-`tests/fixtures/state-dir` with `NOW = 2026-11-20T12:00:00Z` (the same fixture
-and clock `tests/test_state_parity.py` uses). For every block this task ships,
-every path in its `carries` must hold the old document's value at that path -
-property P8's first half, which the payload still exists to answer.
+The old document is the **frozen** pre-block `/api/state` payload
+(`tests/fixtures/golden/legacy-state.json`, built on `tests/fixtures/state-dir`
+with `NOW = 2026-11-20T12:00:00Z`) - `harness/app/payload.py` is deleted by
+task 18, so the oracle is a fixture now. Every path a block carries must hold
+the old document's value at that path - property P8's first half, which the
+frozen document still answers. Both sides are folded through
+`legacy_state.portable`, so this checkout's root is the only thing the
+comparison cannot see.
 
 Two more behaviours are the task's own:
 
@@ -30,15 +33,16 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+FIXTURES = ROOT / "tests" / "fixtures"
+for entry in (ROOT, FIXTURES):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
-from harness.app import server as web  # noqa: E402
+import legacy_state  # noqa: E402  (the frozen old document)
 from harness.app.blocks import registry  # noqa: E402
 from harness.app.blocks.descriptor import BlockContext  # noqa: E402
 from harness.app.blocks.guarded import GuardedReads, UndeclaredRead  # noqa: E402
 from harness.app.blocks.reads import Reads  # noqa: E402
-from harness.app.payload import _revision_roots, build_payload  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
 from harness.sources import external as external_sources  # noqa: E402
 from harness.sources import sessions as sessions_source  # noqa: E402
@@ -71,9 +75,7 @@ class OverviewParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.paths = paths_map()
-        ctx = web.context_for(cls.paths, revision_roots=_revision_roots(str(STATE_DIR)),
-                              allow_run=False, now=NOW)
-        cls.old = build_payload(ctx)
+        cls.old = legacy_state.load()
         cls.reads = Reads(cls.paths, clock=lambda: NOW)
         cls.results = {}
         for block_id in SHIPPED:
@@ -94,10 +96,10 @@ class OverviewParityTests(unittest.TestCase):
     def test_every_carried_path_equals_the_old_document(self):
         for block_id in SHIPPED:
             block = registry.get(block_id)
-            result = self.results[block_id]
+            produced = legacy_state.portable(self.results[block_id].data)
             for path in block.carries:
                 with self.subTest(block=block_id, path=path):
-                    self.assertEqual(at_path(result.data, path),
+                    self.assertEqual(at_path(produced, path),
                                      at_path(self.old, path))
 
     def test_the_warnings_are_the_old_list_as_a_set(self):

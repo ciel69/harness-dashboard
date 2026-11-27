@@ -12,8 +12,7 @@ moved them into `harness/selftest/support.py` and deleted the carrier.
 """
 import datetime as dt
 
-from harness.app import payload as payload_module
-from harness.app import server as server_module
+from harness.app.blocks.dump import dump_blocks
 from harness.domain.account import _account_currency, _account_deepseek, _account_plusvibe
 from harness.domain.credits import pricing_day, rate_at
 from harness.domain.rates import BLENDED_CONFIDENCE, ESTIMATE_REASON
@@ -42,7 +41,7 @@ SPEC_DIRS = specs_source.SPEC_DIRS
 def build_summary(rows, rules, reviews, evals, overhead, warnings,
                   pricing=None, pricing_problems=None, overhead_rows=None,
                   spec_items=None, spec_problems=None, now=None, account=None):
-    """`summary` of `/api/state`: a thin adapter onto `views/summary.py`.
+    """The document's `summary`: a thin adapter onto `views/summary.py`.
 
     The assembling function takes a `Snapshot` and calls one builder per block.
     This function keeps the signature the checks were written against, builds the
@@ -314,7 +313,7 @@ def load_account(cache, path, today=None, strict=False):
 
 
 def load_db_state(path, orca_keys=None, file_rows=None, now=None):
-    """Everything `/api/state` needs from the journal (adapter)."""
+    """Everything the summary blocks need from the journal (adapter)."""
     result = journal_source.load_db_state(path, orca_keys, file_rows=file_rows,
                                          now=now, violations_of=row_violations)
     return result.data
@@ -327,18 +326,16 @@ def scan_specs(repos, spec_dirs=SPEC_DIRS, cache=None):
 
 
 def _built_payload(paths, cache=None, now=None):
-    """`/api/state` for a check, built exactly as the server and the CLI build it.
+    """The block document for a check, built exactly as `--dump-state` builds it.
 
-    The payload is assembled by `harness/app/payload.py` - the very function the
-    server and `--dump-state` call - so a property is checked on the document a
-    client receives rather than on a second copy of the assembly. The context is
-    closed (`allow_run=False`): a selftest is not a server.
+    Every block is collected once and merged (`harness/app/blocks/dump.py`) - the
+    very function the CLI dumps with - so a property is checked on the document a
+    client is served rather than on a second copy of the assembly. The dump is
+    closed (`allowRun` false): a selftest is not a server. `now` is the dump
+    clock, and `cache` is accepted for the call shape its readers had; the block
+    reads own their own cache.
     """
-    ctx = server_module.context_for(
-        dict(paths), allow_run=False, now=now,
-        revision_roots=payload_module._revision_roots(paths["state_dir"]),
-        cache=cache)
-    return payload_module.build_payload(ctx)
+    return dump_blocks(dict(paths), now=now)
 
 
 # `rate_at` is re-exported: the pricing and spend groups compute their expected

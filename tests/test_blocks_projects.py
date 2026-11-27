@@ -5,12 +5,13 @@
 
     py -3 tests/test_blocks_projects.py
 
-The old document is built once by `app/payload.build_payload` on
-`tests/fixtures/state-dir` with `NOW = 2026-11-20T12:00:00Z` (the fixture and
-clock `tests/test_state_parity.py` and `tests/test_blocks_overview.py` use).
-Both paths the block carries must hold the old document's value at that path -
-property P8 - and the block's policy must stay the design's row: the two paths,
-five read labels, the day clock, neither inline nor warm.
+The old document is the **frozen** pre-block `/api/state` payload
+(`tests/fixtures/golden/legacy-state.json`) on `tests/fixtures/state-dir` with
+`NOW = 2026-11-20T12:00:00Z` (the fixture and clock `tests/test_state_parity.py`
+and `tests/test_blocks_overview.py` use). Both paths the block carries must hold
+the old document's value at that path - property P8, folded through
+`legacy_state.portable` - and the block's policy must stay the design's row: the
+two paths, five read labels, the day clock, neither inline nor warm.
 
 Stdlib only, no network, no writes.
 """
@@ -22,15 +23,16 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+FIXTURES = ROOT / "tests" / "fixtures"
+for entry in (ROOT, FIXTURES):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
-from harness.app import server as web  # noqa: E402
+import legacy_state  # noqa: E402  (the frozen old document)
 from harness.app.blocks import registry  # noqa: E402
 from harness.app.blocks.descriptor import BlockContext  # noqa: E402
 from harness.app.blocks.guarded import GuardedReads  # noqa: E402
 from harness.app.blocks.reads import Reads  # noqa: E402
-from harness.app.payload import _revision_roots, build_payload  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 20, 12, 0, 0, tzinfo=dt.timezone.utc)
@@ -59,9 +61,7 @@ class ProjectsParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.paths = paths_map()
-        ctx = web.context_for(cls.paths, revision_roots=_revision_roots(str(STATE_DIR)),
-                              allow_run=False, now=NOW)
-        cls.old = build_payload(ctx)
+        cls.old = legacy_state.load()
         block = registry.get(BLOCK_ID)
         context = BlockContext(reads=GuardedReads(Reads(cls.paths, clock=lambda: NOW),
                                                   block.needs),
@@ -70,9 +70,10 @@ class ProjectsParityTests(unittest.TestCase):
 
     def test_every_carried_path_equals_the_old_document(self):
         block = registry.get(BLOCK_ID)
+        produced = legacy_state.portable(self.result.data)
         for path in block.carries:
             with self.subTest(path=path):
-                self.assertEqual(at_path(self.result.data, path),
+                self.assertEqual(at_path(produced, path),
                                  at_path(self.old, path))
 
     def test_the_block_declares_the_design_policy(self):

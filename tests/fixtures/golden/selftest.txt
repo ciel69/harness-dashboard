@@ -106,8 +106,6 @@
 [ok]   spend            property-10.14         range keys ['days', 'estimatedDayCount', 'estimatedDays', 'from', 'measuredDays', 'to', 'unpricedDays']; estimatedDays 0 == estimatedDayCount 0 (int)
 [ok]   summary   merged=1 workP90=28.6 min (n=4, yellow) fixShare=0.0% (yellow) violations=2 credits=2.75
        warning: repo-missing:demo-showcase
-[ok]   freshness ledger <volatile>
 [ok]   cost      0 priced row(s), n/a RUB (work n/a, routine n/a, deep n/a = n/a of the bill); coverage n/a of 0 row(s); n/a foreign request(s); 0 task(s) with 0 unfiltered request(s)
-[ok]   tokens    4900 in / 800 out / 20200 cache over 3 row(s) (coverage 50.0%)
 SELFTEST ok
 # exit: 0

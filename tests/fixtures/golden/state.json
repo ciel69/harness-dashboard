@@ -414,94 +414,6 @@
     }
   ],
   "orcaSpaces": "<volatile>",
-  "overhead": [
-    {
-      "agent": "conductor",
-      "at": "2026-11-05",
-      "balanceRub": null,
-      "cacheRead": 12000.0,
-      "costRub": 2.75,
-      "credits": null,
-      "dir": "<FIXTURE>/repos/demo-showcase",
-      "dispatchesRub": null,
-      "key": "session:ses_fixture_a",
-      "kind": "session",
-      "model": "deepseek/deepseek-flash",
-      "priced": true,
-      "provider": "deepseek",
-      "providerTotalRub": null,
-      "repo": "demo-showcase",
-      "requests": null,
-      "startedAt": "2026-11-05T09:12:00Z",
-      "title": "fixture session a",
-      "tokensIn": 8000.0,
-      "tokensOut": 900.0,
-      "turns": null,
-      "unpricedReason": null
-    },
-    {
-      "agent": "backend",
-      "at": "2026-11-07",
-      "balanceRub": null,
-      "cacheRead": 300000.0,
-      "costRub": null,
-      "credits": null,
-      "dir": "<FIXTURE>/repos/demo-showcase",
-      "dispatchesRub": null,
-      "key": "session:ses_fixture_b",
-      "kind": "session",
-      "model": "deepseek/deepseek-flash",
-      "priced": false,
-      "provider": "deepseek",
-      "providerTotalRub": null,
-      "repo": "demo-showcase",
-      "requests": null,
-      "startedAt": "2026-11-07T10:05:00Z",
-      "title": "fixture session b",
-      "tokensIn": 41000.0,
-      "tokensOut": 6000.0,
-      "turns": null,
-      "unpricedReason": "session-cost-missing"
-    },
-    {
-      "at": "2026-11-07",
-      "balanceRub": null,
-      "cacheRead": null,
-      "costRub": -1.25,
-      "credits": null,
-      "dispatchesRub": 1.25,
-      "key": "residual:2026-11-07",
-      "kind": "residual",
-      "priced": true,
-      "providerTotalRub": 0.0,
-      "repo": "(account)",
-      "requests": 0.0,
-      "tokensIn": null,
-      "tokensOut": null,
-      "turns": null,
-      "unpricedReason": null
-    },
-    {
-      "at": "2026-11-17",
-      "automation": false,
-      "balanceRub": null,
-      "cacheRead": null,
-      "costRub": null,
-      "credits": 1.2,
-      "dir": "<FIXTURE>/repos/demo-showcase",
-      "dispatchesRub": null,
-      "key": "kiro:fixture01",
-      "kind": "kiro",
-      "priced": false,
-      "providerTotalRub": null,
-      "repo": "demo-showcase",
-      "requests": null,
-      "tokensIn": null,
-      "tokensOut": null,
-      "turns": 14.0,
-      "unpricedReason": "credits-are-not-rubles"
-    }
-  ],
   "reviews": [
     {
       "date": "2026-11-18",
@@ -553,7 +465,6 @@
       "revert": []
     }
   ],
-  "revision": 10914296642383753229,
   "rules": [
     {
       "adoptedAt": "2026-11-02",
@@ -6579,19 +6490,6 @@
       "value": 0.0,
       "withFix": 0
     },
-    "freshness": {
-      "behind": "<volatile>",
-      "command": "<volatile>",
-      "ledgerAt": "<volatile>",
-      "ledgerRows": "<volatile>",
-      "mode": "<volatile>",
-      "orcaAt": "<volatile>",
-      "orcaTasks": "<volatile>",
-      "stale": "<volatile>",
-      "status": "<volatile>",
-      "usedFor": "<volatile>",
-      "warnings": "<volatile>"
-    },
     "generatedAt": "2026-11-20T12:00:00Z",
     "limits": {
       "firstGateMinutes": 90.0,
@@ -6783,59 +6681,6 @@
         "workRub": null
       }
     ],
-    "sessions": {
-      "byOrigin": {
-        "automation": 0,
-        "dispatch": 1,
-        "interactive": 5,
-        "probe": 0,
-        "subagent": 0
-      },
-      "byRepo": [
-        {
-          "live": 0,
-          "repo": "cinderhold",
-          "sessions": 1,
-          "stale": 0
-        },
-        {
-          "live": 0,
-          "repo": "harness-dashboard",
-          "sessions": 1,
-          "stale": 0
-        },
-        {
-          "live": 0,
-          "repo": "kanji-flow",
-          "sessions": 2,
-          "stale": 0
-        },
-        {
-          "label": "(catalog)",
-          "live": 0,
-          "repo": null,
-          "sessions": 2,
-          "stale": 0
-        }
-      ],
-      "capability": {
-        "envelope": 6
-      },
-      "catalog": {
-        "label": "(catalog)",
-        "live": 0,
-        "repo": null,
-        "sessions": 2,
-        "stale": 0
-      },
-      "count": 6,
-      "liveness": {
-        "live": 0,
-        "stale": 0,
-        "unknown": 6
-      },
-      "warnings": []
-    },
     "specs": [
       {
         "costRub": null,
@@ -7402,33 +7247,6 @@
       "rub": 474.84,
       "warnings": []
     },
-    "sync": {
-      "dispatches": 2,
-      "historyFromFiles": 3,
-      "lagSeconds": 0.0,
-      "lastEventAt": "2026-11-20T19:09:12.013252Z",
-      "openTasks": 2,
-      "runningDispatches": 0,
-      "runningKeys": [],
-      "schemaExpected": 2,
-      "schemaVersion": 1,
-      "source": "db",
-      "stallMinutes": null,
-      "stalledKeys": [],
-      "state": "fresh",
-      "tasks": 6,
-      "warnings": []
-    },
-    "tokens": {
-      "cache": 20200.0,
-      "coveragePct": 50.0,
-      "in": 4900.0,
-      "out": 800.0,
-      "perMerged": 25900,
-      "tasksWithTokens": 3,
-      "tasksWithTokensMerged": 1,
-      "total": 25900.0
-    },
     "violations": {
       "byKind": [
         {
@@ -7513,9 +7331,6 @@
       "status": "red",
       "total": 2
     },
-    "warnings": [
-      "spec-unreadable:<FIXTURE>"
-    ],
     "weeks": [
       {
         "contTasks": 0,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Owner test for `rules.list` and `review.list`: parity with `/api/state`, and
-who a new review moves.
+"""Owner test for `rules.list` and `review.list`: parity with the old document,
+and who a new review moves.
 
 `.opencode/specs/live-dashboard/tasks.md` task 7:
 
@@ -8,12 +8,13 @@ who a new review moves.
 
 Two behaviours:
 
-1. **parity** - the old document is built once by `app/payload.build_payload` on
+1. **parity** - the old document is the **frozen** pre-block `/api/state`
+   payload (`tests/fixtures/golden/legacy-state.json`) on
    `tests/fixtures/state-dir` with `NOW = 2026-11-20T12:00:00Z` (the fixture and
    clock `tests/test_blocks_overview.py` uses). The paths `rules` and `reviews`
-   must hold the old document's values exactly (property P8); the registry must
-   still import and own both paths, neither of which an `overview.*` block
-   carries.
+   must hold the old document's values exactly (property P8), folded through
+   `legacy_state.portable`; the registry must still import and own both paths,
+   neither of which an `overview.*` block carries.
 2. **a new review file moves one block** - on a copy of the fixture, a valid
    `harness-review-*.json` added to the reviews directory changes `review.list`'s
    revision and leaves `rules.list`'s revision alone. The fingerprint of
@@ -32,16 +33,17 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+FIXTURES = ROOT / "tests" / "fixtures"
+for entry in (ROOT, FIXTURES):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
-from harness.app import server as web  # noqa: E402
+import legacy_state  # noqa: E402  (the frozen old document)
 from harness.app.blocks import registry  # noqa: E402
 from harness.app.blocks.descriptor import BlockContext  # noqa: E402
 from harness.app.blocks.guarded import GuardedReads  # noqa: E402
 from harness.app.blocks.reads import Reads  # noqa: E402
 from harness.app.blocks.revision import block_revision  # noqa: E402
-from harness.app.payload import _revision_roots, build_payload  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 20, 12, 0, 0, tzinfo=dt.timezone.utc)
@@ -86,18 +88,17 @@ class ParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.paths = paths_map(STATE_DIR)
-        ctx = web.context_for(cls.paths, revision_roots=_revision_roots(str(STATE_DIR)),
-                              allow_run=False, now=NOW)
-        cls.old = build_payload(ctx)
+        cls.old = legacy_state.load()
         cls.results = {block_id: build(block_id, cls.paths)
                        for block_id in SHIPPED}
 
     def test_every_carried_path_equals_the_old_document(self):
         for block_id in SHIPPED:
             block = registry.get(block_id)
+            produced = legacy_state.portable(self.results[block_id].data)
             for path in block.carries:
                 with self.subTest(block=block_id, path=path):
-                    self.assertEqual(at_path(self.results[block_id].data, path),
+                    self.assertEqual(at_path(produced, path),
                                      at_path(self.old, path))
 
     def test_the_registry_imports_and_owns_both_paths(self):
