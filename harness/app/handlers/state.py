@@ -55,6 +55,9 @@ IF_NONE_MATCH = "If-None-Match"
 SECTIONS = "sections"
 INCLUDE = "include"
 
+# The query word that bypasses the snapshot memo for one request.
+REFRESH = "refresh"
+
 
 def etag_for(payload):
     """The `ETag` of one payload: its own `revision`, quoted as a **weak** tag.
@@ -99,6 +102,12 @@ def requested_include(path):
     """The `?include=` value of one request path, or `None` when absent."""
     query = parse_qs(urlparse(path).query)
     return (query.get("include") or [None])[0]
+
+
+def requested_refresh(path):
+    """True when `?refresh=1` asks the build to bypass its memo (`0`/absent: no)."""
+    value = (parse_qs(urlparse(path).query).get(REFRESH) or [""])[0]
+    return value not in ("", "0")
 
 
 def selection(path):
@@ -192,9 +201,11 @@ def handle(request, ctx, path):
         # No name at all: the start-up answer, which a lazy section does not ride
         # in (requirement 3.2). The build is the full one either way, so the
         # revision of this answer is the revision of the state it was cut from.
-        payload = without_lazy(payload_builder.build_payload(ctx))
+        payload = without_lazy(payload_builder.build_payload(
+            ctx, refresh=requested_refresh(path)))
     else:
-        payload = payload_builder.build_payload(ctx, sections)
+        payload = payload_builder.build_payload(
+            ctx, sections, refresh=requested_refresh(path))
     etag = etag_for(payload)
     if sections is not None and carries_masked_field(payload):
         # No `ETag` at all: the answer carries a value nothing can validate, so

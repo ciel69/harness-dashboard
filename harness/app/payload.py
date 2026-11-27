@@ -39,12 +39,15 @@ from __future__ import annotations
 
 import os
 import threading
+from collections import OrderedDict
 
 from harness.app.container import build_service
 from harness.app.service import revision_of
 from harness.config import ACCOUNT_FILE, BASE_DIR, EVAL_SCRIPT, PRICING_FILE
 from harness.domain.credits import attach_credit_estimates
 from harness.domain.violations import add_stale_claims
+from harness.sources import session_cache
+from harness.sources import sessions as sessions_source
 from harness.sources.evals import load_eval_tasks
 from harness.sources.journal import DB_FILE
 from harness.sources.journal_rows import empty_claim
@@ -56,13 +59,15 @@ from harness.views.sections import select_sections
 from harness.views.summary import build_summary
 
 
-def build_payload(ctx, sections=None):
+def build_payload(ctx, sections=None, refresh=False):
     """The `/api/state` payload for one request, or one CLI dump.
 
     `ctx` is the `ServerContext` the process built: `paths` is the resolved path
     map, `allow_run` decides `allowRun`, `revision_roots` are folded out of the
     revision, `now` is the clock seam. `sections` cuts the document the same way
-    `?sections=` does.
+    `?sections=` does. `refresh` skips the memo and builds once regardless of the
+    fingerprint - the bypass `?refresh=1` and a test that wants an uncached
+    answer ask for.
     """
     paths = ctx.paths
     state_dir = paths["state_dir"]
@@ -75,40 +80,59 @@ def build_payload(ctx, sections=None):
     # never be reused: the object dies with the response. That is why the old 2-second
     # TTL never helped - and why one build costs ~19 s on every single request (measured
     # 2026-11-23: 20.8 s, then 19.5 s on the unchanged state). The memo therefore lives
-    # here, keyed by the stamps of the state directory a build reads.
-    stamps = _content_stamps(state_dir)
-    if stamps is not None:
+    # here, keyed by the stamps of the files a build actually reads - the state
+    # directory, the OpenCode store and its dispatch markers, the eval file - plus the
+    # clock, so a store that moved invalidates exactly like a ledger that moved.
+    stamps = _input_stamps(resolved, state_dir, ctx.now)
+    if stamps is not None and not refresh:
         with _MEMO_LOCK:
-            cached = _MEMO.get("entry")
-            if cached is not None and cached[0] == stamps:
-                payload = cached[1]
-                return select_sections(payload, sections)
+            cached = _MEMO.get(stamps)
+            if cached is not None:
+                _MEMO.move_to_end(stamps)
+                return select_sections(cached, sections)
     service = build_service(resolved, now=ctx.now, cache=ctx.cache)
     payload = assemble(service.snapshot(), resolved, ctx, state_dir)
-    if stamps is not None:
+    # The session read records the markers it opened while the build runs, so the
+    # pre-build fingerprint of a cold process does not know them yet. Storing under
+    # a fingerprint taken *after* the build is what makes the next request a hit;
+    # the entry is still only used while every stamp in it holds.
+    stored = _input_stamps(resolved, state_dir, ctx.now)
+    if stored is not None:
         with _MEMO_LOCK:
-            _MEMO["entry"] = (stamps, payload)
+            _MEMO[stored] = payload
+            _MEMO.move_to_end(stored)
+            while len(_MEMO) > _MEMO_MAX:
+                _MEMO.popitem(last=False)
     return select_sections(payload, sections)
 
 
-# One build behind one lock, reused while the state directory is unchanged. `None` as a
-# key means "cannot tell" and is never stored, so an unreadable state dir costs a rebuild
-# rather than a 500 - a cache must not be able to break the endpoint.
-_MEMO = {"entry": None}
+# A handful of payloads behind one lock, reused while their input stamps hold. A
+# `None` key means "cannot tell" and is never stored, so an unreadable state dir
+# costs a rebuild rather than a 500 - a cache must not be able to break the endpoint.
+_MEMO = OrderedDict()
+_MEMO_MAX = 4
 _MEMO_LOCK = threading.Lock()
 
 
-def _content_stamps(state_dir):
-    """`{name: (mtime_ns, size)}` over the files a build reads, or `None`.
+def _input_stamps(paths, state_dir, now):
+    """The store's generation, the files a build reads, and the clock.
 
-    The snapshot is built from the state directory - the ledger, the account, the Orca
-    record, the journal database and the files beside them - so their stamps are enough
-    to tell "nothing changed" from "something did", at one `stat` each.
+    The state directory holds the ledger, the account, the Orca record, the
+    journal database and the files beside them; the OpenCode store lives outside
+    it (`sessions.read_sessions`/`read_session_facts` resolve it themselves) and
+    is keyed by its own content generation with the dispatch markers those reads
+    open, so a session that moved invalidates the memo exactly like a ledger that
+    moved. The eval file is outside the state dir too and is part of the
+    document. One `stat` per file plus two small SQL aggregates - two orders of
+    magnitude cheaper than the build they guard.
+
+    `None` means "cannot tell": a directory that vanishes mid-walk gives one
+    rebuild where raising would give a 500 on every request.
     """
     try:
         if not state_dir or not os.path.isdir(state_dir):
             return None
-        stamps = {}
+        stamps = []
         for name in sorted(os.listdir(state_dir)):
             # A SQLite WAL and its shm file change on *every* read, so stamping them
             # would defeat the cache exactly when it should hit: measured 2026-11-23,
@@ -126,14 +150,19 @@ def _content_stamps(state_dir):
             full = os.path.join(state_dir, name)
             if not os.path.isfile(full):
                 continue
-            try:
-                info = os.stat(full)
-            except OSError:
-                continue
-            stamps[name] = (info.st_mtime_ns, info.st_size)
-        return stamps or None
+            stamps.append(session_cache.file_stamp(full))
     except Exception:
         return None
+    stamps.extend(session_cache.input_stamps(
+        sessions_source.resolve_store(None, state_dir)))
+    evals = paths.get("evals")
+    if evals:
+        stamps.append(session_cache.file_stamp(evals))
+    # Ordered by their own spelling, not by the values: a stamp may hold `None`
+    # (a file that is absent) beside an int, and the order must not depend on
+    # the set's hash seed.
+    unique = dict.fromkeys(stamps)
+    return (session_cache.now_bucket(now), tuple(sorted(unique, key=repr)))
 
 
 def rows_of(snapshot):

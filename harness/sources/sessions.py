@@ -34,6 +34,8 @@ import os
 import re
 import sqlite3
 
+from harness.sources import session_cache
+
 # Where the store lives when nothing names it: the OpenCode data directory.
 STORE_HOME = os.path.join(".local", "share", "opencode", "opencode.db")
 
@@ -132,6 +134,15 @@ def read_sessions(store=None, state_dir=None):
     path = resolve_store(store, state_dir)
     if not path or not os.path.isfile(path):
         return {"rows": [], "warnings": [UNAVAILABLE]}
+    # One pass over the store per generation: the answer is what is kept, and
+    # the generation is the store's own content stamp, so a second request over
+    # an unchanged store costs two small aggregates instead of 7.2 s of JSON.
+    return session_cache.cached(
+        "sessions", session_cache.store_stamp(path), lambda: _read_sessions(path))
+
+
+def _read_sessions(path):
+    """The money answer for one store, read once per generation by `read_sessions`."""
     try:
         connection = sqlite3.connect(
             "file:%s?mode=ro" % path.replace("\\", "/").replace("?", "%3f"), uri=True)
@@ -201,21 +212,20 @@ def repo_of(directory):
 # module budget; the reader below is what `views/state.py` calls, and the rule
 # functions it composes keep their names (`liveness_of`, `origin_of`, ...).
 from harness.sources.session_facts import (  # noqa: E402  (the fact helpers)
-    _columns, _dedupe, _fold_message, _json, _model_name, _selected_sql, _text,
-    cost_kind_of, dispatch_of, liveness_of, origin_of, priced_only, purpose_of)
+    MARKER, _columns, _dedupe, _fold_message, _json, _model_name, _selected_sql,
+    _text, cost_kind_of, dispatch_of, liveness_of, origin_of, priced_only, purpose_of)
 
 
-def _cost_of(money, currency_of=None):
-    """`(cost_rub, cost_kind)` of a fact's money rows, or `(None, None)`.
+def _cost_rub(money):
+    """The measured sum of a fact's money rows, or `None` when it has none.
 
-    `currency_of` is the one provider -> currency map, handed in by the caller
-    that may import `domain` (`sources` may reach `domain.models` only): without
-    it the sum is real and its sort is `unknown`.
+    The currency is not decided here: `sources` may reach `domain.models` only,
+    so the *kind* of the sum is the caller's `currency_of` (`read_session_facts`)
+    and this function stays a number.
     """
     if not money:
-        return None, None
-    return round(sum(cost for _provider, cost in money), 6), cost_kind_of(
-        [provider for provider, _cost in money], currency_of=currency_of)
+        return None
+    return round(sum(cost for _provider, cost in money), 6)
 
 
 def read_session_facts(store=None, state_dir=None, now=None, costs=None,
@@ -242,19 +252,47 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
     A store that is missing, lacks the tables or fails to read gives
     `{"sessions": [], "warnings": ["sessions-unavailable"]}` and never raises,
     exactly like the money reader.
+
+    The scan is kept per store generation (`sources/session_cache.py`) and only
+    its unpriced core is cached, so `cost_kind` is still attached for *this*
+    caller's `currency_of`. Liveness is computed here rather than in the core:
+    it is a function of the caller's clock, not of the store's content, so a
+    cached answer is never an old age.
     """
     path = resolve_store(store, state_dir)
     if not path or not os.path.isfile(path):
         return {"sessions": [], "warnings": [UNAVAILABLE]}
+    rows = session_cache.cached(
+        "facts", session_cache.store_stamp(path), lambda: _facts_core(path))
+    if rows is None:
+        return {"sessions": [], "warnings": [UNAVAILABLE]}
+    out = []
+    for row in rows:
+        fact = dict(row)
+        providers = fact.pop("_providers")
+        updated, archived, idle = fact.pop("_liveness")
+        fact["liveness"], fact["liveness_age_minutes"] = liveness_of(
+            updated, archived, idle, now=now)
+        fact["cost_kind"] = cost_kind_of(providers, currency_of=currency_of) \
+            if providers else None
+        out.append(fact)
+    if costs is not None:
+        out = priced_only(out, _money_totals(costs))
+    out.sort(key=lambda row: (row["repo"] or "", row["session_id"] or ""))
+    return {"sessions": out, "warnings": []}
+
+
+def _facts_core(path):
+    """One store generation's facts, priced but without `cost_kind`/liveness."""
     try:
         connection = sqlite3.connect(
             "file:%s?mode=ro" % path.replace("\\", "/").replace("?", "%3f"), uri=True)
     except sqlite3.Error:
-        return {"sessions": [], "warnings": [UNAVAILABLE]}
+        return None
     try:
         columns = _columns(connection, "session_v2")
         if not columns:
-            return {"sessions": [], "warnings": [UNAVAILABLE]}
+            return None
         wanted = ("id", "directory", "parent_id", "title", "model", "agent",
                   "time_created", "time_updated", "time_archived", "idle_outcome")
         rows = {row[0]: dict(zip(wanted, row)) for row in
@@ -288,19 +326,19 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
                 if fact is not None:
                     _fold_message(fact, sightings[session], kind, created, data)
     except sqlite3.Error:
-        return {"sessions": [], "warnings": [UNAVAILABLE]}
+        return None
     finally:
         connection.close()
 
     out = []
+    session_cache.record_markers(
+        path, (os.path.join(str(fact["directory"]), MARKER)
+               for fact in facts.values() if fact["directory"]))
     for sid, fact in facts.items():
-        live, age = liveness_of(fact["updated"], fact["archived"],
-                                fact["idle_outcome"], now=now)
         ordered = [name for _, name in sorted(sightings[sid], key=lambda pair: pair[0])]
         model_list = _dedupe(ordered)
         repo = repo_of(fact["directory"])
         dispatch = dispatch_of(fact["directory"], repo, fact["parent"])
-        cost_rub, cost_kind = _cost_of(fact["money"], currency_of)
         out.append({
             "id": "opencode:%s" % sid,
             "runtime": "opencode",
@@ -321,17 +359,13 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
             "turn_count": fact["turns"],
             "tool_calls": fact["tools"],
             "tool_errors": fact["tool_errors"] if fact["turns"] else None,
-            "cost_rub": cost_rub,
-            "cost_kind": cost_kind,
+            "cost_rub": _cost_rub(fact["money"]),
+            "_providers": [provider for provider, _cost in fact["money"]],
+            "_liveness": (fact["updated"], fact["archived"], fact["idle_outcome"]),
             "parent_session_id": fact["parent"],
-            "liveness": live,
-            "liveness_age_minutes": age,
             "capability": "envelope",
         })
-    if costs is not None:
-        out = priced_only(out, _money_totals(costs))
-    out.sort(key=lambda row: (row["repo"] or "", row["session_id"] or ""))
-    return {"sessions": out, "warnings": []}
+    return out
 
 
 def _money_totals(costs):
