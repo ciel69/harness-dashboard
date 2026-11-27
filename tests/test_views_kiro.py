@@ -78,6 +78,37 @@ def journal(*dispatches):
     return {"dispatches": list(dispatches)}
 
 
+class UnnamedSessionTests(unittest.TestCase):
+    """A session the ingest could not name must not take the block down.
+
+    `_group_key` answers `None` for an empty `purpose` and for an unreadable
+    `models_json`; a tuple with `None` in one position cannot be ordered against a
+    tuple holding a string there, so `sorted(groups)` raised `TypeError` and the
+    whole `summary.kiro` block disappeared (deep-gate round 1).
+    """
+
+    def test_an_empty_purpose_and_a_missing_model_sort_beside_the_named_ones(self):
+        rows = [session("a", "spec", "2026-11-20T10:00:00Z", 3.0),
+                session("b", None, "2026-11-20T11:00:00Z", 2.0),
+                session("c", "chat", "2026-11-20T12:00:00Z", 1.0, models=None)]
+        block = kiro_view.build_block(snapshot(*rows), journal(), credits_with([]), NOW)
+
+        self.assertEqual(block["totalSessions"], 3)
+        printed = [(group["kind"], group["model"]) for group in block["groups"]]
+        self.assertIn((None, "claude-opus-5.5"), printed, "no title, a model")
+        self.assertIn(("chat", None), printed, "a title, no model")
+        self.assertEqual(len(printed), 3, "three sessions, three groups")
+
+    def test_a_rate_reference_with_no_rubles_falls_back_to_the_estimate(self):
+        """Credits at no price are no price: 0.0 with `estimated=False` would lie."""
+        block = kiro_view.build_block(
+            snapshot(session("a", "spec", "2026-11-20T10:00:00Z", 10.0)),
+            journal(), credits_with([ref("tier-a", 9.0, 0.0)]), NOW)
+
+        self.assertTrue(block["estimated"], "a zero rate is not a measurement")
+        self.assertGreater(block["rubEstimated"], 0.0)
+
+
 class ThreeGroupsTests(unittest.TestCase):
     """The design's «Проверка» 3: a fixture of three kinds is three groups."""
 

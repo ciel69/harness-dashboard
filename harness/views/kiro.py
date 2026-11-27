@@ -113,7 +113,12 @@ def build_block(snapshot, dispatches, credits, now):
         "rubEstimated": round2(total_credits * rate) if rows else 0.0,
         "estimated": bool(rows) and bool(estimated),
         "method": METHOD,
-        "groups": [_group_done(groups[key], rate) for key in sorted(groups)],
+        # `_group_key` answers `None` for a session the ingest could not name, and a
+        # tuple with `None` in one position cannot be ordered against a tuple with a
+        # string there: one unnamed session beside the named ones would raise and
+        # take the whole block down. The sort compares the text it prints.
+        "groups": [_group_done(groups[key], rate)
+                   for key in sorted(groups, key=_group_sort)],
         "days": [_day_done(days[key]) for key in sorted(days)],
         "note": NOTE,
         # The section's own empty state marker ("the journal holds no Kiro
@@ -203,6 +208,11 @@ def _group_key(row):
     return (_text(row.get("purpose")), _first_model(row.get("models_json")))
 
 
+def _group_sort(key):
+    """A `(kind, model)` key made orderable: `None` sorts as the empty string."""
+    return tuple(value or "" for value in key)
+
+
 def _first_model(value):
     """The first model of a `models_json` cell, or `None`."""
     models = _models(value)
@@ -262,7 +272,9 @@ def _rate_of(credits):
             ref_rub = float(ref.get("rub") or 0.0)
         except (TypeError, ValueError):
             continue
-        if ref_credits <= 0:
+        if ref_credits <= 0 or ref_rub <= 0:
+            # No credits, or credits at no price: neither is a rate. Pricing at 0.0
+            # would zero every `rubEstimated` while still claiming `estimated=False`.
             continue
         priced.append((ref_credits, str(ref.get("rateRef") or ""), ref_rub))
     if not priced:
