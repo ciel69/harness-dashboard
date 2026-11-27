@@ -836,6 +836,69 @@ reaches neither `overhead.credits` nor `ledger[].credits`. The estimate therefor
 hand-run work. The card says so on its scope line and in full in the details block, instead of
 implying complete coverage.
 
+## The metrics sections: what each block publishes
+
+Four sections answer the questions the money summary cannot: who ran the sessions, which roles did
+the work, where the time went, and what Kiro itself cost. Each one is a **block** in
+`harness/app/blocks/registry.py`, published under its own `summary.*` path - no section writes into
+another's keys, which is a registry rule (`registry.conflict`) and is pinned by
+`tests/test_state_parity.py` (`--blocks <id>` returns that block's paths and the two stamps only).
+
+| Section (payload path) | Block id (`--blocks`) | Built from (read labels) |
+|---|---|---|
+| `summary.sessions` | `sessions.summary` | `sessionFacts`, `journalSessions` |
+| `summary.agents` | `agents.summary` | `profiles`, `journal`, `sessionFacts`, `journalSessions` |
+| `summary.stall` | `stall.summary` | `journal` |
+| `summary.kiro` | `kiro.summary` | `journalSessions`, `journal`, `ledger`, `overhead`, `pricing` |
+
+A read label is the name a block declares in `needs` and reads through `Reads`; a label it did not
+declare is refused (`UndeclaredRead`), so the table above is also the exact set of sources each
+section may touch. All four carry `clock="minute"`: a session going stale or a gap opening moves them
+with the clock and no write to any source, which is why a tab watching them gets a frame without a
+file changing.
+
+* **`summary.sessions`** - the store's session count, origins, the live/stale split, the capability
+  mix and the per-repo catalog, plus the caller attribution (`byCaller`, `callerStats`). The journal's
+  own `sessions` rows are what lets a runtime outside the store (Kiro) resolve as a parent; they never
+  add a row to `count`, which is the store's total.
+* **`summary.agents`** - one row per role: its profile (model, prompt size, description), its
+  dispatches, fail share, p50/p90 work, rubles, merged tasks, gate approvals, tool errors per session
+  and the flags (`F`, `S`, `T`, `G`, `H`, `D`, `M`, `U`) with the reason each one fired. `calls` comes
+  from the role-call file and is an empty list when that file is absent.
+* **`summary.stall`** - per repo: span, busy and idle hours and percent, the largest idle gaps with how
+  many tasks were open when each began, and how many dispatches are still `running` past six hours.
+  The window is seven days.
+* **`summary.kiro`** - the last thirty days of Kiro sessions grouped by kind (`purpose`), model and
+  day, with their credits, an estimated ruble value and a split of sessions whose dispatch failed
+  (`failed`) from those with no dispatch to judge them (`ungraded`). `note` carries the rule below.
+
+**Kiro credits never enter `cost.creditsRub`.** `summary.cost` is the measured bill; the Kiro section
+values its own credits beside it, from the same `valuation.rateRefs` the money block reads, and the
+two figures are never summed. The section says so in `note` on every frame, and the money card draws
+the estimate as a separate labelled line - see *The estimate never enters the measured bill*.
+
+Each page subscribes to the block that carries its section on `/api/live` (see *The live channel*):
+the Agents page to `agents.summary` and `kiro.summary`; the Overview page to the `overview.*` blocks;
+Tasks and Projects to `tasks.rows` and `projects.list`, beside which `sessions.summary` is read. A
+page that wants a section its current subscriber does not carry adds that block id to its route's
+`blocks` list (`web/src/pages/<name>/index.ts`); the shell then subscribes it and no server file
+changes. Until a page declares the block, the section is still in `--dump-state` and in `hbm sections`
+- a page that does not subscribe it simply does not draw it yet.
+
+`--dump-state --blocks <id>` prints one section alone: the block's paths, `generatedAt` at the root
+and on `summary`, and `warnings`. The whole document is what the golden
+(`tests/fixtures/golden/state.json`) pins, and each section's counts are printed by its own flag -
+`--selftest-agents`, `--selftest-stall`, `--selftest-kiro-section` (see *Run*) - because a role or a
+repo per line would bury the `--selftest` budget.
+
+**Where the blocks are documented.** The block table itself - every block id, its `carries` paths,
+its `needs` labels, its clock and whether it is warm - is
+`.opencode/specs/live-dashboard/design.md`, «Реестр блоков», and `tests/test_blocks_complete.py` keeps
+the registry and that table equal. The four metrics sections above are the rows this spec added to it;
+`docs/backend-architecture.md` (section 4) still describes the `/api/state` snapshot and
+`SECTION_REGISTRY`, which live-dashboard task 18 deleted - read the design file, not that section,
+for the current block map.
+
 ## Metric definitions and the chip rule
 
 | Metric | Definition | Limit |

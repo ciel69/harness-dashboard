@@ -108,7 +108,7 @@ def store_for(root):
     return copy
 
 
-def payload_of(state_dir, evals=None, store=None):
+def payload_of(state_dir, evals=None, store=None, blocks=None):
     """`--dump-state`'s document for one state dir, exactly as the CLI prints it.
 
     The same code path the CLI takes - `run_serve("--dump-state", ...)` in a
@@ -119,12 +119,20 @@ def payload_of(state_dir, evals=None, store=None):
     the worktree the launcher marker ships in, and the bill the `sessions` read
     groups by that directory. The path is passed through `HARNESS_OPENCODE_DB`,
     the one override the store resolution already has.
+
+    `blocks` is `--blocks <id>`'s value: the dump then holds that block's paths
+    and nothing else. It is spelled exactly as the CLI types it - a block id,
+    never a document path - so a misspelling reaches `--dump-state` and comes
+    back as its own refusal rather than being dropped here.
     """
     environment = {"HARNESS_OPENCODE_DB": store} if store else None
+    command = ["--dump-state", state_dir, "--evals",
+               evals or os.path.join(str(state_dir), "harness-evals.jsonl"),
+               "--now", NOW]
+    if blocks is not None:
+        command.extend(["--blocks", blocks])
     with stamped_fixture(environment):
-        out, code = run_serve("--dump-state", state_dir, "--evals",
-                              evals or os.path.join(str(state_dir), "harness-evals.jsonl"),
-                              "--now", NOW)
+        out, code = run_serve(*command)
     if code != 0:
         raise AssertionError("--dump-state exited %d: %s" % (code, out[-400:]))
     return json.loads(out.strip())
@@ -296,6 +304,95 @@ class StateParityTest(unittest.TestCase):
         self.assertEqual(fold_text(text).strip(), expected.split("# exit:")[0].strip())
         self.assertEqual("# exit: %d" % code, expected.rstrip().splitlines()[-1])
         self.assertEqual(code, 0)
+
+
+# `metrics-sections` 5: the four sections the golden now carries, and the block
+# that publishes each. One owner per `summary.<section>` path is a registry rule
+# (`registry.conflict`); this table is what pins the two names together, so a
+# renamed block cannot leave a section unaddressable by `--blocks`.
+SECTION_BLOCKS = (
+    ("summary.sessions", "sessions.summary"),
+    ("summary.agents", "agents.summary"),
+    ("summary.stall", "stall.summary"),
+    ("summary.kiro", "kiro.summary"),
+)
+
+
+def paths_of(value, prefix=""):
+    """Every leaf path of one block fragment, dotted and sorted.
+
+    A dict contributes its leaves, a list and a scalar are leaves themselves:
+    the fragments are compared as shapes, so one section growing another's key
+    is a difference even when both spell a dict at the top. Leaves are sorted,
+    so a reordered list of keys is not mistaken for a changed shape.
+    """
+    if isinstance(value, dict):
+        found = []
+        for key in value:
+            found.extend(paths_of(value[key], prefix + key + "."))
+        return sorted(found)
+    return [prefix[:-1]]
+
+
+class BlockSelectionTest(unittest.TestCase):
+    """`--blocks <id>` returns that block's paths and the two stamps, nothing else.
+
+    The owner of "a section carries only its own keys" (task 5): the golden
+    proves the four sections are *in* the document, this proves each one can be
+    cut out of it alone. A block that started carrying another's path would
+    fail here before it could ship a document two sections disagree about.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.state = dump_state()
+
+    def selected(self, block_id):
+        """`--blocks <id>` on the fixture, folded exactly as the golden is."""
+        store = store_for(str(FIXTURES))
+        try:
+            return served(payload_of(STATE_DIR, EVALS, store, blocks=block_id))
+        finally:
+            shutil.rmtree(os.path.dirname(store), ignore_errors=True)
+
+    def test_each_section_block_returns_only_its_own_paths(self):
+        for path, block_id in SECTION_BLOCKS:
+            with self.subTest(block=block_id):
+                document = self.selected(block_id)
+                section, _, key = path.partition(".")
+                # The two stamps the dump writes itself (`ROOT_STAMP`), at the
+                # root and on `summary`, are the only keys besides the block's.
+                self.assertEqual(sorted(document), ["generatedAt", "summary", "warnings"],
+                                 "%s answered extra root keys" % block_id)
+                summary = document["summary"]
+                self.assertEqual(sorted(summary), sorted([key, "generatedAt"]),
+                                 "%s answered a foreign summary key" % block_id)
+                self.assertIsInstance(summary[key], dict)
+                self.assertIsInstance(document["warnings"], list,
+                                      "%s: warnings is not a list" % block_id)
+
+    def test_a_selected_block_matches_the_whole_dump(self):
+        """The cut-out fragment is the document's own, not a second reading."""
+        for path, block_id in SECTION_BLOCKS:
+            with self.subTest(block=block_id):
+                section, _, key = path.partition(".")
+                whole = self.state[section][key]
+                alone = self.selected(block_id)["summary"][key]
+                self.assertEqual(paths_of(alone), paths_of(whole),
+                                 "%s: --blocks lost or added a path" % block_id)
+
+    def test_an_unknown_block_id_is_refused(self):
+        """A dump that silently lost a block would look like a document.
+
+        A document path (`summary.agents`) is exactly the spelling that must not
+        be accepted in place of a block id (`agents.summary`): the CLI refuses
+        it before any collector runs, exits non-zero and prints no document.
+        """
+        with stamped_fixture(None):
+            out, code = run_serve("--dump-state", STATE_DIR, "--evals", EVALS,
+                                  "--now", NOW, "--blocks", "summary.agents")
+        self.assertNotEqual(code, 0, "a document path was accepted as a block id")
+        self.assertEqual(out.strip(), "", "the refusal must not print a document")
 
 
 if __name__ == "__main__":
