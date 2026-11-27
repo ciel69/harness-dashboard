@@ -191,6 +191,9 @@ def run_all(paths):
     # The Kiro credit reconciliation (`.opencode/specs/metrics-kiro-ingest` 4):
     # the journal's `creditSplit` sum against an independent recount of the store.
     failures += kiro_group.kiro(paths)
+    # `agents` is not called here: it prints one line per role (81 today) and pushes
+    # the run past the design's 60 s budget («Стоимость»). It is its own flag,
+    # `--selftest-agents`, like the `overhead` group that needs a fixture.
 
     try:
         state = _built_payload(paths, cache)
