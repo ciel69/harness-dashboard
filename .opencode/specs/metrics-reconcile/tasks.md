@@ -45,6 +45,22 @@ _Tests: mvp_
   - _Type: backend_
   - _Tests: yes_
 
+- [x] 6. Не выдумывать `finished_at`, когда у задачи нет отметки (волна 5)
+  - Файлы: `harness/journal_writer/backfill.py`, `tests/test_dispatch_reconcile.py`.
+  - Requirement 1.2: при `merged`/`closed` без `merged_at`/`closed_at` `finished_at` остаётся пустым, а строка переходит в `unknown`. Сейчас `_decision` подставляет `now` вместо `None`; docstring `reconcile` и тест `test_a_task_stamp_missing_settles_the_row_at_now` закрепляют это неверное поведение.
+  - Приёмка: тест проверяет `status == "unknown"` и `finished_at IS NULL`; `tests.test_dispatch_reconcile tests.test_ingest tests.test_reconcile` зелёные.
+  - _Requirements: 1.2_
+  - _Type: backend_
+  - _Tests: yes_
+
+- [x] 7. Писать маркер `terminals-unverifiable:<n>` в отчёт прохода (волна 5)
+  - Файлы: `harness/telemetry/ingest.py`, `tests/test_ingest.py`.
+  - Design «Что публикуется» и Requirement 1.9 называют маркер `terminals-unverifiable:<n>`; сейчас ingest отдаёт только ключ `reconcileUnverifiable`, а selftest — фразу без маркера. Добавить строку в `problems` при `reconcileUnverifiable > 0`.
+  - Приёмка: тест «список без заявки на id → маркер в problems, счётчик в summary»; `tests.test_ingest tests.test_selftest_groups` зелёные.
+  - _Requirements: 1.9_
+  - _Type: backend_
+  - _Tests: yes_
+
 ## Task Dependency Graph
 
 ```json
@@ -54,7 +70,8 @@ _Tests: mvp_
     { "id": 1, "tasks": ["2"] },
     { "id": 2, "tasks": ["3"] },
     { "id": 3, "tasks": ["4"] },
-    { "id": 4, "tasks": ["5"] }
+    { "id": 4, "tasks": ["5"] },
+    { "id": 5, "tasks": ["6", "7"] }
   ]
 }
 ```
