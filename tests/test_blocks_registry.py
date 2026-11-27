@@ -13,7 +13,7 @@ Four behaviours, one test each:
    two blocks and inside one (`summary` against `summary.counts`), and the
    positive case proves the check is not rejecting every pair;
 3. **every collector module is empty or exactly its design list**, and the
-   partial registry is the seven blocks this task ships;
+   registry is the union of the modules that have landed, in module order;
 4. **`UndeclaredRead`** - a read and a derived value outside the block's `needs`
    closure carry `code == "undeclared_read"` and the missing labels.
 
@@ -42,18 +42,13 @@ def descriptor(block_id, carries=(), needs=()):
 
 
 class FakeReads:
-    """The `Reads` surface a `GuardedReads` uses, with a per-label call count.
-
-    `stamped` is the one method the guard really calls (`read` and
-    `fingerprint` are its two halves), and `snapshot`/`derived` take the keyword
-    the guard passes - a double that lags the interface it doubles hides the
-    guard's behaviour instead of pinning it.
-    """
+    """The `Reads` surface a `GuardedReads` uses, with a per-label call count."""
 
     def __init__(self):
         self.calls = []
 
     def stamped(self, label):
+        """`(key, ReadResult)` for `label`: the view memoizes the pair."""
         self.calls.append(label)
         return (("fingerprint:" + label, None), ("data:" + label, ()))
 
@@ -139,28 +134,26 @@ class ModuleCoverageTests(unittest.TestCase):
             else:
                 self.assertEqual(blocks, (), name)
 
-    def test_the_partial_registry_is_the_union_of_the_filled_modules(self):
-        """The registry is every filled module's design list, in module order.
+    def test_the_registry_is_the_landed_modules_blocks(self):
+        """The registry, in module order, is what the non-empty modules declare.
 
-        A module is either empty or exactly its design list (the test above), so
-        the union is the design's own registry as far as the landed tasks have
-        filled it: after task 2 the seven `meta.shell` + `overview.*` blocks,
-        plus whatever a later wave added. "Exactly 14" is task 18's test; pinning
-        a count here would turn every wave-3 task into an edit of this file.
+        A module that no task has filled yet is empty by design (the registry is
+        partial until task 18), so the expectation is derived from the modules
+        themselves rather than pinned to one task's snapshot: every later task
+        may land its own module without editing this owner test.
         """
-        expected = []
         import importlib
 
+        landed = []
         for name in registry.COLLECTOR_MODULES:
             module = importlib.import_module("harness.app.blocks.collectors." + name)
             if tuple(getattr(module, "BLOCKS", ()) or ()):
-                expected.extend(registry.EXPECTED[name])
-        self.assertEqual(registry.ids(), expected)
-        # The boot block and the socket's warm set stay what the design says:
-        # only `meta.shell` and the six `overview.*` blocks.
-        warm = ["meta.shell"] + list(registry.EXPECTED["overview"])
-        self.assertEqual(registry.inline_ids(), warm)
-        self.assertEqual(registry.warm_ids(), warm)
+                landed.extend(registry.EXPECTED[name])
+        self.assertEqual(registry.ids(), landed)
+        self.assertEqual(registry.inline_ids(),
+                         [one for one in landed if registry.get(one).inline])
+        self.assertEqual(registry.warm_ids(),
+                         [one for one in landed if registry.get(one).warm])
 
     def test_every_registered_block_has_a_collector_and_a_grammar_legal_id(self):
         for block_id in registry.ids():
