@@ -21,14 +21,11 @@ import os
 
 from harness.journal_writer.tables import append_event, upsert
 from harness.util.timeutil import iso, parse_ts
-
-# The one number that says how long a dispatch may stay "in flight". It is the
-# reconcile's own: `harness/views/sync.py` keeps `SYNC_LIVE_DISPATCH_AGE_SECONDS`
-# for `summary.sync`, and the pass that owns both numbers checks they agree
-# (`tests/test_reconcile.py`, Requirement 2.3) - the writer layer may not reach
-# `views`, so the agreement is pinned by a test instead of an import. 3600 s is
-# the harness ceiling for one dispatch; `.opencode/specs/metrics-reconcile/design.md`
-# uses it as both the ceiling and the age rule.
+# The dispatch age this pass applies, in seconds. `harness/views/sync.py` keeps
+# `SYNC_LIVE_DISPATCH_AGE_SECONDS` for `summary.sync`, and the two must agree -
+# but the writer layer may not import `views` (tests/test_layering.py), so the
+# agreement is pinned by a test instead of an import. That is the design's own
+# note for this number (`.opencode/specs/metrics-reconcile/design.md`, «Порог 3600»).
 DISPATCH_AGE_SECONDS = 3600
 
 
@@ -46,6 +43,20 @@ RECONCILE_SQL = (
     "UPDATE dispatches "
     "SET status = ?, finished_at = COALESCE(finished_at, ?) "
     "WHERE id = ? AND status = 'running'"
+)
+
+# A `running` row that already carries a `finished_at` and whose task is settled:
+# the stamp is kept (`COALESCE`), only the status moves. This is the case the
+# first rule cannot see - «already settled» and «a stamp exists but the status
+# still says running» look the same from the stamp alone, and the live journal
+# had three of them (`tp-19`, `final-proof`, `ld-1`) counting as in flight for
+# ever. A row whose task is still open keeps its `running` status: its stamp
+# proves something ended, and no rule of the design may rewrite a real
+# completion into `unknown` on the strength of a status field.
+RECONCILE_STUCK_SQL = (
+    "UPDATE dispatches "
+    "SET status = ? "
+    "WHERE id = ? AND status = 'running' AND finished_at IS NOT NULL"
 )
 
 
@@ -258,13 +269,30 @@ def _settled_at(started, stamp, ceiling):
     return _iso(max(started, min(moment, ceiling)))
 
 
+def _stuck(row, outcome):
+    """True for a `running` row that already has a `finished_at` and a settled task.
+
+    `.opencode/specs/metrics-reconcile/design.md`, «Застрявшие строки»: the
+    first rule («`finished_at` present -> untouched») cannot tell a row that has
+    already settled from one whose stamp exists while its status still says
+    `running`, so a closed task left its dispatch counting as in flight for ever.
+    Such a row settles to `unknown` at the stamp it already has - the task outcome
+    is the proof, and `COALESCE` refuses to overwrite the stamp. A row whose task
+    is still open proves nothing and is left alone.
+    """
+    return (row["finished_at"] is not None
+            and outcome in RECONCILE_FINISHED_OUTCOMES)
+
+
 def _decision(row, outcome, now):
     """What reconcile does with one `running` row, or `None` to leave it alone.
 
-    The rules are the design's table, first match wins, and the caller filters
-    the two untouched cases out before calling: a row whose `finished_at` is set
-    and a row with no `started_at` are never decided here.
+    The rules are the design's table, first match wins. `_stuck` rows are
+    decided before anything else (their task is settled and their stamp is
+    already there); a row with no `started_at` is not decided here.
     """
+    if _stuck(row, outcome):
+        return row["finished_at"], "task-" + outcome
     started = parse_ts(row["started_at"])
     if started is None or row["finished_at"] is not None:
         return None
@@ -300,13 +328,30 @@ def reconcile(conn, now=None, titles=None, ask_titles=None):
     * a row older than `DISPATCH_AGE_SECONDS` whose id is in no live
       terminal becomes `unknown` with `finished_at = started_at + 1 h`.
 
+    The first rule reads «`finished_at` present -> untouched», which cannot tell
+    a row that has already settled from one whose stamp exists while the status
+    still says `running`; a closed task left three such rows (`tp-19`,
+    `final-proof`, `ld-1`) counting as in flight for ever. They are settled ahead
+    of the table by `_stuck`: status `unknown`, the stamp kept verbatim, the
+    reason naming the task outcome.
+
     `titles` is the live-terminal list, injected by a caller that has one (a
     test, a report) - `journal_writer/terminals.py:live_terminal_titles` is the
     shipped lookup. Left as None it is asked through `ask_titles` once, and only
     when an aged row is there to be judged; with no `ask_titles` either the list
-    is unverifiable and the age rule does not run. `terminals-unverifiable` is
-    then the number of rows that stayed `running` only because the list could not
-    be read. A caller with its own list gets that number as zero.
+    is unverifiable and the age rule does not run. `unverifiable` is then the
+    number of rows that stayed `running` only because the identity behind them
+    could not be proved from the answer: a lookup that failed, or one whose
+    titles claim no aged row's dispatch id at all (`_blind`, the measured
+    production payload).
+
+    What the list *is* matters, and production settled it: `orca terminal list
+    --json` answers terminals whose `title` is a human label («OC | Правки в
+    дашборде», «Terminal 1», a shell's path), and a title carries a
+    `d-<utc>-<rand>` id only when the launcher wrote it there. So only a title
+    that *starts with* `d-` is read as an id claim (`_claims_an_id`); every other
+    title makes no claim, and reading "nobody is alive" out of labels that never
+    carried an id is exactly the blind close the design forbids.
 
     A row is written only when the update moved it, and the event is appended in
     the same transaction. That is the idempotence rule: after the first pass the
@@ -316,38 +361,122 @@ def reconcile(conn, now=None, titles=None, ask_titles=None):
 
     Returns `{"settled": n, "byReason": {reason: n}, "kept": n,
     "unverifiable": n}`, where `kept` counts the `running` rows left as they
-    were for reasons other than the missing terminal list.
+    were for reasons other than an unprovable identity.
     """
     now = now if now is not None else dt.datetime.now(dt.timezone.utc)
     counts = {"settled": 0, "byReason": {}, "kept": 0, "unverifiable": 0}
     found = list(_running_rows(conn))
     # A placeholder for the subprocess only: None means "not asked". A list, even
-    # an empty one, is a real answer and the age rule applies.
+    # an empty one, is a real answer and the age rule applies - unless no title
+    # in it claims a dispatch id (see `_claims_an_id` and `_blind`).
     live = titles
     if live is None and ask_titles is not None:
         if any(_judged(row, _outcome(row), now) for row in found):
             live = ask_titles()
+    claims = [title for title in (live or []) if _claims_an_id(title)]
+    blind = _blind(found, live, now)
     for row in found:
         outcome = _outcome(row)
-        if live is None and _judged(row, outcome, now):
+        if row["finished_at"] is not None and outcome not in RECONCILE_FINISHED_OUTCOMES:
+            # A stamp with no settled task and no rule to apply: untouched.
+            counts["kept"] += 1
+            continue
+        if blind is not None and row["id"] in blind:
             counts["kept"] += 1
             counts["unverifiable"] += 1
             continue
-        if _judged(row, outcome, now) and any(row["id"] in title for title in live):
+        if _judged(row, outcome, now) and any(row["id"] in claim for claim in claims):
             counts["kept"] += 1
             continue
         finished_at, reason = _decision(row, outcome, now) or (None, None)
-        if reason is None or not _settle(conn, row, finished_at):
+        status = "unknown"
+        if reason is None:
+            counts["kept"] += 1
+            continue
+        if _stuck(row, outcome):
+            settled = _settle(conn, row, None, sql=RECONCILE_STUCK_SQL)
+        else:
+            settled = _settle(conn, row, finished_at)
+        if not settled:
             counts["kept"] += 1
             continue
         append_event(conn, "dispatch-reconciled", row["task_key"], json.dumps({
             "dispatch": row["id"], "reason": reason,
             "before": {"status": row["status"], "finished_at": row["finished_at"]},
-            "after": {"status": "unknown", "finished_at": finished_at},
+            "after": {"status": status, "finished_at": finished_at},
         }, sort_keys=True))
         counts["settled"] += 1
         counts["byReason"][reason] = counts["byReason"].get(reason, 0) + 1
     return counts
+
+
+def _claims_an_id(title):
+    """True when a title names its dispatch id, False when it is a bare label.
+
+    The measured payload's titles are human labels; a claim is the launcher's own
+    `<key> :: <role> d-<utc>-<rand>` form (the prefix `terminals.titles_of`
+    strips) or a title that starts with the id. An id buried inside a label - a
+    shell path, a prompt fragment - is not a claim.
+    """
+    if not isinstance(title, str):
+        return False
+    rest = title.split(" :: ", 1)[1] if " :: " in title else title
+    # The launcher's own form is `<key> :: <role> d-<utc>-<rand>`: the id is the
+    # last token, not the first, so a bare `startswith` missed every real claim and
+    # turned every answer into "unverifiable". An id token is `d-` + 17 digits of
+    # the stamp + `-` + 6 hex characters.
+    for token in rest.replace("|", " ").split():
+        parts = token.split("-")
+        if (len(parts) == 3 and parts[0] == "d" and len(parts[1]) == 17
+                and parts[1].isdigit() and len(parts[2]) == 6
+                and all(ch in "0123456789abcdef" for ch in parts[2].lower())):
+            return True
+    return False
+
+
+
+def _blind(found, live, now=None):
+    """The aged rows an answered list cannot judge, or None when it can.
+
+    The design asks the launcher to sign a terminal with the full dispatch id
+    (`d-<utc>-<rand>`) in its `title`, and the age rule is "the id is in no
+    title". Production says otherwise: `orca terminal list --json` answers
+    terminals whose titles are human labels («OC | Правки в дашборде»,
+    «Terminal 1», a shell's path), and none claims an id. A list with no id claim
+    therefore verified nothing - reading it as "nobody is alive" would settle a
+    live worker blind. Those rows come back as `unverifiable`, which is the
+    number `summary.sync`/the ingest report prints, so the blindness is visible
+    instead of silent. A list with one claim is a real answer and every row is
+    judged as the design's table says.
+
+    `live=None` means the lookup failed, and that case is the caller's own (it
+    sums every aged row): nothing is double-counted here.
+    """
+    now = now if now is not None else dt.datetime.now(dt.timezone.utc)
+    aged = [row for row in found
+            if row["finished_at"] is None
+            and _outcome(row) not in RECONCILE_FINISHED_OUTCOMES
+            and _judged(row, _outcome(row), now)]
+    if not aged:
+        return None
+    # The list is judged as a whole, not row by row: an answer that names at
+    # least one dispatch id is a real answer, and an aged row it does not name is
+    # then exactly the design's `stale`.
+    if live is None:
+        # The lookup failed: nothing about any aged row could be proved.
+        return {row["id"] for row in aged}
+    if not live:
+        # A successful read that returned nothing: "no terminal is alive" is a
+        # real answer, and the design says so explicitly ("a list, even an empty
+        # one, is a real answer and the age rule applies").
+        return None
+    claims = [title for title in live if _claims_an_id(title)]
+    if not claims:
+        # The measured production payload: terminals exist, every title is a
+        # human label and none names a dispatch, so the answer verified nothing
+        # and settles nothing.
+        return {row["id"] for row in aged}
+    return None
 
 
 def _running_rows(conn):
@@ -373,20 +502,26 @@ def _outcome(row):
     return (row["task_status"] or "").strip().lower()
 
 
-def _settle(conn, row, finished_at):
-    """The design's one update; True only when it really moved the row.
+def _settle(conn, row, finished_at, sql=None):
+    """One of the design's two updates; True only when it really moved the row.
 
-    Written through the connection's own `execute`, not `cursor.execute`: the
-    `harness/` package has one write module (`journal_writer/schema.py`), and
-    `tests/test_readonly.py` reports a `sqlite3.connect` spelling anywhere else -
-    a `cursor.execute` would trip that rule for a statement this module is
-    allowed to run on the connection it was handed.
+    `sql` defaults to `RECONCILE_SQL`, the table's own statement; the stuck-row
+    rule passes `RECONCILE_STUCK_SQL`, which writes the status and keeps the
+    stored stamp. Written through the connection's own `execute`, not
+    `cursor.execute`: the `harness/` package has one write module
+    (`journal_writer/schema.py`), and `tests/test_readonly.py` reports a
+    `sqlite3.connect` spelling anywhere else - a `cursor.execute` would trip that
+    rule for a statement this module is allowed to run on the connection it was
+    handed.
 
     A row that already changed status between the read and the write matches
     nothing in the `WHERE`, and `rowcount = 1` is the only evidence the write is
     ours - a `COALESCE` that kept a stored `finished_at` would otherwise report a
     count for a row nothing changed.
     """
-    cursor = conn.execute(RECONCILE_SQL, ("unknown", finished_at, row["id"]))
+    if sql is RECONCILE_STUCK_SQL:
+        cursor = conn.execute(sql, ("unknown", row["id"]))
+    else:
+        cursor = conn.execute(RECONCILE_SQL, ("unknown", finished_at, row["id"]))
     return cursor.rowcount == 1
 
