@@ -9,9 +9,9 @@ The store is the one place a block's value exists between builds, so four
 behaviours are its own and each gets one test:
 
 1. **the revision is a hash of the masked data** - a masked field
-   (`claim.minutesSinceStart`, `summary.logs.*`) moving alone is the *same*
-   revision, a real value moving is another one, and the number is always a
-   53-bit `0 <= r < 2^53` (requirements 2.3, 3.4);
+   (`claim.minutesSinceStart`, `summary.logs.*`, `summary.activity.year.*`)
+   moving alone is the *same* revision, a real value moving is another one, and
+   the number is always a 53-bit `0 <= r < 2^53` (requirements 2.3, 3.4);
 2. **the budget is 64 MiB** - the oldest subscriber-less entries go first and the
    block just stored never does (requirement 3.5);
 3. **eviction is by idleness** - 600 s without a subscriber and not warm, and no
@@ -74,6 +74,36 @@ class RevisionTests(unittest.TestCase):
         second = {"summary": {"counts": {"rows": 4}},
                   "ledger": [{"key": "a", "claim": {"minutesSinceStart": 99}}]}
         self.assertEqual(block_revision(first), block_revision(second))
+        # The activity calendar's edges are the clock (`year_window` ends at
+        # today and snaps to whole weeks), so a `day` tick re-labels `from`/`to`,
+        # re-indexes `days` and can move its aggregates with no source changed:
+        # requirement 9.4 says such a rebuild frames nothing. `views.volatile.
+        # BLOCK_MASKS` masks the calendar as one value, so `days`, `activeDays`,
+        # `totalActions`, `maxActions` and `maxSpendRub` are all out of the hash
+        # by that single entry - they are aggregates over the re-indexed `days`
+        # list, which is the moving thing. The window beside the calendar
+        # (`summary.activity.range`) is data-anchored and still moves the number.
+        early = {"summary": {"activity": {
+            "days": [{"date": "2026-11-20", "dispatches": 1}],
+            "range": {"from": "2026-11-07", "to": "2026-11-20"},
+            "year": {"from": "2025-11-17", "to": "2026-11-20",
+                     "days": [{"date": "2026-11-20", "actions": 1}],
+                     "activeDays": 1, "totalActions": 1, "maxActions": 1,
+                     "maxSpendRub": 12.5}}}}
+        late = {"summary": {"activity": {
+            "days": [{"date": "2026-11-20", "dispatches": 1}],
+            "range": {"from": "2026-11-07", "to": "2026-11-20"},
+            "year": {"from": "2025-11-24", "to": "2026-11-21",
+                     "days": [{"date": "2026-11-21", "actions": 0}],
+                     "activeDays": 0, "totalActions": 0, "maxActions": 0,
+                     "maxSpendRub": 0.0}}}}
+        self.assertEqual(block_revision(early), block_revision(late),
+                         "a day tick moved the revision through the calendar")
+        moved = {"summary": {"activity": dict(
+            early["summary"]["activity"],
+            range={"from": "2026-11-07", "to": "2026-11-21"})}}
+        self.assertNotEqual(block_revision(early), block_revision(moved),
+                            "the window beside the calendar must stay in the hash")
 
     def test_a_real_value_does_move_it_and_it_stays_53_bits(self):
         """A changed count is another revision, and the number is a safe integer."""

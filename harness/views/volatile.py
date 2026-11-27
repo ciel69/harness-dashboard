@@ -230,6 +230,44 @@ def mask_for_hash(state):
     return masked
 
 
+# Paths the **block** revision masks that the `/api/state` revision keeps.
+#
+# A block is rebuilt on a clock bucket (`day`), and requirement 9.4 says such a
+# rebuild frames nothing: the block revision is the one that has to ignore a
+# field the calendar moved without any source moving. `summary.activity.year` is
+# exactly that - `views.activity.year_window` ends at today (or the last row's
+# day) and snaps both ends to whole weeks, so the first rebuild after midnight
+# re-labels `from`/`to`, re-indexes all 371 `days` and can move every aggregate
+# built over that date list (`activeDays`, `totalActions`, `maxActions`,
+# `maxSpendRub`) with not one byte of a source changed. Masking the calendar as
+# one block, like `summary.logs.*`, is what covers those fields: the re-indexed
+# list *is* the moving thing, so a per-field wildcard over `days[]` would leave
+# the aggregates and the edges in the hash.
+#
+# It cannot live in `HASH_MASKS`: that table feeds `service.revision_of` for
+# `/api/state`, whose golden pins the calendar, and masking it there would move a
+# number the legacy path must keep. The block revision masks the same deep copy
+# this module's `mask_for_hash` made, so neither the caller's payload nor the
+# legacy mask is touched.
+BLOCK_MASKS = (
+    "summary.activity.year.*",
+)
+
+
+def mask_for_block(state):
+    """`state` masked for a block revision: `mask_for_hash`, then `BLOCK_MASKS`.
+
+    The one function `app/blocks/revision.py` calls, so the two lists are read
+    from one module and a field masked for one revision path cannot drift out of
+    the other. `mask_for_hash` already deep-copied, so the block masks rewrite
+    that copy and the legacy path is untouched.
+    """
+    masked = mask_for_hash(state)
+    for spec in BLOCK_MASKS:
+        replace_path(masked, parse_path(spec))
+    return masked
+
+
 def replaced_counts(state):
     """{spec: how many nodes that spec replaced} - every count must be non-zero.
 
