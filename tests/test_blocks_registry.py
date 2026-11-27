@@ -13,7 +13,7 @@ Four behaviours, one test each:
    two blocks and inside one (`summary` against `summary.counts`), and the
    positive case proves the check is not rejecting every pair;
 3. **every collector module is empty or exactly its design list**, and the
-   partial registry is exactly the blocks its non-empty modules ship;
+   registry is the union of the modules that have landed, in module order;
 4. **`UndeclaredRead`** - a read and a derived value outside the block's `needs`
    closure carry `code == "undeclared_read"` and the missing labels.
 
@@ -48,8 +48,12 @@ class FakeReads:
         self.calls = []
 
     def stamped(self, label):
+        """`(key, ReadResult)` for `label`: the view memoizes the pair."""
         self.calls.append(label)
-        return (("fp:" + label,), ("data:" + label, ()))
+        return (("fingerprint:" + label, None), ("data:" + label, ()))
+
+    def read(self, label):
+        return self.stamped(label)[1]
 
     def derived(self, name, view=None, key=None):
         self.calls.append("derived:" + name)
@@ -130,24 +134,26 @@ class ModuleCoverageTests(unittest.TestCase):
             else:
                 self.assertEqual(blocks, (), name)
 
-    def test_the_partial_registry_is_exactly_the_blocks_its_modules_ship(self):
-        """A module that no task has filled yet contributes nothing, and no
-        later task has to edit the registry: the expectation follows the
-        modules' own `BLOCKS`."""
+    def test_the_registry_is_the_landed_modules_blocks(self):
+        """The registry, in module order, is what the non-empty modules declare.
+
+        A module that no task has filled yet is empty by design (the registry is
+        partial until task 18), so the expectation is derived from the modules
+        themselves rather than pinned to one task's snapshot: every later task
+        may land its own module without editing this owner test.
+        """
         import importlib
 
-        shipped = []
+        landed = []
         for name in registry.COLLECTOR_MODULES:
             module = importlib.import_module("harness.app.blocks.collectors." + name)
             if tuple(getattr(module, "BLOCKS", ()) or ()):
-                shipped.extend(registry.EXPECTED[name])
-        self.assertEqual(registry.ids(), shipped)
+                landed.extend(registry.EXPECTED[name])
+        self.assertEqual(registry.ids(), landed)
         self.assertEqual(registry.inline_ids(),
-                         [block_id for block_id in shipped
-                          if registry.get(block_id).inline])
+                         [one for one in landed if registry.get(one).inline])
         self.assertEqual(registry.warm_ids(),
-                         [block_id for block_id in shipped
-                          if registry.get(block_id).warm])
+                         [one for one in landed if registry.get(one).warm])
 
     def test_every_registered_block_has_a_collector_and_a_grammar_legal_id(self):
         for block_id in registry.ids():
