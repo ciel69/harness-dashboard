@@ -82,8 +82,14 @@ class OverviewParityTests(unittest.TestCase):
                                    now=NOW, paths=cls.paths, allow_run=False)
             cls.results[block_id] = block.collector(context)
 
-    def test_registry_is_the_seven_blocks_this_task_ships(self):
-        self.assertEqual(registry.ids(), SHIPPED)
+    def test_registry_carries_this_task_s_blocks_in_order(self):
+        """The shipped blocks are all registered, in registry order.
+
+        The registry grows as the later tasks land their own modules (task 18
+        owns "exactly 14"), so this test claims ordering and presence, not a
+        total count.
+        """
+        self.assertEqual([one for one in registry.ids() if one in SHIPPED], SHIPPED)
 
     def test_every_carried_path_equals_the_old_document(self):
         for block_id in SHIPPED:
