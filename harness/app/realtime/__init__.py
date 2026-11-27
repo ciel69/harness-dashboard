@@ -1,8 +1,10 @@
-"""`app/realtime/` - the watcher, the revision and the transports (realtime spec).
+"""`app/realtime/` - the live-socket protocol and RFC 6455 transport.
 
-`watcher.py` answers "has anything changed?" with one fingerprint and one
-revision; later tasks add the envelope (`protocol.py`), the subscriber bus
-(`bus.py`), SSE (`sse.py`) and WebSocket (`ws.py`) on top of it. Nothing here
-builds a payload: the socket carries the fact of a change, `GET` carries the
-data (design A9/A10).
+`live_protocol.py` is the block socket's frame shape; `protocol.py` is the
+`job` envelope a run publishes; `ws.py` is the handshake and framing under them.
+Nothing here builds a payload: the socket carries the fact of a change, the
+frame carries the block (design A9/A10).
+
+The watcher, the subscriber bus and the SSE transport are gone (live-dashboard
+19): `/api/events` had one reader and the live socket replaced it.
 """

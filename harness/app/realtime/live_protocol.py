@@ -23,9 +23,9 @@ carries no `block` when it is about the whole message (`bad_request`). `ping` is
 the application keep-alive, written after `PING_SECONDS` of silence; the client
 answers nothing and only resets its own watchdog on any frame.
 
-A `job` frame is not built here: it is `realtime/protocol.py:job_envelope`, the
-SSE envelope, unchanged (requirement 2.11 says the format does not move), and
-the hub forwards its own bytes.
+A `job` frame is not built here: it is `realtime/protocol.py:job_envelope`
+(requirement 2.11 says the format does not move), and the hub forwards its own
+bytes.
 
 Client messages (one WebSocket text frame, UTF-8 JSON, at most
 `MAX_CLIENT_MESSAGE` bytes):

@@ -487,6 +487,39 @@ class JobTests(SocketCase):
             self.assertEqual(message["payload"]["job"], "abc")
         self.assertFalse(self.blocks.hub.publish_job(None))
 
+    def test_a_job_frame_reaches_the_socket_without_any_bus(self):
+        """The CLI's one publisher is the hub: no SSE bus is built, and the run still lands.
+
+        This is what task 19 removed the bus for: `cli.server_context` gives the
+        runner `hub.publish_job` and nothing else, so the frame a `POST
+        /api/eval-run` produces has exactly one route out - the open sessions.
+        """
+        from harness.app import cli
+        from harness.config import resolve_paths
+
+        fixture = os.path.join(str(ROOT), "tests", "fixtures", "state-dir")
+        paths = resolve_paths(fixture, os.path.join(fixture, "harness-evals.jsonl"))
+        with tempfile.TemporaryDirectory(prefix="live-job-") as home:
+            paths["evals"] = os.path.join(home, "harness-evals.jsonl")
+            context = cli.server_context(paths, "127.0.0.1", True)
+        context.blocks.store.put("meta.shell", Result({"allowRun": True}))
+        self.server.context = context
+        sock, _ = self.upgraded()
+        record = context.evals.start(
+            [sys.executable, "-c", "import sys; sys.exit(0)"], 30,
+            {"mode": "control", "task": ""})
+        try:
+            started = self.wait_for(sock, "job")
+            self.assertEqual(started["payload"]["id"], record["id"])
+            self.assertEqual(started["payload"]["state"], "started")
+            finished = self.wait_for(sock, "job")
+            self.assertEqual(finished["payload"]["id"], record["id"])
+            self.assertEqual(finished["payload"]["state"], "finished")
+            self.assertIsNotNone(finished["payload"].get("output_tail"))
+        finally:
+            context.evals.cancel_all()
+            context.blocks.stop()
+
     def test_publish_job_accepts_with_zero_connections(self):
         """No sessions is still `True`: the run is readable through `/api/eval-job*`."""
         self.assertTrue(self.blocks.hub.publish_job({"type": "job"}))

@@ -19,10 +19,6 @@ its own and none of them belongs to a transport:
   `error` frame in the block's slot; the store's `mark_error` decides "changed",
   so ten failed builds of one block are one frame.
 
-The legacy SSE bus is reachable through `legacy_job_sink` until task 19: the same
-envelope is also handed to `bus.publish`, so the old `/api/events` stream keeps
-noticing a run while `EvalJobs` publishes through this hub.
-
 **One lock, and it is the session's.** A `Session`'s `_lock` guards everything
 mutable on it: the subscriptions, the ready queue, the pending index, the job
 queue, the last-write stamp and `gone`. The hub's `_lock` guards only its own
@@ -260,8 +256,7 @@ class Hub:
     MAX_CONNECTIONS = MAX_CONNECTIONS
     MAX_SUBSCRIPTIONS = MAX_SUBSCRIPTIONS
 
-    def __init__(self, legacy_job_sink=None, clock=None):
-        self.legacy_job_sink = legacy_job_sink
+    def __init__(self, clock=None):
         self._sessions = {}
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
@@ -376,19 +371,12 @@ class Hub:
     def publish_job(self, envelope, frame=None):
         """Fan one `job` envelope out to **every** open session; nothing raises.
 
-        The envelope is forwarded to `legacy_job_sink` (the SSE bus) before the
-        fan-out when one was given; `frame` is its wire bytes when the caller has
-        them, otherwise it is serialized once here. `True` when accepted for
-        fan-out (also with zero sessions, and also when the legacy sink failed);
-        `False` only for a payload that is not a dict.
+        `frame` is the envelope's wire bytes when the caller has them, otherwise
+        it is serialized once here. `True` when accepted for fan-out (also with
+        zero sessions); `False` only for a payload that is not a dict.
         """
         if not isinstance(envelope, dict):
             return False
-        if self.legacy_job_sink is not None:
-            try:
-                self.legacy_job_sink(envelope)
-            except Exception:  # noqa: BLE001 - a broken stream is not a failed run
-                pass
         if frame is None:
             try:
                 frame = json.dumps(envelope, ensure_ascii=False,
