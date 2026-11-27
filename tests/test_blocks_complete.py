@@ -115,10 +115,10 @@ class CompleteRegistryTests(unittest.TestCase):
     section that lost its owner when the snapshot was deleted, `agents.summary`
     is the sixteenth, added by `metrics-sections` 2 for `summary.agents`, and
     `stall.summary` is the seventeenth, added by `metrics-sections` 3 for
-    `summary.stall`, `kiro.summary` is the eighteenth and `specbudget.summary` the
-    nineteenth, added by
-    `metrics-sections` 4 for `summary.kiro` (all rows are in the design table
-    with the same note).
+    `summary.stall`, `kiro.summary` is the eighteenth, added by
+    `metrics-sections` 4 for `summary.kiro`, and `budget.summary` is the
+    nineteenth, added by `spec-budget` 2 for `summary.specBudget` (all rows are in
+    the design table with the same note).
     """
 
     @classmethod

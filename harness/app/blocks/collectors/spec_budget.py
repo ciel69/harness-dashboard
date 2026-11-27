@@ -1,4 +1,4 @@
-"""`collectors/spec_budget.py` - `specbudget.summary`: the full price of a spec.
+"""`collectors/spec_budget.py` - `budget.summary`: the full price of a spec.
 
 `.opencode/specs/spec-budget/tasks.md` task 2 publishes the section
 `views/spec_budget.build_spec_budget` builds, exactly as `sessions.summary`,
@@ -33,7 +33,7 @@ from __future__ import annotations
 from harness.app.blocks.descriptor import BlockDescriptor, BlockResult
 from harness.views import spec_budget as spec_budget_view
 
-ID = "specbudget.summary"
+ID = "budget.summary"
 
 # The reads the block declares: the ledger's task rows and the spec-run markers.
 NEEDS = ("ledger", "specRuns")

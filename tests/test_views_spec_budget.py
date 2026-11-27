@@ -29,6 +29,8 @@ from harness.views import spec_budget as budget_view  # noqa: E402
 
 SAMPLE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       "fixtures", "spec-runs", "spec-runs.sample.jsonl")
+BROKEN = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                      "fixtures", "spec-runs", "spec-runs.broken.jsonl")
 
 
 def ledger_row(spec, cost, credits_rub, outcome="merged", repo="harness-dashboard",
@@ -183,6 +185,14 @@ class SpecRunsFileTests(unittest.TestCase):
         budget = budget_view.build_spec_budget([], {"runs": rows})
         self.assertEqual([row["spec"] for row in budget["items"]],
                          ["metrics-sections", "spec-budget", "spec-budget-unmarkable"])
+
+    def test_the_bit_rotted_fixture_keeps_the_good_rows_around_the_bad_line(self):
+        """One unreadable line is a problem; the rows on either side still answer."""
+        rows, problems = spec_runs_source.load_spec_runs(SourceCache(), BROKEN)
+
+        self.assertEqual([row["spec"] for row in rows],
+                         ["bit-rotted", "bit-rotted-after"], "both good lines survive")
+        self.assertEqual(len(problems), 1, "exactly the broken line is reported")
 
 
 if __name__ == "__main__":

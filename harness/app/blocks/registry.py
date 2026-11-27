@@ -54,7 +54,7 @@ EXPECTED = {
     "agents": ("agents.summary",),
     "stall": ("stall.summary",),
     "kiro": ("kiro.summary",),
-    "spec_budget": ("specbudget.summary",),
+    "spec_budget": ("budget.summary",),
 }
 
 _MODULE = "harness.app.blocks.collectors."

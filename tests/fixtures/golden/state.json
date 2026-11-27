@@ -6205,7 +6205,7 @@
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 19724,
+              "bytes": 20580,
               "description": "Orca execution orchestrator: turns an approved spec (or a plain task) into a wave DAG, runs one worker per worktree, gates diffs, merges in dependency order and closes worktrees. Does not write code or specs.",
               "model": "deepseek/deepseek-flash",
               "path": "opencode.jsonc:agents.conductor",
