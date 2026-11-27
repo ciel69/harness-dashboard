@@ -15,19 +15,18 @@ from __future__ import annotations
 import datetime as dt
 
 from harness.views.state import DB_SCHEMA_VERSION
+from harness.util.dispatch_age import DISPATCH_AGE_SECONDS as SYNC_LIVE_DISPATCH_AGE_SECONDS
+# The public name of the dispatch age for `summary.sync`, re-exported from its one
+# definition in `harness/util/dispatch_age.py` (seconds; 3600 s = one hour). The
+# ingest writer (`journal_writer/backfill.py`) imports the same object, so the
+# reconcile and this block can never disagree about where the boundary is -
+# `.opencode/specs/metrics-reconcile/design.md`, «Порог 3600».
 from harness.util.numbers import round2
 from harness.util.timeutil import parse_ts
 
 
 SYNC_STALE_LAG_SECONDS = 120.0
 SYNC_IDLE_LAG_SECONDS = 600.0
-# The dispatch age, in seconds (3600 s = one hour), is the harness ceiling for one
-# dispatch: how long a `running` row may stay in flight before it is younger than
-# the cut no longer. `.opencode/specs/metrics-reconcile/design.md` uses the one
-# number as both the ceiling and the age rule; the ingest writer
-# (`journal_writer/backfill.py`) imports it rather than keeping a copy, so the
-# reconcile and `summary.sync` can never disagree about where the boundary is.
-SYNC_LIVE_DISPATCH_AGE_SECONDS = 3600.0
 # A dispatch stalls only past the harness ceiling for one dispatch: a worker
 # still inside its 40-minute budget has produced nothing yet, and that is the
 # normal shape of work, not a stall. Same cut as `CLAIM_STALE_MINUTES`.
