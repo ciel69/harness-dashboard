@@ -14,11 +14,13 @@ The layout follows the groups, not the old file:
 * `sync/`        - the journal read path, split by concern;
 * `specs.py`, `freshness.py`, `status.py`, `account.py`, `overhead.py`;
 * `reconcile.py` - the dispatch reconcile's own numbers (reports, never judges);
+* `kiro.py`     - the Kiro credit reconciliation (journal vs an independent
+  recount of the store's `creditSplit.main`; `metrics-kiro-ingest` 4);
 * `support.py`   - the adapters and the summary call shape every group was
   written against (the output is pinned, so the shapes stay);
 * `fixtures.py`  - the module-level fixtures: commands, field lists, paths, DDL.
 
-`run_all(paths)` is what `--selftest` calls; `GROUPS` names the ten groups and
+`run_all(paths)` is what `--selftest` calls; `GROUPS` names the groups and
 maps each to its callable, so `--selftest-<group>` in `harness/app/cli.py` and
 this dispatcher never disagree about what a group is called.
 """
@@ -26,8 +28,9 @@ import os
 import sys
 
 from harness.selftest import account as account_group, credit as credit_group, \
-    freshness as freshness_group, overhead as overhead_group, pricing as pricing_group, \
-    reconcile as reconcile_group, specs as specs_group, status as status_group
+    freshness as freshness_group, kiro as kiro_group, overhead as overhead_group, \
+    pricing as pricing_group, reconcile as reconcile_group, specs as specs_group, \
+    status as status_group
 from harness.selftest.spend import spend as spend_group
 from harness.selftest.sync import sync as sync_group
 from harness.selftest.support import (SourceCache, build_overhead, load_evals, load_ledger,
@@ -57,6 +60,10 @@ GROUPS = {
     # A group that reports rather than judges (metrics-reconcile task 3): it
     # prints the reconcile's own counts and has no ceiling to fail against.
     "reconcile": reconcile_group.reconcile,
+    # The Kiro credit reconciliation (metrics-kiro-ingest task 4): the journal's
+    # `creditSplit` credits against an independent recount of the store, with a
+    # 1% tolerance as the one line that can fail.
+    "kiro": kiro_group.kiro,
 }
 
 
@@ -174,6 +181,9 @@ def run_all(paths):
     # The reconcile's numbers, so the blind spot the ingest can only name once
     # per pass (`.opencode/specs/metrics-reconcile` task 3) is visible here too.
     failures += reconcile_group.reconcile(paths)
+    # The Kiro credit reconciliation (`.opencode/specs/metrics-kiro-ingest` 4):
+    # the journal's `creditSplit` sum against an independent recount of the store.
+    failures += kiro_group.kiro(paths)
 
     try:
         state = _built_payload(paths, cache)
