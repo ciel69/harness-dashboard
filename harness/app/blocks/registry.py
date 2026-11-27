@@ -35,7 +35,7 @@ ID_PATTERN = re.compile(r"^[a-z]+\.[a-z][a-z0-9-]*$")
 # The collector modules, in registry order: the boot block and the socket's
 # `hello` list blocks in this order.
 COLLECTOR_MODULES = ("meta", "overview", "projects", "tasks", "money", "rules",
-                     "review", "evals", "sessions")
+                     "review", "evals", "sessions", "agents")
 
 # The design's "Реестр блоков", module by module. A module's `BLOCKS` is either
 # empty (its task has not landed) or exactly this tuple.
@@ -50,6 +50,7 @@ EXPECTED = {
     "review": ("review.list",),
     "evals": ("evals.runs", "evals.setup"),
     "sessions": ("sessions.summary",),
+    "agents": ("agents.summary",),
 }
 
 _MODULE = "harness.app.blocks.collectors."

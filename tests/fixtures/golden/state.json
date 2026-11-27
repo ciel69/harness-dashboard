@@ -5930,6 +5930,3109 @@
         "totalActions": 9
       }
     },
+    "agents": {
+      "roles": [
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/claude-sonnet-5.5"
+            ],
+            "profile": "plusvibe/claude-sonnet-5.5",
+            "used": "plusvibe/claude-sonnet-5.5"
+          },
+          "name": "architect",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 3814,
+              "description": "Lead coordinator and architect: writes specifications, decomposes work into an Orca DAG, drives workers through inbox/messages, decides on merges. Does not write code. Every spec passes a mandatory single-shot Opus gate.",
+              "model": "plusvibe/claude-sonnet-5.5",
+              "path": "opencode.jsonc:agents.architect",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "atlas",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.atlas",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/deepseek-v4.1-flash-1017"
+            ],
+            "profile": "plusvibe/deepseek-v4.1-flash-1017",
+            "used": "plusvibe/deepseek-v4.1-flash-1017"
+          },
+          "name": "backend",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 897,
+              "description": "Primary executor: algorithms, backend logic, parsers, tests. Works in an isolated git worktree strictly against the architect's approved spec.",
+              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "path": "opencode.jsonc:agents.backend",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "build",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.build",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "code-reviewer",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 1169,
+              "description": "---",
+              "model": null,
+              "path": "code-reviewer.md:code-reviewer",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/deepseek-v4.1-flash-1017"
+            ],
+            "profile": "plusvibe/deepseek-v4.1-flash-1017",
+            "used": "plusvibe/deepseek-v4.1-flash-1017"
+          },
+          "name": "composer",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 1624,
+              "description": "Music director: generates background tracks, boss themes and location music through the RouterAI Lyria 3 models, keeps a manifest and respects the per-request budget.",
+              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "path": "opencode.jsonc:agents.composer",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "conductor",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 19724,
+              "description": "Orca execution orchestrator: turns an approved spec (or a plain task) into a wave DAG, runs one worker per worktree, gates diffs, merges in dependency order and closes worktrees. Does not write code or specs.",
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agents.conductor",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "explore",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.explore",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "general",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.general",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "git-master",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 902,
+              "description": "---",
+              "model": null,
+              "path": "git-master.md:git-master",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "infra-kamal",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 1687,
+              "description": "---",
+              "model": null,
+              "path": "infra-kamal.md:infra-kamal",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "H",
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "auto"
+            ],
+            "profile": "auto",
+            "used": "auto"
+          },
+          "name": "kirocrew",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 27425,
+              "description": "Autonomous personal AI agent — schedules recurring tasks, spawns parallel workers, learns from corrections, and operates independently via the dashboard, CLI, and messaging channels",
+              "model": "auto",
+              "path": "kirocrew.json:kirocrew",
+              "skills": [],
+              "source": "kiro"
+            }
+          ],
+          "reasons": [
+            "a profile prompt is above 24 KiB",
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "auto"
+            ],
+            "profile": "auto",
+            "used": "auto"
+          },
+          "name": "kirocrew-heartbeat",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 3030,
+              "description": "Unattended polling worker — runs one HeartbeatService task per cycle with a read-only MCP toolset. Tool approval is gated gateway-side against HEARTBEAT_SAFE_TOOLS.",
+              "model": "auto",
+              "path": "kirocrew-heartbeat.json:kirocrew-heartbeat",
+              "skills": [],
+              "source": "kiro"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "auto"
+            ],
+            "profile": "auto",
+            "used": "auto"
+          },
+          "name": "kirocrew-knowledge",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 464,
+              "description": "Dedicated agent for knowledge extraction, categorization, and summarization.",
+              "model": "auto",
+              "path": "kirocrew-knowledge.json:kirocrew-knowledge",
+              "skills": [],
+              "source": "kiro"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "D",
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "auto"
+            ],
+            "profile": "auto",
+            "used": "auto"
+          },
+          "name": "kirocrew-lite",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "auto",
+              "path": "kirocrew-lite.json:kirocrew-lite",
+              "skills": [],
+              "source": "kiro"
+            }
+          ],
+          "reasons": [
+            "a profile file carries no description",
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "auto"
+            ],
+            "profile": "auto",
+            "used": "auto"
+          },
+          "name": "kirocrew-research",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 4527,
+              "description": "Autonomous research worker — runs one research cycle per turn in a Research Lab campaign loop.",
+              "model": "auto",
+              "path": "kirocrew-research.json:kirocrew-research",
+              "skills": [],
+              "source": "kiro"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "knowledge-base-validator",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 17026,
+              "description": "---",
+              "model": null,
+              "path": "knowledge-base-validator.md:knowledge-base-validator",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "librarian",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.librarian",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "mangaka",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 14450,
+              "description": "---",
+              "model": null,
+              "path": "mangaka.md:mangaka",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-aeo-foundations",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 15366,
+              "description": "---",
+              "model": null,
+              "path": "marketing-aeo-foundations.md:marketing-aeo-foundations",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-agentic-search-optimizer",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 15581,
+              "description": "---",
+              "model": null,
+              "path": "marketing-agentic-search-optimizer.md:marketing-agentic-search-optimizer",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-ai-citation-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 9308,
+              "description": "---",
+              "model": null,
+              "path": "marketing-ai-citation-strategist.md:marketing-ai-citation-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-app-store-optimizer",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 13025,
+              "description": "---",
+              "model": null,
+              "path": "marketing-app-store-optimizer.md:marketing-app-store-optimizer",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-baidu-seo-specialist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 12887,
+              "description": "---",
+              "model": null,
+              "path": "marketing-baidu-seo-specialist.md:marketing-baidu-seo-specialist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-bilibili-content-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 11593,
+              "description": "---",
+              "model": null,
+              "path": "marketing-bilibili-content-strategist.md:marketing-bilibili-content-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-book-co-author",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 4989,
+              "description": "---",
+              "model": null,
+              "path": "marketing-book-co-author.md:marketing-book-co-author",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-carousel-growth-engine",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 14593,
+              "description": "---",
+              "model": null,
+              "path": "marketing-carousel-growth-engine.md:marketing-carousel-growth-engine",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-china-ecommerce-operator",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 16711,
+              "description": "---",
+              "model": null,
+              "path": "marketing-china-ecommerce-operator.md:marketing-china-ecommerce-operator",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-china-market-localization-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 16796,
+              "description": "---",
+              "model": null,
+              "path": "marketing-china-market-localization-strategist.md:marketing-china-market-localization-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-content-creator",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 3023,
+              "description": "---",
+              "model": null,
+              "path": "marketing-content-creator.md:marketing-content-creator",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-cross-border-ecommerce",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 17346,
+              "description": "---",
+              "model": null,
+              "path": "marketing-cross-border-ecommerce.md:marketing-cross-border-ecommerce",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-douyin-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 6882,
+              "description": "---",
+              "model": null,
+              "path": "marketing-douyin-strategist.md:marketing-douyin-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-email-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 16081,
+              "description": "---",
+              "model": null,
+              "path": "marketing-email-strategist.md:marketing-email-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-global-podcast-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 21783,
+              "description": "---",
+              "model": null,
+              "path": "marketing-global-podcast-strategist.md:marketing-global-podcast-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-growth-hacker",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 2943,
+              "description": "---",
+              "model": null,
+              "path": "marketing-growth-hacker.md:marketing-growth-hacker",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-instagram-curator",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 6487,
+              "description": "---",
+              "model": null,
+              "path": "marketing-instagram-curator.md:marketing-instagram-curator",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-kuaishou-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 13822,
+              "description": "---",
+              "model": null,
+              "path": "marketing-kuaishou-strategist.md:marketing-kuaishou-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-linkedin-content-creator",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 13261,
+              "description": "---",
+              "model": null,
+              "path": "marketing-linkedin-content-creator.md:marketing-linkedin-content-creator",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-livestream-commerce-coach",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 17082,
+              "description": "---",
+              "model": null,
+              "path": "marketing-livestream-commerce-coach.md:marketing-livestream-commerce-coach",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-multi-platform-publisher",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 14301,
+              "description": "---",
+              "model": null,
+              "path": "marketing-multi-platform-publisher.md:marketing-multi-platform-publisher",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-podcast-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 17955,
+              "description": "---",
+              "model": null,
+              "path": "marketing-podcast-strategist.md:marketing-podcast-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-pr-communications-manager",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 24497,
+              "description": "---",
+              "model": null,
+              "path": "marketing-pr-communications-manager.md:marketing-pr-communications-manager",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-private-domain-operator",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 16093,
+              "description": "---",
+              "model": null,
+              "path": "marketing-private-domain-operator.md:marketing-private-domain-operator",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-reddit-community-builder",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 7429,
+              "description": "---",
+              "model": null,
+              "path": "marketing-reddit-community-builder.md:marketing-reddit-community-builder",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-seo-specialist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 21182,
+              "description": "---",
+              "model": null,
+              "path": "marketing-seo-specialist.md:marketing-seo-specialist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "H",
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-short-video-editing-coach",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 30698,
+              "description": "---",
+              "model": null,
+              "path": "marketing-short-video-editing-coach.md:marketing-short-video-editing-coach",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "a profile prompt is above 24 KiB",
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-social-media-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 7289,
+              "description": "---",
+              "model": null,
+              "path": "marketing-social-media-strategist.md:marketing-social-media-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-tiktok-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 7482,
+              "description": "---",
+              "model": null,
+              "path": "marketing-tiktok-strategist.md:marketing-tiktok-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-twitter-engager",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 7686,
+              "description": "---",
+              "model": null,
+              "path": "marketing-twitter-engager.md:marketing-twitter-engager",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-video-optimization-specialist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 6173,
+              "description": "---",
+              "model": null,
+              "path": "marketing-video-optimization-specialist.md:marketing-video-optimization-specialist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-wechat-official-account",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 9752,
+              "description": "---",
+              "model": null,
+              "path": "marketing-wechat-official-account.md:marketing-wechat-official-account",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-weibo-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 15628,
+              "description": "---",
+              "model": null,
+              "path": "marketing-weibo-strategist.md:marketing-weibo-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-x-twitter-intelligence-analyst",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 9574,
+              "description": "---",
+              "model": null,
+              "path": "marketing-x-twitter-intelligence-analyst.md:marketing-x-twitter-intelligence-analyst",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-xiaohongshu-specialist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 9539,
+              "description": "---",
+              "model": null,
+              "path": "marketing-xiaohongshu-specialist.md:marketing-xiaohongshu-specialist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "marketing-zhihu-strategist",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 11936,
+              "description": "---",
+              "model": null,
+              "path": "marketing-zhihu-strategist.md:marketing-zhihu-strategist",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "Metis - Plan Consultant",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.Metis - Plan Consultant",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "Momus - Plan Critic",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.Momus - Plan Critic",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "multimodal-looker",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.multimodal-looker",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "nestjs-backend",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 2459,
+              "description": "---",
+              "model": null,
+              "path": "nestjs-backend.md:nestjs-backend",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "nuxt-frontend",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 2133,
+              "description": "---",
+              "model": null,
+              "path": "nuxt-frontend.md:nuxt-frontend",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "oracle",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.oracle",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "claude-sonnet-5.5"
+            ],
+            "profile": "claude-sonnet-5.5",
+            "used": "claude-sonnet-5.5"
+          },
+          "name": "orca-conductor",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 6573,
+              "description": "Execution conductor for Kiro specs: reads .kiro/specs tasks.md, routes backend work to OpenCode (DeepSeek Flash), UI and reviews to Kiro (Sonnet 5.5), runs gates and merges through Orca.",
+              "model": "claude-sonnet-5.5",
+              "path": "orca-conductor.json:orca-conductor",
+              "skills": [],
+              "source": "kiro"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "plan",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.plan",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "prometheus",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.prometheus",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [
+            {
+              "caller": "conductor",
+              "calls": 1,
+              "credits": null,
+              "failed": 0,
+              "model": "deepseek-model",
+              "rub": 1.75
+            }
+          ],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "M"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": "2026-11-07T05:40:00Z",
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/deepseek-v4.1-flash-1017",
+              "deepseek-model"
+            ],
+            "profile": "plusvibe/deepseek-v4.1-flash-1017",
+            "used": "deepseek-model"
+          },
+          "name": "reviewer",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 2065,
+              "description": "Routine diff gate on DeepSeek V4.1 Flash: checks worker git diffs against the approved spec, project architecture and the LLM wiki. Escalates risky diffs with NEEDS DEEP REVIEW instead of guessing. Read-only.",
+              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "path": "opencode.jsonc:agents.reviewer",
+              "skills": [],
+              "source": "opencode"
+            },
+            {
+              "bytes": 2892,
+              "description": "Routine diff gate: reads the diff, returns APPROVED or CHANGES REQUESTED with blockers and non-blockers. Read-only, no product code.",
+              "model": null,
+              "path": "reviewer.json:reviewer",
+              "skills": [],
+              "source": "kiro"
+            }
+          ],
+          "reasons": [
+            "a Kiro profile carries no model"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": 0.0
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "M",
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/claude-sonnet-5.5"
+            ],
+            "profile": "plusvibe/claude-sonnet-5.5",
+            "used": "plusvibe/claude-sonnet-5.5"
+          },
+          "name": "reviewer-deep",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 1507,
+              "description": "Deep diff gate for contracts, money, auth, migrations and concurrency. Runs on sonnet-5.5 through PlusVibe; Kiro is the fallback when the route is down.",
+              "model": "plusvibe/claude-sonnet-5.5",
+              "path": "opencode.jsonc:agents.reviewer-deep",
+              "skills": [],
+              "source": "opencode"
+            },
+            {
+              "bytes": 2892,
+              "description": "Deep diff gate for contracts, money, auth, migrations, concurrency, data deletion. Read-only, no product code.",
+              "model": null,
+              "path": "reviewer-deep.json:reviewer-deep",
+              "skills": [],
+              "source": "kiro"
+            }
+          ],
+          "reasons": [
+            "a Kiro profile carries no model",
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/deepseek-v4.1-flash-1017"
+            ],
+            "profile": "plusvibe/deepseek-v4.1-flash-1017",
+            "used": "plusvibe/deepseek-v4.1-flash-1017"
+          },
+          "name": "sfx-designer",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 1875,
+              "description": "Sound-effects designer: generates shots, explosions, impacts and UI sounds through the RouterAI speech endpoint, keeps a manifest and respects the per-second budget.",
+              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "path": "opencode.jsonc:agents.sfx-designer",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "sisyphus",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.sisyphus",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "deepseek/deepseek-flash"
+            ],
+            "profile": "deepseek/deepseek-flash",
+            "used": "deepseek/deepseek-flash"
+          },
+          "name": "sisyphus-junior",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 0,
+              "description": null,
+              "model": "deepseek/deepseek-flash",
+              "path": "opencode.jsonc:agent.sisyphus-junior",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/deepseek-v4.1-flash-1017"
+            ],
+            "profile": "plusvibe/deepseek-v4.1-flash-1017",
+            "used": "plusvibe/deepseek-v4.1-flash-1017"
+          },
+          "name": "spec-check",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 2616,
+              "description": "Routine spec gate on DeepSeek V4.1 Flash for small and medium specs: mechanical completeness check, no design judgement. Escalates to spec-oracle when the spec touches contracts, money, auth, migrations or concurrency.",
+              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "path": "opencode.jsonc:agents.spec-check",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/claude-opus-5.5"
+            ],
+            "profile": "plusvibe/claude-opus-5.5",
+            "used": "plusvibe/claude-opus-5.5"
+          },
+          "name": "spec-oracle",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 1143,
+              "description": "Legacy PlusVibe fallback for the spec gate. Not used by default: the gate runs on Kiro via `orca-orch.ps1 spec -Model claude-opus-5.5`. Kept only for when Kiro is unavailable.",
+              "model": "plusvibe/claude-opus-5.5",
+              "path": "opencode.jsonc:agents.spec-oracle",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/google/gemini-3.8-flash",
+              "claude-sonnet-4.5"
+            ],
+            "profile": "plusvibe/google/gemini-3.8-flash",
+            "used": "plusvibe/google/gemini-3.8-flash"
+          },
+          "name": "ui-polisher",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 2256,
+              "description": "Frontend worker: UI layout and animations. Loads the animate and impeccable skills before any work — that is its direct responsibility, not optional advice.",
+              "model": "plusvibe/google/gemini-3.8-flash",
+              "path": "opencode.jsonc:agents.ui-polisher",
+              "skills": [],
+              "source": "opencode"
+            },
+            {
+              "bytes": 1767,
+              "description": "Interface worker: layout, states, motion and accessibility. Requires the animate and impeccable skills before any work; does not touch backend or contracts.",
+              "model": "claude-sonnet-4.5",
+              "path": "ui-polisher.json:ui-polisher",
+              "skills": [],
+              "source": "kiro"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/google/gemini-4-carbon"
+            ],
+            "profile": "plusvibe/google/gemini-4-carbon",
+            "used": "plusvibe/google/gemini-4-carbon"
+          },
+          "name": "ui-polisher-pro",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 1291,
+              "description": "Escalation UI worker on Gemini 4 Carbon: new motion systems, shaders, multi-screen layouts and design-language changes. Premium tier, called only when the routine ui-polisher is not enough.",
+              "model": "plusvibe/google/gemini-4-carbon",
+              "path": "opencode.jsonc:agents.ui-polisher-pro",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/deepseek-v4.1-flash-1017"
+            ],
+            "profile": "plusvibe/deepseek-v4.1-flash-1017",
+            "used": "plusvibe/deepseek-v4.1-flash-1017"
+          },
+          "name": "wiki-keeper",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 464,
+              "description": "Fast subagent for knowledge-base search, indexing and updating LLM wiki Markdown files after tasks complete.",
+              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "path": "opencode.jsonc:agents.wiki-keeper",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": 0.0,
+          "dispatches": 2,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [
+              "plusvibe/deepseek-v4.1-flash-1017"
+            ],
+            "profile": null,
+            "used": "plusvibe/deepseek-v4.1-flash-1017"
+          },
+          "name": "worker",
+          "p50Minutes": 18.0,
+          "p90Minutes": 21.2,
+          "profiles": [],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": 3.9845,
+          "tasks": 2,
+          "toolErrorsPerSession": null
+        }
+      ],
+      "windowDays": 30
+    },
     "build": {
       "builtAt": "<volatile>",
       "changed": "<volatile>",

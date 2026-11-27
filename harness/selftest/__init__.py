@@ -27,7 +27,8 @@ this dispatcher never disagree about what a group is called.
 import os
 import sys
 
-from harness.selftest import account as account_group, credit as credit_group, \
+from harness.selftest import account as account_group, agents as agents_group, \
+    credit as credit_group, \
     freshness as freshness_group, kiro as kiro_group, overhead as overhead_group, \
     pricing as pricing_group, reconcile as reconcile_group, specs as specs_group, \
     status as status_group
@@ -64,6 +65,12 @@ GROUPS = {
     # `creditSplit` credits against an independent recount of the store, with a
     # 1% tolerance as the one line that can fail.
     "kiro": kiro_group.kiro,
+    # The role section's own numbers (metrics-sections task 2): what
+    # `summary.agents` says about the live journal, one line per role. It
+    # reports - a role with sixty dispatches is a fact, not a defect - and it
+    # runs on its own flag only: its output is one line per role of the owner's
+    # machine, which would pin `--selftest`'s golden to this machine's profiles.
+    "agents": agents_group.agents,
 }
 
 

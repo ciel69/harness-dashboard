@@ -53,10 +53,12 @@ from harness.journal_writer import schema, tables  # noqa: E402
 
 # The ten groups `.opencode/specs/backend-structure/tasks.md` task 6 names, plus
 # `reconcile` (`.opencode/specs/metrics-reconcile` task 3), which reports the
-# dispatch reconcile's own numbers, and `kiro` (`.opencode/specs/metrics-kiro-ingest`
-# task 4), the credit reconciliation against the store.
+# dispatch reconcile's own numbers, `kiro` (`.opencode/specs/metrics-kiro-ingest`
+# task 4), the credit reconciliation against the store, and `agents`
+# (`.opencode/specs/metrics-sections` task 2), which prints the role section's own
+# numbers. `agents` runs on its flag only, never inside `run_all`.
 SPEC_GROUPS = {"pricing", "spend", "sync", "specs", "account", "overhead",
-               "freshness", "status", "credit", "reconcile", "kiro"}
+               "freshness", "status", "credit", "reconcile", "kiro", "agents"}
 
 # A group that prints without ending the process: `main` returns an int.
 RETURNS_CODE = re.compile(r"^\d+$")
