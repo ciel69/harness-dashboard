@@ -17,13 +17,18 @@
       table), and an open Orca space adds the "dispatched" column with its
       Judge & write button.
 
-  Both halves read the board through the store's guards: the golden's
-  `<volatile>` `orcaSpaces`/`evalTasks` read as an empty list (Requirement
-  9.5's negative), and a `spaces` block that is neither an array nor the
-  sentinel keeps the legacy "restart serve.py" sentence - the one case that
-  sentence was written for. After a run settles, the page re-reads exactly the
-  sections the run moved (`evals`, `orcaSpaces`) and appends the legacy Orca
-  note, so "I ran it and nothing appeared" is answered by the panel itself.
+  Both halves read the board through the store's guards, gated per block
+  (live-dashboard task 14): `evals.runs` carries `evals`, `evals.setup` carries
+  `evalTasks`/`orcaSpaces`, and `meta.shell` - which the shell subscribes on
+  every route - carries `allowRun` and `sources`. A block that has not arrived
+  reads as absent rather than as an empty measurement. The golden's
+  `<volatile>` `orcaSpaces`/`evalTasks` still read as an empty list
+  (Requirement 9.5's negative), and a `spaces` block that is neither an array
+  nor the sentinel keeps the legacy "restart serve.py" sentence - the one case
+  that sentence was written for. After a run settles, the blocks the run moved
+  (`evals.runs`, `evals.setup`) arrive on the socket by themselves, so the
+  page appends the legacy Orca note from the frames it holds and refreshes it
+  when the next `evals.setup` frame lands - never with a `/api/state` read.
 
   The outcome panel's head is this slice's own `evals.runOutcome` key: the
   legacy head printed the server's argv, which `useEvalRun`'s result does not
@@ -33,7 +38,7 @@
   "worktree is gone" still gets the legacy explanation.
 -->
 <template>
-  <template v-if="board.data !== null">
+  <div class="evals">
     <section class="panel" data-panel="evals-run">
       <header class="panel-head">
         <h2>{{ t("evals.runHead") }}</h2>
@@ -206,7 +211,7 @@
         </template>
       </template>
     </section>
-  </template>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -252,16 +257,28 @@ function spaceView(raw: unknown): SpaceView {
   };
 }
 
+/** The two blocks this page declares (`pages/evals/index.ts`) and the shell's. */
+const RUNS_BLOCK = "evals.runs";
+const SETUP_BLOCK = "evals.setup";
+const SHELL_BLOCK = "meta.shell";
+
 const board = useAppState();
 
-/** `evals[]`, one record per row; anything but an array reads as empty. */
-const evals = computed(() => board.asArray(board.data?.evals));
+/** Whether a block has arrived (boot or live); a missing one reads as absent. */
+function arrived(id: string): boolean {
+  return board.has([id]);
+}
 
-/** `evalTasks[]`: the golden's `<volatile>` sentinel reads as no options. */
-const tasks = computed(() => board.asArray(board.data?.evalTasks).map((id) => String(id)));
+/** `evals[]` from `evals.runs`; anything but an array reads as empty. */
+const evals = computed(() => (arrived(RUNS_BLOCK) ? board.asArray(board.data?.evals) : []));
 
-/** The server's `--no-run`: `false` means no button, no request. */
-const allowRun = computed(() => board.data?.allowRun === true);
+/** `evalTasks[]` from `evals.setup`: the `<volatile>` sentinel reads as no options. */
+const tasks = computed(() =>
+  arrived(SETUP_BLOCK) ? board.asArray(board.data?.evalTasks).map((id) => String(id)) : [],
+);
+
+/** The server's `--no-run` from `meta.shell`: `false` means no button, no request. */
+const allowRun = computed(() => arrived(SHELL_BLOCK) && board.data?.allowRun === true);
 
 const { canRun, running, error, result, start, cancel } = useEvalRun({ allowRun });
 
@@ -286,10 +303,14 @@ const canStart = computed(() => canRun.value && tasks.value.length > 0);
 const runCount = computed(() => new Set(evals.value.map((raw) => record(raw).run)).size);
 
 /** The file the empty state names, or the default the legacy page fell back to. */
-const evalsFile = computed(() => text(record(board.data?.sources).evals) || "evals.jsonl");
+const evalsFile = computed(
+  () => (arrived(SHELL_BLOCK) ? text(record(board.data?.sources).evals) : "") || "evals.jsonl",
+);
 
 /** `orcaSpaces`, narrowed: the raw block, kept apart for the stale check. */
-const spacesRaw = computed<unknown>(() => board.data?.orcaSpaces);
+const spacesRaw = computed<unknown>(() =>
+  arrived(SETUP_BLOCK) ? board.data?.orcaSpaces : undefined,
+);
 
 /**
  * A spaces block that is neither an array nor the `<volatile>` sentinel is an
@@ -530,16 +551,31 @@ watch(running, (isRunning, was) => {
   if (was !== true) return;
   settledSeconds.value = startedAt === 0 ? 0 : Math.round((Date.now() - startedAt) / 1000);
   if (result.value === null || lastMode === null) return;
-  const seq = runSeq;
-  void afterSettle(seq, lastMode, lastTask);
+  afterSettle(runSeq, lastMode, lastTask);
 });
 
-/** The board the run moved: one narrowed read, then the Orca note. */
-async function afterSettle(seq: number, mode: string, task: string): Promise<void> {
-  await board.refreshSections(["evals", "orcaSpaces"]);
+/** The settled run whose Orca note is still to be confirmed by a frame. */
+let pendingNote: { seq: number; mode: string; task: string } | null = null;
+
+/**
+ * The board the run moved - `evals.runs` (a written row) and `evals.setup` (an
+ * opened or closed space) - arrives on the socket by itself: the store holds
+ * whatever frames it has, and this page reads the note off that. The note is
+ * rewritten when the next `evals.setup` frame lands, and no `/api/state` read
+ * is made from here (requirement 5.1/6.2).
+ */
+function afterSettle(seq: number, mode: string, task: string): void {
   if (seq !== runSeq) return; // a newer run owns the panel now
+  pendingNote = { seq, mode, task };
   spaceNote.value = spaceNoteFor(mode, task);
 }
+
+// A frame that moves the spaces also refreshes a note a settled run left open.
+watch(spacesRaw, () => {
+  const note = pendingNote;
+  if (note === null || note.seq !== runSeq) return;
+  spaceNote.value = spaceNoteFor(note.mode, note.task);
+});
 
 /**
  * The Orca note the legacy panel appended after a run: where the task's space
