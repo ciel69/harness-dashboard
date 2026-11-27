@@ -76,8 +76,6 @@ EMPTY_JOURNAL = {"rows": [], "claims": {}, "specItems": [], "info": {}, "warning
 # a Kiro agent profile lives - `~/.kiro/agents/*.json`, beside the checkout config.
 EMPTY_PROFILES = {"profiles": [], "warnings": []}
 EMPTY_JOURNAL_SESSIONS = {"sessions": [], "warnings": []}
-# The empty state of the spec-run markers: a state dir whose producer has not run.
-EMPTY_SPEC_RUNS = {"runs": [], "warnings": []}
 KIRO_AGENTS_DIR = os.path.join(os.path.expanduser("~"), ".kiro", "agents")
 
 
@@ -145,11 +143,11 @@ class Reads:
     # -- paths -------------------------------------------------------------- #
 
     def resolved_paths(self):
-        """The path map with the three optional files filled in, as `assemble` does."""
+        """The path map with the optional files filled in, as `assemble` does."""
         state_dir = self.paths.get("state_dir") or ""
         resolved = dict(self.paths)
         for key, name in (("pricing", PRICING_FILE), ("account", ACCOUNT_FILE),
-                          ("db", DB_FILE)):
+                          ("db", DB_FILE), ("specRuns", spec_runs_source.SPEC_RUNS_FILE)):
             if not resolved.get(key):
                 resolved[key] = os.path.join(state_dir, name)
         return resolved
@@ -197,12 +195,7 @@ class Reads:
             return profiles_source.fingerprint(self.repo_root, self.kiro_dir)
         if label == "journalSessions":
             # The journal's `MAX(events.id)` plus file fingerprint, as `journal` keys.
-            return (journal_source.fingerprint(paths["db"]),
-                    file_fingerprint(paths["db"]))
-        if label == "specRuns":
-            # The spec-run markers' own file: its `(mtime_ns, size)`.
-            return spec_runs_source.fingerprint(
-                os.path.join(paths.get("state_dir") or "", spec_runs_source.SPEC_RUNS_FILE))
+            return (journal_source.fingerprint(paths["db"]), file_fingerprint(paths["db"]))
         source = _FILE_SOURCES.get(label)
         if source is None:
             raise KeyError("unknown read label: %s" % label)
@@ -284,13 +277,7 @@ class Reads:
             return ReadResult(profiles_source.load_profiles(
                 self.repo_root, self.kiro_dir, cache=self.cache).data, ())
         if label == "journalSessions":
-            return ReadResult(journal_source.read_journal_sessions(
-                self.resolved_paths()["db"]), ())
-        if label == "specRuns":
-            result = spec_runs_source.read_spec_runs(
-                self.cache, os.path.join(self.resolved_paths()["state_dir"],
-                                         spec_runs_source.SPEC_RUNS_FILE))
-            return _rendered(result)
+            return ReadResult(journal_source.read_journal_sessions(self.resolved_paths()["db"]), ())
         return _rendered(_FILE_SOURCES[label][1](self))
 
     def _read_journal(self):
@@ -374,7 +361,7 @@ class Reads:
             proposals=None,
             profiles=data.get("profiles") or dict(EMPTY_PROFILES),
             journal_sessions=data.get("journalSessions") or dict(EMPTY_JOURNAL_SESSIONS),
-            spec_runs=data.get("specRuns") or dict(EMPTY_SPEC_RUNS),
+            spec_runs=data.get("specRuns") or {"runs": [], "warnings": []},
         )
 
 
@@ -401,6 +388,8 @@ _FILE_SOURCES = {
         reads.cache, reads.resolved_paths()["orca"])),
     "orcaKeys": (orca_source.fingerprint, lambda reads: orca_source.load_orca_task_keys(
         reads.cache, reads.resolved_paths()["orca"])),
+    "specRuns": (spec_runs_source.fingerprint, lambda reads: spec_runs_source.read_spec_runs(
+        reads.cache, reads.resolved_paths()["specRuns"])),
 }
 
 
