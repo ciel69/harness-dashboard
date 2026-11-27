@@ -1,4 +1,20 @@
 {
   "page.projects.pending": "Читаем доску…",
-  "projects.specCardHead": "Спека"
+  "projects.specCardHead": "Спека",
+  "projects.colFullPrice": "полная цена ≈",
+  "projects.colConductor": "кондуктор",
+  "projects.colCredits": "кредиты",
+  "projects.conductorUnmarked": "кондуктор не помечен",
+  "projects.conductorUnknown": "неизвестен",
+  "projects.conductorPartial": "частично",
+  "projects.conductorRunning": "в работе с {since}",
+  "projects.conductorWindow": "Окно прогона кондуктора: {window}",
+  "projects.conductorWindowOpen": "с {since} и до сих пор",
+  "projects.conductorWindowClosed": "закрытые прогоны, источник — {source}",
+  "projects.conductorWindowNone": "прогона нет, источник — {source}",
+  "projects.totalIncomplete": "Сумма неполная: известны не все три части.",
+  "projects.totalParts": "задачи {tasks} ({tasksSource}) · кредиты {credits} ({creditsSource}) · кондуктор {conductor} ({conductorSource})",
+  "projects.totalPerMerge": "≈ {n} ₽ за слитую задачу",
+  "projects.loopBadge": "дорогая петля",
+  "projects.loopBadgeTitle": "Гейтов в окне прогона: {n} (больше 3)"
 }

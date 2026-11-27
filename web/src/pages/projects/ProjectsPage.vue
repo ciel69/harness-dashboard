@@ -149,6 +149,11 @@
                 <th class="num">{{ colPricedText }}</th>
                 <th class="num">{{ colSpentText }}</th>
                 <th class="num">{{ colPerMergeText }}</th>
+                <template v-if="budgetColumns">
+                  <th class="num">{{ colFullPriceText }}</th>
+                  <th class="num">{{ colConductorText }}</th>
+                  <th class="num">{{ colCreditsText }}</th>
+                </template>
                 <th class="num">{{ colTokensText }}</th>
               </tr>
             </thead>
@@ -162,6 +167,33 @@
                   {{ row.spent === null ? DASH : row.spent }}
                 </td>
                 <td class="num" :class="{ dim: row.perMerge === null }">{{ row.perMerge === null ? DASH : row.perMerge }}</td>
+                <template v-if="budgetColumns">
+                  <td
+                    class="num"
+                    :class="{ dim: row.budget === null || row.budget.total === null }"
+                    :title="row.budget?.totalTitle ?? undefined"
+                    data-budget-total
+                  >
+                    {{ row.budget?.total ?? DASH }}
+                  </td>
+                  <td
+                    class="num"
+                    :class="{ dim: row.budget === null || row.budget.conductorQuiet }"
+                    :title="row.budget?.conductorTitle ?? undefined"
+                    data-budget-conductor
+                  >
+                    {{ row.budget?.conductor ?? DASH }}
+                    <span
+                      v-if="row.budget?.loopTitle"
+                      class="spec-marker loop"
+                      :title="row.budget.loopTitle"
+                      data-budget-loop
+                    >{{ loopBadgeText }}</span>
+                  </td>
+                  <td class="num" :class="{ dim: row.budget === null || row.budget.credits === null }" data-budget-credits>
+                    {{ row.budget?.credits ?? DASH }}
+                  </td>
+                </template>
                 <td class="num dim">{{ row.tokens === null ? DASH : compactNum(row.tokens) }}</td>
               </tr>
             </tbody>
@@ -272,6 +304,8 @@ const PROJECTS_BLOCK = "projects.list";
 const SPECS_ON_DISK_BLOCK = "overview.specs";
 /** The block that carries the top-level `ledger`. */
 const LEDGER_BLOCK = "tasks.rows";
+/** The block that carries `summary.specBudget`: the full price of each spec. */
+const BUDGET_BLOCK = "budget.summary";
 
 const summary = computed(() => asRecord(board.data?.["summary"]));
 
@@ -279,6 +313,7 @@ const summary = computed(() => asRecord(board.data?.["summary"]));
 const projectsCarried = computed(() => board.has([PROJECTS_BLOCK]));
 const diskCarried = computed(() => board.has([SPECS_ON_DISK_BLOCK]));
 const ledgerCarried = computed(() => board.has([LEDGER_BLOCK]));
+const budgetCarried = computed(() => board.has([BUDGET_BLOCK]));
 
 /** Nothing this page owns has arrived yet: the quiet first-paint state. */
 const pending = computed(() => !projectsCarried.value);
@@ -544,6 +579,10 @@ const colModeText = computed(() => t("projects.colMode"));
 const colMtimeText = computed(() => t("projects.colMtime"));
 const colStatusText = computed(() => t("projects.colStatus"));
 const colPerMergeText = computed(() => t("money.colPerMergeShort"));
+const colFullPriceText = computed(() => t("projects.colFullPrice"));
+const colConductorText = computed(() => t("projects.colConductor"));
+const colCreditsText = computed(() => t("projects.colCredits"));
+const loopBadgeText = computed(() => t("projects.loopBadge"));
 
 /* --------------------------------------------- *
  * The project detail.                            *
@@ -660,7 +699,112 @@ interface SpecRow {
   spentTitle: string | null;
   perMerge: string | null;
   tokens: number | null;
+  budget: SpecBudgetCells | null;
 }
+
+/** The three `budget.summary` cells of one spec row, already formatted. */
+interface SpecBudgetCells {
+  total: string | null;
+  totalTitle: string;
+  conductor: string;
+  conductorQuiet: boolean;
+  conductorTitle: string;
+  credits: string | null;
+  loopTitle: string | null;
+}
+
+/** The join key of `budget.summary`: the server lowers both halves. */
+function budgetKey(repo: unknown, spec: unknown): string {
+  return `${String(repo ?? "").trim().toLowerCase()}\u0000${String(spec ?? "").trim().toLowerCase()}`;
+}
+
+/** This block's items by `(repo, spec)`; empty until the block has arrived. */
+const budgetItems = computed<Map<string, Record<string, unknown>>>(() => {
+  const items = new Map<string, Record<string, unknown>>();
+  if (!budgetCarried.value) return items;
+  for (const raw of asArray(asRecord(summary.value?.["specBudget"])?.["items"])) {
+    const item = asRecord(raw);
+    if (item !== null) items.set(budgetKey(item["repo"], item["spec"]), item);
+  }
+  return items;
+});
+
+/** `2026-11-27T21:30:36Z` -> `2026-11-27 21:30`; anything else is the dash. */
+function stampOf(value: unknown): string {
+  if (typeof value !== "string" || isVolatile(value)) return DASH;
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(value);
+  return match === null ? DASH : `${match[1]} ${match[2]}`;
+}
+
+/** A ruble figure, or the dash for a `null`: unknown is never printed as 0. */
+function rubOrDash(value: number | null): string {
+  return value === null ? DASH : `${moneyCell(value)} ${t("unit.rub")}`;
+}
+
+function budgetCellsOf(item: Record<string, unknown>): SpecBudgetCells {
+  const total = asNumber(item["totalRub"]);
+  const tasks = asNumber(item["tasksRub"]);
+  const credits = asNumber(item["tasksCreditsRub"]);
+  const conductor = asNumber(item["conductorRub"]);
+  const perMerge = asNumber(item["perMergeRub"]);
+  const gates = asNumber(item["gates"]);
+  const status = item["conductorStatus"];
+  const provenance = asRecord(item["provenance"]) ?? {};
+  const source = (key: string): string => String(provenance[key] ?? DASH);
+  const since = stampOf(item["runningSince"]);
+  const complete = item["totalComplete"] === true;
+
+  let conductorText: string;
+  let conductorQuiet = false;
+  let window: string;
+  if (status === "running") {
+    conductorText = t("projects.conductorRunning", { since });
+    window = t("projects.conductorWindowOpen", { since });
+  } else {
+    window = t("projects.conductorWindowClosed", { source: source("conductor") });
+    if (status === "unmarked") {
+      conductorText = t("projects.conductorUnmarked");
+      conductorQuiet = true;
+      window = t("projects.conductorWindowNone", { source: source("conductor") });
+    } else if (status === "unknown") {
+      conductorText = t("projects.conductorUnknown");
+      conductorQuiet = true;
+    } else if (status === "partial") {
+      conductorText = `${rubOrDash(conductor)} \u00b7 ${t("projects.conductorPartial")}`;
+    } else {
+      conductorText = rubOrDash(conductor);
+      conductorQuiet = conductor === null;
+    }
+  }
+
+  const parts = t("projects.totalParts", {
+    tasks: rubOrDash(tasks),
+    tasksSource: source("tasks"),
+    credits: rubOrDash(credits),
+    creditsSource: source("credits"),
+    conductor: rubOrDash(conductor),
+    conductorSource: source("conductor"),
+  });
+  const perMergeLine = perMerge === null ? DASH : t("projects.totalPerMerge", { n: moneyCell(perMerge) });
+  const totalTitle = [complete ? null : t("projects.totalIncomplete"), parts, perMergeLine]
+    .filter((line): line is string => line !== null)
+    .join("\n");
+
+  return {
+    total: total === null ? null : `${complete ? "" : "\u2265 "}${moneyCell(total)} ${t("unit.rub")}`,
+    totalTitle,
+    conductor: conductorText,
+    conductorQuiet,
+    conductorTitle: `${t("projects.conductorWindow", { window })}${
+      conductor === null ? "" : ` \u00b7 ${rubOrDash(conductor)}`
+    }`,
+    credits: credits === null ? null : `\u2248 ${moneyCell(credits)} ${t("unit.rub")}`,
+    loopTitle: gates !== null && gates > 3 ? t("projects.loopBadgeTitle", { n: int(gates) }) : null,
+  };
+}
+
+/** The budget columns exist only when at least one spec of this repo has a row. */
+const budgetColumns = computed(() => specRows.value.some((row) => row.budget !== null));
 
 const specRows = computed<SpecRow[]>(() => {
   const repo = repoName.value;
@@ -702,6 +846,10 @@ const specRows = computed<SpecRow[]>(() => {
               ? `\u2248 ${moneyCell(perMerged)}`
               : moneyCell(perMerged),
         tokens: asNumber(spec["tokens"]),
+        budget: (() => {
+          const item = budgetItems.value.get(budgetKey(spec["repo"], spec["name"]));
+          return item === undefined ? null : budgetCellsOf(item);
+        })(),
       },
     ];
   });
@@ -835,6 +983,7 @@ const projectRows = computed(() => {
 .spec-marker.not-dispatched { color: var(--yellow); }
 .spec-marker.stale { color: var(--warn); }
 .spec-marker.in-progress { color: var(--accent); }
+.spec-marker.loop { color: var(--warn); margin-left: 6px; white-space: nowrap; }
 
 .spec-card__facts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 8px; }
 .spec-card__fact { font-size: 12.5px; }

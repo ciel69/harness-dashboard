@@ -20,8 +20,15 @@
 //     record) and `summary.specs` (the specs table and the deep route's card);
 //   * `overview.specs` - `summary.specsOnDisk.items` (the disk table and the
 //     card's "n not dispatched" note);
-//   * `tasks.rows` - the top-level `ledger` (the per-day merges chart).
-export const PROJECTS_BLOCKS = ["projects.list", "overview.specs", "tasks.rows"] as const;
+//   * `tasks.rows` - the top-level `ledger` (the per-day merges chart);
+//   * `budget.summary` - `summary.specBudget.items` (the specs table's full
+//     price: tasks + credits + conductor, joined on `(repo, spec)`).
+export const PROJECTS_BLOCKS = [
+  "projects.list",
+  "overview.specs",
+  "tasks.rows",
+  "budget.summary",
+] as const;
 
 export const route = {
   path: "/projects/:repo(.*)?",
