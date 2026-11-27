@@ -1,28 +1,29 @@
-// Owner test for item 22's «Evals» half. The acceptance, one case per line:
+// Owner test for the «Evals» page on `/api/live` (live-dashboard task 14): the
+// page draws from the two blocks it declares (`evals.runs`, `evals.setup`) and
+// from `meta.shell`, which the shell subscribes on every route. The cases:
 //
-//   * the golden board renders - one run, one pass, the meta lines the legacy
-//     page printed - and `allowRun === false` leaves no run button at all;
+//   * the golden board, fed as block frames, renders the same page the
+//     `frontend-vue` slice rendered - one run, one pass, no run button, no
+//     picker - and `allowRun`/`sources.evals` come from `meta.shell`;
+//   * the run button exists only once a `meta.shell` frame says `allowRun`
+//     (requirement 5.9: the page does not wait for a board, it reads frames);
 //   * the golden's `<volatile>` `orcaSpaces`/`evalTasks` read as an empty list
-//     and an empty picker (Requirement 9.5's negative), while a spaces block
-//     that is neither an array nor the sentinel keeps the legacy "restart
-//     serve.py" sentence - the one case it was written for;
+//     (Requirement 9.5's negative), while a spaces block that is neither an
+//     array nor the sentinel keeps the legacy "restart serve.py" sentence;
 //   * `evals = []` draws the empty state with the command, not a broken
-//     matrix, over a board with no `summary` at all (Requirement 9.7);
+//     matrix, and a page with no blocks at all stays upright;
 //   * the run block rides `useEvalRun`: the one button POSTs the legacy body,
 //     progress shows, cancel posts, a terminal frame ends the wait, and the
-//     settled panel carries the output plus the Orca note read after one
-//     narrowed `?sections=evals,orcaSpaces` refresh;
+//     settled panel carries the output plus the Orca note read off the frames
+//     the socket delivered - no `/api/state` read happens for this route;
 //   * the matrix counts a regression only as a pass followed by a fail;
-//   * Judge & write and Close space go through the same run, with their own
-//     bodies, and their notes after the refresh.
+//   * Judge & write and Close space go through the same run, and the close
+//     note follows the `evals.setup` frame that moved the space.
 //
-// `shared/api` is doubled at its module seam the way `useEvalRun.test.ts`
-// doubles it - `requestJson` and `subscribeJobs` mocked, `fetchState` real -
-// and the store's narrowed refresh is answered through a stubbed global
-// `fetch`, the transport it owns. The dictionary is registered the way the
-// app's single loader registers it: the legacy tables read from disk (a page
-// test may not import `app/`, the layer above it) folded with this slice's
-// own catalogues.
+// The store is seeded the way the shell seeds it: `applyBoot`/`applyBlock`, not
+// `fetchState` - a migrated page's data is block data (requirement 7.2). No
+// `fetch` is stubbed: a read of `/api/state` here would fail the case, which is
+// exactly the contract.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -50,6 +51,9 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 /** The golden board, parsed once: 200 KB of JSON is data here, not a literal type. */
 const golden = JSON.parse(goldenRaw) as StatePayload;
 
+/** The golden board as a record, which is how its blocks are cut up. */
+type Board = Record<string, unknown>;
+
 /** The legacy dictionary, read as data: `app/` sits above a page and may not be imported. */
 function legacyTable(locale: "en" | "ru"): Record<string, string> {
   const webSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -66,22 +70,46 @@ let subscriber: Subscriber | null = null;
 const unsubscribe = vi.fn();
 const posted = vi.mocked(requestJson);
 
-/** The URLs the stubbed `fetch` saw - the narrowed refresh asks for its sections here. */
-const fetchUrls: string[] = [];
+/** One embedded block: what the boot payload and a live frame both carry. */
+interface BlockChain {
+  revision: number;
+  at: string;
+  data: Board;
+  stale: boolean;
+}
 
-/** Answers every `GET /api/state?…` with one board, the way the server would. */
-function serveSections(body: unknown): void {
-  fetchUrls.length = 0;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      fetchUrls.push(String(input));
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }),
-  );
+/** The instant every seeded block is stamped with. */
+const AT = "2026-11-20T12:00:00Z";
+
+/**
+ * The three blocks the page reads, each carrying the paths the design's
+ * registry table gives it: `meta.shell` has `allowRun` and `sources`,
+ * `evals.runs` the run rows and `summary.evals`, `evals.setup` the picker and
+ * the Orca spaces.
+ */
+function blocksOf(board: Board): Record<string, BlockChain> {
+  const sources = (board["sources"] as Board | undefined) ?? {};
+  const summary = (board["summary"] as Board | undefined) ?? {};
+  return {
+    "meta.shell": {
+      revision: 1,
+      at: AT,
+      stale: false,
+      data: { allowRun: board["allowRun"], sources },
+    },
+    "evals.runs": {
+      revision: 2,
+      at: AT,
+      stale: false,
+      data: { evals: board["evals"] ?? [], summary: { evals: summary["evals"] } },
+    },
+    "evals.setup": {
+      revision: 3,
+      at: AT,
+      stale: false,
+      data: { evalTasks: board["evalTasks"], orcaSpaces: board["orcaSpaces"] },
+    },
+  };
 }
 
 /** Plays one `job` frame into the feature's subscription, the way the stream would. */
@@ -93,12 +121,16 @@ function feed(payload: unknown): void {
 /** The mounted wrappers `afterEach` unmounts, so no watcher outlives a test. */
 const mounted: VueWrapper[] = [];
 
-/** Mounts the page over one board; the store is set directly, no transport. */
-function mountEvals(payload: StatePayload): VueWrapper {
+/** Mounts the page over one board, seeded as block data; `skip` drops a block. */
+function mountEvals(payload: Board | null, skip: readonly string[] = []): VueWrapper {
   const pinia = createPinia();
   setActivePinia(pinia);
   const board = useAppState();
-  board.data = payload;
+  if (payload !== null) {
+    const blocks = blocksOf(payload);
+    for (const id of skip) delete blocks[id];
+    board.applyBoot({ v: 1, builtAt: AT, stale: false, blocks });
+  }
   const wrapper = mount(EvalsPage, { global: { plugins: [pinia] } });
   mounted.push(wrapper);
   return wrapper;
@@ -121,9 +153,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("the golden board", () => {
+describe("the golden board, from block frames", () => {
   it("renders one run with no run button (allowRun false), and the volatile spaces read as an empty list", () => {
-    const wrapper = mountEvals(golden);
+    const wrapper = mountEvals(golden as Board);
     const text = wrapper.text();
 
     // The run panel: one recorded run, runs closed, nothing to pick.
@@ -145,8 +177,36 @@ describe("the golden board", () => {
     expect(text).toContain("No Orca space for the fixture: nothing to clean up.");
     expect(wrapper.find(".spaces-table").exists()).toBe(false);
 
+    // `sources.evals` comes from `meta.shell`: the empty state names the
+    // fixture file when there is nothing to draw.
+    const none = mountEvals({ evals: [], orcaSpaces: [], evalTasks: [], allowRun: false, sources: golden["sources"] });
+    expect(none.text()).toContain("No eval runs recorded");
+
     // The Advanced commands keep the legacy argv spellings.
     expect(text).toContain("powershell -File E:\\my-projects\\harness-lab\\run_eval.ps1 -Control");
+  });
+
+  it("takes the run switch from the meta.shell frame, not from the page's own block", async () => {
+    // No `meta.shell` yet: the dashboard has said nothing, so no button exists.
+    const wrapper = mountEvals(
+      { evals: [], orcaSpaces: [], evalTasks: ["1.1"], allowRun: true },
+      ["meta.shell"],
+    );
+    expect(wrapper.find(".run-main").exists()).toBe(false);
+    expect(wrapper.text()).toContain("Runs are disabled");
+
+    // The shell's frame lands with `allowRun: true`: the button appears.
+    useAppState().applyBlock({
+      type: "block",
+      block: "meta.shell",
+      revision: 11,
+      at: "2026-11-20T12:01:00Z",
+      data: { allowRun: true, sources: {} },
+    });
+    await flushPromises();
+    expect(wrapper.find(".run-main").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("Runs are disabled");
+    expect(wrapper.text()).toContain("One click: dispatch a worker");
   });
 });
 
@@ -167,11 +227,18 @@ describe("the negatives", () => {
     expect(wrapper.text()).toContain("This page is newer than the running server");
     expect(wrapper.find(".spaces-table").exists()).toBe(false);
   });
+
+  it("stays upright with no block at all and draws the empty states", () => {
+    const wrapper = mountEvals(null);
+    expect(wrapper.text()).toContain("No eval runs recorded");
+    expect(wrapper.find(".matrix").exists()).toBe(false);
+    expect(wrapper.find(".run-main").exists()).toBe(false);
+  });
 });
 
 describe("the matrix", () => {
   it("counts a regression only as a pass followed by a fail on the same task", () => {
-    const payload: StatePayload = {
+    const payload: Board = {
       allowRun: false,
       evalTasks: ["1.1"],
       orcaSpaces: [],
@@ -221,7 +288,6 @@ describe("the run block", () => {
     posted.mockResolvedValueOnce({ jobId: "job-9" });
     // The cancel call gets its own answer, the way the endpoint answers it.
     posted.mockResolvedValueOnce({});
-    serveSections({ evals: [], orcaSpaces: [] });
     const wrapper = mountEvals({ evals: [], orcaSpaces: [], evalTasks: ["1.1"], allowRun: true });
 
     const button = wrapper.find(".run-main");
@@ -248,9 +314,8 @@ describe("the run block", () => {
     expect(panel.attributes("data-state")).toBe("ok");
     expect(panel.text()).toContain("exit 0");
     expect(panel.text()).toContain("all good");
-    // The Orca note, read after one narrowed refresh of exactly the moved sections.
+    // The Orca note, read off the frames the socket delivered.
     expect(panel.text()).toContain("no space appeared for 1.1");
-    expect(fetchUrls.some((url) => url.includes("sections=evals,orcaSpaces"))).toBe(true);
     // The wait is over: no progress line, no stop button.
     expect(wrapper.find(".run-progress").exists()).toBe(false);
     expect(wrapper.find(".run-live").exists()).toBe(false);
@@ -258,7 +323,6 @@ describe("the run block", () => {
 
   it("judges a dispatched cell through the same run and explains a worktree that is gone", async () => {
     posted.mockResolvedValueOnce({ jobId: "job-j" });
-    serveSections({});
     const wrapper = mountEvals({
       evals: [
         {
@@ -297,11 +361,8 @@ describe("the run block", () => {
     expect(panel.text()).toContain("so there is nothing to judge");
   });
 
-  it("closes an open space and reports the closed state after the refresh", async () => {
+  it("closes an open space and follows the evals.setup frame that moved it", async () => {
     posted.mockResolvedValueOnce({ jobId: "job-c" });
-    serveSections({
-      orcaSpaces: [{ task: "3.1", key: "demo/3.1", status: "closed", exists: false, path: "C:/wt/demo-3-1" }],
-    });
     const wrapper = mountEvals({
       evals: [
         {
@@ -329,7 +390,24 @@ describe("the run block", () => {
     await flushPromises();
     await flushPromises();
 
-    const panel = wrapper.find(".run-result");
+    // The settle reads the spaces it holds: still open, so the note says so.
+    let panel = wrapper.find(".run-result");
+    expect(panel.text()).toContain("the space for 3.1 is still open");
+
+    // The `evals.setup` frame the close caused lands: the note and the table follow.
+    useAppState().applyBlock({
+      type: "block",
+      block: "evals.setup",
+      revision: 12,
+      at: "2026-11-20T12:02:00Z",
+      data: {
+        evalTasks: ["3.1"],
+        orcaSpaces: [{ task: "3.1", key: "demo/3.1", status: "closed", exists: false, path: "C:/wt/demo-3-1" }],
+      },
+    });
+    await flushPromises();
+
+    panel = wrapper.find(".run-result");
     expect(panel.text()).toContain("the space for 3.1 is closed");
     // The refreshed spaces hold nothing open: the section says so, not a table.
     expect(wrapper.text()).toContain("No Orca space for the fixture: nothing to clean up.");
