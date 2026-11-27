@@ -19,7 +19,10 @@ import datetime as dt
 import json
 import os
 
+from harness.journal_writer import kiro_spans, tables as journal_tables
 from harness.journal_writer.tables import append_event, upsert
+# `journal_tables` is the span statement's own need (`SPAN_COLUMNS`, `now_iso`):
+# a span row is written whole on its `span_id`, which no `upsert` does.
 from harness.util.timeutil import iso, parse_ts
 # The dispatch age this pass applies, in seconds. `harness/views/sync.py` keeps
 # `SYNC_LIVE_DISPATCH_AGE_SECONDS` for `summary.sync`, and the two must agree -
@@ -69,6 +72,11 @@ KIRO_STORE_MISSING = "kiro-store-missing"
 # the writer writes the same key, so a session is skipped by one name only.
 STAMP_KEY = "kiroModifiedAt"
 
+# The runtime name every Kiro row and span carries. Requirement 2.5's "last turn"
+# read filters on `spans.runtime`, not on an id prefix, so the writer states it
+# here rather than trusting a caller's field to be filled.
+KIRO_RUNTIME = "kiro"
+
 # The `attrs_json` keys this task owns: the adapter's own provenance, the
 # session's title, and the incremental stamp. `_attrs_of` states the set once, so
 # the file keeps one statement of what it writes there.
@@ -76,8 +84,8 @@ ATTR_KEYS = ("credit_source", "workspace", "agentSource", "run", "credits",
              "creditKind", "creditRemainder", STAMP_KEY, "title")
 
 
-def _kiro_sessions(root=None, stored=None, conn=None):
-    """`(RawSessions, with_store)` from the Kiro adapter - the store's one reader.
+def _kiro_sessions(root=None, stored=None, conn=None, instance=None):
+    """`(RawSessions, with_store, adapter)` from the Kiro adapter - the store's reader.
 
     The adapter (`sources/runtimes/kiro.py`) is asked instead of a second parser
     being written here - the one writer-side edge into `sources`
@@ -89,15 +97,24 @@ def _kiro_sessions(root=None, stored=None, conn=None):
     `stored` is what makes the pass incremental: the `attrs` the journal already
     holds per bare `session_id`, so a session whose `kiroModifiedAt` did not move
     is not re-read. `conn` is the journal connection a caller hands in, and
-    `_stored_attrs` reads the map from it; an explicit `stored` wins.
+    `_stored_attrs` reads the map from it; an explicit `stored` wins. `instance`
+    is an adapter a caller already holds (the ingest's registry) - the same one
+    whose `session_spans()` reads the spans - so the plan and the spans come from
+    one object rather than two with separately-bound roots.
     """
     from harness.sources.runtimes.kiro import KiroAdapter
 
-    instance = KiroAdapter(root=root)
+    if instance is None:
+        instance = KiroAdapter(root=root)
     if not instance.probe().available:
-        return [], False
-    return instance.sessions(None, stored=_stored_attrs(conn) if stored is None
-                             else stored), True
+        return [], False, instance
+    known = _stored_attrs(conn) if stored is None else stored
+    # The lazy read when the adapter has it: `sessions()` materialises every record
+    # *and* every decoded stream at once, and the plan walks them one by one.
+    walk = getattr(instance, "iter_sessions", None)
+    if callable(walk):
+        return walk(None, stored=known), True, instance
+    return instance.sessions(None, stored=known), True, instance
 
 
 def _stored_attrs(conn):
@@ -165,6 +182,25 @@ def _kiro_session_row(source):
         "capability": "transcript",
         "attrs_json": _attrs_of(source),
     }
+
+
+def _replace_span(conn, values):
+    """`INSERT OR REPLACE` one span on its own `span_id` (`design.md` «Спаны»).
+
+    Everything that writes a span writes it through this one statement: the key is
+    the adapter's stable `span_id`, so a repeated pass replaces the same row and
+    cannot duplicate it (Requirement 2.4). REPLACE writes the row **whole**, so the
+    statement names every column of the table - the span's own list plus the ones it
+    leaves empty (`ttft_kind`, `source_path`, `source_offset`, `attrs_json`) - and a
+    column this adapter does not fill is written as NULL on purpose, not left behind
+    from a previous row. `tests/test_ingest.py` pins the two lists together, so a
+    new column cannot be silently dropped. Columns are bound, never interpolated.
+    """
+    columns = journal_tables.SPAN_COLUMNS + journal_tables.SPAN_COLUMNS_EXTRA
+    conn.execute(
+        "INSERT OR REPLACE INTO spans (%s, updated_at) VALUES (%s, ?)"
+        % (", ".join(columns), ", ".join("?" for _ in columns)),
+        [values.get(column) for column in columns] + [journal_tables.now_iso()])
 
 
 def _rows_from_jsonl(path):
@@ -347,14 +383,31 @@ def plan_with_warnings(args, kiro_root=None, conn=None):
     `updated_at` does not move and Requirement 1.6 holds - and without its
     `messages.jsonl` being opened (`design.md`, «Инкрементальность»). `None` means
     nothing is known and every session is read, which is the first pass.
+
+    Spans are planned beside the session (`_kiro_spans_of`), keyed by the
+    adapter's stable `span_id`, so `INSERT OR REPLACE` on that key is what a
+    repeated pass relies on. They are planned for a session that was read in this
+    pass only: an `unchanged` one was not opened, so it has nothing to restate.
     """
     plan = _other_rows(args)
-    sources, present = _kiro_sessions(kiro_root, conn=conn)
+    warnings = []
+    sources, present, adapter = _kiro_sessions(kiro_root, conn=conn)
+    if not present:
+        warnings.append(KIRO_STORE_MISSING)
+    empty = 0
     for source in sources:
         if getattr(source, "unchanged", False):
             continue
         plan.append(("sessions", "upsert", _kiro_session_row(source)))
-    return plan, ([] if present else [KIRO_STORE_MISSING])
+        rows, turns = _kiro_span_rows(source, adapter, warnings)
+        plan.extend(("spans", "replace", row) for row in rows)
+        empty += turns == 0
+        # The decoded stream is this session's alone: dropping it here keeps the
+        # pass's memory at one session, not at every session it has read.
+        source.stream = None
+    if empty:
+        warnings.append("%s:%d" % (kiro_spans.SPANS_EMPTY, empty))
+    return plan, warnings
 
 
 def plan_backfill(args, kiro_root=None, conn=None):
@@ -362,34 +415,64 @@ def plan_backfill(args, kiro_root=None, conn=None):
     return plan_with_warnings(args, kiro_root, conn)[0]
 
 
+def _kiro_span_rows(source, adapter, warnings):
+    """The `spans` rows of one read session, from the adapter that read it.
+
+    The rows, the two Requirement 2 warnings and the adapter's own stream read live
+    in `kiro_spans.py`; this is the one call `plan_with_warnings` makes for them.
+    """
+    spans, turn_starts = kiro_spans.read(adapter, source)
+    return kiro_spans.rows_of(source, spans, turn_starts, warnings)
+
+
+class Spool:
+    """What a plan wrote, per table - the sets `apply_plan` returns.
+
+    A named record rather than a longer tuple, so a reader names the count it wants
+    (`written.spans`). Iterating it still unpacks the old four-tuple order, so a
+    caller that only asks `sessions` keeps working.
+    """
+
+    def __init__(self):
+        self.tasks, self.costs, self.dispatches = set(), set(), set()
+        self.sessions, self.spans = set(), set()
+
+    def __iter__(self):
+        return iter((self.tasks, self.costs, self.dispatches, self.sessions))
+
 
 def apply_plan(conn, plan, insert_missing):
     """Write a plan inside one savepoint; a failed write rolls the whole batch back.
 
-    Returns the keys it touched, per table, so the command can report the counts.
+    Returns the keys it touched, per table (`Spool`), so the command can report the
+    counts. A span is the one row written through `_replace_span`: keyed by the
+    adapter's `span_id`, replaced rather than merged.
     """
-    cost_keys, task_keys, dispatch_ids, session_ids = set(), set(), set(), set()
+    written = Spool()
     conn.execute("SAVEPOINT bf")
     try:
         for table, _op, values in plan:
             if table == "tasks":
                 insert_missing(conn, values)
-                task_keys.add(values["key"])
+                written.tasks.add(values["key"])
             elif table == "costs":
                 upsert(conn, "costs", values)
-                cost_keys.add(values["key"])
+                written.costs.add(values["key"])
             elif table == "sessions":
                 upsert(conn, "sessions", values)
-                session_ids.add(values["id"])
+                written.sessions.add(values["id"])
             elif table == "dispatches":
                 upsert(conn, "dispatches", values)
-                dispatch_ids.add(values["id"])
+                written.dispatches.add(values["id"])
+            elif table == "spans":
+                _replace_span(conn, values)
+                written.spans.add(values["span_id"])
     except Exception:
         conn.execute("ROLLBACK TO bf")
         conn.execute("RELEASE bf")
         raise
     conn.execute("RELEASE bf")
-    return task_keys, cost_keys, dispatch_ids, session_ids
+    return written
 
 
 def _iso(moment):

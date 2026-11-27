@@ -74,6 +74,10 @@ class RawSession:
     # writer plans no row for it, so `updated_at` does not move either
     # (metrics-kiro-ingest 2, Requirement 1.6).
     unchanged: bool = False
+    # The decoded `messages.jsonl` events a `sessions()` read already paid for, so
+    # the credit figure and the span rows are cut from one read of the stream
+    # (metrics-kiro-ingest 3). `None` means "not read here" - the caller reads.
+    stream: Optional[list] = None
 
 
 @dataclass
