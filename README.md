@@ -56,7 +56,23 @@ py -3 serve.py --state-dir C:\Users\me\.config\opencode\state
 py -3 serve.py --evals E:\my-projects\harness-lab\evals.jsonl
 py -3 serve.py --credits-pricing .\tests\fixtures\credits\credits.pricing.sample.json
 py -3 serve.py --selftest            # parse every source, print counts, exit 1 on a problem
+py -3 serve.py --dump-state %USERPROFILE%\.config\opencode\state   # one JSON document on stdout, no port
+py -3 serve.py --dump-state .\tests\fixtures\state-dir --blocks overview.kpi,tasks.rows --now 2026-11-20T12:00:00Z
 ```
+
+`--dump-state <dir>` prints one JSON document and exits without binding a port: every block of the
+registry is collected once into memory, the blocks' `data` fragments are merged into one object, and
+`generatedAt` plus `summary.generatedAt` are stamped with the dump clock. `warnings` is the union of
+the blocks' own warnings - not the old snapshot's list. The document is not a reproduction of any
+previous route; it is the blocks' union.
+
+`--blocks a,b` (with `--dump-state`) narrows the dump to the named block ids (`tasks.rows`,
+`overview.kpi`, …); the default is every block. `--now <ISO8601>` fixes the reference clock, so a
+dump is repeatable across runs; without it the real UTC clock is used.
+
+The state directory also carries the block sources below. The server opens every file
+`mode=ro`-style with `open(..., "r")` and caches each by `(mtime_ns, size)`, so a block re-reads only
+what moved. A dump and a server share the same readers.
 
 `--credits-pricing <path>` points the valuation at another price file than the default one in the state
 directory. That is how a run is checked against the sample fixture without the owner's live file.
@@ -64,12 +80,12 @@ directory. That is how a run is checked against the sample fixture without the o
 **The server reads the orchestrator's SQLite.** `%USERPROFILE%\.config\opencode\state\harness.db` is the
 journal the orchestrator writes at the moment of each event (created, dispatched, gated, closed), and it is
 the source of every task row when it has any: `tasks`, `dispatches`, `gates` and the `spec_items` markers
-build the rows, `costs` carries the money and the credits, and `summary.sync` says where the payload came
-from (`db` / `files`) and how many seconds behind the last event it is. The file is opened `mode=ro` and is
+build the rows, `costs` carries the money and the credits, and the journal's own read records where the
+rows came from (`db` / `files`) and how many seconds behind the last event it is - the source of the
+`stale-claim` rule below. The file is opened `mode=ro` and is
 never created or written; a missing database is a state, not an error, and the file snapshot (ledger +
 `orca-orch.json`) remains both the fallback when it is absent and the money source for any task `backfill`
-has not priced yet. `summary.sync.state` turns `stale` when the last event is more than two minutes old
-while a task is still open, and a `[~]` task with no commit after its dispatch raises a `stale-claim`
+has not priced yet. A `[~]` task with no commit after its dispatch raises a `stale-claim`
 violation.
 
 `--selftest` prints one line per source (ledger, rules, reviews, evals, overhead, credits-pricing,
@@ -111,10 +127,12 @@ Default sources:
 | Overhead | `%USERPROFILE%\.config\opencode\state\harness-overhead.jsonl` | if present - a missing file is an empty state, not an error |
 | Kiro price file | `%USERPROFILE%\.config\opencode\state\harness-credits-pricing.json` (override: `--credits-pricing <path>`) | no - read-only, absent means `valuationStatus = "missing"`, which is an empty state |
 | Spec directories | `<repo>\.kiro\specs\<name>\tasks.md` and `<repo>\.opencode\specs\<name>\tasks.md` for every repository in `%USERPROFILE%\.config\opencode\state\orca-orch.json` | no - read-only and derived, nothing is written (see *Spec directories on disk*) |
-| Journal | `%USERPROFILE%\.config\opencode\state\harness.db` (SQLite, opened `mode=ro`) | no - absent means `summary.sync.source = "files"`, the ledger is then the task source |
+| Journal | `%USERPROFILE%\.config\opencode\state\harness.db` (SQLite, opened `mode=ro`) | no - absent means the journal reads `files` as its source, and the ledger is then the task source |
 
-Endpoints: `GET /`, `/index.html`, `/app.js` and `/app.css` (the bundle in `dist/`), `/app.js.map`, `/README.md`, `/api/state`, `/health`, `/api/otel/*`.
-`/api/state` caches each file by `(mtime_ns, size)`, so pressing **Refresh** re-parses only what moved.
+Endpoints: `GET /`, `/index.html`, `/app.js` and `/app.css` (the bundle in `dist/`), `/app.js.map`,
+`/README.md`, `/health`, the block socket `/api/live`, and the `/api/otel/*` surface below. There is no
+snapshot route: every page draws its blocks from the boot block in `/` and then from `/api/live`, so
+**Refresh** exists only because a reload reads a fresh boot block. See *The live channel - `/api/live`*.
 
 ### The OTEL stack proxy - `/api/otel/*`
 
@@ -241,7 +259,7 @@ sessions in a worktree are not counted", see *Known gap*). Hovering the line sho
 with its tier date and the RUB per USD with its FX date, taken from `valuation.rateRefs[]` and never
 recomputed in the client. When no rate covers the dates the line reads «Kiro: оценки нет · кредиты есть
 ({credits}), но ни один тариф не покрывает их даты» / "no estimate …". This line is **never** part of
-With an estimate present the headline becomes `hero.value = measured + estimatedRub` and carries the `≈` sign; without one it stays the measured number. `costRub`, `totalRub`, `billTotalRub`, `shareOfBillPct` and `perMergedRub` never include the estimate.
+`summary.cost`: the measured money and the estimate are disjoint figures. With an estimate present the headline becomes `hero.value = measured + estimatedRub` and carries the `≈` sign; without one it stays the measured number. `costRub`, `totalRub`, `billTotalRub`, `shareOfBillPct` and `perMergedRub` never include the estimate.
 
 A `<details>` block under the card carries the rest: what the bucket without a task record is, the full
 estimate scope, one line per rate group with the rate, both dates and the rubles that group produced,
@@ -645,12 +663,44 @@ a static file with a date and counters, nothing polls OpenCode, and the active s
 writing the plan and the step in progress are invisible here. A live session view is a separate unit,
 not a later field on this one.
 
-### `/api/state`
+### The live channel - `/api/live`
 
-`{generatedAt, sources, ledger[], rules[], reviews[], evals[], overhead[], summary{}, warnings[]}`.
-`sources` carries every resolved path - including `pricing` - plus `evalsPresent`, `overheadPresent` and
-`pricingPresent`. The price file path is read from `sources.pricing`, never from a client-side constant,
-which is what lets `--credits-pricing` redirect the whole valuation.
+The dashboard has no snapshot route. Each page draws once from the boot block inlined into `/` and then
+from one WebSocket, `GET /api/live`, that pushes the blocks the page subscribes to as their sources
+change. The document below is the shape a block frame carries: `data` keeps the same dotted paths the
+old document used (`{"summary": {"counts": …}}`), so a page reads `store.data.summary.*` unchanged.
+
+A request to `/api/live` without a WebSocket upgrade (a plain `GET` or `HEAD`) gets **426**; a request
+that asked to upgrade and cannot be honoured gets **400**. The client behaviour - one socket per tab,
+`have` on re-subscribe, a reconnect backoff of 0.5 → 8 s, a dead connection at 45 s without frames, a
+hidden tab closing the socket - is in [`docs/frontend.md`](docs/frontend.md).
+
+Frame shapes (JSON, server → client):
+
+```json
+{"type": "hello", "v": 2, "boot": "<id процесса>", "blocks": ["meta.shell", "overview.kpi"], "limits": {"maxSubscriptions": 32, "pingSeconds": 20}}
+{"type": "block", "block": "overview.kpi", "revision": 4503599627370495, "at": "2026-11-26T10:00:00Z", "data": {"summary": {"counts": {"rows": 40}}}, "warnings": []}
+{"type": "error", "block": "money.by-project", "code": "collector_failed", "message": "OSError: …"}
+{"type": "ping", "at": "…"}
+{"type": "job", "…": "the eval-job envelope, unchanged"}
+```
+
+The client sends `{"op": "subscribe" | "unsubscribe", "blocks": [{"id": "overview.kpi", "have": 4503599627370495}]}`
+(≤ 64 KiB). A subscription is idempotent; an unknown block answers `error/unknown_block` for that entry
+only; a frame is sent only when the block's revision changes; `revision` is a 53-bit integer
+(`0 ≤ r < 2^53`, safe for JS). Job frames (`type: job`) reach every open connection regardless of its
+block subscriptions, which is how the Evals run panel still sees a `POST /api/eval-run` finish.
+
+The boot block is a JSON object inlined into `index.html` (`<script id="harness-boot">`) and served
+from memory on `GET /`: `{"v": 1, "builtAt", "stale", "blocks": {id: {revision, at, data, stale, warnings?}}}`.
+A block older than 300 s carries `stale: true`; before the first build the boot is `{"blocks": {}}` with
+`stale: true`. The client applies it before the first render and replaces each block with its first live
+frame. The full transport contract is in [`docs/frontend.md`](docs/frontend.md).
+
+`data` of `meta.shell` carries the `sources` object: every resolved path - including `pricing` - plus
+`evalsPresent`, `overheadPresent` and `pricingPresent`. The price file path is read from
+`sources.pricing`, never from a client-side constant, which is what lets `--credits-pricing` redirect the
+whole valuation.
 
 `summary` is computed server-side from the ledger, not copied from the review file:
 
@@ -970,8 +1020,9 @@ pos/neg semantics, hairlines instead of frames, a single duration scale.
 ## Layout
 
 ```
-serve.py        server, parsing, validation, summary, --selftest
-index.html      the shell: /app.css + /app.js and <div id="app">
+serve.py        server, parsing, validation, --selftest, --dump-state
+index.html      the shell: /app.css + /app.js and <div id="app"> (boot block inlined)
+harness/app/blocks/  the block registry, store, scheduler, hub, collectors and --dump-state
 web/src/        the Vue app: app, pages, widgets, features, entities, shared (FSD)
 scripts/        build.mjs (Vite wrapper), check-fsd.mjs, otel-series-probe.py
 ops/otel/series-map.json   the measured series catalog
@@ -981,5 +1032,6 @@ dist/           generated: app.js, app.css, app.js.map, build.json (not committe
 ```
 
 There are no image assets, no emoji and no external requests: every dependency is bundled into
-`dist/`. The client's network calls are `fetch('/api/state')`, the `/api/events` stream and the
-`/api/otel/*` proxy.
+`dist/`. The client's network calls are the one WebSocket `/api/live` (block frames and `job` frames)
+and the `/api/otel/*` proxy for the Observability, Agents and Session pages. Nothing else on the page
+is fetched: the first paint reads the boot block that the HTML already carries.
