@@ -64,7 +64,7 @@ def stamp_text(moment):
 PROBLEM_ORDER = ("ledger", "rules", "reviews", "evals", "overhead", "dispatches",
                  "pricing", "repos", "specs", "account", "journal",
                  "sessionFacts", "agents", "logs", "proposals",
-                 "profiles", "journalSessions")
+                 "profiles", "journalSessions", "specRuns")
 
 
 def _flatten(problem_lists):
@@ -142,3 +142,8 @@ class Snapshot:
     # and `summary.sessions` consume them off the snapshot, so the journal's session
     # table is read once and never imported into `views` (metrics-sections 1).
     journal_sessions: dict | None = None
+    # The spec-run lifecycle markers (`sources/spec_runs.read_spec_runs`:
+    # `{"runs", "warnings"}`), read once under `specRuns`. `summary.specBudget`
+    # consumes them off the snapshot, so the producer's file is read once and
+    # never imported into `views` (spec-budget 2).
+    spec_runs: dict | None = None

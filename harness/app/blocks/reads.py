@@ -37,7 +37,7 @@ from harness.sources import account as account_source, evals as evals_source, \
     journal as journal_source, ledger as ledger_source, orca as orca_source, \
     overhead as overhead_source, pricing as pricing_source, profiles as profiles_source, \
     reviews as reviews_source, rules as rules_source, sessions as sessions_source, \
-    specs_on_disk as specs_source
+    spec_runs as spec_runs_source, specs_on_disk as specs_source
 from harness.sources.base import file_fingerprint
 from harness.sources.journal import DB_FILE
 from harness.sources.external import ccusage as ccusage_source
@@ -50,7 +50,7 @@ from harness.views.state import Snapshot, _flatten
 LABELS = ("paths", "ledger", "rules", "reviews", "evals", "overhead",
           "dispatches", "repos", "specs", "pricing", "account", "orcaKeys",
           "journal", "sessions", "sessionFacts", "ccusage", "eval-tasks",
-          "build-root", "profiles", "journalSessions")
+          "build-root", "profiles", "journalSessions", "specRuns")
 
 # A label's fingerprint includes the fingerprints of the labels it is computed
 # from, so a block that needs `journal` also sees a ledger edit (`journal` is
@@ -76,6 +76,8 @@ EMPTY_JOURNAL = {"rows": [], "claims": {}, "specItems": [], "info": {}, "warning
 # a Kiro agent profile lives - `~/.kiro/agents/*.json`, beside the checkout config.
 EMPTY_PROFILES = {"profiles": [], "warnings": []}
 EMPTY_JOURNAL_SESSIONS = {"sessions": [], "warnings": []}
+# The empty state of the spec-run markers: a state dir whose producer has not run.
+EMPTY_SPEC_RUNS = {"runs": [], "warnings": []}
 KIRO_AGENTS_DIR = os.path.join(os.path.expanduser("~"), ".kiro", "agents")
 
 
@@ -197,6 +199,10 @@ class Reads:
             # The journal's `MAX(events.id)` plus file fingerprint, as `journal` keys.
             return (journal_source.fingerprint(paths["db"]),
                     file_fingerprint(paths["db"]))
+        if label == "specRuns":
+            # The spec-run markers' own file: its `(mtime_ns, size)`.
+            return spec_runs_source.fingerprint(
+                os.path.join(paths.get("state_dir") or "", spec_runs_source.SPEC_RUNS_FILE))
         source = _FILE_SOURCES.get(label)
         if source is None:
             raise KeyError("unknown read label: %s" % label)
@@ -280,6 +286,11 @@ class Reads:
         if label == "journalSessions":
             return ReadResult(journal_source.read_journal_sessions(
                 self.resolved_paths()["db"]), ())
+        if label == "specRuns":
+            result = spec_runs_source.read_spec_runs(
+                self.cache, os.path.join(self.resolved_paths()["state_dir"],
+                                         spec_runs_source.SPEC_RUNS_FILE))
+            return _rendered(result)
         return _rendered(_FILE_SOURCES[label][1](self))
 
     def _read_journal(self):
@@ -363,6 +374,7 @@ class Reads:
             proposals=None,
             profiles=data.get("profiles") or dict(EMPTY_PROFILES),
             journal_sessions=data.get("journalSessions") or dict(EMPTY_JOURNAL_SESSIONS),
+            spec_runs=data.get("specRuns") or dict(EMPTY_SPEC_RUNS),
         )
 
 
