@@ -141,9 +141,8 @@ def _spans(conn, fresh, registry, journal, problems, counts):
     and handed to `journal.write_spans`, which returns 0 while
     `journal_writer.ingest_target.SPANS_WRITABLE` is false. That is the *only*
     mechanism keeping the table untouched - a removed call would leave the
-    freeze holding with the switch flipped, which is two switches and a freeze
-    nobody pins. The read half stays, so `counts["spans"]` is 0 while the switch
-    is off and the real count when it is on.
+    freeze holding with the switch flipped. The read half stays, so
+    `counts["spans"]` is 0 while the switch is off and the real count when on.
 
     A span the writer could not store (0 with the switch on) is a
     `spans-failed` problem and the cursor stops before that session; with the
@@ -181,9 +180,8 @@ def _spans(conn, fresh, registry, journal, problems, counts):
 def _writable(journal):
     """True when the writer's `spans` switch is on, so a 0 really is a failure.
 
-    A frozen writer returns 0 for a healthy span by design; naming that as
-    `spans-failed` would turn every frozen pass into a problem. The switch is
-    read from the journal half the pass was given, never from a second one.
+    A frozen writer returns 0 for a healthy span by design, and naming that as
+    `spans-failed` would turn every frozen pass into a problem.
     """
     return bool(getattr(journal, "SPANS_WRITABLE", False))
 
@@ -215,9 +213,7 @@ def _read_spans(adapter, registry, fact, problems):
     The adapter is handed the session it just read, built by the registry that
     owns the record classes (`registry.raw_session`). The adapter contract says a
     session it cannot read gives `[]` rather than an exception - but a live store
-    can throw for a reason of its own, so a throw is recorded and the session
-    keeps its envelope row: the envelope path is not a failure and the timer goes
-    on.
+    can throw, and a throw is recorded so the session keeps its envelope row.
     """
     try:
         recorded = adapter.spans(_session_of(adapter, registry, fact))
@@ -250,9 +246,8 @@ class _SESSION:
 
     `spans(session)` reads `id` and the placement it needs and nothing else, and
     the adapter's own record class lives in `sources/runtimes`, which this layer
-    may not import - so a plain attribute bag stands in. The shipped registry
-    builds the real record; this is the last resort, and it is enough for an
-    adapter that only needs to name its rows.
+    may not import - so a plain attribute bag stands in, enough for an adapter
+    that only needs to name its rows.
     """
 
     def __init__(self, fact):
@@ -287,10 +282,8 @@ def _enrich(fact, registry):
 
     The reader already produces the envelope floor for every session, so a fact
     is never invented here - an available adapter may only *raise* its
-    capability (a transcript read is stronger than an envelope) and supply the
-    fields the envelope leaves `None`. An unavailable adapter, an absent adapter
-    or an adapter that raises leaves the fact exactly as the reader gave it: the
-    floor is the answer for a runtime nothing can read.
+    capability and supply the fields the envelope leaves `None`. An unavailable
+    or absent adapter leaves the fact exactly as the reader gave it.
     """
     if not registry:
         return fact
@@ -319,16 +312,23 @@ def _summary(cursor, problems, counts=None, reconciled=None):
     """The one dict a pass returns; `problems` is always a list, never `None`.
 
     A pass that never reached the reconcile (a missing db, an unwired half)
-    reports zeros, so a caller reads the same keys every time.
+    reports zeros, so a caller reads the same keys every time. When the reconcile
+    left aged rows `running` because no readable terminal list could prove their
+    identity, the design's marker (`terminals-unverifiable:<n>`) is appended to
+    `problems`; additive, and the `reconcileUnverifiable` key is unchanged.
     """
     counts = counts or {"sessions": 0, "spans": 0}
     reconciled = reconciled or {}
+    unverifiable = reconciled.get("unverifiable", 0)
+    published = list(problems)
+    if unverifiable > 0:
+        published.append("terminals-unverifiable:%d" % unverifiable)
     return {"sessions": counts["sessions"], "spans": counts["spans"],
             "cursor": cursor,
             "reconciled": reconciled.get("settled", 0),
             "reconcileReasons": dict(reconciled.get("byReason") or {}),
-            "reconcileUnverifiable": reconciled.get("unverifiable", 0),
-            "problems": list(problems)}
+            "reconcileUnverifiable": unverifiable,
+            "problems": published}
 
 
 def _registry(reader, registry, store, state_dir):

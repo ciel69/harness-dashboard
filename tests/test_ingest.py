@@ -631,7 +631,10 @@ class ReconcileWiringTests(unittest.TestCase):
         """An unreadable terminal list keeps the merged rule and leaves the aged row."""
         summary = self.run_pass(None)
 
-        self.assertEqual(summary["problems"], [], "an unreadable list is not a problem")
+        self.assertEqual(
+            [problem for problem in summary["problems"]
+             if not problem.startswith("terminals-unverifiable:")], [],
+            "an unreadable list is not a problem of its own")
         rows = self.by_id()
         self.assertEqual(rows[self.MERGED][0], "unknown",
                          "a merged task settles regardless of terminals")
@@ -643,6 +646,19 @@ class ReconcileWiringTests(unittest.TestCase):
         self.assertEqual(summary["reconcileReasons"], {"task-merged": 1})
         self.assertEqual(summary["reconcileUnverifiable"], 1,
                          "the aged row is named, not silently kept")
+        self.assertIn("terminals-unverifiable:1", summary["problems"],
+                      "the design's marker names the count beside the counter")
+
+    def test_a_list_whose_titles_claim_no_id_publishes_the_marker(self):
+        """A list that claims nothing leaves the aged row unverifiable, so the marker is written."""
+        summary = self.run_pass(["Terminal 1"])
+
+        self.assertEqual(summary["reconcileUnverifiable"], 1,
+                         "the counter stays as it was")
+        self.assertIn("terminals-unverifiable:1", summary["problems"],
+                      "the design's marker names the count beside the counter")
+        self.assertEqual(self.by_id()[self.AGED][0], "running",
+                         "no claiming title means no blind close")
 
 
 class FrozenSwitchTests(unittest.TestCase):

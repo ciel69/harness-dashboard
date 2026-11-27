@@ -523,7 +523,11 @@ def _decision(row, outcome, now):
     ceiling = started + dt.timedelta(seconds=DISPATCH_AGE_SECONDS)
     if outcome in RECONCILE_FINISHED_OUTCOMES:
         column, reason = RECONCILE_FINISHED_OUTCOMES[outcome]
-        return _settled_at(started, row[column], ceiling) or _iso(now), reason
+        # Requirement 1.2 is authoritative over the design's parenthesis: a task
+        # with no stamp leaves `finished_at` empty - the row still settles to
+        # `unknown`, but nothing invents a `now` for it. `_settle` writes through
+        # `COALESCE(finished_at, ?)`, so a `None` keeps whatever stamp is there.
+        return _settled_at(started, row[column], ceiling), reason
     if (now - started).total_seconds() > DISPATCH_AGE_SECONDS:
         return _iso(ceiling), "stale"
     return None
@@ -547,8 +551,9 @@ def reconcile(conn, now=None, titles=None, ask_titles=None):
     * a row whose `finished_at` is set is a real completion and is not touched;
     * a row without `started_at` proves nothing and is not touched either;
     * a row whose task is `merged` (or `closed`) becomes `unknown` with
-      `finished_at = max(started_at, min(task stamp, started_at + 1 h))`, the
-      task stamp missing means `now`, and the reason names the task outcome;
+      `finished_at = max(started_at, min(task stamp, started_at + 1 h))` and the
+      reason names the task outcome; a task that carries no stamp leaves
+      `finished_at` empty (Requirement 1.2), so no `now` is invented for it;
     * a row older than `DISPATCH_AGE_SECONDS` whose id is in no live
       terminal becomes `unknown` with `finished_at = started_at + 1 h`. The id
       is named as a whole token (`_id_tokens`), never as a substring of a title.
