@@ -143,17 +143,83 @@ class UnmarkedSpecTests(unittest.TestCase):
         self.assertIsNone(row["conductorRub"])
 
 
-class RunningMarkerTests(unittest.TestCase):
-    """An open marker: the run has no measured total yet."""
+class PartialConductorTests(unittest.TestCase):
+    """Blocker B: one unmeasured closed run beside a measured one is `partial`."""
 
-    def test_a_running_marker_answers_running_since_and_no_figure(self):
-        rows = [ledger_row("live", 2.0, 0.5)]
-        record = run_record("live", None, status="ok", finished=None, gates=None)
-        row = item_of(budget_view.build_spec_budget(rows, {"runs": [record]}), "live")
+    def build(self, spec="mixed-runs"):
+        rows = [ledger_row(spec, 10.0, 1.0)]
+        measured = run_record(spec, 3.0, started="2026-11-26T10:00:00.0000000Z",
+                              finished="2026-11-26T12:00:00.0000000Z")
+        unknown = run_record(spec, None, status="unknown", sessions=(),
+                             started="2026-11-27T10:00:00.0000000Z",
+                             finished="2026-11-27T12:00:00.0000000Z")
+        return budget_view.build_spec_budget(rows, {"runs": [measured, unknown]})
 
-        self.assertEqual(row["conductorStatus"], "running")
-        self.assertEqual(row["runningSince"], "2026-11-27T20:00:00Z")
-        self.assertIsNone(row["conductorRub"], "an open run measured no conductor yet")
+    def test_a_mixed_spec_is_partial_with_the_measured_sum(self):
+        row = item_of(self.build(), "mixed-runs")
+
+        self.assertEqual(row["conductorStatus"], "partial")
+        self.assertEqual(row["conductorRub"], 3.0, "the measured run's sum")
+        self.assertFalse(row["totalComplete"], "a run silently dropped is no total")
+        self.assertIsNone(row["perMergeRub"])
+        self.assertIs(row["perMergeApprox"], False)
+
+    def test_a_mixed_spec_warns_conductor_partial(self):
+        budget = self.build()
+
+        self.assertIn("conductor-partial", budget["warnings"])
+        self.assertNotIn("conductor-unknown", budget["warnings"],
+                         "`unknown` stays for `no run measured at all`")
+
+
+class ProviderOnlySpecTests(unittest.TestCase):
+    """Requirement 3.4: no Kiro work is a known absence, not an incomplete total."""
+
+    def test_a_provider_only_spec_prints_a_real_per_merge_figure(self):
+        rows = [ledger_row("provider-only", 10.0, 2.0),
+                ledger_row("provider-only", 6.0, 1.0, outcome="open")]
+        row = item_of(budget_view.build_spec_budget(
+            rows, {"runs": [run_record("provider-only", 4.0)]}), "provider-only")
+
+        self.assertIsNone(row["tasksCreditsRub"],
+                          "requirement 3.5: no credit row, null not 0")
+        self.assertTrue(row["totalComplete"], "a known absence completes the total")
+        self.assertEqual(row["totalRub"], 20.0, "10 + 6 + 4, the null credit sums as zero")
+        self.assertEqual(row["perMergeRub"], 20.0)
+        self.assertIs(row["perMergeApprox"], True)
+
+
+class StatusWithoutFinishTests(unittest.TestCase):
+    """A closed status without `finishedAt` is a warning, never `running` forever."""
+
+    def test_a_failed_record_without_finish_is_closed_and_warns(self):
+        rows = [ledger_row("failed-open", 2.0, 0.5)]
+        record = run_record("failed-open", 1.0, status="ok", finished=None, gates=3)
+        record["status"] = "failed"
+        budget = budget_view.build_spec_budget(rows, {"runs": [record]})
+        row = item_of(budget, "failed-open")
+
+        self.assertEqual(row["conductorStatus"], "ok", "it closes and is summed")
+        self.assertIsNone(row["runningSince"], "a record that forgot its end is not open")
+        self.assertIn("status-without-finish", budget["warnings"])
+
+
+class GateCountTests(unittest.TestCase):
+    """`gates` sums over exactly the runs whose money is summed."""
+
+    def test_gates_add_up_over_two_closed_runs(self):
+        rows = [ledger_row("two-gates", 10.0, 1.0)]
+        first = run_record("two-gates", 3.0, gates=2,
+                           started="2026-11-26T10:00:00.0000000Z",
+                           finished="2026-11-26T12:00:00.0000000Z")
+        second = run_record("two-gates", 4.0, gates=3,
+                            started="2026-11-27T10:00:00.0000000Z",
+                            finished="2026-11-27T12:00:00.0000000Z")
+        row = item_of(budget_view.build_spec_budget(rows, {"runs": [first, second]}),
+                      "two-gates")
+
+        self.assertEqual(row["gates"], 5, "2 + 3 over the runs the conductor sums")
+        self.assertEqual(row["conductorRub"], 7.0)
 
 
 class RowExclusivityTests(unittest.TestCase):
@@ -364,6 +430,64 @@ class SpecRunsFileTests(unittest.TestCase):
         self.assertNotEqual(first, second, "the fingerprint must move with the file")
         self.assertEqual([row["spec"] for row in reads.read("specRuns").data["runs"]],
                          ["one", "two-much-longer-name"], "the moved file is read again")
+
+    def test_rewriting_the_runs_file_moves_the_budget_revision(self):
+        """The same rule at the block: an unchanged file keeps `budget.summary`'s
+        revision, a rewritten one moves it - the frame the socket sends."""
+        from harness.app.blocks import registry
+        from harness.app.blocks.descriptor import BlockContext
+        from harness.app.blocks.guarded import GuardedReads
+        from harness.app.blocks.reads import Reads
+        from harness.app.blocks.revision import block_revision
+        from harness.config import resolve_paths
+
+        path = os.path.join(self.tmp, "harness-spec-runs.jsonl")
+        ledger = os.path.join(self.tmp, "harness-ledger.jsonl")
+
+        def record(spec):
+            return {"repo": "r", "spec": spec, "startedAt": "2026-11-27T20:00:00.0000000Z",
+                    "finishedAt": "2026-11-27T22:00:00.0000000Z", "status": "done",
+                    "sessionIds": ["ses_conductor"], "conductorRub": 5.0,
+                    "conductorStatus": "ok", "gates": 2}
+
+        def build():
+            paths = resolve_paths(self.tmp, path, None)
+            block = registry.get("budget.summary")
+            context = BlockContext(reads=GuardedReads(Reads(paths), block.needs),
+                                   now=None, paths=paths, allow_run=False)
+            return block_revision(block.collector(context).data)
+
+        def write(*specs):
+            with open(path, "w", encoding="utf-8") as handle:
+                for spec in specs:
+                    handle.write(json.dumps(record(spec), separators=(",", ":")) + "\n")
+
+        with open(ledger, "w", encoding="utf-8") as handle:
+            handle.write("\n")
+        write("one")
+        before = build()
+        self.assertEqual(build(), before, "an unchanged file keeps the revision")
+
+        write("one", "two-another-spec")
+        self.assertNotEqual(before, build(),
+                            "a rewritten runs file kept the revision, so no frame would go out")
+
+
+class MergedCountTests(unittest.TestCase):
+    """`merged` in `spec_budget` agrees with `summary.specs` for the same rows."""
+
+    def test_both_views_count_the_same_merged_rows(self):
+        from harness.views import projects
+
+        rows = [ledger_row("agree", 10.0, 1.0),
+                ledger_row("agree", 2.0, 0.5, outcome="open")]
+        budget = budget_view.build_spec_budget(rows, {"runs": [run_record("agree", 1.0)]})
+        specs = projects.build_specs(rows)
+
+        self.assertEqual(item_of(budget, "agree")["merged"],
+                         specs[0]["merged"],
+                         "one merge counted twice differently")
+        self.assertEqual(specs[0]["merged"], 1)
 
 
 if __name__ == "__main__":

@@ -23,11 +23,16 @@ Rules, verbatim from the design:
   `tasksRub`; `null` when there is no such row (requirement 3.5);
 * `conductorRub` from the run records, `null` for `unmarked`/`unknown`; the
   rubles of every `done` run add up, a `running` record sets `runningSince` and
-  keeps the closed runs' money;
+  keeps the closed runs' money but makes the total incomplete, and a mix of
+  measured and unmeasured closed runs is `partial` - the measured sum, an
+  incomplete total (`conductor-partial`);
+* `totalComplete` is true only when the conductor is `ok`, `tasksRub` is a
+  number and `tasksCreditsRub` is a number **or** a known `null` (no Kiro work,
+  summed as zero);
 * `provenance` = `{"tasks": "ledger", "credits": "estimate", "conductor": ...}`,
   where the conductor's provenance is `"spec-run"`, `"unmarked"` or `"unknown"`;
-* `gates` = the count of the spec's `gates` rows inside the run window, `null`
-  without a marker;
+* `gates` = the count of the spec's `gates` rows inside the run window, summed
+  over the same runs whose money is summed, `null` without one;
 * `totalRub` = the sum of the three only when all three are known, else the sum
   of what is known with a warning;
 * `perMergeRub` = `totalRub / merged`, `null` (never `0`, never a partial
@@ -53,13 +58,22 @@ STATUS_OK = "ok"
 STATUS_UNKNOWN = "unknown"
 STATUS_UNMARKED = "unmarked"
 STATUS_RUNNING = "running"
+# At least one run of the spec measured its money and at least one did not: the
+# summed figure is real but the total it feeds is still incomplete.
+STATUS_PARTIAL = "partial"
 
 # The warning the total carries when one of its parts is unknown, and the two
 # row-level producer defects: a row priced twice, a merge without its stamp.
 WARNING_UNMARKED = "spec-unmarked"
 WARNING_CONDUCTOR_UNKNOWN = "conductor-unknown"
+WARNING_CONDUCTOR_PARTIAL = "conductor-partial"
 WARNING_CREDITS_MEASURED = "credits-also-measured"
 WARNING_MERGE_STAMP = "merge-stamp-missing"
+WARNING_STATUS_WITHOUT_FINISH = "status-without-finish"
+
+# The statuses a run record may close with: anything else with no `finishedAt`
+# is a record that forgot its end, not an open run.
+CLOSED_STATUSES = ("done", "closed")
 
 
 def build_spec_budget(rows, spec_runs):
@@ -132,11 +146,22 @@ def spec_join_name(spec):
 
 
 def _is_open(record):
-    """True for an open marker: `status="running"`, or a finish that does not parse."""
+    """True for an open marker: `status="running"`, and nothing else.
+
+    A record whose status is not `running` but whose `finishedAt` is missing is
+    **not** open - it would otherwise show `running` forever. That is the
+    `status-without-finish` producer defect, which `_status_without_finish`
+    reports; the record still closes here.
+    """
+    return str(record.get("status") or "").strip().lower() == STATUS_RUNNING
+
+
+def _status_without_finish(record):
+    """True for a closed-status record that forgot its `finishedAt` or failed."""
     status = str(record.get("status") or "").strip().lower()
-    return status == STATUS_RUNNING or (
-        status not in ("done", "closed")
-        and parse_ts(record.get("finishedAt")) is None)
+    if status == STATUS_RUNNING or status in CLOSED_STATUSES:
+        return False
+    return parse_ts(record.get("finishedAt")) is None
 
 
 def _probe_known(record):
@@ -175,22 +200,33 @@ def _tasks_of(task_rows):
             sum(1 for row in merged if not has_merge_stamp(row)))
 
 
+def _summed_runs(records):
+    """The runs whose money is summed: every closed run, in parsed order."""
+    return [record for record in records if not _is_open(record)]
+
+
 def _conductor_of(records):
     """`(conductorRub, conductorStatus, runningSince, provenance)` for a spec.
 
     The rubles of **every** closed run add up: a spec run twice paid twice, not
     only on its last run. An open record sets `runningSince` and keeps the
-    closed runs' money - a running marker erases nothing. A run that explicitly
-    measured nothing is `unknown` with `null`, never `0`; no record is
-    `unmarked`.
+    closed runs' money - a running marker erases nothing, and it makes the
+    total incomplete (`running`). A run that explicitly measured nothing is
+    `unknown` with `null`, never `0`; no record is `unmarked`. When some closed
+    runs measured and some did not, the sum is the measured part and the status
+    is `partial` - a figure that silently drops a run is the bug `partial`
+    exists to name.
     """
     if not records:
         return None, STATUS_UNMARKED, None, STATUS_UNMARKED
-    closed = [record for record in records if not _is_open(record)]
+    closed = _summed_runs(records)
     measured = [as_num(record.get("conductorRub")) for record in closed
                 if not _probe_known(record)]
     measured = [value for value in measured if value is not None]
-    if measured:
+    unmeasured = len(closed) - len(measured)
+    if measured and unmeasured:
+        answer = (round2(sum(measured)), STATUS_PARTIAL, PROVENANCE_CONDUCTOR_RUN)
+    elif measured:
         answer = (round2(sum(measured)), STATUS_OK, PROVENANCE_CONDUCTOR_RUN)
     elif closed and all(str(record.get("conductorStatus") or "").strip().lower()
                         == STATUS_UNMARKED for record in closed):
@@ -217,24 +253,36 @@ def as_int(value):
 
 
 def _gates_of(records):
-    """The gate count of the run window, `null` without a marker.
+    """The gate count over the runs whose money is summed, `null` without one.
 
     The producer counts the gates inside `[startedAt, finishedAt]` at `-Done`
     and writes the number on the record, so the section reads that figure
     rather than re-walking the state file: a gate added later does not change a
-    closed row's count.
+    closed row's count. The set is exactly `_conductor_of`'s summed runs, so the
+    gate count can never disagree with the cost it is printed beside.
     """
-    closed = [record for record in records if not _is_open(record)]
-    marker = closed[-1] if closed else (records[-1] if records else None)
-    return None if marker is None else as_int(marker.get("gates"))
+    counted = [as_int(record.get("gates")) for record in _summed_runs(records or [])]
+    counted = [value for value in counted if value is not None]
+    return sum(counted) if counted else None
 
 
 def _item(key, task_rows, records):
-    """One `items[]` row: the three parts, the total and the provenance."""
+    """One `items[]` row: the three parts, the total and the provenance.
+
+    The completeness rule, verbatim from the brief (the design's contradiction,
+    resolved): the total is complete only when the conductor is `ok` - not
+    `unmarked`, `unknown`, `partial` or `running` - `tasksRub` is a number, and
+    `tasksCreditsRub` is a number or a known `null` (no Kiro work is a known
+    absence, summed as zero). A `running` run and a partially measured one keep
+    their known money but make the total incomplete.
+    """
     tasks_rub, credits_rub, merged, both, unstamped = _tasks_of(task_rows)
     conductor_rub, conductor_status, running_since, conductor_prov = _conductor_of(records)
-    parts = (tasks_rub, credits_rub, conductor_rub)
-    complete = all(value is not None for value in parts)
+    # A `null` credit part is a known absence: requirement 3.5 keeps it `null`
+    # in the payload, the sum treats it as zero.
+    parts = (tasks_rub, credits_rub if credits_rub is not None else 0.0, conductor_rub)
+    complete = (all(value is not None for value in parts)
+                and conductor_status == STATUS_OK)
     total = round2(sum(value for value in parts if value is not None))
     per_merge = round2(total / merged) if merged and complete else None
     return {
@@ -257,6 +305,8 @@ def _item(key, task_rows, records):
         # The specs whose rows raised a warning, so a warning names its spec.
         "creditsAlsoMeasured": both,
         "mergedUnstamped": unstamped,
+        "statusWithoutFinish": sum(1 for record in records or []
+                                   if _status_without_finish(record)),
         "provenance": {"tasks": "ledger", "credits": "estimate",
                        "conductor": conductor_prov},
     }
@@ -297,8 +347,12 @@ def _warnings(items):
         flags.append(WARNING_UNMARKED)
     if any(item["conductorStatus"] == STATUS_UNKNOWN for item in items):
         flags.append(WARNING_CONDUCTOR_UNKNOWN)
+    if any(item["conductorStatus"] == STATUS_PARTIAL for item in items):
+        flags.append(WARNING_CONDUCTOR_PARTIAL)
     if any(item["creditsAlsoMeasured"] for item in items):
         flags.append(WARNING_CREDITS_MEASURED)
     if any(item["mergedUnstamped"] for item in items):
         flags.append(WARNING_MERGE_STAMP)
+    if any(item["statusWithoutFinish"] for item in items):
+        flags.append(WARNING_STATUS_WITHOUT_FINISH)
     return flags
