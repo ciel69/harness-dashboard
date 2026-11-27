@@ -87,6 +87,7 @@ function bootOf(board: Board | null): {
     "overview.specs": { revision: 5, at, stale: false, data: slice(board, ["specsOnDisk"]) },
     "overview.trend": { revision: 6, at, stale: false, data: slice(board, ["days", "weeks", "spend"]) },
     "overview.activity": { revision: 7, at, stale: false, data: slice(board, ["activity"]) },
+    "budget.summary": { revision: 8, at, stale: false, data: slice(board, ["specBudget"]) },
   };
   return { v: 1, builtAt: at, stale: false, blocks };
 }
@@ -230,6 +231,34 @@ describe("the golden page, from block frames", () => {
     expect(values[2]).toBe("0%"); // rework share: overview.kpi answered
     expect(values[3]).toBe("\u2014"); // per-merge bill: the fixture has no price
     expect(efficiency.findAll(".eff-stat .n")[2].text()).toBe("limit 10%");
+  });
+
+  it("prices a merged task from the full spec price, with a breakdown, and never as zero", async () => {
+    // The golden's item is incomplete (conductor unmarked): the dash, not 0.
+    wrapper = await mountPage(golden as unknown as Board);
+    expect(wrapper.find('[data-kpi="perMerge"] .kpi-value').text()).toBe("\u2014");
+    wrapper.unmount();
+
+    const summary = summaryOf(golden as unknown as Board);
+    const item = {
+      ...((summary["specBudget"] as Board)["items"] as Board[])[0],
+      merged: 4,
+      totalComplete: true,
+      tasksRub: 6,
+      tasksCreditsRub: 1,
+      conductorRub: 5,
+      totalRub: 12,
+    };
+    const totals = { tasksRub: 6, tasksCreditsRub: 1, conductorRub: 5, totalRub: 12 };
+    wrapper = await mountPage({ ...(golden as unknown as Board), summary: { ...summary, specBudget: { items: [item], totals } } });
+
+    const card = wrapper.find('[data-kpi="perMerge"]');
+    expect(card.find(".kpi-value").text()).toBe("\u2248 3.00 \u20bd");
+    expect(card.find(".kpi-value").attributes("title")).toBe(
+      "tasks 6.00 \u20bd (ledger) \u00b7 credits 1.00 \u20bd (estimate) \u00b7 conductor 5.00 \u20bd (unmarked)",
+    );
+    // The efficiency stat reads the same figure, not the old task-bill one.
+    expect(wrapper.findAll('[data-widget="efficiency"] .eff-stat .v')[3].text()).toBe("\u2248 3.00 \u20bd");
   });
 });
 

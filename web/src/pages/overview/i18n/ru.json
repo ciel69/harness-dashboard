@@ -1,1 +1,6 @@
-{}
+{
+  "overview.perMergeSpecSub": "полная цена спек на {n} слитых задач",
+  "overview.perMergeSpecTitle": "Полная цена спек - задачи, оценка кредитов и кондуктор - делённая на слитые задачи. Оценка: показывается, только когда итог каждой спеки полон.",
+  "overview.perMergeSpecUnknown": "Не посчитано: итог спеки неполный или ещё ничего не слито.",
+  "overview.specBudgetParts": "задачи {tasks} ({tasksSource}) · кредиты {credits} ({creditsSource}) · кондуктор {conductor} ({conductorSource})"
+}

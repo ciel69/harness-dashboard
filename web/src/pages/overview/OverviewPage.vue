@@ -63,7 +63,7 @@
             :class="`chip-${card.status}`"
           >{{ card.statusLabel }}</span>
         </div>
-        <div class="kpi-value">
+        <div class="kpi-value" :title="card.valueTitle">
           {{ card.value }}
           <small v-if="card.unit !== null">{{ card.unit }}</small>
         </div>
@@ -113,7 +113,7 @@
 import { computed } from "vue";
 
 import { useAppState } from "@/entities/app-state";
-import { finiteRub, reconciliationLine, type ReconciliationBlock } from "@/entities/money";
+import { finiteRub, reconciliationLine, specBudgetView, type ReconciliationBlock } from "@/entities/money";
 import { DASH, dayRange, int, money, moneyCell, num } from "@/shared/lib";
 import { t } from "@/shared/i18n";
 import {
@@ -180,6 +180,8 @@ const overhead = computed(() => carriedBy("overview.money", "overhead"));
 const credits = computed(() => carriedBy("overview.money", "credits"));
 const window = computed(() => carriedBy("overview.kpi", "window"));
 const specsOnDisk = computed(() => carriedBy("overview.specs", "specsOnDisk"));
+/** `summary.specBudget`, the full price of the specs; unknown until `budget.summary` arrives. */
+const specBudget = computed(() => specBudgetView(carriedBy("budget.summary", "specBudget")));
 /** `sources` is carried whole by `meta.shell`, which the shell always subscribes. */
 const sources = computed(() => (store.has(["meta.shell"]) ? blockOf(store.data?.["sources"]) : null));
 
@@ -434,6 +436,30 @@ interface KpiCard {
   sub: Array<{ text: string; mono?: boolean }>;
   plainSub: string;
   title: string;
+  /** The breakdown the figure itself carries as a tooltip. */
+  valueTitle?: string;
+}
+
+/** A part of the spec price: the figure or the dash, with where it came from. */
+function budgetPart(rub: number | null, source: string | null): { value: string; source: string } {
+  return { value: money(rub), source: source ?? DASH };
+}
+
+/** "tasks 4.00 ₽ (ledger) · credits ... · conductor ..." - the three parts of the price. */
+function budgetBreakdown(): string {
+  const view = specBudget.value;
+  const tasks = budgetPart(view.tasksRub, view.tasksSource);
+  const credits = budgetPart(view.creditsRub, view.creditsSource);
+  const conductor = budgetPart(view.conductorRub, view.conductorSource);
+  const parts = t("overview.specBudgetParts", {
+    tasks: tasks.value,
+    tasksSource: tasks.source,
+    credits: credits.value,
+    creditsSource: credits.source,
+    conductor: conductor.value,
+    conductorSource: conductor.source,
+  });
+  return view.perMergeRub === null ? `${t("overview.perMergeSpecUnknown")}\n${parts}` : parts;
 }
 
 /** The four counting cards plus the per-merge rate, in the legacy order. */
@@ -454,8 +480,7 @@ const cards = computed<KpiCard[]>(() => {
   const violTotal = figure(violations.value?.["total"]);
   const violStatus = typeof violations.value?.["status"] === "string" ? violations.value["status"] : "unknown";
 
-  const perMergedRub = cost.value === null ? null : finiteRub(cost.value["perMergedRub"]);
-  const pricedMerged = figure(cost.value?.["pricedMergedTasks"]);
+  const perMergeRub = specBudget.value.perMergeRub;
 
   const list: KpiCard[] = [
     {
@@ -509,13 +534,14 @@ const cards = computed<KpiCard[]>(() => {
     {
       name: "perMerge",
       label: t("overview.perMerge"),
-      value: moneyCell(perMergedRub),
-      unit: t("unit.rub"),
+      value: perMergeRub === null ? DASH : `\u2248 ${moneyCell(perMergeRub)}`,
+      unit: perMergeRub === null ? null : t("unit.rub"),
       status: "neutral",
       statusLabel: null,
       sub: [],
-      plainSub: t("overview.perMergeSub", { n: int(pricedMerged) }),
-      title: t("overview.perMergeTitle"),
+      plainSub: t("overview.perMergeSpecSub", { n: int(specBudget.value.merged) }),
+      title: t("overview.perMergeSpecTitle"),
+      valueTitle: budgetBreakdown(),
     },
   ];
   return list;

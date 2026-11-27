@@ -32,7 +32,7 @@
     <div class="eff-stats">
       <div v-for="stat in statBoxes" :key="stat.label" class="eff-stat">
         <div class="k">{{ stat.label }}</div>
-        <div class="v">{{ stat.value }}</div>
+        <div class="v" :title="stat.title">{{ stat.value }}</div>
         <div class="n">{{ stat.note }}</div>
       </div>
     </div>
@@ -43,6 +43,7 @@
 import { computed } from "vue";
 
 import { useAppState } from "@/entities/app-state";
+import { specBudgetView } from "@/entities/money";
 import { DASH, int, money, num } from "@/shared/lib";
 import { t } from "@/shared/i18n";
 import { BaseChart, type ChartSize } from "@/shared/ui/chart";
@@ -72,6 +73,8 @@ const TREND_BLOCK = "overview.trend";
 const KPI_BLOCK = "overview.kpi";
 /** The block that carries `summary.cost` (the per-merge bill and coverage). */
 const MONEY_BLOCK = "overview.money";
+/** The block that carries `summary.specBudget` (the full price behind the per-merge stat). */
+const BUDGET_BLOCK = "budget.summary";
 
 /** The `summary` block as a record, or null. */
 function summaryOf(): Record<string, unknown> | null {
@@ -106,6 +109,9 @@ const stats = computed(() =>
     cost: carriedBy(MONEY_BLOCK, "cost"),
   }),
 );
+
+/** The full price of the specs over the merges; the old task-bill figure is not read. */
+const specBudget = computed(() => specBudgetView(carriedBy(BUDGET_BLOCK, "specBudget")));
 
 /** The day axis the trend shares with the spend chart, and the day facts. */
 const axis = computed(() => efficiencyDaysOf(carriedBy(TREND_BLOCK, "spend"), carriedBy(TREND_BLOCK, "days")));
@@ -150,8 +156,23 @@ const versionTip = computed(() => t("effm.verTip", { version: reading.value?.ver
  */
 const emptyText = computed(() => (reading.value === null ? t("ovw.trend.empty") : t("eff.notEnough")));
 
+/** "tasks 4.00 ₽ (ledger) · credits ... · conductor ..." for the per-merge stat. */
+const perMergeTitle = computed(() => {
+  const view = specBudget.value;
+  const source = (label: string | null): string => label ?? DASH;
+  const parts = t("overview.specBudgetParts", {
+    tasks: money(view.tasksRub),
+    tasksSource: source(view.tasksSource),
+    credits: money(view.creditsRub),
+    creditsSource: source(view.creditsSource),
+    conductor: money(view.conductorRub),
+    conductorSource: source(view.conductorSource),
+  });
+  return view.perMergeRub === null ? `${t("overview.perMergeSpecUnknown")}\n${parts}` : parts;
+});
+
 /** The five stat boxes under the chart, the legacy rows with their notes. */
-const statBoxes = computed(() => {
+const statBoxes = computed<Array<{ label: string; value: string; note: string; title?: string }>>(() => {
   const view = stats.value;
   const deltaSign = view.delta === null || view.delta >= 0 ? "+" : "\u2212";
   return [
@@ -175,8 +196,9 @@ const statBoxes = computed(() => {
     },
     {
       label: t("eff.statCostPerMerge"),
-      value: money(view.perMergedRub),
-      note: t("eff.statCostNote", { n: int(view.pricedMergedTasks) }),
+      value: specBudget.value.perMergeRub === null ? DASH : `\u2248 ${money(specBudget.value.perMergeRub)}`,
+      note: t("overview.perMergeSpecSub", { n: int(specBudget.value.merged) }),
+      title: perMergeTitle.value,
     },
     {
       label: t("eff.statPriced"),

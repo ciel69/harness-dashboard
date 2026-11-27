@@ -85,6 +85,25 @@
 
     <p v-if="noteText" class="caption" data-money-note>{{ noteText }}</p>
 
+    <template v-if="specTotalCards !== null">
+      <p class="caption kpi-group-caption" data-spec-total-caption>{{ t("money.specTotalCaption") }}</p>
+      <div class="kpi-grid kpi-grid-4" data-spec-total>
+        <div
+          v-for="card in specTotalCards"
+          :key="card.name"
+          class="kpi"
+          data-status="neutral"
+          :data-spec-total-part="card.name"
+        >
+          <div class="kpi-head"><span class="kpi-label">{{ card.label }}</span></div>
+          <div class="kpi-value" :title="card.title">
+            {{ card.value }}<small v-if="card.unit">{{ card.unit }}</small>
+          </div>
+          <div class="kpi-sub">{{ card.sub }}</div>
+        </div>
+      </div>
+    </template>
+
     <CostChart :size="chartSize" />
 
     <section class="panel">
@@ -228,7 +247,7 @@ import { computed } from "vue";
 
 import { useAppState, asArray, asNumber } from "@/entities/app-state";
 import type { StatePayload } from "@/entities/app-state";
-import { finiteRub, reconciliationLine } from "@/entities/money";
+import { finiteRub, reconciliationLine, specBudgetView } from "@/entities/money";
 import { message, t } from "@/shared/i18n";
 import { compactNum, DASH, exactNum, int, money, moneyCell, moneyExact, num } from "@/shared/lib";
 import type { ChartSize } from "@/shared/ui/chart";
@@ -250,13 +269,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** The five blocks the page declares (`index.ts`), in registry order. */
+/** The six blocks the page declares (`index.ts`), in registry order. */
 const PAGE_BLOCKS = [
   "overview.money",
   "overview.trend",
   "projects.list",
   "money.by-project",
   "tasks.rows",
+  "budget.summary",
 ] as const;
 
 /** Whether a block has arrived - boot or live (Requirement 5.9). */
@@ -296,6 +316,40 @@ const moneyBlock = computed(() => asRecord(carried("overview.money", "money")));
 const spendByProject = computed(
   () => asRecord(carried("money.by-project", "spendByProject")) ?? {},
 );
+
+/**
+ * "итог по трём частям": `summary.specBudget.totals` as four cards - tasks,
+ * credits, conductor and their total. `null` until `budget.summary` has
+ * arrived, so the section is simply absent rather than a row of invented
+ * zeros; inside it a part the payload calls unknown prints the dash.
+ */
+interface SpecTotalCard {
+  name: "tasks" | "credits" | "conductor" | "total";
+  label: string;
+  value: string;
+  unit: string | null;
+  sub: string;
+  title: string | undefined;
+}
+
+const specTotalCards = computed<SpecTotalCard[] | null>(() => {
+  if (!arrived("budget.summary")) return null;
+  const view = specBudgetView(carried("budget.summary", "specBudget"));
+  const part = (name: SpecTotalCard["name"], rub: number | null, source: string | null, approx: boolean): SpecTotalCard => ({
+    name,
+    label: t(`money.specTotal.${name}`),
+    value: rub === null ? DASH : `${approx ? "\u2248 " : ""}${moneyCell(rub)}`,
+    unit: rub === null ? null : rubUnit.value,
+    sub: name === "total" ? (view.complete ? t("money.specTotalComplete") : t("money.specTotalIncomplete")) : (source ?? DASH),
+    title: rub === null ? t("money.notMeasured") : undefined,
+  });
+  return [
+    part("tasks", view.tasksRub, view.tasksSource, false),
+    part("credits", view.creditsRub, view.creditsSource, true),
+    part("conductor", view.conductorRub, view.conductorSource, false),
+    part("total", view.totalRub, null, !view.complete),
+  ];
+});
 
 /** The task rows: `tasks.rows` carries the document's top-level `ledger`. */
 const ledgerRows = computed<unknown[]>(() =>
@@ -868,6 +922,7 @@ const colPerMergeText = computed(() => t("money.colPerMergeShort"));
 }
 
 .kpi-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.kpi-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .kpi-grid-hero { grid-template-columns: minmax(0, 1fr); }
 
 .kpi {
