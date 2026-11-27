@@ -6,7 +6,11 @@
   It is an informer over store slices (Requirement 3.2): the option is a
   `computed` over `summary.days`/`summary.weeks`, `summary.overhead.perDay`
   and `summary.cost`, so a board change re-feeds the SAME ECharts instance
-  exactly once - the grain switch below does the same.
+  exactly once - the grain switch below does the same. The blocks behind those
+  slices are `overview.trend` (the buckets and the provider list) and
+  `overview.money` (the cost and the overhead days); `store.has` gates each
+  read (Requirement 5.9), so a chart whose block has not arrived shows the
+  empty sentence instead of a half-board.
 
   The reading rules are the ported ones, not new opinions: a payload without a
   priced bucket shows the empty sentence (`eff.noCost`, the legacy chart's own
@@ -86,6 +90,11 @@ const props = defineProps<CostChartProps>();
 
 const board = useAppState();
 
+/** The block that carries the buckets (`summary.days`/`weeks`/`spend`). */
+const TREND_BLOCK = "overview.trend";
+/** The block that carries `summary.cost` and `summary.overhead`. */
+const MONEY_BLOCK = "overview.money";
+
 /** The grain the legacy seg switched; not persisted, exactly as before. */
 const grain = ref<"day" | "week">("day");
 
@@ -103,8 +112,13 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 /** `summary`, or `null` before the first read. */
 const summary = computed(() => asRecord(board.data?.["summary"]));
 
-/** `summary.cost` - the KPI block the stat and the caption read. */
-const cost = computed(() => asRecord(summary.value?.["cost"]));
+/**
+ * `summary.cost` - the KPI block the stat and the caption read - only while
+ * its block has arrived (`store.has`, requirement 5.9): a page whose
+ * `overview.money` is still in flight prints its empty states, not a half
+ * board.
+ */
+const cost = computed(() => (board.has([MONEY_BLOCK]) ? asRecord(summary.value?.["cost"]) : null));
 
 /** Series names in the current language: `t()` inside, so a switch re-renders. */
 const seriesNames = computed(() => ({
@@ -128,8 +142,12 @@ const seriesNames = computed(() => ({
 const view = computed(() => {
   const data = board.data;
   const summaryBlock = asRecord(data?.["summary"]);
-  const buckets = board.asArray(summaryBlock?.[grain.value === "week" ? "weeks" : "days"]);
-  const overheadPerDay = board.asArray(asRecord(summaryBlock?.["overhead"])?.["perDay"]);
+  const buckets = board.has([TREND_BLOCK])
+    ? board.asArray(summaryBlock?.[grain.value === "week" ? "weeks" : "days"])
+    : [];
+  const overheadPerDay = board.has([MONEY_BLOCK])
+    ? board.asArray(asRecord(summaryBlock?.["overhead"])?.["perDay"])
+    : [];
   return buildCostChart({
     buckets,
     overheadPerDay,
@@ -200,7 +218,7 @@ const captionText = computed(() => {
  * disagree with the board it reads.
  */
 const providerBlock = computed<ProviderBlock>(() => {
-  const spend = asRecord(summary.value?.["spend"]);
+  const spend = board.has([TREND_BLOCK]) ? asRecord(summary.value?.["spend"]) : null;
   const stamp = board.data?.["generatedAt"];
   const clock = typeof stamp === "string" && stamp !== "" ? stamp : new Date();
   return providerBlockView(spend, clock);

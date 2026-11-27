@@ -22,6 +22,16 @@
   not send is never a zero here. Derived row fields (`isPriced`, the gate
   sum) are computed into view rows, never written back into `ledger[]`
   (Requirement 4.6).
+
+  The page is on `/api/live` (live-dashboard task 16): `index.ts` declares the
+  five blocks it draws from, the shell subscribes them, and each read below is
+  gated by `store.has(id)` rather than by "is there a board at all"
+  (Requirement 5.9). A block that has not arrived leaves its own section in
+  the empty state it already had - which is what the slow-lane
+  `money.by-project` needs: the rest of the page draws on the first paint, and
+  the spend distribution fills in when its frame lands. `sources.pricing` is
+  not a page block: `meta.shell` carries the whole `sources` root and the
+  shell always subscribes it.
 -->
 <template>
   <div v-if="pending" class="empty-state" data-money-pending>
@@ -207,6 +217,13 @@
 // `<volatile>` sentinel renders dashes and empty states, never an exception
 // (Requirement 4.5). Nothing is fetched here - the shell owns the read, and
 // the page is a pure function of the store.
+//
+// Presence, not content, is what the guards add on top of `null`-safety: a
+// block that has not arrived must not let a sibling's figure stand in for its
+// own, and the slow `money.by-project` must not hold the page back. Each read
+// below names the block whose `carries` (design's registry table) holds its
+// path, and `store.has(id)` decides whether that path is read at all
+// (Requirement 5.9).
 import { computed } from "vue";
 
 import { useAppState, asArray, asNumber } from "@/entities/app-state";
@@ -233,25 +250,66 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** The board: `null` before the first read, so the page has a quiet state. */
+/** The five blocks the page declares (`index.ts`), in registry order. */
+const PAGE_BLOCKS = [
+  "overview.money",
+  "overview.trend",
+  "projects.list",
+  "money.by-project",
+  "tasks.rows",
+] as const;
+
+/** Whether a block has arrived - boot or live (Requirement 5.9). */
+function arrived(id: string): boolean {
+  return board.has([id]);
+}
+
+/** The board: `null` before the first block, so the page has a quiet state. */
 const payload = computed<StatePayload | null>(() => board.data ?? null);
 
-/** `summary`, or `null` for a payload without one. */
+/** `summary`, or `null` for a board without one. */
 const summary = computed(() => asRecord(payload.value?.["summary"]));
+
+/**
+ * A `summary` path, only while the block whose `carries` names it has arrived
+ * (Requirement 5.9). A block that is still in flight leaves the path
+ * unreadable here, so the section prints the dash or the empty state it always
+ * printed for a number the payload does not carry.
+ */
+function carried(blockId: string, key: string): unknown {
+  return arrived(blockId) ? summary.value?.[key] : undefined;
+}
 
 /**
  * `summary.cost`. A missing or corrupt block reads as empty here (the legacy
  * `EMPTY_COST` rule): the page then shows dashes and the empty state instead
  * of throwing - a server older than the block is not an error.
  */
-const cost = computed(() => asRecord(summary.value?.["cost"]) ?? {});
-const overhead = computed(() => asRecord(summary.value?.["overhead"]) ?? {});
-const credits = computed(() => asRecord(summary.value?.["credits"]) ?? {});
-const moneyBlock = computed(() => asRecord(summary.value?.["money"]));
-const spendByProject = computed(() => asRecord(summary.value?.["spendByProject"]) ?? {});
+const cost = computed(() => asRecord(carried("overview.money", "cost")) ?? {});
+const overhead = computed(() => asRecord(carried("overview.money", "overhead")) ?? {});
+const credits = computed(() => asRecord(carried("overview.money", "credits")) ?? {});
+const moneyBlock = computed(() => asRecord(carried("overview.money", "money")));
+/**
+ * The slow lane's block. Until its frame lands the record is empty, which is
+ * the distribution's own empty state - the rest of the page is already drawn.
+ */
+const spendByProject = computed(
+  () => asRecord(carried("money.by-project", "spendByProject")) ?? {},
+);
 
-/** The quiet state before the first read; the legacy view simply stayed blank. */
-const pending = computed(() => payload.value === null);
+/** The task rows: `tasks.rows` carries the document's top-level `ledger`. */
+const ledgerRows = computed<unknown[]>(() =>
+  arrived("tasks.rows") ? asArray(payload.value?.["ledger"]) : [],
+);
+
+/** `sources` is carried whole by `meta.shell`, which the shell always subscribes. */
+const sources = computed(() => (arrived("meta.shell") ? asRecord(payload.value?.["sources"]) : null));
+
+/** The warnings of the page's blocks (and the shell's), as the store keeps them. */
+const warnings = computed(() => board.warnings(["meta.shell", ...PAGE_BLOCKS]));
+
+/** The quiet state before the first block; a live page no longer waits on `/api/state`. */
+const pending = computed(() => !PAGE_BLOCKS.some((id) => arrived(id)));
 const pendingText = computed(() => t("page.money.pending"));
 
 const rubUnit = computed(() => t("unit.rub"));
@@ -367,17 +425,15 @@ interface ValuationView {
 }
 
 const valuation = computed<ValuationView>(() => {
-  const warnings = asArray(payload.value?.["warnings"]);
-  const sources = asRecord(payload.value?.["sources"]);
-  const path =
-    typeof sources?.["pricing"] === "string" && sources["pricing"] !== ""
-      ? sources["pricing"]
-      : PRICING_FILE_HINT;
   const status = typeof credits.value["valuationStatus"] === "string" ? credits.value["valuationStatus"] : "missing";
+  const path =
+    typeof sources.value?.["pricing"] === "string" && sources.value["pricing"] !== ""
+      ? sources.value["pricing"]
+      : PRICING_FILE_HINT;
   const view: ValuationView = { line: null, kind: null, title: null, details: [] };
 
   if (status === "invalid") {
-    const problem = pricingInvalidWarning(warnings);
+    const problem = pricingInvalidWarning(warnings.value);
     view.kind = "problem";
     view.line =
       problem?.field !== null && problem !== null
@@ -696,7 +752,7 @@ function outcomeClass(outcome: string): string {
 const topRows = computed<TopRow[]>(() => {
   // Derived per row and never written back (Requirement 4.6): the priced flag
   // and the gate sum live in the view rows only.
-  const rows: TopRow[] = asArray(payload.value?.["ledger"]).flatMap((raw) => {
+  const rows: TopRow[] = ledgerRows.value.flatMap((raw) => {
     const row = asRecord(raw);
     if (row === null) return [];
     if ((asNumber(row["costReported"]) ?? 0) <= 0) return [];
@@ -750,7 +806,7 @@ interface SpecRow {
 }
 
 const specRows = computed<SpecRow[]>(() =>
-  asArray(summary.value?.["specs"]).flatMap((raw) => {
+  asArray(carried("projects.list", "specs")).flatMap((raw) => {
     const spec = asRecord(raw);
     if (spec === null) return [];
     return [

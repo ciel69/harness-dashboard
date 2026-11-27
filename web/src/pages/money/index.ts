@@ -1,4 +1,5 @@
-// The «Деньги» page slice (frontend-vue item 20).
+// The «Деньги» page slice (frontend-vue item 20), on `/api/live` since
+// live-dashboard task 16.
 //
 // `route` is the declaration the app's collector reads (`app/router.ts`): the
 // shape is the collector's `PageRoute`, spelled structurally - a page may not
@@ -7,6 +8,24 @@
 //
 // The tab label reuses the legacy dictionary's `tab.money`: the ported pages
 // read the ported table, and a second "Money" sentence would be a fork of it.
+//
+// `blocks` is the page's declaration that it reads `/api/live` (requirement
+// 5.1): the shell subscribes `meta.shell` plus these five ids, and no
+// `/api/state` request is made for this route. The ids and the paths they
+// carry are the registry's own (`design.md`, "Реестр блоков"): the hero and
+// the KPI section read `overview.money`, the charts `overview.trend`, the
+// spec table `projects.list`, the top-10 `tasks.rows`, and the spend
+// distribution the slow-lane `money.by-project` - the one block that arrives
+// after the page has already drawn.
+
+/** The five blocks the page reads, in registry order. */
+export const MONEY_BLOCKS = [
+  "overview.money",
+  "overview.trend",
+  "projects.list",
+  "money.by-project",
+  "tasks.rows",
+] as const;
 
 export const route = {
   path: "/money",
@@ -14,6 +33,7 @@ export const route = {
   /** Tab position: the legacy strip order is overview, tasks, money, ... */
   order: 30,
   labelKey: "tab.money",
-} as const;
+  blocks: [...MONEY_BLOCKS],
+};
 
 export { default as component } from "./MoneyPage.vue";

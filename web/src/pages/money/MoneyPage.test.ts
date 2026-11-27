@@ -1,28 +1,32 @@
-// Owner test for the «Деньги» page (frontend-vue item 20): the golden board
-// rendered end to end, every acceptance negative, and the informer rule.
+// Owner test for the «Деньги» page on `/api/live` (live-dashboard task 16):
+// the golden board rendered end to end from block frames, every acceptance
+// negative, and the slow lane's arrival rule.
 //
-// The board is seeded into the real store (the page is a pure function of
-// it), and everything downstream - the guards, `entities/money`, the real
-// ECharts instance behind `BaseChart` - runs for real, so "the same instance
-// and exactly one `setOption`" is an observation of the live chart. The
-// catalogues are registered the way the app's single loader registers them
-// (the legacy table plus every slice), collected here with the same glob
-// because a page test may not import from the `app` layer above it.
+// The board is seeded the way the shell seeds it - `applyBoot` with the page's
+// five blocks plus `meta.shell`, not `fetchState` (requirement 7.2) - and
+// everything downstream (the guards, `entities/money`, the real ECharts
+// instance behind `BaseChart`) runs for real, so "the same instance and
+// exactly one `setOption`" is an observation of the live chart. The catalogues
+// are registered the way the app's single loader registers them (the legacy
+// table plus every slice), collected here with the same glob because a page
+// test may not import from the `app` layer above it.
 //
 // One `it` per acceptance sentence:
 //
 //   * the golden board renders its key numbers, formatted as the legacy
-//     formatted them, with the KPI empty state that is the golden's own
-//     truth (no task is priced there) and the reconciliation line byte for
-//     byte;
+//     formatted them, with the KPI empty state that is the golden's own truth
+//     (no task is priced there) and the reconciliation line byte for byte;
+//   * the slow `money.by-project` is not on the first paint: the rest of the
+//     page draws and the project block shows its own empty state, which then
+//     fills in from the frame (requirement 7.4/7.6);
 //   * `summary.spend.providers = []` reads "provider: not measured" (ru:
 //     «провайдер: не измерено») - the words, never a zero;
-//   * a missing `summary.cost` renders dashes and empty states, never a
-//     `NaN`, `undefined` or an exception - and a cost block that prices
-//     tasks brings the three role cards back;
-//   * a `summary.cost` change through the store re-feeds the SAME ECharts
-//     instance exactly once, and the grain switch does the same;
-//   * the page has a quiet state before the first read.
+//   * a missing `overview.money` renders dashes and empty states, never a
+//     `NaN`, `undefined` or an exception - and a cost block that prices tasks
+//     brings the three role cards back;
+//   * a live frame re-feeds the SAME ECharts instance exactly once, and the
+//     grain switch does the same;
+//   * the page has a quiet state before its first block.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
@@ -31,6 +35,7 @@ import { createPinia, setActivePinia, type Pinia } from "pinia";
 
 import { useAppState } from "@/entities/app-state";
 import type { StatePayload } from "@/entities/app-state";
+import type { Boot } from "@/shared/api";
 import { registerMessages, setLanguage } from "@/shared/i18n";
 import type { EChartsType } from "@/shared/ui/chart";
 import { CostChart } from "@/widgets/money-charts";
@@ -40,6 +45,9 @@ import MoneyPage from "./MoneyPage.vue";
 
 /** The golden board, parsed once: 200 KB of JSON is data here, not a type. */
 const golden = JSON.parse(goldenRaw) as StatePayload;
+
+/** A board as a mutable record (the golden is one; so is every variant). */
+type Board = Record<string, unknown>;
 
 /** Every catalogue file under `web/src`, as Vite sees it: the same union the
  *  app's single loader registers in production (legacy table and slices). */
@@ -62,15 +70,81 @@ for (const [file, module] of Object.entries(CATALOGUES).sort(([left], [right]) =
   if (locale !== null) registerMessages(locale, module.default);
 }
 
+/** The board's `summary`, as a record. */
+function summaryOf(board: Board): Board {
+  return { ...((board["summary"] as Board | undefined) ?? {}) };
+}
+
+/** One slice of the board's `summary`, as a block's `data` would carry it. */
+function slice(board: Board, keys: readonly string[]): Board {
+  const summary = summaryOf(board);
+  const out: Board = {};
+  for (const key of keys) if (key in summary) out[key] = summary[key];
+  return { summary: out };
+}
+
+/**
+ * The page's five blocks plus `meta.shell`, each carrying the paths the
+ * design's registry table gives it (`design.md`, "Реестр блоков").
+ */
+function bootOf(board: Board | null): Boot | null {
+  if (board === null) return null;
+  const at = "2026-11-20T12:00:00Z";
+  const summary = summaryOf(board);
+  const build = "build" in summary ? { summary: { build: summary["build"] } } : {};
+  const blocks: Boot["blocks"] = {
+    "meta.shell": {
+      revision: 1,
+      at,
+      stale: false,
+      data: { ...build, allowRun: board["allowRun"] ?? false, sources: board["sources"] ?? {} },
+    },
+    "overview.money": {
+      revision: 2,
+      at,
+      stale: false,
+      data: slice(board, ["money", "credits", "cost", "overhead"]),
+    },
+    "overview.trend": {
+      revision: 3,
+      at,
+      stale: false,
+      data: slice(board, ["days", "weeks", "spend"]),
+    },
+    "projects.list": { revision: 4, at, stale: false, data: slice(board, ["specs", "projects"]) },
+    "money.by-project": {
+      revision: 5,
+      at,
+      stale: false,
+      data: slice(board, ["spendByProject"]),
+    },
+    "tasks.rows": {
+      revision: 6,
+      at,
+      stale: false,
+      data: { ledger: board["ledger"] ?? [] },
+    },
+  };
+  return { v: 1, builtAt: at, stale: false, blocks };
+}
+
 /** The mounted wrappers `afterEach` unmounts, so no store outlives a test. */
 const mounted: VueWrapper[] = [];
 
-/** A fresh store holding `payload`, and the page mounted over it. */
-function mountMoney(payload: StatePayload | null): VueWrapper {
+/**
+ * A fresh store seeded from block frames (the shell's boot path), and the page
+ * mounted over it. `skip` names the blocks the harness leaves out, which is
+ * how a not-yet-arrived block is spelled here.
+ */
+function mountMoney(board: Board | null, skip: readonly string[] = []): VueWrapper {
   const pinia: Pinia = createPinia();
   setActivePinia(pinia);
-  const board = useAppState();
-  if (payload !== null) board.data = payload;
+  const store = useAppState();
+  const boot = bootOf(board);
+  if (boot !== null) {
+    for (const id of skip) delete boot.blocks[id];
+    store.applyBoot(boot);
+  }
   const wrapper = mount(MoneyPage, {
     props: { chartSize: { width: 640, height: 240 } },
     global: { plugins: [pinia] },
@@ -92,8 +166,8 @@ function costChartOf(wrapper: VueWrapper): EChartsType | null {
 }
 
 /** The store behind a mounted page: `setActivePinia` in `mountMoney` left it
- *  current, so the patches the acceptance drives "through the store" go to
- *  the very store the page is reading. */
+ *  current, so the frames the acceptance drives go to the very store the page
+ *  is reading. */
 function boardOf(): ReturnType<typeof useAppState> {
   return useAppState();
 }
@@ -103,7 +177,7 @@ afterEach(() => {
   setLanguage("en");
 });
 
-describe("the golden board", () => {
+describe("the golden board, from block frames", () => {
   it("renders the key numbers, the empty KPI state and the reconciliation line", async () => {
     const wrapper = mountMoney(golden);
     await settle();
@@ -170,12 +244,53 @@ describe("the golden board", () => {
     expect(provider).toContain("DeepSeek: attributed 0.00 \u20bd \u00b7 balance 17.62 $");
     expect(provider).toContain("total: provider 18.40 \u20bd + 1 without a daily figure");
   });
+
+  it("draws the rest of the page while the slow money.by-project is still in flight", async () => {
+    // The slow lane's block is the one left out: the distribution keeps its
+    // own empty state, everything else is already on screen (requirement 7.4).
+    const wrapper = mountMoney(golden, ["money.by-project"]);
+    await settle();
+
+    const section = wrapper
+      .findAll("section.panel")
+      .find((panel) => panel.find("h2").text() === "Spend by project");
+    expect(section).toBeDefined();
+    expect(section!.find(".empty-cell").text()).toBe("No sessions priced by project yet.");
+    expect(section!.find("[data-projects-table]").exists()).toBe(false);
+    expect(wrapper.find("[data-projects-count]").exists()).toBe(false);
+    expect(wrapper.find("[data-projects-alloc]").exists()).toBe(false);
+
+    // The rest of the page: hero, specs table, the chart's own empty sentence.
+    expect(wrapper.find("[data-money-hero]").find(".kpi-value").text()).toContain("862.48");
+    expect(wrapper.find("[data-specs-table]").exists()).toBe(true);
+    expect(wrapper.find("[data-widget=\"money-cost\"] .empty-state--empty").exists()).toBe(true);
+  });
+
+  it("fills the distribution in when the money.by-project frame lands", async () => {
+    const wrapper = mountMoney(golden, ["money.by-project"]);
+    await settle();
+    expect(wrapper.find("[data-projects-table]").exists()).toBe(false);
+
+    // The live path: the slow block's own frame, carrying its one path.
+    const summary = summaryOf(golden as Board);
+    boardOf().applyBlock({
+      type: "block",
+      block: "money.by-project",
+      revision: 41,
+      at: "2026-11-20T12:05:00Z",
+      data: { summary: { spendByProject: summary["spendByProject"] } },
+    });
+    await settle();
+
+    expect(wrapper.find("[data-projects-count]").text()).toBe("4 project(s)");
+    expect(wrapper.find("[data-projects-table]").findAll("tbody tr")).toHaveLength(4);
+  });
 });
 
 describe("the acceptance negatives", () => {
   it("reads the words, never a zero, when the provider list is empty", async () => {
-    const summary = golden.summary as Record<string, unknown>;
-    const spend = { ...(summary.spend as Record<string, unknown>), providers: [] };
+    const summary = golden.summary as Board;
+    const spend = { ...(summary.spend as Board), providers: [] };
     const wrapper = mountMoney({ ...golden, summary: { ...summary, spend } });
     await settle();
 
@@ -190,16 +305,14 @@ describe("the acceptance negatives", () => {
     expect(wrapper.find("[data-provider-block]").text()).toBe("\u043f\u0440\u043e\u0432\u0430\u0439\u0434\u0435\u0440: \u043d\u0435 \u0438\u0437\u043c\u0435\u0440\u0435\u043d\u043e");
   });
 
-  it("renders dashes and empty states when summary.cost is missing", async () => {
-    const summary = { ...(golden.summary as Record<string, unknown>) };
-    delete summary.cost;
-    const wrapper = mountMoney({ ...golden, summary });
+  it("renders dashes and empty states when the overview.money block is missing", async () => {
+    const wrapper = mountMoney(golden, ["overview.money"]);
     await settle();
 
     // No exception, no NaN, no undefined: the rest of the page stays alive.
     expect(wrapper.text()).not.toContain("NaN");
     expect(wrapper.text()).not.toContain("undefined");
-    expect(wrapper.find("[data-money-hero]").text()).toContain("862.48"); // summary.money survived
+    expect(wrapper.find("[data-money-hero]").find(".kpi-value").text()).toBe("\u2014");
     expect(wrapper.find("[data-money-kpis]").text()).toContain("No prices collected yet");
     expect(wrapper.find("[data-widget=\"money-cost\"] .empty-state--empty").exists()).toBe(true);
     expect(wrapper.find("[data-projects-table]").exists()).toBe(true);
@@ -208,7 +321,7 @@ describe("the acceptance negatives", () => {
 
   it("shows the three role cards when the cost block prices tasks", async () => {
     const summary = {
-      ...(golden.summary as Record<string, unknown>),
+      ...(golden.summary as Board),
       cost: {
         pricedTasks: 3,
         tasksWithCostField: 3,
@@ -240,9 +353,9 @@ describe("the acceptance negatives", () => {
 
 describe("the informer rule over the store", () => {
   /** A board whose day buckets carry priced work, so a chart exists. */
-  function pricedBoard(): StatePayload {
-    const summary = golden.summary as Record<string, unknown>;
-    const day = (date: string, cost: number, gate: number): Record<string, unknown> => ({
+  function pricedBoard(): Board {
+    const summary = golden.summary as Board;
+    const day = (date: string, cost: number, gate: number): Board => ({
       key: date.slice(8),
       start: date,
       end: date,
@@ -277,7 +390,7 @@ describe("the informer rule over the store", () => {
     };
   }
 
-  it("re-feeds the same instance exactly once when summary.cost changes", async () => {
+  it("re-feeds the same instance exactly once when a block frame moves summary.cost", async () => {
     const wrapper = mountMoney(pricedBoard());
     await settle();
 
@@ -290,16 +403,19 @@ describe("the informer rule over the store", () => {
     expect(series.map((entry) => entry.name)).toEqual(["work", "gates", "\u20bd per merged task"]);
     expect(series[0].data).toEqual([10, 5]);
 
-    // The patch the acceptance names, driven through the store.
-    const board = boardOf();
-    const summary = board.data!.summary as Record<string, unknown>;
-    board.data = {
-      ...board.data!,
-      summary: { ...summary, cost: { ...(summary.cost as object), totalRub: 42 } },
-    };
+    // The patch the acceptance names, as the socket delivers it: one
+    // `overview.money` frame carrying the moved cost block.
+    const summary = summaryOf(pricedBoard());
+    boardOf().applyBlock({
+      type: "block",
+      block: "overview.money",
+      revision: 42,
+      at: "2026-11-20T12:05:00Z",
+      data: { summary: { cost: { ...(summary.cost as Board), totalRub: 42 } } },
+    });
     await settle();
 
-    // Same instance, one feed - and the page itself moved with the section.
+    // Same instance, one feed - and the page itself moved with the frame.
     expect(costChartOf(wrapper)).toBe(before!);
     expect(setOption).toHaveBeenCalledTimes(1);
     expect(setOption).toHaveBeenLastCalledWith(expect.anything(), {
@@ -331,7 +447,7 @@ describe("the informer rule over the store", () => {
 });
 
 describe("the quiet state", () => {
-  it("has a pending sentence before the first read, and nothing else", () => {
+  it("has a pending sentence before its first block, and nothing else", () => {
     const wrapper = mountMoney(null);
     expect(wrapper.find("[data-money-pending]").text()).toBe("Reading the board\u2026");
     expect(wrapper.find("[data-money-hero]").exists()).toBe(false);
