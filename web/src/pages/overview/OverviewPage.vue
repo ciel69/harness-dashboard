@@ -151,6 +151,8 @@ function figure(value: unknown): number | null {
 }
 
 const summary = computed(summaryOf);
+/** The warnings the opened page's blocks carry (the shell's union, requirement 5.4). */
+const blockWarnings = computed<string[]>(() => store.warnings(Object.keys(store.blockStates)));
 const counts = computed(() => blockOf(summary.value?.["counts"]));
 const work = computed(() => blockOf(summary.value?.["workP90"]));
 const fix = computed(() => blockOf(summary.value?.["fixShare"]));
@@ -376,7 +378,7 @@ const heroLines = computed(() => {
     lines.push({ cls: "is-estimate", text: t("money.heroUpper", { value: money(upperBoundRub) }) });
   }
 
-  const view = valuationView(credits.value, store.data?.["warnings"]);
+  const view = valuationView(credits.value, blockWarnings.value);
   if (view.line !== null) {
     lines.push({
       cls: view.kind === "problem" ? "is-problem" : "is-estimate",
@@ -396,7 +398,7 @@ const heroRecon = computed(() =>
 const heroDetails = computed(() => {
   const unlinkedRub = overhead.value === null ? null : finiteRub(overhead.value["totalRub"]);
   const details = unlinkedRub !== null ? [t("money.overheadTitle")] : [];
-  return [...details, ...valuationView(credits.value, store.data?.["warnings"]).details];
+  return [...details, ...valuationView(credits.value, blockWarnings.value).details];
 });
 
 /* ------------------------------------------------------------------ *

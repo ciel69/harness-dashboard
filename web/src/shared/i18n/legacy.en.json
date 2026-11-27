@@ -5,6 +5,7 @@
   "action.noEvals": "No eval baseline. Record one lab run with -Live -Record, then prove the check with -Control.",
   "action.proposed": "{n} proposed rule(s) await a lab probe and an adoption date.",
   "action.workRed": "Work p90 is {value} min against a 30 min limit: split the next task before dispatch instead of extending the box.",
+  "app.bootStale": "Showing the page painted from the server's cached blocks ({age} s old). The live data is catching up.",
   "app.copied": "copied",
   "app.copy": "copy",
   "app.dot.error": "request failed",

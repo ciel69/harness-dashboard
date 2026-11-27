@@ -62,8 +62,14 @@ const props = defineProps<EfficiencyTrendProps>();
 
 const store = useAppState();
 
+/** The block that carries `summary.efficiency`'s series and the day axis. */
+const TREND_BLOCK = "overview.trend";
+
 /** The `summary` block as a record, or null. */
 function summaryOf(): Record<string, unknown> | null {
+  // `store.has` is the page's presence test (requirement 5.9): until the block
+  // arrives the panel draws its own empty state, not a half-board.
+  if (!store.has([TREND_BLOCK])) return null;
   const summary = store.data?.["summary"];
   return summary !== null && typeof summary === "object" ? (summary as Record<string, unknown>) : null;
 }
