@@ -10,13 +10,13 @@ _Tests: mvp_
 
 ## Tasks
 
-- [~] 1. Сессии Kiro в ingest (волна 0)
+- [x] 1. Сессии Kiro в ingest (волна 0)
   - Файлы: `harness/journal_writer/backfill.py`, `harness/sources/runtimes/kiro.py`, `tests/test_ingest.py`.
   - Строка сессии по таблице design: `id='kiro:<id>'`, `runtime='kiro'`, `models_json=[modelId]`, `purpose` из `title`, `origin` из join, `started_at`/`ended_at`; ключ идемпотентности `runtime:session_id`; warning `kiro-store-missing` при отсутствии стора.
   - Проверка: фикстура с двумя сессиями даёт две строки, у обеих `session_id` — голый id (без `kiro:`), `id` — с префиксом; повторный ingest **не увеличивает число строк**; отсутствие стора не падает.
   - _Requirements: 1.1, 1.2, 1.6, 1.8_
 
-- [ ] 2. Роль, кредиты и слияние `attrs_json` (волна 1)
+- [~] 2. Роль, кредиты и слияние `attrs_json` (волна 1)
   - Файлы: `harness/sources/runtimes/kiro.py`, `harness/journal_writer/tables.py`, `harness/journal_writer/backfill.py`, `tests/test_adapter_kiro.py`, `tests/test_ingest.py`.
   - `agent`/`role` из маркера с `agentSource='marker'` (без маркера — `agentMode`, `role=NULL`); `credits` из `creditSplit.main` с фолбэком на сумму `usage_summary`; `credit_kind` из `_kiro_events.credits`; `attrs_json` — слияние по ключам; инкрементальность по `lastModifiedAt` в `attrs_json.kiroModifiedAt`.
   - Проверка: «с маркером» и «без маркера» дают разные `agentSource` и `role`; тест «чужой ключ выжил после ingest»; изменённый `messages.jsonl` перечитывается, неизменённый — `updated_at` строки не меняется (пропуск по `kiroModifiedAt`).
