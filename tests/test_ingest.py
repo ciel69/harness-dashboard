@@ -1287,6 +1287,76 @@ class KiroSpansTests(unittest.TestCase):
         self.assertEqual(written - {"span_id"}, set(schema.COLUMNS["spans"]),
                          "a span column the statement omits keeps the previous row's value")
 
+class KiroBackfillWiringTests(unittest.TestCase):
+    """`telemetry_wiring.backfill_kiro`: the Kiro half the timer never called.
+
+    `metrics-kiro-ingest` 1-4 built `plan_with_warnings` + `apply_plan`, and nothing
+    on the 15-minute timer called them, so a fresh machine's journal never saw a Kiro
+    row and the store's turns never became spans. The wiring is one function; this is
+    its owner test: two session rows (with `runtime='kiro'`) plus their spans from a
+    temp store, and a second call adding none.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-wiring-")
+        self.journal = _make_journal(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def spans(self):
+        """Every `runtime='kiro'` span row, as `(kind, session_id)` pairs."""
+        conn = sqlite3.connect(self.journal)
+        try:
+            return conn.execute(
+                "SELECT kind, session_id FROM spans WHERE runtime = 'kiro'").fetchall()
+        finally:
+            conn.close()
+
+    def test_two_sessions_and_their_spans_from_a_temp_store(self):
+        """One call writes both rows (`runtime='kiro'`) and the turns beside them."""
+        from harness.telemetry_wiring import backfill_kiro
+
+        result = backfill_kiro(self.journal, kiro_root=KIRO_FIXTURES)
+
+        self.assertNotIn("problems", result, result)
+        self.assertEqual(result["sessions"], 2, "one row per fixture session")
+        self.assertGreater(result["spans"], 0, "the store's turns became spans")
+        rows = _kiro_rows(self.journal)
+        self.assertEqual(len(rows), 2)
+        for row in rows.values():
+            self.assertEqual(row["runtime"], "kiro", "the writer's own runtime column")
+        self.assertTrue(self.spans(), "no span carries runtime='kiro'")
+        self.assertEqual({session for _kind, session in self.spans()}, set(rows),
+                         "every span names a session this pass wrote")
+
+    def test_a_second_call_adds_no_row(self):
+        """Incremental by `kiroModifiedAt`: the same two rows, the same spans."""
+        from harness.telemetry_wiring import backfill_kiro
+
+        backfill_kiro(self.journal, kiro_root=KIRO_FIXTURES)
+        sessions_before = _session_count(self.journal)
+        spans_before = self.spans()
+
+        second = backfill_kiro(self.journal, kiro_root=KIRO_FIXTURES)
+
+        self.assertNotIn("problems", second, second)
+        self.assertEqual(second["sessions"], 0, "an unchanged store is not re-planned")
+        self.assertEqual(second["spans"], 0, "and restates no span")
+        self.assertEqual(_session_count(self.journal), sessions_before, "no row added")
+        self.assertEqual(sorted(self.spans()), sorted(spans_before), "no span added")
+
+    def test_a_missing_store_is_a_warning_not_a_problem(self):
+        """A store that is not there is `kiro-store-missing`; the call still returns."""
+        from harness.telemetry_wiring import backfill_kiro
+
+        result = backfill_kiro(self.journal, kiro_root=os.path.join(self.tmp, "gone"))
+
+        self.assertNotIn("problems", result, result)
+        self.assertEqual(result["sessions"], 0)
+        self.assertEqual(result["warnings"], ["kiro-store-missing"])
+        self.assertEqual(_session_count(self.journal), 0, "nothing was written")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
