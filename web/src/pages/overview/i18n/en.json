@@ -1,1 +1,6 @@
-{}
+{
+  "overview.perMergeSpecSub": "full price of the specs over {n} merged task(s)",
+  "overview.perMergeSpecTitle": "The full price of the specs - tasks, the credit estimate and the conductor - divided by the merged tasks. An estimate: shown only when every spec's total is complete.",
+  "overview.perMergeSpecUnknown": "Not computed: a spec's total is incomplete or nothing is merged yet.",
+  "overview.specBudgetParts": "tasks {tasks} ({tasksSource}) · credits {credits} ({creditsSource}) · conductor {conductor} ({conductorSource})"
+}

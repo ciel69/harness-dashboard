@@ -12,6 +12,9 @@
 export { finiteRub, reconciliationLine } from "./lib/reconciliation";
 export type { ReconciliationBlock } from "./lib/reconciliation";
 
+export { specBudgetView } from "./lib/spec-budget";
+export type { SpecBudgetView } from "./lib/spec-budget";
+
 export {
   providerBlockView,
   providerLineView,

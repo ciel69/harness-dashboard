@@ -124,6 +124,7 @@ function bootOf(board: Board | null): Boot | null {
       stale: false,
       data: { ledger: board["ledger"] ?? [] },
     },
+    "budget.summary": { revision: 7, at, stale: false, data: slice(board, ["specBudget"]) },
   };
   return { v: 1, builtAt: at, stale: false, blocks };
 }
@@ -348,6 +349,28 @@ describe("the acceptance negatives", () => {
     expect(wrapper.find("[data-roles-caption]").text()).toContain("priced 3 of 3 ledger rows");
     // The credits note is back, with the golden's own credits figure.
     expect(wrapper.find("[data-money-note]").text()).toContain("Kiro credits: 2.75 cr");
+  });
+
+  it("sums the three parts from budget.summary, with the dash for an unknown one and the mark for an incomplete total", async () => {
+    // The golden's one item is incomplete: the conductor was never marked.
+    const wrapper = mountMoney(golden);
+    await settle();
+    const part = (name: string) => wrapper.find(`[data-spec-total-part="${name}"]`);
+    expect(part("conductor").find(".kpi-value").text()).toBe("\u2014");
+    expect(part("tasks").find(".kpi-sub").text()).toBe("ledger");
+    expect(part("total").find(".kpi-value").text()).toBe("\u2248 0.00\u20bd");
+    expect(part("total").find(".kpi-sub").text()).toBe("at least: a part is not known yet");
+
+    // A complete item prints the plain total; without the block there is no section.
+    const complete = (golden.summary as Board)["specBudget"] as Board;
+    const item = { ...((complete["items"] as Board[])[0]), conductorRub: 2, totalRub: 6, tasksRub: 3, tasksCreditsRub: 1, totalComplete: true };
+    const full = mountMoney({
+      ...golden,
+      summary: { ...(golden.summary as Board), specBudget: { items: [item], totals: { tasksRub: 3, tasksCreditsRub: 1, conductorRub: 2, totalRub: 6 } } },
+    });
+    await settle();
+    expect(full.find('[data-spec-total-part="total"] .kpi-value').text()).toBe("6.00\u20bd");
+    expect(mountMoney(golden, ["budget.summary"]).find("[data-spec-total]").exists()).toBe(false);
   });
 });
 

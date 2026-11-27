@@ -16,15 +16,17 @@
 // the KPI section read `overview.money`, the charts `overview.trend`, the
 // spec table `projects.list`, the top-10 `tasks.rows`, and the spend
 // distribution the slow-lane `money.by-project` - the one block that arrives
-// after the page has already drawn.
+// after the page has already drawn. `budget.summary` carries
+// `summary.specBudget`, the summary block "итог по трём частям" reads.
 
-/** The five blocks the page reads, in registry order. */
+/** The six blocks the page reads, in registry order. */
 export const MONEY_BLOCKS = [
   "overview.money",
   "overview.trend",
   "projects.list",
   "money.by-project",
   "tasks.rows",
+  "budget.summary",
 ] as const;
 
 export const route = {

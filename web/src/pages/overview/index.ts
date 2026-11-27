@@ -7,14 +7,16 @@
 // registration.
 //
 // `blocks` (live-dashboard task 5) is the page's declaration that it reads
-// `/api/live`: the shell subscribes `meta.shell` plus these six blocks, and
+// `/api/live`: the shell subscribes `meta.shell` plus these blocks, and
 // makes no snapshot request for this route (requirement 5.1/6.2). The ids
 // are the registry's own (`harness/app/blocks/collectors/overview.py`), one per
-// widget group the page draws.
+// widget group the page draws. `budget.summary` is the one id outside that
+// family: it carries `summary.specBudget`, the full price of the specs, which
+// the "per merged task" card and the efficiency stat divide by the merges.
 
 import type { Component } from "vue";
 
-/** The six `overview.*` blocks the page reads, in registry order. */
+/** The six `overview.*` blocks the page reads, plus `budget.summary`, in registry order. */
 export const OVERVIEW_BLOCKS = [
   "overview.kpi",
   "overview.violations",
@@ -22,6 +24,7 @@ export const OVERVIEW_BLOCKS = [
   "overview.specs",
   "overview.trend",
   "overview.activity",
+  "budget.summary",
 ] as const;
 
 /** The tab: first in the strip, addressed as the fallback by the router. */

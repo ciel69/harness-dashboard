@@ -1,3 +1,10 @@
 {
-  "page.money.pending": "Читаем доску…"
+  "page.money.pending": "Читаем доску…",
+  "money.specTotalCaption": "Итог по трём частям: сколько стоят спеки - задачи, оценка кредитов, кондуктор",
+  "money.specTotal.tasks": "Задачи",
+  "money.specTotal.credits": "Кредиты (оценка)",
+  "money.specTotal.conductor": "Кондуктор",
+  "money.specTotal.total": "Итого",
+  "money.specTotalComplete": "известны все три части",
+  "money.specTotalIncomplete": "не меньше: какая-то часть ещё неизвестна"
 }

@@ -1,3 +1,10 @@
 {
-  "page.money.pending": "Reading the board…"
+  "page.money.pending": "Reading the board…",
+  "money.specTotalCaption": "Total of the three parts: what the specs cost - tasks, credit estimate, conductor",
+  "money.specTotal.tasks": "Tasks",
+  "money.specTotal.credits": "Credits (estimate)",
+  "money.specTotal.conductor": "Conductor",
+  "money.specTotal.total": "Total",
+  "money.specTotalComplete": "all three parts known",
+  "money.specTotalIncomplete": "at least: a part is not known yet"
 }
