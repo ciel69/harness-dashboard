@@ -50,6 +50,16 @@ HISTORY_FIELDS = (
     "minutesToFirstGate", "minutesTotal", "tzUnknown",
 )
 
+# The `sessions` columns the two sections of the metrics publish need (design,
+# `summary.kiro`): one read of that table, named here so the section never reads
+# a column the reader forgot to select. A version 1 journal has no such table and
+# answers an empty list instead of failing.
+SESSION_COLUMNS = (
+    "id", "runtime", "session_id", "models_json", "purpose", "credits",
+    "credit_kind", "started_at", "ended_at", "dispatch_id", "agent", "role",
+    "origin", "attrs_json",
+)
+
 
 def db_problem(code, detail, path=""):
     """One journal problem: `db-unreadable` for a failed read, `journal-absent`."""
@@ -282,6 +292,39 @@ def load_db_state(path, orca_keys=None, file_rows=None, now=None, violations_of=
                               "judgements": judgements,
                               "warning": None, "historyFromFiles": borrowed},
                         present=True)
+
+
+def read_journal_sessions(path):
+    """The journal's `sessions` rows, for the two sections that read them.
+
+    `.opencode/specs/metrics-sections/design.md` (`summary.kiro`, the
+    `journal_sessions` paragraph): the `sessions` table is the same file
+    `load_db_state` already opens `mode=ro`, so this is one read of that table and
+    nothing else - no tasks, no money, no claims. The columns are exactly the ones
+    the later sections need (`id`, `runtime`, `session_id`, `models_json`,
+    `purpose`, `credits`, `credit_kind`, `started_at`, `ended_at`, `dispatch_id`,
+    `agent`, `role`, `origin`, `attrs_json`); a version 1 journal has no `sessions`
+    table and answers an empty list, not an error.
+
+    Returns `{"sessions": [...], "warnings": [...]}` - one row per session as its
+    own column dict, and the rendered problems that turned a read into a warning
+    (a file that will not open, a table a read failed on). Missing file and empty
+    table are the empty state with no warning.
+    """
+    warnings = []
+    conn = open_db(path)
+    if conn is None:
+        return {"sessions": [], "warnings": warnings}
+    try:
+        rows = db_rows_if_present(
+            conn, "sessions",
+            "SELECT %s FROM sessions ORDER BY id" % ", ".join(SESSION_COLUMNS))
+    except sqlite3.Error as exc:
+        warnings.append(db_problem("db-unreadable", "db-unreadable: %s" % exc, path).render())
+        rows = []
+    finally:
+        conn.close()
+    return {"sessions": rows, "warnings": warnings}
 
 
 def _borrow_from_files(rows, file_rows, violations_of):
