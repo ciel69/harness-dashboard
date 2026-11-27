@@ -196,14 +196,26 @@ class Reads:
 
     def read(self, label):
         """`ReadResult` for `label`: one execution per (fingerprint, bucket) key."""
+        return self.stamped(label)[1]
+
+    def stamped(self, label):
+        """`(key, ReadResult)` for `label`, paying for one fingerprint.
+
+        The key is what `derived` needs in order to say "this value is the one
+        those labels make", and a caller that reads a label once and then asks
+        for a derived value over it must not fingerprint the same source twice -
+        `_compute("journal")` alone opens the journal database. One call, one
+        key, one read: the value and the key it was stored under are the same
+        fact, so they leave together.
+        """
         key = (self.fingerprint(label), self._bucket_of(label))
         with self._label_lock(label):
             cached = self._memo.get(label)
             if cached is not None and cached[0] == key:
-                return cached[1]
+                return key, cached[1]
             result = self._compute(label)
             self._memo[label] = (key, result)
-            return result
+            return key, result
 
     def _bucket_of(self, label):
         """The clock bucket a read's key needs, or `None` for a clock-free read."""
@@ -260,10 +272,23 @@ class Reads:
 
     # -- derived values ----------------------------------------------------- #
 
-    def derived(self, name, view=None):
-        """`DERIVED[name]`'s value, cached against the fingerprints of its `needs`."""
+    def derived(self, name, view=None, key=None):
+        """`DERIVED[name]`'s value, cached against the fingerprints of its `needs`.
+
+        `key` is the caller's own key for the same fact - a `GuardedReads` that
+        already holds each label's fingerprint hands it in, so a build
+        fingerprints a source once instead of once per derived value. When it is
+        `None` the key is taken here, with the same shape.
+
+        The key is the labels' **own** fingerprints, never their clock bucket:
+        the request clock is not a source. A minute or a day passing must reuse
+        the value a source change produced (requirements 3.4/9.4: a clock tick
+        rebuilds a block but frames nothing), and the first rebuild after a real
+        change re-reads `now` and moves the window with the data.
+        """
         entry = _derived_table()[name]
-        key = tuple(self.fingerprint(label) for label in entry["needs"])
+        if key is None:
+            key = tuple(self.fingerprint(label) for label in entry["needs"])
         cached = self._derived.get(name)
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -274,14 +299,20 @@ class Reads:
 
     # -- snapshots ---------------------------------------------------------- #
 
-    def snapshot(self, labels):
-        """A `Snapshot` filled from exactly `labels`; every other field is empty."""
+    def snapshot(self, labels, read=None):
+        """A `Snapshot` filled from exactly `labels`; every other field is empty.
+
+        `read` is the label reader to fill it from (a build's guarded view, so a
+        snapshot and the collector body share one read of each label); the
+        default is this object's own `read`.
+        """
+        read = read or self.read
         wanted = set(labels or ())
         data, problems = {}, []
         for label in LABELS:
             if label not in wanted:
                 continue
-            result = self.read(label)
+            result = read(label)
             data[label] = result.data
             problems.append({"name": label, "data": result.data,
                              "problems": list(result.problems)})

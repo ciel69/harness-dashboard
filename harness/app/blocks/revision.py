@@ -14,8 +14,10 @@ Two things distinguish a block revision from the old `/api/state` one:
   revision read: a field computed from the clock (`lagSeconds`,
   `claim.minutesSinceStart`) or read from a file other processes append to
   (`summary.logs.*`) moves without the data moving, so it must not move the
-  number. A masked field still travels with the next frame - it simply does not
-  by itself make one.
+  number. `BLOCK_MASKS` adds the paths only a *block* revision may ignore (a
+  calendar whose edges are the clock - requirement 9.4) because the legacy
+  `/api/state` revision has a golden. A masked field still travels with the
+  next frame - it simply does not by itself make one.
 * **It is 53 bits.** `0 <= r < 2^53` is `Number.MAX_SAFE_INTEGER`, so a JS client
   compares it exactly. `service.revision_of` keeps its 64-bit form for
   `/api/state`; `block_revision` reuses its canonical fold and its root fold and
@@ -39,6 +41,25 @@ MAX_REVISION = (1 << 53) - 1
 
 # The one string every folded path becomes, as in `service.revision_of`.
 _PLACEHOLDER = "<STATE>"
+
+# Paths a *block* revision masks that `views.volatile` does not, because the
+# legacy `/api/state` revision must keep hashing them (its golden pins that
+# number). Requirement 9.4: a `day` clock tick may rebuild a block but must
+# frame nothing, so every field that moves with the calendar alone is masked
+# here, under the one rule "a frame goes out only when the masked data moved".
+#
+# `summary.activity.year.*` is a calendar whose **edges** are the clock:
+# `views.activity.year_window` ends at today (or the last row's day) and snaps
+# both ends to whole weeks, so the first rebuild after midnight moves `from`/
+# `to`, re-indexes all 371 `days` and can move every aggregate built over that
+# date list - with not one byte of a source changed. Masking the block as one
+# value, and not field by field, is what `summary.logs.*` does for the same
+# reason: the re-indexed list is the moving thing. The activity *window* beside
+# it is data-anchored, stays in the hash, and carries the new calendar with the
+# next frame a real change produces.
+BLOCK_MASKS = (
+    "summary.activity.year.*",
+)
 
 
 def canonical_bytes(payload):
@@ -64,11 +85,27 @@ def block_revision(payload, root=None):
     Two calls over unchanged sources answer the same number; a changed
     unmasked value answers a different one. That is property P2 of the
     design document.
+
+    The mask is `views.volatile.mask_for_hash` plus `BLOCK_MASKS`: the socket
+    must not frame a calendar tick (requirement 9.4) while the legacy
+    `/api/state` revision keeps its golden, so the block-only paths live here.
     """
-    text = canonical_bytes(volatile.mask_for_hash(payload)).decode("utf-8")
+    text = canonical_bytes(_masked(payload)).decode("utf-8")
     text = _fold(text, payload, root)
     digest = hashlib.sha256(text.encode("utf-8")).digest()
     return (int.from_bytes(digest[:8], "big") >> 11) & MAX_REVISION
+
+
+def _masked(payload):
+    """`payload` masked for a block: the shared table, then the block-only paths.
+
+    `mask_for_hash` returns a deep copy, so the block masks rewrite that copy
+    and neither the caller's payload nor the legacy path is touched.
+    """
+    masked = volatile.mask_for_hash(payload)
+    for spec in BLOCK_MASKS:
+        volatile.replace_path(masked, volatile.parse_path(spec))
+    return masked
 
 
 def _fold(text, payload, root):
