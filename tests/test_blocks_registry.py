@@ -42,20 +42,29 @@ def descriptor(block_id, carries=(), needs=()):
 
 
 class FakeReads:
-    """The `Reads` surface a `GuardedReads` uses, with a per-label call count."""
+    """The `Reads` surface a `GuardedReads` uses, with a per-label call count.
+
+    `stamped` is the one method the guard really calls (`read` and
+    `fingerprint` are its two halves), and `snapshot`/`derived` take the keyword
+    the guard passes - a double that lags the interface it doubles hides the
+    guard's behaviour instead of pinning it.
+    """
 
     def __init__(self):
         self.calls = []
 
-    def read(self, label):
+    def stamped(self, label):
         self.calls.append(label)
-        return ("data:" + label, ())
+        return (("fingerprint:" + label, None), ("data:" + label, ()))
 
-    def derived(self, name, view=None):
+    def read(self, label):
+        return self.stamped(label)[1]
+
+    def derived(self, name, view=None, key=None):
         self.calls.append("derived:" + name)
         return name
 
-    def snapshot(self, labels=()):
+    def snapshot(self, labels=(), read=None):
         self.calls.append(("snapshot", tuple(labels)))
         return None
 
@@ -130,11 +139,28 @@ class ModuleCoverageTests(unittest.TestCase):
             else:
                 self.assertEqual(blocks, (), name)
 
-    def test_the_partial_registry_is_this_task_s_seven_blocks(self):
-        expected = ["meta.shell"] + list(registry.EXPECTED["overview"])
+    def test_the_partial_registry_is_the_union_of_the_filled_modules(self):
+        """The registry is every filled module's design list, in module order.
+
+        A module is either empty or exactly its design list (the test above), so
+        the union is the design's own registry as far as the landed tasks have
+        filled it: after task 2 the seven `meta.shell` + `overview.*` blocks,
+        plus whatever a later wave added. "Exactly 14" is task 18's test; pinning
+        a count here would turn every wave-3 task into an edit of this file.
+        """
+        expected = []
+        import importlib
+
+        for name in registry.COLLECTOR_MODULES:
+            module = importlib.import_module("harness.app.blocks.collectors." + name)
+            if tuple(getattr(module, "BLOCKS", ()) or ()):
+                expected.extend(registry.EXPECTED[name])
         self.assertEqual(registry.ids(), expected)
-        self.assertEqual(registry.inline_ids(), expected)
-        self.assertEqual(registry.warm_ids(), expected)
+        # The boot block and the socket's warm set stay what the design says:
+        # only `meta.shell` and the six `overview.*` blocks.
+        warm = ["meta.shell"] + list(registry.EXPECTED["overview"])
+        self.assertEqual(registry.inline_ids(), warm)
+        self.assertEqual(registry.warm_ids(), warm)
 
     def test_every_registered_block_has_a_collector_and_a_grammar_legal_id(self):
         for block_id in registry.ids():
