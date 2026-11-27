@@ -11,14 +11,22 @@ Nothing here decides the window or the cursor value: `read_cursor` returns what
 is stored, `write_cursor` stores what it is given, and `write_facts` writes the
 facts it is handed. Every failure is appended to the caller's `problems` list and
 never raised, because the caller is a fifteen-minute timer.
+
+The end of a pass is `reconcile`, which is `backfill.reconcile` behind this one
+export: the ingest calls the journal half it was given, never `backfill`
+directly, and the live-terminal lookup stays `terminals.live_terminal_titles` -
+the module that owns the one `subprocess` call. A pass whose lookup cannot answer
+runs the task-based rules alone and reports the aged rows it could not verify.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 
-from harness.journal_writer import commands
+from harness.journal_writer import backfill, commands, terminals
 from harness.journal_writer.schema import connect as open_connection
 from harness.journal_writer.schema import ensure_schema, finish, shutdown
+from harness.util.timeutil import parse_ts
 
 # The journal needs a db path in an args-shaped carrier; `connect` and
 # `db_path_of` read `db` / `_persisted_db`, and nothing else touches `outbox`.
@@ -94,6 +102,43 @@ def write_facts(conn, facts, problems):
     if sessions:
         finish(conn)
     return {"sessions": sessions, "spans": spans}
+
+
+def reconcile(conn, now, problems):
+    """One dispatch-reconcile pass over the journal `conn` holds; the counts.
+
+    The end of an ingest (`backfill.reconcile`, `.opencode/specs/metrics-reconcile/
+    design.md`): after the facts are written, every `running` dispatch whose task
+    is `merged`/`closed` or whose id is in no live terminal is settled. `now` is
+    the pass's own clock and decides the age rule only.
+
+    The live-terminal lookup is this module's, not the caller's: an ingest layer
+    may not reach `terminals`, so the pass that wants the age rule asks here. A
+    lookup that cannot answer (`None`) disables the age rule and nothing else -
+    the task-based rules run anyway, and the aged rows it left `running` come back
+    as `unverifiable` - so a broken `orca` call never stops a merge from settling.
+
+    Never raises: a reconcile that throws is a `reconcile-failed` problem and the
+    counts it would have returned as zeros, because the caller is a timer.
+    """
+    try:
+        return backfill.reconcile(conn, now=_moment(now), ask_titles=terminals.live_terminal_titles)
+    except Exception as exc:  # noqa: BLE001 - a reconcile never crashes the pass
+        problems.append("reconcile-failed: %s: %s" % (type(exc).__name__, exc))
+        return {"settled": 0, "byReason": {}, "kept": 0, "unverifiable": 0}
+
+
+def _moment(now):
+    """The pass's clock as an aware datetime; a stamp is parsed, an instant kept.
+
+    `ingest` hands its `now` through as it was given (a timer's instant, a test's
+    ISO stamp), and the reconcile's age rule subtracts it from parsed stamps, so
+    the one place that adapts it is here, at the drop into `backfill`. `None`
+    stays `None` and the reconcile reads the wall clock, as its own default says.
+    """
+    if now is None or isinstance(now, dt.datetime):
+        return now
+    return parse_ts(now)
 
 
 # The `spans` write-freeze. An ingest pass leaves the table exactly as it found
@@ -260,5 +305,5 @@ class _SpanArgs:
         self.attrs_json = _json(span.get("attrs"))
 
 
-__all__ = ["SPANS_WRITABLE", "close", "connect", "read_cursor", "write_cursor",
-           "write_facts", "write_spans"]
+__all__ = ["SPANS_WRITABLE", "close", "connect", "read_cursor", "reconcile",
+           "write_cursor", "write_facts", "write_spans"]

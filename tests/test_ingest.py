@@ -25,6 +25,11 @@ switch on and shows the same clauses failing the other way: the count grows, the
 second pass rewrites, and the read sees the new row. A freeze pinned only by the
 frozen run is a freeze nobody tests.
 
+And the reconcile the pass ends with (`ReconcileWiringTests`): a `running`
+dispatch whose task is merged settles, an aged one settles only when the
+live-terminal list can be read, and the returned summary counts each rule. Those
+cases exist because the function was covered while nothing called it.
+
 The pass is exercised over throwaway SQLite fixtures in a temp directory: a
 minimal `session_v2` / `session_message` store, and a real `harness.db` built by
 the writer's own `ingest_target`. Nothing here touches the owner's store or
@@ -60,8 +65,10 @@ HALVES = {"journal": ingest_target, "reader": sessions_module,
           "registry": runtimes.REGISTRY}
 
 # A fixed clock well after every fixture stamp, so "the cursor is not `now`" is a
-# real distinction rather than a coincidence.
-NOW = "2026-11-22T12:00:00Z"
+# real distinction rather than a coincidence. The reconcile at the end of a pass
+# reads it as a datetime (`parse_ts`), which the `Z` form does not parse - so this
+# constant carries the journal's own `...%fZ` shape.
+NOW = "2026-11-22T12:00:00.000000Z"
 
 
 def _ms(stamp):
@@ -331,6 +338,62 @@ def _span_rows(journal_path):
         conn.close()
 
 
+def _seed_dispatch(journal_path, dispatch_id, task_key, started_at, task_status=None):
+    """A `running` dispatch row, plus its task row when `task_status` names one.
+
+    Written straight into the journal, then closed: the pass opens its own
+    connection to it, and the reconcile reads the rows the hook and the backfill
+    would have written, not a dict handed to a helper.
+    """
+    conn = sqlite3.connect(journal_path)
+    try:
+        if task_status:
+            conn.execute("INSERT INTO tasks (key, status, updated_at) VALUES (?,?,?)",
+                         (task_key, task_status, started_at))
+        conn.execute("INSERT INTO dispatches (id, task_key, status, started_at, updated_at)"
+                     " VALUES (?,?,?,?,?)",
+                     (dispatch_id, task_key, "running", started_at, started_at))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _dispatch_rows(journal_path):
+    """Every dispatch as `(id, status, finished_at)`, ordered by id."""
+    conn = sqlite3.connect(journal_path)
+    try:
+        return conn.execute("SELECT id, status, finished_at FROM dispatches "
+                            "ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+
+def _reconciled_events(journal_path):
+    """Every `dispatch-reconciled` event as `(task_key, reason)`, oldest first."""
+    conn = sqlite3.connect(journal_path)
+    try:
+        rows = conn.execute("SELECT task_key, payload FROM events "
+                            "WHERE kind = 'dispatch-reconciled' ORDER BY id").fetchall()
+    finally:
+        conn.close()
+    return [(task_key, json.loads(payload)["reason"]) for task_key, payload in rows]
+
+
+
+    """The whole `spans` table as a tuple of named columns, ordered by id.
+
+    Comparing this before and after a pass proves the freeze at column level:
+    not one row added, changed or removed.
+    """
+    conn = sqlite3.connect(journal_path)
+    try:
+        return conn.execute(
+            "SELECT span_id, session_id, kind, status, capability FROM spans "
+            "ORDER BY span_id").fetchall()
+    finally:
+        conn.close()
+
+
 def _session_row(journal_path, session_id):
     """One `sessions` row as a tuple, or None - what the pass should move."""
     conn = sqlite3.connect(journal_path)
@@ -494,6 +557,95 @@ def _append_session(store, session_id, started, last, tools=0):
         conn.commit()
     finally:
         conn.close()
+
+
+class ReconcileWiringTests(unittest.TestCase):
+    """The pass runs the reconcile, and a merge settles a dispatch without terminals.
+
+    `metrics-reconcile` task 1, fix round 2: `backfill.reconcile` is covered on its
+    own, but nothing called it from the ingest. These cases fail if the wiring
+    goes away again - the dispatch stays `running` and the summary has no count.
+
+    The two rules in one journal: a `running` dispatch whose task is `merged`
+    settles on the task rule, and one older than an hour with no task settles on
+    the age rule *only* when the live-terminal list is readable. With no list the
+    age rule is off, the task rule still fires, and the aged row is reported as
+    unverifiable instead of guessed at.
+    """
+
+    MERGED = "d-20261122100000000-merged"
+    AGED = "d-20261122100000001-aged"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-reconcile-")
+        self.journal = _make_journal(self.tmp)
+        self.store = _make_store(self.tmp, [("ses_a", "2026-11-22T10:00:00Z",
+                                             "2026-11-22T10:30:00Z")])
+        # The merged dispatch is an hour and a half old, so its own age would make
+        # it a stale candidate too: the task rule has to win, and the reason says so.
+        _seed_dispatch(self.journal, self.MERGED, "demo/merged",
+                       "2026-11-22T10:30:00.000000Z", task_status="merged")
+        # Two hours old and no task row: only the age rule can close it.
+        _seed_dispatch(self.journal, self.AGED, "demo/aged", "2026-11-22T10:00:00.000000Z")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_pass(self, titles):
+        """One real `ingest()` with the reconcile's lookup pinned to `titles`.
+
+        Only the subprocess lookup is replaced; the reconcile itself is the
+        writer's (`journal.reconcile`), reached through the journal half the pass
+        is given, exactly as the timer reaches it.
+        """
+        saved = ingest_target.terminals.live_terminal_titles
+        ingest_target.terminals.live_terminal_titles = lambda: titles
+        try:
+            return self.ingest()
+        finally:
+            ingest_target.terminals.live_terminal_titles = saved
+
+    def ingest(self):
+        """The wired pass over the fixture journal, at the fixed clock `NOW`."""
+        return ingest(self.journal, store=self.store, now=NOW, **HALVES)
+
+    def by_id(self):
+        """`{id: (status, finished_at)}` read straight from the journal."""
+        return {row[0]: (row[1], row[2]) for row in _dispatch_rows(self.journal)}
+
+    def test_a_pass_settles_a_merged_dispatch_and_an_aged_one_with_titles(self):
+        """Both rules fire, each with its own reason, and the summary counts them."""
+        summary = self.run_pass([])
+
+        self.assertEqual(summary["problems"], [])
+        self.assertEqual(summary["sessions"], 1)
+        rows = self.by_id()
+        self.assertEqual(rows[self.MERGED][0], "unknown", "the merged task settles it")
+        self.assertEqual(rows[self.AGED][0], "unknown", "two hours with no terminal is stale")
+        self.assertEqual(
+            sorted(_reconciled_events(self.journal)),
+            sorted([("demo/merged", "task-merged"), ("demo/aged", "stale")]))
+        self.assertEqual(summary["reconciled"], 2, "the pass reports what it settled")
+        self.assertEqual(summary["reconcileReasons"],
+                         {"task-merged": 1, "stale": 1})
+        self.assertEqual(summary["reconcileUnverifiable"], 0, "the list was readable")
+
+    def test_without_titles_only_the_age_rule_is_disabled(self):
+        """An unreadable terminal list keeps the merged rule and leaves the aged row."""
+        summary = self.run_pass(None)
+
+        self.assertEqual(summary["problems"], [], "an unreadable list is not a problem")
+        rows = self.by_id()
+        self.assertEqual(rows[self.MERGED][0], "unknown",
+                         "a merged task settles regardless of terminals")
+        self.assertEqual(rows[self.AGED][0], "running",
+                         "no list means no age rule, never a guess")
+        self.assertEqual(sorted(_reconciled_events(self.journal)),
+                         [("demo/merged", "task-merged")])
+        self.assertEqual(summary["reconciled"], 1)
+        self.assertEqual(summary["reconcileReasons"], {"task-merged": 1})
+        self.assertEqual(summary["reconcileUnverifiable"], 1,
+                         "the aged row is named, not silently kept")
 
 
 class FlippedSwitchTests(unittest.TestCase):
