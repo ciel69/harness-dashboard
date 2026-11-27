@@ -1,56 +1,17 @@
 """`sources/runtimes/kiro.py` - the Kiro adapter: its own event stream, cut into spans.
 
 `docs/telemetry-plane.md` sections 1.2 and 8.2, `.opencode/specs/telemetry-plane`
-task 8. Kiro keeps a session as a directory:
-
-    ~/.kiro/sessions/<workspace-hash>/<sess_id>/session.json     the session row
-    ~/.kiro/sessions/<workspace-hash>/<sess_id>/messages.jsonl   the event stream
-
-`messages.jsonl` is newline-delimited JSON of ``{"id", "timestamp", "payload"}``;
-the event kind is ``payload.type``, never a top-level field. Each kind becomes one
-span (section 3.1): `turn_start`/`turn_end` -> a `turn`; `tool_call`/`tool_result`
--> a `tool`; `pending_interaction` -> an `interaction`; `usage_summary` -> no span,
-it is the session's credit figure.
-
-The reading half (decoding lines, payloads, moments, the credit figure) lives in
-`_kiro_events.py` - split out only to keep both files under the package's 400-line
-budget. Four decisions are made here:
-
-* **Credits are the figure Kiro reports, not a sum we compute.** The owner ruled on
-  21.11.2026 that a session's usage is the sum of its executions, and Kiro keeps
-  that sum itself: `session_metadata` with ``key: "creditSplit"`` carries
-  ``{main, delegated, auxiliary}`` as a **monotonically increasing running
-  total**, so the *last* such event is the final figure. It goes to ``credits``
-  with ``credit_kind: "measured"``. Measured 22.11.2026 on all 64 sessions holding
-  both: the last ``creditSplit.main`` equals the sum of their ``usage_summary``
-  exactly - the number is Kiro's, a sum would only recompute it.
-  ``creditSplit.auxiliary`` (measured: ~0.006 credits, a near-constant background
-  overhead) is **not** added: it is not the session's execution cost, and
-  ``usage_summary`` - Kiro's own per-execution record - does not include it.
-* **A session with no running total still gets a number, and it is `measured`.**
-  342 of the 406 sessions holding a ``usage_summary`` predate ``creditSplit``;
-  there the credits are the sum of those values, and that sum is still the
-  provider's own events naming the figure, so ``credit_kind`` stays
-  ``"measured"`` - the four sorts are closed by ``docs/money-rules.md``.
-  ``attrs["credit_source"]`` (``"creditSplit"`` or ``"usageSummary"``) is the
-  provenance and the only distinguisher, mandatory on every credit row. No
-  figure is ``None``, never a zero (P1).
-* **`ttft` is `"estimated"`.** No event carries a time-to-first-token, so the gap
-  from a turn's ``turn_start`` to its first `assistant` event is an estimate;
-  ``capability["ttft"]`` says ``estimated`` and a turn without an assistant event
-  leaves ``ttft_ms`` at ``None`` rather than 0.
-* **A malformed line is reported, not fatal.** A truncated tail is a real property
-  of a live stream: one unparseable line becomes a problem that ``problems()``
-  names, and the rest of the session still parses.
-* **A span's ``session_id`` is the *record* id, not the directory's own id.** A
-  span joins to ``sessions.id`` = ``runtime:session_id``; under the bare id it
-  joins to nothing. ``_base`` namespaces it where the span is built, so a session
-  not yet ingested already carries the id its later write will have.
-
-The stream carries no token counters (design: Kiro's token column reads "—"), so
-every token field stays ``None`` and ``capability["tokens"]`` is ``"none"``.
-Read-only by construction: every file is opened ``"r"``.
-"""
+task 8. A session is a directory - `session.json` (the row) and `messages.jsonl`
+(the stream) - under `~/.kiro/sessions/<workspace-hash>/<sess_id>/`. The stream is
+newline-delimited JSON of ``{"id", "timestamp", "payload"}``, kinded by
+``payload.type``: `turn_start`/`turn_end` -> `turn`; `tool_call`/`tool_result` ->
+`tool`; `pending_interaction` -> `interaction`; `usage_summary` -> the credit figure.
+Credits are Kiro's own figure: the last ``session_metadata`` `creditSplit` (running
+total, ``measured``); without one, the sum of ``usage_summary`` is still the
+provider's own events, still ``measured``, ``attrs["credit_source"]`` naming the path
+(P1: never a zero). `ttft` is ``estimated``, a malformed line is reported, a span's
+`session_id` is the record id. `agent`/`role` are the launcher's
+`.harness/dispatch.json`, else `agentMode` and NULL."""
 from __future__ import annotations
 
 import hashlib
@@ -59,20 +20,10 @@ from typing import Optional
 
 from harness.util.timeutil import parse_ts
 from ._kiro_events import (
-    MESSAGES_FILE,
-    by_id,
-    credits,
-    events,
-    listdir,
-    millis,
-    of_kind,
-    payload,
-    read_stream,
-    session_row,
-    stamp,
-    text,
-    turn_key as _turn_key,
-    workspace,
+    ASSISTANT, MESSAGES_FILE, PENDING, RESOLVED,
+    TOOL_CALL, TOOL_RESULT, TURN_END, TURN_START,
+    by_id, credits, events, listdir, millis, of_kind, payload, read_stream,
+    session_row, stamp, text, turn_key as _turn_key, workspace,
 )
 from .base import Probe, RawSession, adapter
 from .join import join_of
@@ -88,14 +39,16 @@ CAPABILITY = {"ttft": "estimated", "tokens": "none", "tools": "direct"}
 # The three span kinds this adapter produces (section 3.1).
 TURN, TOOL, INTERACTION = "turn", "tool", "interaction"
 
-# The `payload.type` values that become spans.
-TURN_START, TURN_END = "turn_start", "turn_end"
-TOOL_CALL, TOOL_RESULT = "tool_call", "tool_result"
-PENDING, RESOLVED = "pending_interaction", "interaction_resolved"
-ASSISTANT = "assistant"
-
 # The status vocabulary of section 3.1, and the class of a failed tool call.
 STATUS_OK, STATUS_ERROR, ERROR_CLASS_TOOL = "ok", "error", "tool-error"
+
+# `attrs.agentSource`: which source named the agent (`metrics-kiro-ingest`).
+# Only a dispatch marker keeps a role; `agentMode` is a mode, not a profile.
+AGENT_FROM_MARKER, AGENT_FROM_MODE = "marker", "agentMode"
+
+# The `attrs` key the incremental pass compares: the session's `lastModifiedAt` as
+# the previous pass stored it. An unchanged file is not re-read.
+MODIFIED_KEY = "kiroModifiedAt"
 
 
 def _digest(*parts) -> str:
@@ -105,34 +58,27 @@ def _digest(*parts) -> str:
 
 
 def _form(span_id):
-    """The **record** form of a span id: the `session` half namespaced (`runtime:`).
+    """The **record** form of a span id: `session` is namespaced twice-over, never thrice.
 
-    A `Span.session_id` joins to `sessions.id`, which is `runtime:session_id`,
-    while a `RawSession` here carries the directory's own id. The span id is
-    stored text that already begins with the runtime, so the record form repeats
-    that one segment - `kiro:kiro:sess_x:turn:<hash>` - and rewriting rows
-    already written is a prefix substitution. Idempotent: never doubled twice.
+    A `Span.session_id` joins to `sessions.id` (`runtime:session_id`) while a
+    `RawSession` carries the directory's id, so the stored form repeats the segment
+    (`kiro:kiro:sess_x:...`).
     """
     prefix = NAME + ":"
     return span_id if span_id.startswith(prefix + prefix) else prefix + span_id
 
 
 def span_id(session_id, kind_name, *identity_parts) -> str:
-    """The stable raw id of one span: `<runtime>:<session>:<kind>:<hash>` (section 3.1).
+    """The stable raw id of one span: `<runtime>:<session>:<kind>:<hash>` (3.1).
 
-    No ordinal exists, so the identity is the event's own id (a `turnId`, a
-    `toolCallId`) hashed: a re-ingest of one stream upserts to the same id and
-    cannot duplicate a span. `_base` converts the result to record form.
+    The identity is the event's own id (`turnId`, `toolCallId`) hashed, so a re-ingest
+    upserts to the same id and cannot duplicate a span.
     """
     return "%s:%s:%s:%s" % (NAME, session_id, kind_name, _digest(*identity_parts))
 
 
 def _base(session, joined, span_id_value, kind_name, parent=None):
-    """The `Span` fields every span of one session shares, in record form.
-
-    `span_id_value` may be raw or already formed (`_turn_spans` hands in
-    `parent_span_id`s); `_form` is idempotent, so both are right.
-    """
+    """The fields every span of one session shares, in record form (`_form` is idempotent)."""
     return dict(
         span_id=_form(span_id_value), session_id=_form(session.id), kind=kind_name,
         capability=CAPABILITY_TRANSCRIPT, parent_span_id=parent,
@@ -144,11 +90,7 @@ def _base(session, joined, span_id_value, kind_name, parent=None):
 
 
 def _ttft(start_at, assistants, key):
-    """Estimate: the turn-start to first-`assistant` gap, or None when either is absent.
-
-    An estimate, not a measurement - the first token arrived somewhere inside that
-    gap - so the span and `capability` both say `estimated` (P1: never a 0).
-    """
+    """The turn-start to first-`assistant` gap, or None; `estimated`, never a 0 (P1)."""
     for record, body in assistants:
         if start_at is not None and _turn_key(body) == key:
             return millis(start_at, stamp(record))
@@ -156,7 +98,11 @@ def _ttft(start_at, assistants, key):
 
 
 def _turn_spans(session, records, joined):
-    """One `turn` span per `turn_start`, ended by its `turn_end` of the same id."""
+    """One `turn` span per `turn_start`, ended by its `turn_end` of the same id.
+
+    An unfinished turn keeps a start and no end; a negative span is a clock anomaly,
+    so it becomes "no end" rather than a value.
+    """
     ends = by_id([record for record, _ in of_kind(records, TURN_END)], "turnId")
     assistants = of_kind(records, ASSISTANT)
     spans = []
@@ -167,8 +113,6 @@ def _turn_spans(session, records, joined):
         start_at = stamp(record)
         end_record = ends.get(key)
         end_at = stamp(end_record) if end_record is not None else None
-        # An unfinished turn (live or aborted) keeps a start and no end; a negative
-        # span is a clock anomaly, so it becomes "no end", not a value.
         if end_at is not None and start_at is not None and end_at < start_at:
             end_at = None
         spans.append(Span(**_base(session, joined, span_id(session.id, TURN, key), TURN),
@@ -182,7 +126,11 @@ def _turn_spans(session, records, joined):
 
 
 def _tool_spans(session, records, turns, joined):
-    """One `tool` span per `tool_call`, its outcome from the matching `tool_result`."""
+    """One `tool` span per `tool_call`, its outcome from the matching `tool_result`.
+
+    `success` is the stream's own verdict (no result yet is neither ok nor failed,
+    so None, not a guessed True); `durationMs`, else the call-to-result gap.
+    """
     results = by_id([record for record, _ in of_kind(records, TOOL_RESULT)], "toolCallId")
     spans = []
     for record, body in of_kind(records, TOOL_CALL):
@@ -191,14 +139,10 @@ def _tool_spans(session, records, turns, joined):
             continue
         result = results.get(call_id)
         outcome = payload(result) if result else {}
-        # `success` is the stream's own verdict; a call with no result yet is
-        # neither ok nor failed, so it stays None rather than a guessed True.
         success = outcome.get("success")
         failed = success is False
         duration = outcome.get("durationMs")
         if isinstance(duration, bool) or not isinstance(duration, (int, float)):
-            # Most results carry no `durationMs`; the call-to-result gap is the
-            # honest fallback, and None without a result.
             duration = millis(stamp(record), stamp(result) if result else None)
         key = _turn_key(body)
         spans.append(Span(
@@ -237,31 +181,81 @@ def _interaction_spans(session, records, turns, joined):
     return spans
 
 
-def _raw_session(directory):
-    """One `RawSession` from a session directory and its `session.json` row."""
+def _attribution(row, joined):
+    """`(agent, role, agent_source, run)`: the marker's name, else the `agentMode` mode.
+    Only a launcher marker keeps a profile and a role; the mode never becomes one.
+    """
+    marker = joined.get("marker") or {}
+    if not joined["dispatch_id"]:
+        return (text(row.get("agentMode")), None, AGENT_FROM_MODE,
+                "chat:" + (text(row.get("id")) or ""))
+    named = text(marker.get("agent"))
+    if not named:
+        # A marker that names no agent proves no profile: the mode names the agent
+        # and the role stays empty, so a mode is never dressed as a profile + role.
+        return (text(row.get("agentMode")), None, AGENT_FROM_MODE,
+                text(marker.get("run")) or "dispatch:" + joined["dispatch_id"])
+    return (named, text(marker.get("role")), AGENT_FROM_MARKER,
+            text(marker.get("run")) or "dispatch:" + joined["dispatch_id"])
+
+
+def _raw_session(directory, stored=None):
+    """One `RawSession` from a session directory and its `session.json` row.
+
+    `stored` is the `attrs` the journal holds. When its `kiroModifiedAt` equals the
+    file's `lastModifiedAt`, an earlier pass read the stream and it has not moved:
+    `messages.jsonl` is **not opened again**, the credit half is restated from those
+    attrs, and the session is marked `unchanged` so no row is written for it.
+    """
     row = session_row(directory)
     area = workspace(row)
     joined = join_of(area)
-    credit_value, credit_kind, source = credits(events(directory))
+    known = stored if isinstance(stored, dict) else {}
+    modified = text(row.get("lastModifiedAt"))
+    # A skip needs a stamp on both sides: `None == None` would read a session that
+    # never carried `lastModifiedAt` as "already read" on its very first pass and
+    # restate its credits as None. Only a real, equal stamp proves the stream did
+    # not move.
+    unchanged = modified is not None and known.get(MODIFIED_KEY) == modified
+    if unchanged:
+        credit = (known.get("credits"), known.get("creditKind"))
+        source, remainder = known.get("credit_source"), known.get("creditRemainder")
+    else:
+        credit_value, credit_kind, source = credits(events(directory))
+        credit = (credit_value, credit_kind)
+        # `usage_summary` never enters a `creditSplit` total (`design.md`,
+        # «Кредиты»): the sum path's share is kept beside the figure, so a skipped
+        # pass states the same numbers a re-read would.
+        remainder = float(credit_value) if source == "usageSummary" else 0.0
+    agent, role, agent_source, run = _attribution(row, joined)
+    attributes = {"credit_source": source, "workspace": area, "run": run,
+                  "agentSource": agent_source, "credits": credit[0],
+                  "creditKind": credit[1], "creditRemainder": remainder}
+    # A re-read pass keeps what the stream cannot restate: a foreign key already
+    # on the row, and the anchor the stored credits were reached by.
+    for key, value in known.items():
+        attributes.setdefault(key, value)
     return RawSession(
         id=text(row.get("id")) or os.path.basename(str(directory)),
         runtime=NAME,
         origin="dispatch" if joined["dispatch_id"] else "interactive",
         started_at=text(row.get("createdAt")) or "",
         capability=CAPABILITY_TRANSCRIPT,
-        ended_at=text(row.get("lastModifiedAt")),
-        agent=text(row.get("agentMode")),
+        ended_at=modified,
+        agent=agent,
+        role=role,
         model=text(row.get("modelId")),
         repo=joined["repo"],
         title=text(row.get("title")),
         task_key=joined["task_key"],
         dispatch_id=joined["dispatch_id"],
-        credits=credit_value,
-        credit_kind=credit_kind,
+        credits=credit[0],
+        credit_kind=credit[1],
         join_kind=joined["join_kind"],
         join_confidence=joined["join_confidence"],
         source_path=os.path.join(str(directory), MESSAGES_FILE).replace("\\", "/"),
-        attrs={"credit_source": source, "workspace": area},
+        attrs=attributes,
+        unchanged=unchanged,
     )
 
 
@@ -269,6 +263,12 @@ def _session_dir(session):
     """The directory a `RawSession` points at, from its `source_path`."""
     source = getattr(session, "source_path", None)
     return os.path.dirname(str(source)) if source else None
+
+
+def _dir_session_id(directory):
+    """A session directory's id: `session.json`'s, else the folder's own name."""
+    row = session_row(directory)
+    return text(row.get("id")) or os.path.basename(str(directory).rstrip("/\\"))
 
 
 @adapter
@@ -279,20 +279,17 @@ class KiroAdapter:
     capability = dict(CAPABILITY)
 
     def __init__(self, root=None):
-        """Where the streams are: a `~/.kiro/sessions`-shaped directory or a fixture.
+        """The sessions root: a `~/.kiro/sessions`-shaped directory or a fixture.
 
-        Nothing is read here; `root=None` means `~/.kiro/sessions`, resolved on
-        every call so the live store is never captured at import time.
+        Nothing is read here; `root=None` resolves to `~/.kiro/sessions` per call.
         """
         self.root = root
 
     def rebuilt(self, store=None, state_dir=None):
-        """A sibling adapter pointed at another sessions root, for a fixture or a copy.
+        """A sibling adapter on another root; `store` and `state_dir` are not its data.
 
-        `store` is not this adapter's channel (its raw data is a directory tree),
-        so it is ignored: a caller that rebinds for a store copy still asks the
-        runtime whose data is on disk. `state_dir` is not the Kiro root either;
-        `root` remains the one override.
+        Its raw data is a directory tree: a caller rebinding for a store copy still
+        asks the runtime whose data is on disk, so `root` stays the one override.
         """
         return type(self)(root=self.root)
 
@@ -305,9 +302,9 @@ class KiroAdapter:
     def session_dirs(self):
         """Every session directory holding a `messages.jsonl`, sorted.
 
-        The live store is `<root>/<hash>/<sess_id>/`, but a copy or a fixture may
-        keep the sessions one level up. Both are read: a directory that itself
-        holds a `messages.jsonl` is a session and is not descended into.
+        The live store is `<root>/<hash>/<sess_id>/`, a copy or a fixture may keep
+        the sessions one level up: a directory that itself holds a
+        `messages.jsonl` is a session and is not descended into.
         """
         found = []
         root = self._root()
@@ -336,12 +333,20 @@ class KiroAdapter:
         return Probe(available=True, root=root,
                      version="sessions=%d" % len(self.session_dirs()))
 
-    def sessions(self, since: Optional[str] = None) -> list:
-        """Every session started at or after `since` (UTC ISO), as `RawSession`s."""
+    def sessions(self, since: Optional[str] = None, stored=None) -> list:
+        """Every session started at or after `since` (UTC ISO), as `RawSession`s.
+
+        `stored` is the journal's `{session_id: attrs}`, the incrementality seam of
+        `design.md` «Инкрементальность»: a session whose attrs carry the same
+        `kiroModifiedAt` as its `session.json` is not re-read, so `messages.jsonl`
+        is opened once per session, not once per pass. Without it every session is
+        read, which is the first pass.
+        """
+        lookup = stored if isinstance(stored, dict) else {}
         cutoff = parse_ts(since) if since else None
         out = []
         for directory in self.session_dirs():
-            session = _raw_session(directory)
+            session = _raw_session(directory, lookup.get(_dir_session_id(directory)))
             started = parse_ts(session.started_at)
             if cutoff is not None and (started is None or started < cutoff):
                 continue
@@ -352,9 +357,8 @@ class KiroAdapter:
     def problems(self, session) -> list:
         """Malformed `messages.jsonl` lines of one session, as reportable strings.
 
-        A live stream can end mid-write; the adapter parses every other line and
-        this is where the skipped ones are named, so a caller reports them instead
-        of the session silently losing events.
+        A live stream can end mid-write: the skipped lines are named here rather
+        than the session silently losing events.
         """
         directory = _session_dir(session)
         if not directory:
@@ -365,8 +369,8 @@ class KiroAdapter:
     def spans(self, session: RawSession) -> list:
         """The turn, tool and interaction spans of one session, in stream order.
 
-        A session whose directory is gone or empty gives `[]`, never an exception.
-        A `span_id` seen twice in one session is kept once.
+        A session whose directory is gone or empty gives `[]`, never an exception;
+        a duplicate `span_id` is kept once.
         """
         directory = _session_dir(session)
         records = events(directory) if directory else []

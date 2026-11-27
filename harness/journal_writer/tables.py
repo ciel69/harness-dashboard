@@ -18,8 +18,17 @@ dispatch again - a ledger row carries the ledger's `outcome`, which is
 `running` - and without the guard the row would be re-opened on every ingest,
 reconciled again, and would append a `dispatch-reconciled` event on each pass.
 """
+import json
+
 from harness.journal_writer.paths import now_iso
 from harness.journal_writer.schema import COLUMNS, CONFLICT_KEYS
+
+# A JSON-object column merged by key over the stored value instead of replaced by
+# it. `upsert` writes a named column whole, so a writer that owns two keys of such
+# a column would wipe the keys other readers keep in the same row
+# (`metrics-kiro-ingest`, «Сессия»: `attrs_json`). The map is the one statement of
+# which columns those are; a table absent from it keeps the replace semantics.
+JSON_OBJECT_COLUMNS = {"sessions": "attrs_json"}
 
 # The statuses an upsert may move a `dispatches` row *out of*, back to
 # `running`: only a row that is still `running` stays writable that way, and the
@@ -41,6 +50,42 @@ def _keep_settled_status(table, payload, stored):
         return
     if stored["status"] not in DISPATCH_REOPENABLE_STATUSES:
         payload.pop("status")
+
+
+def _as_object(value):
+    """A JSON-object column's value as a dict; anything else (or nothing) - `{}`."""
+    if isinstance(value, dict):
+        return dict(value)
+    if not isinstance(value, str):
+        return {}
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def merge_json_object(column, stored, incoming):
+    """The stored JSON object with `incoming`'s keys laid over it, as JSON text.
+
+    A generic merge of one JSON-object column, not a Kiro rule: the caller names
+    the column and the two values, and a key it does not write survives. `upsert`
+    never hands `None` here (its payload drops those), so `None` means "no keys to
+    lay over" and the stored object comes back re-serialised; an unreadable stored
+    value is treated as empty, because a row whose column cannot be parsed has no
+    key worth losing.
+    """
+    base = _as_object(stored)
+    base.update(_as_object(incoming) if isinstance(incoming, str) else (incoming or {}))
+    return json.dumps(base, ensure_ascii=False, sort_keys=True)
+
+
+def _merge_named_columns(table, payload, stored):
+    """Apply `JSON_OBJECT_COLUMNS` to a payload about to overwrite a stored row."""
+    column = JSON_OBJECT_COLUMNS.get(table)
+    if column is None or stored is None or column not in payload:
+        return
+    payload[column] = merge_json_object(column, stored[column], payload[column])
 
 
 def describe_upsert(table, values):
@@ -74,6 +119,7 @@ def upsert(conn, table, values, key_values=None):
         % (table, " AND ".join("%s = ?" % column for column in key_columns)),
         key_values).fetchone()
     _keep_settled_status(table, payload, stored)
+    _merge_named_columns(table, payload, stored)
     insert_payload = dict(payload)
     if stored is not None:
         insert_payload = {column: stored[column] for column in COLUMNS[table]}

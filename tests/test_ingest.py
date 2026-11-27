@@ -41,6 +41,7 @@ Stdlib only, no network.
 from __future__ import annotations
 
 import datetime as dt
+import builtins
 import json
 import os
 import shutil
@@ -888,6 +889,241 @@ class KiroSessionTests(unittest.TestCase):
         self.assertEqual([entry for entry in plan if entry[0] == "sessions"], [])
         self.assertEqual(warnings, ["kiro-store-missing"])
         self.assertEqual(_session_count(self.journal), 0)
+
+    # --- task 2: role, credits and the by-key merge of `attrs_json` ---------
+
+    def run_pass(self):
+        """One **incremental** pass: the plan is read against the journal it writes to."""
+        args = _kiro_args()
+        conn = schema.connect(_KiroTarget(self.journal))
+        try:
+            plan, warnings = backfill.plan_with_warnings(
+                args, kiro_root=str(self.store), conn=conn)
+            _tasks, _costs, _dispatches, sessions = backfill.apply_plan(
+                conn, plan, tables.insert_missing_task)
+        finally:
+            schema.shutdown(conn)
+        return sessions, warnings
+
+    def setUp_two_sessions(self):
+        """A store a task-2 pass can measure: a marker, a plain session, two streams."""
+        root = os.path.join(self.tmp, "kiro-sessions")
+        workspace = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(workspace, ".harness"), exist_ok=True)
+        with open(os.path.join(workspace, ".harness", "dispatch.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump({"dispatchId": "d-20261127091916278-fe9293", "taskKey": "kiro-demo/2",
+                       "role": "backend", "agent": "backend", "run": "run-42"}, handle)
+        marked = _kiro_session(root, KIRO_JOINED, "Joined worker", "claude-sonnet-5.5",
+                               "2026-11-22T09:00:00.000Z", "2026-11-22T09:30:00.000Z",
+                               workspace)
+        plain = _kiro_session(root, KIRO_PLAIN, "A hand-run chat", "claude-sonnet-4.5",
+                              "2026-11-22T10:00:00.000Z", "2026-11-22T10:20:00.000Z")
+        _write_stream(marked, _credit_split_events(0.5, 2.0))
+        _write_stream(plain, _usage_summary_events(0.25, 0.75))
+        self.store = root
+        return marked, plain
+
+    def test_marker_and_agent_mode_name_the_agent_differently(self):
+        """A marker carries the profile and the role; `agentMode` is not a role."""
+        self.setUp_two_sessions()
+
+        self.run_pass()
+        rows = _kiro_rows(self.journal)
+
+        joined = _attrs(rows["kiro:" + KIRO_JOINED])
+        plain = _attrs(rows["kiro:" + KIRO_PLAIN])
+        self.assertEqual(joined["agentSource"], "marker", "the marker named it")
+        self.assertEqual(plain["agentSource"], "agentMode", "the mode named it")
+        self.assertEqual((rows["kiro:" + KIRO_JOINED]["agent"],
+                          rows["kiro:" + KIRO_JOINED]["role"]), ("backend", "backend"))
+        self.assertEqual(rows["kiro:" + KIRO_PLAIN]["agent"], "vibe")
+        self.assertIsNone(rows["kiro:" + KIRO_PLAIN]["role"], "a role exists only for a dispatch")
+        self.assertEqual(joined["run"], "run-42", "the marker's own launch")
+        self.assertEqual(plain["run"], "chat:" + KIRO_PLAIN, "a session nobody launched")
+
+    def test_credits_come_from_their_anchor_and_say_which(self):
+        """`creditSplit` last-wins, else the `usage_summary` sum; `measured` both ways."""
+        self.setUp_two_sessions()
+
+        self.run_pass()
+        rows = _kiro_rows(self.journal)
+
+        joined = rows["kiro:" + KIRO_JOINED]
+        plain = rows["kiro:" + KIRO_PLAIN]
+        self.assertAlmostEqual(joined["credits"], 2.0, msg="the last creditSplit.main wins")
+        self.assertEqual((joined["credit_kind"], _attrs(joined)["credit_source"]),
+                         ("measured", "creditSplit"))
+        self.assertAlmostEqual(plain["credits"], 1.0, msg="the usage_summary sum")
+        self.assertEqual((plain["credit_kind"], _attrs(plain)["credit_source"]),
+                         ("measured", "usageSummary"))
+
+    def test_a_foreign_key_survives_the_pass(self):
+        """`attrs_json` is merged by key: a key this pass does not own is never lost."""
+        _marked, plain = self.setUp_two_sessions()
+        self.run_pass()
+        self._seed_attrs("kiro:" + KIRO_PLAIN, {"someone_else": 1})
+        # A moved file is the only reason a stored row is written again, so the
+        # merge is proved on a pass that really rewrites it.
+        _touch(plain, "2026-11-22T10:40:00.000Z")
+
+        self.run_pass()
+        attrs = _attrs(_kiro_rows(self.journal)["kiro:" + KIRO_PLAIN])
+
+        self.assertEqual(attrs["someone_else"], 1, "the foreign key was wiped")
+        self.assertEqual(attrs["kiroModifiedAt"], "2026-11-22T10:40:00.000Z")
+        self.assertEqual(attrs["credit_source"], "usageSummary")
+
+    def test_a_session_whose_file_moved_is_planned_again(self):
+        """Only the moved session gets a row: an unchanged one is not written again.
+
+        That is Requirement 1.6 in the writer's terms - an unchanged row keeps its
+        `updated_at`, because the plan carries no row for it at all - and the plan
+        is where the promise is kept, not in a comparison inside `upsert`.
+        """
+        _marked, plain = self.setUp_two_sessions()
+        self.run_pass()
+        _touch(plain, "2026-11-22T10:40:00.000Z")
+
+        conn = _conn(self.journal)
+        try:
+            plan, _warnings = backfill.plan_with_warnings(
+                _kiro_args(), kiro_root=str(self.store), conn=conn)
+        finally:
+            conn.close()
+
+        planned = [entry[2]["id"] for entry in plan if entry[0] == "sessions"]
+        self.assertEqual(planned, ["kiro:" + KIRO_PLAIN],
+                         "the moved session only: an unchanged row is not rewritten")
+
+    def test_a_second_pass_leaves_updated_at_alone(self):
+        """Requirement 1.6: no second row, and the stored row is not touched."""
+        self.setUp_two_sessions()
+        self.run_pass()
+        before = {key: row["updated_at"] for key, row in _kiro_rows(self.journal).items()}
+
+        self.run_pass()
+
+        after = {key: row["updated_at"] for key, row in _kiro_rows(self.journal).items()}
+        self.assertEqual(after, before, "an unchanged session moved its updated_at")
+
+    def test_a_session_without_a_stamp_is_read_on_every_pass(self):
+        """`None == None` is not a stamp: a session with no `lastModifiedAt` is read.
+
+        Without the guard the first pass would take an unstamped session for one it
+        had already read, skip the stream and write its credits as `None`.
+        """
+        root = os.path.join(self.tmp, "kiro-sessions")
+        plain = _kiro_session(root, KIRO_PLAIN, "No stamp", "claude-sonnet-4.5",
+                              "2026-11-22T10:00:00.000Z", None)
+        _write_stream(plain, _usage_summary_events(0.25, 0.75))
+        self.store = root
+
+        self.run_pass()
+        row = _kiro_rows(self.journal)["kiro:" + KIRO_PLAIN]
+        self.assertAlmostEqual(row["credits"], 1.0, msg="the stream was read")
+        self.assertEqual(_attrs(row)["credit_source"], "usageSummary")
+
+        opens, _result = _opens_during(self.journal, self.store, lambda: self.run_pass())
+        self.assertEqual(opens, 1, "an unstamped session is never skipped")
+
+    def test_the_second_pass_does_not_open_an_unchanged_stream(self):
+        """`kiroModifiedAt` skips the stream, so a re-pass opens no `messages.jsonl`."""
+        self.setUp_two_sessions()
+        self.run_pass()
+
+        opens, _result = _opens_during(self.journal, self.store,
+                                       lambda: self.run_pass())
+
+        self.assertEqual(opens, 0, "the second pass re-read an unchanged stream")
+
+    def test_a_moved_session_is_read_whole(self):
+        """A new `lastModifiedAt` re-reads the stream and moves the row."""
+        _marked, plain = self.setUp_two_sessions()
+        self.run_pass()
+        _touch(plain, "2026-11-22T10:40:00.000Z")
+        _write_stream(plain, _usage_summary_events(0.25, 1.75))
+
+        self.run_pass()
+        row = _kiro_rows(self.journal)["kiro:" + KIRO_PLAIN]
+
+        self.assertAlmostEqual(row["credits"], 2.0, "the re-read saw the new stream")
+        self.assertEqual(_attrs(row)["kiroModifiedAt"], "2026-11-22T10:40:00.000Z")
+
+    def _seed_attrs(self, session_id, attrs):
+        """Put `attrs` on one stored row, the way another reader of the journal would."""
+        conn = sqlite3.connect(self.journal)
+        try:
+            conn.execute("UPDATE sessions SET attrs_json = ? WHERE id = ?",
+                         (json.dumps(attrs), session_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def _attrs(row):
+    """One stored row's `attrs_json` as a dict."""
+    return json.loads(row["attrs_json"] or "{}")
+
+
+def _conn(journal_path):
+    """A read-only-minded connection to the journal, closed by the caller."""
+    return sqlite3.connect(journal_path)
+
+
+def _credit_split_events(*values):
+    """`session_metadata creditSplit` events - Kiro's running total, one per turn."""
+    return [{"id": "split_%d" % n, "timestamp": "2026-11-22T09:0%d:00.000Z",
+             "payload": {"type": "session_metadata", "key": "creditSplit",
+                         "value": {"main": value, "delegated": 0.0, "auxiliary": 0.006}}}
+            for n, value in enumerate(values, start=1)]
+
+
+def _usage_summary_events(*values):
+    """One `usage_summary` event per value, for a session with no running total."""
+    return [{"id": "usage_%d" % n, "timestamp": "2026-11-22T10:0%d:00.000Z",
+             "payload": {"type": "usage_summary", "promptTurnSummaries": [{"usage": value}]}}
+            for n, value in enumerate(values, start=1)]
+
+
+def _write_stream(directory, events):
+    """Write `events` as `messages.jsonl` of one session directory."""
+    with open(os.path.join(directory, "messages.jsonl"), "w", encoding="utf-8") as handle:
+        for event in events:
+            handle.write(json.dumps(event) + "\n")
+
+
+def _touch(directory, modified):
+    """Move a session's `lastModifiedAt` in its `session.json`."""
+    path = os.path.join(directory, "session.json")
+    with open(path, "r", encoding="utf-8") as handle:
+        row = json.load(handle)
+    row["lastModifiedAt"] = modified
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(row, handle)
+
+
+def _opens_during(journal, store, action):
+    """`(opens of messages.jsonl, action's result)` - every stream open counted.
+
+    The count is taken by patching `builtins.open`, which is the one call the
+    adapter's `read_stream` makes, without replacing the reader itself: a pass over
+    an unchanged store must open nothing, a pass over a new one opens each once.
+    """
+    real = builtins.open
+    seen = []
+
+    def counting(path, *args, **kwargs):
+        if str(path).replace("\\", "/").endswith("/messages.jsonl"):
+            seen.append(str(path))
+        return real(path, *args, **kwargs)
+
+    builtins.open = counting
+    try:
+        result = action()
+    finally:
+        builtins.open = real
+    return len(seen), result
 
 
 if __name__ == "__main__":
