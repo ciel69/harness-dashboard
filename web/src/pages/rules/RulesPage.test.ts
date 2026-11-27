@@ -1,16 +1,21 @@
-// Owner test for item 22's «Правила» half: the registry on the golden board,
-// the verdict the newest review handed down, and the negatives - an empty
-// registry, and a board with no `summary` at all (Requirement 9.7: absent
-// blocks never take the page down).
+// Owner test for item 22's «Правила» half on `/api/live` (live-dashboard task
+// 12): the page is assembled from three blocks - `rules.list`,
+// `overview.violations` and `review.list` - so its data is fed as block frames,
+// never as a snapshot (requirement 7.2). The cases:
+//
+//   * the golden registry, fed as the three blocks, renders the same rows, the
+//     same verdicts and the same head line the `frontend-vue` page rendered;
+//   * a missing `review.list` leaves the decisions at their empty state (dashes,
+//     "no review yet") and the page stays up (requirement 7.6);
+//   * a missing `overview.violations` drops the ledger count and nothing else;
+//   * an empty `rules.list` shows the empty registry sentence and no table;
+//   * before/after still comes from the newest review, and a reverted row still
+//     carries the revoke command the owner runs.
 //
 // The dictionary is registered the way the app's single loader registers it:
 // the legacy tables read from disk (a page test may not import `app/`, the
 // layer above it) folded with this slice's own catalogues, so every sentence
 // the page renders here is the one the runtime shows.
-//
-// `rules[]` is a frozen-shape payload slice, and the page reads it only
-// through the store, so no transport is doubled: the board is set on the
-// store directly, the way a `loadAll()` answer would have left it.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -20,16 +25,14 @@ import { mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { useAppState, type StatePayload } from "@/entities/app-state";
+import { useAppState } from "@/entities/app-state";
 import { registerMessages, setLanguage } from "@/shared/i18n";
+import type { LiveFrame } from "@/shared/api";
 
-import goldenRaw from "@golden/state.json?raw";
+import golden from "@golden/state.json";
 import pageEn from "./i18n/en.json";
 import pageRu from "./i18n/ru.json";
 import RulesPage from "./RulesPage.vue";
-
-/** The golden board, parsed once: 200 KB of JSON is data here, not a literal type. */
-const golden = JSON.parse(goldenRaw) as StatePayload;
 
 /** The legacy dictionary, read as data: `app/` sits above a page and may not be imported. */
 function legacyTable(locale: "en" | "ru"): Record<string, string> {
@@ -40,15 +43,36 @@ function legacyTable(locale: "en" | "ru"): Record<string, string> {
 registerMessages("en", { ...legacyTable("en"), ...pageEn });
 registerMessages("ru", { ...legacyTable("ru"), ...pageRu });
 
+/** A block payload as a record. */
+type Board = Record<string, unknown>;
+/** One `block` frame, as the socket delivers it. */
+type Frame = Extract<LiveFrame, { type: "block" }>;
+
+/** The golden board, parsed once: 200 KB of JSON is data here, not a literal type. */
+const goldenBoard = golden as unknown as Board;
+const goldenSummary = (goldenBoard["summary"] ?? {}) as Board;
+
+const AT = "2026-11-20T12:00:00Z";
+
+/** The three block payloads the registry's table cuts out of the golden board. */
+const RULES: Board = { rules: goldenBoard["rules"] };
+const VIOLATIONS: Board = { summary: { violations: goldenSummary["violations"] } };
+const REVIEWS: Board = { reviews: goldenBoard["reviews"] };
+
+/** One live block frame. */
+function frame(block: string, data: Board): Frame {
+  return { type: "block", block, revision: 1, at: AT, data };
+}
+
 /** The mounted wrappers `afterEach` unmounts, so no timer outlives a test. */
 const mounted: VueWrapper[] = [];
 
-/** Mounts the page over one board; the store is set directly, no transport. */
-function mountRules(payload: StatePayload): VueWrapper {
+/** Mounts the page over a store seeded with block frames, as the shell seeds it. */
+function mountRules(frames: Frame[]): VueWrapper {
   const pinia = createPinia();
   setActivePinia(pinia);
   const board = useAppState();
-  board.data = payload;
+  for (const one of frames) board.applyBlock(one);
   const wrapper = mount(RulesPage, { global: { plugins: [pinia] } });
   mounted.push(wrapper);
   return wrapper;
@@ -62,9 +86,13 @@ afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount();
 });
 
-describe("the golden registry", () => {
+describe("the golden registry, from block frames", () => {
   it("renders three rules with ledger counts, verdicts from the last review, and the head line", () => {
-    const wrapper = mountRules(golden);
+    const wrapper = mountRules([
+      frame("rules.list", RULES),
+      frame("overview.violations", VIOLATIONS),
+      frame("review.list", REVIEWS),
+    ]);
     expect(wrapper.find("h2").text()).toBe("Rule registry");
     expect(wrapper.find(".rules-count").text()).toBe(
       "3 rules · 2 active · 1 legacy · decisions from 2026-11-18",
@@ -105,31 +133,72 @@ describe("the golden registry", () => {
   });
 });
 
+describe("a block that has not arrived", () => {
+  it("keeps the page and the rows up without `review.list`, its columns at the empty state", () => {
+    const wrapper = mountRules([frame("rules.list", RULES), frame("overview.violations", VIOLATIONS)]);
+
+    expect(wrapper.findAll("tbody tr")).toHaveLength(3);
+    expect(wrapper.find(".rules-count").text()).toBe(
+      "3 rules · 2 active · 1 legacy · no review yet",
+    );
+    // No decision is a dash on both sides, never a zero the review never wrote.
+    expect(wrapper.find('[data-rule="work-limit"]').text()).toContain("— → —");
+    // The verdict falls back to the rule's own status, and the ledger count
+    // still answers for itself.
+    expect(wrapper.find('[data-rule="work-limit"]').findAll(".chip").map((c) => c.text())).toEqual([
+      "active",
+      "gathering",
+    ]);
+    expect(wrapper.find('[data-rule="work-limit"]').text()).toContain("1 in ledger");
+    expect(wrapper.find(".chip-red").exists()).toBe(false);
+  });
+
+  it("drops only the ledger count without `overview.violations`, the decisions stand", () => {
+    const wrapper = mountRules([frame("rules.list", RULES), frame("review.list", REVIEWS)]);
+
+    expect(wrapper.findAll("tbody tr")).toHaveLength(3);
+    expect(wrapper.text()).not.toContain("in ledger");
+    expect(wrapper.text()).not.toContain("n/a from ledger");
+    expect(wrapper.find('[data-rule="work-limit"]').findAll(".chip").map((c) => c.text())).toEqual([
+      "active",
+      "keep",
+    ]);
+  });
+});
+
 describe("the negatives", () => {
-  it("renders the empty registry sentence and no table, over a board with no summary", () => {
-    const wrapper = mountRules({ rules: [] });
+  it("renders the empty registry sentence and no table, over an empty rules.list", () => {
+    const wrapper = mountRules([frame("rules.list", { rules: [] })]);
     expect(wrapper.text()).toContain("The rule registry is empty.");
     expect(wrapper.find(".rules-count").text()).toContain("no review yet");
     expect(wrapper.find("table").exists()).toBe(false);
   });
 
+  it("renders nothing at all until `rules.list` arrives", () => {
+    const wrapper = mountRules([frame("review.list", REVIEWS)]);
+    expect(wrapper.find("section.panel").exists()).toBe(false);
+  });
+
   it("takes before/after from the newest review and shows the revoke command on a reverted row", () => {
-    const payload: StatePayload = {
-      rules: [{ id: "probe", status: "reverted", metric: "violations:probe", costPerTaskMin: 0.5 }],
-      reviews: [
-        {
-          date: "2026-11-01",
-          decide: [{ id: "probe", verdict: "keep", before: 7, after: 3, tasks_after: 9 }],
-        },
-        {
-          date: "2026-11-18",
-          decide: [
-            { id: "probe", verdict: "revert", before: 7, after: 0, tasks_after: 0, reason: "the probe failed" },
-          ],
-        },
-      ],
-    };
-    const wrapper = mountRules(payload);
+    const wrapper = mountRules([
+      frame("rules.list", {
+        rules: [{ id: "probe", status: "reverted", metric: "violations:probe", costPerTaskMin: 0.5 }],
+      }),
+      frame("review.list", {
+        reviews: [
+          {
+            date: "2026-11-01",
+            decide: [{ id: "probe", verdict: "keep", before: 7, after: 3, tasks_after: 9 }],
+          },
+          {
+            date: "2026-11-18",
+            decide: [
+              { id: "probe", verdict: "revert", before: 7, after: 0, tasks_after: 0, reason: "the probe failed" },
+            ],
+          },
+        ],
+      }),
+    ]);
     const row = wrapper.find('[data-rule="probe"]');
     expect(row.classes()).toContain("row-revert");
     expect(row.findAll(".chip").map((c) => c.text())).toEqual(["reverted", "revert"]);

@@ -2,15 +2,18 @@
   The «Правила» view (frontend-vue item 22): the rule registry, ported cell by
   cell from `renderRules` in `src/main.js`.
 
-  One panel, one table, three sources - every one of them read through the
-  store's guards, so a board whose blocks are absent, `null` or the golden's
-  `<volatile>` sentinel renders quietly instead of throwing (Requirement 4.5):
+  One panel, one table, three sources, each one owned by its own block
+  (live-dashboard task 12) and each read only while that block has arrived
+  (`store.has`, requirement 5.9) - a source whose block has not delivered
+  renders its existing empty state, never a sibling's number (Requirement 4.5):
 
-    * `rules[]` - the registry itself, one row per rule;
-    * `summary.violations.byRule[]` - the ledger's count behind each metric;
+    * `rules[]` - the registry itself, one row per rule, carried by `rules.list`;
+    * `summary.violations.byRule[]` - the ledger's count behind each metric,
+      carried by `overview.violations`;
     * the `reviews[].decide[]` entry for a rule, walking the reviews from the
       newest back, exactly as the legacy `decisionFor` did - that entry owns
-      the row's «before → after», its verdict and its reason.
+      the row's «before → after», its verdict and its reason; carried by
+      `review.list`.
 
   The verdict chip is the legacy `VERDICT_CLASS` map, the status chip the
   legacy status colours, and a reverted row carries the revoke command the old
@@ -18,11 +21,16 @@
   the legacy dictionary's; the slice owns no key of its own yet, and its
   `i18n/` catalogues are the empty slot for the first one it does.
 
-  While no board has arrived (`data === null`) the page renders nothing at all:
-  the shell owns the loading chrome, and an empty view beats a lying one.
+  On the live path (`live-dashboard` task 12) the panel's presence test is the
+  registry's own block (`store.has(["rules.list"])`) - the substitution every
+  migrated page makes for `board.data !== null`. The other two blocks only fill
+  their columns: a page opened before `review.list` or `overview.violations`
+  lands shows those columns' existing empty state instead of going blank
+  (requirement 7.6), and a registry that has not arrived yet renders nothing,
+  the shell owning the loading chrome.
 -->
 <template>
-  <section v-if="board.data !== null" class="panel">
+  <section v-if="hasRules" class="panel">
     <header class="panel-head">
       <h2>{{ t("rules.title") }}</h2>
       <span class="muted rules-count">{{ countLine }}</span>
@@ -169,19 +177,33 @@ function thresholdsLine(thresholds: Record<string, unknown>): string {
 
 const board = useAppState();
 
-/** The registry, one record per rule; anything but an array reads as empty. */
-const rules = computed<Record<string, unknown>[]>(() => board.asArray(board.data?.rules).map(record));
+/** The three blocks this page declares in `route.blocks` (design's table). */
+const RULES_BLOCK = "rules.list";
+const VIOLATIONS_BLOCK = "overview.violations";
+const REVIEWS_BLOCK = "review.list";
 
-/** `summary.violations.byRule`, keyed by rule id the way the legacy page did. */
+/** Whether the registry block has arrived; the panel and the table follow it. */
+const hasRules = computed(() => board.has([RULES_BLOCK]));
+
+/** The registry, one record per rule; anything but an array reads as empty. */
+const rules = computed<Record<string, unknown>[]>(() =>
+  board.has([RULES_BLOCK]) ? board.asArray(board.data?.rules).map(record) : [],
+);
+
+/**
+ * `summary.violations.byRule`, keyed by rule id the way the legacy page did,
+ * and only while `overview.violations` - the block that carries the path - has
+ * arrived; without it every row falls back to the ledger's empty state.
+ */
 const byRuleCounts = computed(() => {
-  const entries = board
-    .asArray(record(record(board.data?.summary).violations).byRule)
-    .map((entry) => record(entry));
+  const entries = board.has([VIOLATIONS_BLOCK])
+    ? board.asArray(record(record(board.data?.summary).violations).byRule).map((entry) => record(entry))
+    : [];
   return new Map(entries.map((entry) => [text(entry.id), entry]));
 });
 
-/** Every review, oldest first; the newest one decides. */
-const reviews = computed(() => board.asArray(board.data?.reviews));
+/** Every review, oldest first; the newest one decides. Empty without `review.list`. */
+const reviews = computed(() => (board.has([REVIEWS_BLOCK]) ? board.asArray(board.data?.reviews) : []));
 
 /** The newest review, or `null` before one lands. */
 const latest = computed(() =>
