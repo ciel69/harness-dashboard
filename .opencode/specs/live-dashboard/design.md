@@ -145,12 +145,15 @@ pages/<name>/index.ts             route.blocks по таблице «Мигра�
 | `sessions.summary` | `summary.sessions` | sessionFacts, journalSessions | minute | нет | нет | tasks, projects |
 | `agents.summary` | `summary.agents` | profiles, journal, sessionFacts, journalSessions | minute | нет | нет | agents |
 | `stall.summary` | `summary.stall` | journal | minute | нет | нет | overview |
+| `kiro.summary` | `summary.kiro` | journalSessions, journal, ledger, overhead, pricing | minute | нет | нет | agents |
 
 > Строка `sessions.summary` добавлена спекой `metrics-sections` (задача 1) и `metrics-caller` (задачи 1-2): секция `summary.sessions` осталась без владельца после удаления снимка, и её публикует отдельный блок с двумя чтениями `sessionFacts`/`journalSessions`.
 
 > Строка `agents.summary` добавлена спекой `metrics-sections` (задача 2): секция `summary.agents` (роли, их профили, флаги и `calls`) собирается из чтения `profiles`, диспатчей и гейтов журнала (`journal`) и тех же двух чтений сессий; `clock="minute"` — окно секции «сейчас минус 30 дней».
 
 > Строка `stall.summary` добавлена спекой `metrics-sections` (задача 3): секция `summary.stall` (занятость/простой каждого репозитория и пять крупнейших провалов) собирается из одного чтения `journal` — диспатчи дают интервалы, задачи дают `openTasks`; `clock="minute"` — окно секции «сейчас минус 7 дней», и переход минуты двигает границу окна.
+
+> Строка `kiro.summary` добавлена спекой `metrics-sections` (задача 4): секция `summary.kiro` (сессии Kiro за 30 дней, группы по виду вызова и модели, кредиты и их оценка в рублях) собирается из строк журнала `sessions` (`journalSessions`), диспатчей `journal` (ими решается `failed`) и денежной половины — `ledger`, `overhead`, `pricing`, — из которой берётся блок `credits` и его `valuation.rateRefs`; `clock="minute"` — окно «сейчас минус 30 дней». Блок `lazy` (читает таблицы журнала объёмом сопоставимо с `overhead`) в списке не значится: в дескрипторе `lazy` пока не заведён, поэтому строка несёт те же четыре политики, что и остальные, — `minute`, не `slow`, не `inline`.
 
 Тёплое множество (собирается без подписчиков): `meta.shell` и `overview.*`. Страницы `observability`, `agents`, `session` блоков не подписывают (`route.blocks = []`).
 

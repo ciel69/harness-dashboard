@@ -58,10 +58,12 @@ from harness.journal_writer import schema, tables  # noqa: E402
 # (`.opencode/specs/metrics-sections` task 2), which prints the role section's own
 # numbers, and `stall` (`.opencode/specs/metrics-sections` task 3), which prints the
 # idle-time section's. `agents` and `stall` run on their flags only, never inside
-# `run_all`.
+# `run_all`. `kiro-section` (`.opencode/specs/metrics-sections` task 4) prints
+# the `summary.kiro` section's own numbers, in a module of its own, and runs
+# on its flag `--selftest-kiro-section` only, for the same reason.
 SPEC_GROUPS = {"pricing", "spend", "sync", "specs", "account", "overhead",
                "freshness", "status", "credit", "reconcile", "kiro", "agents",
-               "stall"}
+               "stall", "kiro-section"}
 
 # A group that prints without ending the process: `main` returns an int.
 RETURNS_CODE = re.compile(r"^\d+$")
