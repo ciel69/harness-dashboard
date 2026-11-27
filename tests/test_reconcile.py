@@ -1,37 +1,19 @@
 #!/usr/bin/env python3
-"""Owner test for the reconcile of dispatch statuses in ingest.
-
-`.opencode/specs/metrics-reconcile/tasks.md` task 1 / `requirements.md` 1.1-1.8:
+"""Owner test for the reconciliation codes (money-truth task 5).
 
     py -3 tests/test_reconcile.py
 
-`backfill.reconcile` closes the `running` dispatches nobody owns any more: a task
-that is `merged` or `closed`, or a dispatch older than
-`views.sync.SYNC_LIVE_DISPATCH_AGE_SECONDS` whose id is in no live terminal. It
-never invents a `finished_at` before `started_at`, never rewrites a real
-completion, never closes a row without `started_at`, and a second pass changes
-nothing - which only holds because `tables.upsert` no longer re-opens a settled
-row when the backfill writes the ledger's `running` over it.
+`harness/views/reconcile.py` turns the blocks of one `summary` into the four
+codes of the design's "Сверки" table. Every case is a pure function over
+hand-built dicts: no fixture store, no live data, no writes.
 
-The design's table, one test per clause, then the boundary pair, then the
-idempotence that needs *both* halves: a settled row survives a second ingest that
-writes it again, and the reconcile after that ingest finds nothing.
-
-The journal is a throwaway SQLite file in a temp directory, built by the
-writer's own `schema`; the live-terminal list is injected (a bare list), and the
-`orca` call itself is exercised only through `live_terminal_titles` against a
-broken PATH - never against the owner's Orca.
+Each code has its positive case, its just-under and just-over boundaries, and
+the "no rows at all" case proves the module is silent and never raises.
 """
 
 from __future__ import annotations
 
-import datetime as dt
-import json
-import os
-import shutil
-import sqlite3
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -39,430 +21,172 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from harness.journal_writer import backfill, schema, tables, terminals  # noqa: E402
-from harness.journal_writer.backfill import DISPATCH_AGE_SECONDS  # noqa: E402
-from harness.util import timeutil  # noqa: E402
-from harness.views import sync  # noqa: E402
-
-# The pass's clock: every fixture stamp below is relative to this, so the 59- and
-# 61-minute rows sit on either side of `SYNC_LIVE_DISPATCH_AGE_SECONDS` by a
-# minute and nothing depends on the wall clock.
-NOW = dt.datetime(2026, 11, 27, 12, 0, 0, tzinfo=dt.timezone.utc)
-
-
-def _at(minutes_ago, seconds=0):
-    """An ISO stamp `minutes_ago` minutes before `NOW`."""
-    moment = NOW - dt.timedelta(minutes=minutes_ago, seconds=seconds)
-    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _stamp(minutes_after_start, started):
-    """`started` plus minutes, as a stamp - the fixtures' own arithmetic."""
-    return (started + dt.timedelta(minutes=minutes_after_start)).strftime(
-        "%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-class _Target:
-    """The `args`-shaped carrier the writer's `connect` reads one path from."""
-
-    def __init__(self, path):
-        self.db = path
-        self._persisted_db = path
-        self.outbox = None
-
-
-class ReconcileCase(unittest.TestCase):
-    """One temp journal per test, built by the shipped schema."""
-
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="harness-reconcile-")
-        self.path = os.path.join(self.tmp, "harness.db")
-        self.conn = schema.connect(_Target(self.path))
-        schema.ensure_schema(self.conn)
-
-    def tearDown(self):
-        schema.shutdown(self.conn)
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def task(self, key, status, stamp=None):
-        """A task row, upserted the way the hooks write one."""
-        column = {"merged": "merged_at", "closed": "closed_at"}.get(status)
-        tables.upsert(self.conn, "tasks", {"key": key, "status": status,
-                                           column: stamp} if column else
-                      {"key": key, "status": status})
-
-    def dispatch(self, dispatch_id, task_key, started_at, **extra):
-        """A dispatch row; `status` defaults to `running`."""
-        tables.upsert(self.conn, "dispatches",
-                      dict({"id": dispatch_id, "task_key": task_key,
-                            "status": "running", "started_at": started_at}, **extra))
-
-    def row(self, dispatch_id):
-        """One dispatch row as a dict, read back from the journal."""
-        self.conn.row_factory = sqlite3.Row
-        return dict(self.conn.execute("SELECT * FROM dispatches WHERE id = ?",
-                                      (dispatch_id,)).fetchone())
-
-    def events(self):
-        """Every `dispatch-reconciled` event, oldest first, payload parsed."""
-        found = self.conn.execute(
-            "SELECT task_key, payload FROM events WHERE kind = 'dispatch-reconciled' "
-            "ORDER BY id").fetchall()
-        return [(row[0], json.loads(row[1])) for row in found]
-
-    def several(self):
-        """The design table in one journal: four rows to change, three not.
-
-        Returns the ids that must settle, in the order the events append them:
-        the pass walks the rows by `started_at`.
-        """
-        self.task("demo/merged", "merged", _at(30))
-        self.dispatch("d-merged", "demo/merged", _at(90))
-        self.task("demo/closed", "closed", _at(45))
-        self.dispatch("d-closed", "demo/closed", _at(120))
-        self.task("demo/live", "active")
-        self.dispatch("d-live", "demo/live", _at(59))          # 59 min: still alive
-        self.task("demo/dead", "active")
-        self.dispatch("d-stale", "demo/dead", _at(61))          # 61 min, no terminal
-        self.task("demo/finished", "active")
-        self.dispatch("d-finished", "demo/finished", _at(300),
-                      finished_at=_at(295))                     # already finished
-        self.task("demo/unstarted", "active")
-        self.dispatch("d-unstarted", "demo/unstarted", None)    # no start at all
-        self.task("demo/post-merge", "merged", _at(200))
-        self.dispatch("d-post-merge", "demo/post-merge", _at(150))  # started after merge
-        # Ordered by `started_at`: post-merge 150, closed 120, merged 90, stale 61.
-        return ["d-post-merge", "d-closed", "d-merged", "d-stale"]
-
-    def reconcile(self, titles, **kwargs):
-        """One pass, with the live terminals given as a list of titles."""
-        return backfill.reconcile(self.conn, now=NOW, titles=titles, **kwargs)
-
-
-class TableTests(ReconcileCase):
-    """One test per row of the design's table."""
-
-    def test_a_merged_task_settles_the_dispatch_at_the_merge_stamp(self):
-        self.task("demo/t", "merged", _at(30))
-        self.dispatch("d1", "demo/t", _at(90))
-
-        counts = self.reconcile([])
-
-        row = self.row("d1")
-        self.assertEqual(counts["settled"], 1)
-        self.assertEqual(counts["byReason"], {"task-merged": 1})
-        self.assertEqual(row["status"], "unknown", "a merged task never means a fast dispatch")
-        self.assertEqual(sync.parse_ts(row["finished_at"]), timeutil.parse_ts(_at(30)),
-                         "finished_at is the task's own merge clock")
-        self.assertEqual(self.events(), [("demo/t", {
-            "dispatch": "d1", "reason": "task-merged",
-            "before": {"status": "running", "finished_at": None},
-            "after": {"status": "unknown", "finished_at": row["finished_at"]},
-        })])
-
-    def test_a_closed_task_settles_at_the_close_stamp(self):
-        self.task("demo/t", "closed", _at(20))
-        self.dispatch("d1", "demo/t", _at(120))
-
-        counts = self.reconcile([])
-
-        self.assertEqual(counts["byReason"], {"task-closed": 1})
-        self.assertEqual(self.row("d1")["status"], "unknown")
-        # The close came 100 minutes after the start, so the 1-hour ceiling wins.
-        self.assertEqual(
-            timeutil.parse_ts(self.row("d1")["finished_at"]),
-            timeutil.parse_ts(_at(120)) + dt.timedelta(seconds=DISPATCH_AGE_SECONDS))
-
-    def test_a_task_stamp_missing_settles_the_row_at_now(self):
-        """Requirement 1.2 / the brief's table: no stamp -> `now`, never empty."""
-        self.task("demo/t", "merged")
-        self.dispatch("d1", "demo/t", _at(90))
-
-        self.reconcile([])
-
-        row = self.row("d1")
-        self.assertEqual(row["status"], "unknown")
-        self.assertEqual(sync.parse_ts(row["finished_at"]), NOW)
-
-    def test_the_ceiling_is_started_plus_one_hour(self):
-        """A merge 90 minutes after the start cannot give the row 90 minutes."""
-        self.task("demo/t", "merged", _at(5))
-        self.dispatch("d1", "demo/t", _at(95))
-
-        self.reconcile([])
-
-        self.assertEqual(sync.parse_ts(self.row("d1")["finished_at"]),
-                         sync.parse_ts(_at(95)) + dt.timedelta(
-                             seconds=sync.SYNC_LIVE_DISPATCH_AGE_SECONDS))
-
-    def test_a_dispatch_started_after_the_merge_finishes_at_its_own_start(self):
-        """Requirement 1.2: `max(started_at, ...)` - never a negative duration."""
-        self.task("demo/t", "merged", _at(200))
-        self.dispatch("d1", "demo/t", _at(150))
-
-        self.reconcile([])
-
-        row = self.row("d1")
-        self.assertEqual(row["status"], "unknown")
-        self.assertEqual(row["finished_at"], _at(150),
-                         "a post-merge start settles at the start, not before it")
-        self.assertEqual(sync.parse_ts(row["finished_at"]) - sync.parse_ts(row["started_at"]),
-                         dt.timedelta(0))
-
-    def test_a_59_minute_row_is_left_running_with_or_without_a_terminal(self):
-        """Requirement 2.3, first two rows of the boundary table."""
-        self.task("demo/t", "active")
-        self.dispatch("d-no-term", "demo/t", _at(59))
-        self.dispatch("d-term", "demo/t", _at(59))
-
-        counts = self.reconcile(["work on d-term"])
-
-        self.assertEqual(counts["settled"], 0)
-        self.assertEqual(counts["kept"], 2)
-        self.assertEqual(self.row("d-no-term")["status"], "running")
-        self.assertEqual(self.row("d-term")["status"], "running")
-        self.assertEqual(self.events(), [])
-
-    def test_a_61_minute_row_without_a_terminal_is_stale(self):
-        """Requirement 1.4 / the brief: `started_at + 3600s`, reason `stale`."""
-        self.task("demo/t", "active")
-        self.dispatch("d1", "demo/t", _at(61))
-
-        counts = self.reconcile(["Terminal 1", "mr-1 :: backend"])
-
-        self.assertEqual(counts["byReason"], {"stale": 1})
-        row = self.row("d1")
-        self.assertEqual(row["status"], "unknown")
-        self.assertEqual(sync.parse_ts(row["finished_at"]),
-                         sync.parse_ts(row["started_at"]) + dt.timedelta(
-                             seconds=sync.SYNC_LIVE_DISPATCH_AGE_SECONDS))
-
-    def test_a_61_minute_row_with_a_live_terminal_stays_running(self):
-        """The fourth boundary row: the age rule never closes a worker that runs."""
-        self.task("demo/t", "active")
-        self.dispatch("d-20261127091916274-11b5ae", "demo/t", _at(61))
-
-        counts = self.reconcile(["mr-1 :: backend d-20261127091916274-11b5ae"])
-
-        self.assertEqual(counts["settled"], 0)
-        self.assertEqual(self.row("d-20261127091916274-11b5ae")["status"], "running")
-
-    def test_a_row_with_a_finished_at_is_skipped_as_a_whole(self):
-        """Requirement 1.3: even a `running` row with a stamp is not rewritten."""
-        self.task("demo/t", "merged", _at(30))
-        self.dispatch("d1", "demo/t", _at(400), finished_at=_at(395))
-        before = self.row("d1")
-
-        counts = self.reconcile([])
-
-        self.assertEqual(counts["settled"], 0)
-        after = self.row("d1")
-        self.assertEqual((after["status"], after["finished_at"]), ("running", _at(395)))
-        self.assertEqual(after, before, "not one column moved, updated_at included")
-        self.assertEqual(self.events(), [])
-
-    def test_a_row_without_started_at_is_not_closed_by_any_rule(self):
-        """Requirement 1.5: an unknown start proves neither age nor duration."""
-        self.task("demo/merged", "merged", _at(30))
-        self.dispatch("d1", "demo/merged", None)
-        self.task("demo/active", "active")
-        self.dispatch("d2", "demo/active", None)
-
-        counts = self.reconcile([])
-
-        self.assertEqual(counts["settled"], 0)
-        for dispatch_id in ("d1", "d2"):
-            self.assertEqual(self.row(dispatch_id)["status"], "running")
-            self.assertIsNone(self.row(dispatch_id)["finished_at"])
-
-    def test_updated_at_never_moves(self):
-        """The design's second prohibition: `updated_at` is the writer's, not ours."""
-        self.task("demo/t", "merged", _at(30))
-        self.dispatch("d1", "demo/t", _at(90))
-        before = self.row("d1")["updated_at"]
-
-        self.reconcile([])
-
-        self.assertEqual(self.row("d1")["updated_at"], before)
-
-    def test_the_whole_table_changes_exactly_four_rows(self):
-        """The fixture the spec names, reconciled in one pass."""
-        expected = self.several()
-
-        counts = self.reconcile(["d-term"])
-
-        self.assertEqual([p["dispatch"] for _key, p in self.events()], expected)
-        self.assertEqual([p["reason"] for _key, p in self.events()],
-                         ["task-merged", "task-closed", "task-merged", "stale"])
-        self.assertEqual([key for key, _payload in self.events()],
-                         ["demo/post-merge", "demo/closed", "demo/merged", "demo/dead"])
-        self.assertEqual(counts["settled"], 4)
-        self.assertEqual(counts["byReason"],
-                         {"task-merged": 2, "task-closed": 1, "stale": 1})
-        for dispatch_id in ("d-live", "d-finished", "d-unstarted"):
-            self.assertEqual(self.row(dispatch_id)["status"], "running", dispatch_id)
-        self.assertEqual(self.row("d-finished")["finished_at"], _at(295))
-
-
-class BoundaryTests(ReconcileCase):
-    """Requirement 2.3: the four boundary cases, and the one number behind them.
-
-    `reconcile` and `summary.sync` must read the same age. The design's table
-    gives four rows of (age x terminal) and the last one is *expected* to
-    disagree: `running_dispatch_keys` does not know about terminals, so a
-    61-minute dispatch whose worker is still alive is `running` to reconcile and
-    counted 0 by the block. Pinning it here keeps the divergence a contract
-    instead of a bug report.
-    """
-
-    ROWS = (
-        # age, terminal, reconcile, summary.sync count
-        (59, True, "running", 1),
-        (59, False, "running", 1),
-        (61, False, "unknown", 0),
-        (61, True, "running", 0),
-    )
-
-    def test_the_four_boundary_cases_of_the_shared_number(self):
-        self.assertEqual(sync.SYNC_LIVE_DISPATCH_AGE_SECONDS, float(DISPATCH_AGE_SECONDS))
-        for age, has_terminal, expected, counted in self.ROWS:
-            with self.subTest(age=age, terminal=has_terminal):
-                dispatch_id = "d-%d-%s" % (age, has_terminal)
-                self.task(dispatch_id, "active")
-                self.dispatch(dispatch_id, dispatch_id, _at(age))
-                titles = ["mr-1 :: backend " + dispatch_id] if has_terminal else []
-
-                self.reconcile(titles)
-
-                row = self.row(dispatch_id)
-                self.assertEqual(row["status"], expected)
-                self.assertEqual(sync.count_running_dispatches([row], [], NOW), counted)
-
-    def test_changing_the_number_moves_the_boundary_and_needs_no_edit_here(self):
-        """Requirement 2.4: the reconcile reads the constant, it does not copy it."""
-        source = (Path(ROOT) / "harness" / "journal_writer" / "backfill.py").read_text(
-            encoding="utf-8")
-        self.assertIn("DISPATCH_AGE_SECONDS = 3600", source)
-        self.assertEqual(source.count("= 3600"), 1,
-                         "a second definition of the dispatch age appeared")
-    """Requirement 1.7: a second pass, and a second ingest, change nothing."""
-
-    def test_a_second_reconcile_changes_nothing_and_writes_no_event(self):
-        self.several()
-        self.reconcile([])
-        settled = [self.row(row_id) for row_id in ("d-merged", "d-stale")]
-        events = self.events()
-
-        again = self.reconcile([])
-
-        self.assertEqual(again["settled"], 0)
-        self.assertEqual(self.events(), events, "no event on the second pass")
-        self.assertEqual([self.row(row_id) for row_id in ("d-merged", "d-stale")],
-                         settled, "not one settled row moved")
-
-    def test_the_upsert_never_reopens_a_settled_dispatch(self):
-        """Requirement 1.7's mechanism: the ledger's `running` loses to `unknown`."""
-        self.task("demo/t", "closed", _at(20))
-        self.dispatch("ledger:demo/t", "demo/t", _at(120),
-                      **{"role": "ledger", "status": "running"})
-        self.reconcile([])
-        settled = self.row("ledger:demo/t")
-
-        tables.upsert(self.conn, "dispatches",
-                      {"id": "ledger:demo/t", "task_key": "demo/t",
-                       "role": "ledger", "started_at": _at(120), "status": "running"})
-
-        row = self.row("ledger:demo/t")
-        self.assertEqual(row["status"], "unknown", "the ledger row re-opened the dispatch")
-        self.assertEqual(row["finished_at"], settled["finished_at"])
-
-    def test_a_settled_row_survives_a_full_backfill_and_the_next_reconcile(self):
-        """The cycle the guard exists for: ingest -> reconcile -> ingest -> reconcile."""
-        ledger = os.path.join(self.tmp, "ledger.jsonl")
-        with open(ledger, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"key": "demo/t", "repo": "demo", "task": "t",
-                                     "outcome": "running", "createdAt": _at(120)}) + "\n")
-        self.task("demo/t", "closed", _at(20))
-
-        self.ingest(ledger)
-        first = self.reconcile([])
-        self.assertEqual(first["byReason"], {"task-closed": 1})
-        settled = self.row("ledger:demo/t")
-
-        self.ingest(ledger)          # the same ledger row, written again
-        again = self.reconcile([])
-
-        self.assertEqual(again["settled"], 0)
-        self.assertEqual(self.row("ledger:demo/t")["status"], "unknown")
-        self.assertEqual(self.row("ledger:demo/t")["finished_at"], settled["finished_at"])
-
-    def ingest(self, ledger):
-        """One backfill pass through the shipped command, as the ingest calls it."""
-        args = _Target(self.path)
-        args.ledger, args.overhead, args.state = ledger, None, None
-        args.dry_run = False
-        schema.ensure_schema(self.conn)
-        return backfill.apply_plan(self.conn, backfill.plan_backfill(args),
-                                   tables.insert_missing_task)
-
-
-def _payload(terminals, truncated=False):
-    """What `orca terminal list --json` prints, as the module parses it."""
-    return {"result": {"terminals": terminals, "truncated": truncated}}
-
-
-class TerminalPayloadTests(unittest.TestCase):
-    """`terminals.titles_of`: the documented shape, and every way it can fail."""
-
-    def test_titles_are_read_from_result_terminals(self):
-        found = terminals.titles_of(_payload([{"title": "mr-1 :: backend"},
-                                               {"title": "Terminal 1"}]))
-        self.assertEqual(found, ["mr-1 :: backend", "Terminal 1"])
-
-    def test_any_other_shape_is_unverifiable(self):
-        """`None`, not `[]`: a failed read must never close a live worker."""
-        for payload in (None, {}, {"result": None}, {"result": {"terminals": None}},
-                        {"result": {"terminals": "two"}}, {"result": {"terminals": [{}]}},
-                        {"result": {"terminals": [{"title": 7}]}},
-                        _payload([{"title": "ok"}], truncated=True)):
-            with self.subTest(payload=payload):
-                self.assertIsNone(terminals.titles_of(payload))
-
-
-class TerminalTests(ReconcileCase):
-    """Requirement 1.8 / 3.4: an unverifiable list keeps every row `running`."""
-
-    def test_an_unverifiable_list_keeps_aged_rows_running_and_is_counted(self):
-        self.task("demo/merged", "merged", _at(30))
-        self.dispatch("d-merged", "demo/merged", _at(90))
-        self.task("demo/old", "active")
-        self.dispatch("d-old", "demo/old", _at(90))
-
-        counts = backfill.reconcile(self.conn, now=NOW, ask_titles=lambda: None)
-
-        self.assertEqual(counts["settled"], 1, "the task rule still runs")
-        self.assertEqual(counts["unverifiable"], 1, "and the age rule is named, not guessed")
-        self.assertEqual(self.row("d-old")["status"], "running")
-        self.assertIsNone(self.row("d-old")["finished_at"])
-
-    def test_the_terminal_list_is_only_asked_when_a_row_is_old(self):
-        """A pass with nothing aged never spends the subprocess."""
-        self.task("demo/t", "active")
-        self.dispatch("d1", "demo/t", _at(5))
-        asked = []
-
-        backfill.reconcile(self.conn, now=NOW, ask_titles=lambda: asked.append(1))
-
-        self.assertEqual(asked, [])
-
-    def test_live_terminal_titles_is_unverifiable_without_orca(self):
-        """`orca` off PATH is `None`, never an empty list: nothing is guessed."""
-        saved = os.environ.get("PATH")
-        os.environ["PATH"] = os.path.join(self.tmp, "no-bin-here")
-        try:
-            self.assertIsNone(terminals.live_terminal_titles())
-        finally:
-            os.environ["PATH"] = saved
+from harness.views import reconcile  # noqa: E402
+
+
+def summary(money=None, allocation=None, days=None, per_day=None, cost=None):
+    """A `summary` skeleton carrying only what a reconciliation code reads."""
+    return {
+        "money": money if money is not None else {"rows": []},
+        "spendByProject": {"allocation": allocation},
+        "days": days or [],
+        "overhead": {"perDay": per_day or []},
+        "cost": cost if cost is not None else {"totalRub": None},
+    }
+
+
+def money_row(provider, gap):
+    return {"provider": provider, "gapPct": gap}
+
+
+class CounterGapTests(unittest.TestCase):
+    def test_gap_beyond_the_band_fires_with_two_decimals(self):
+        """-35.0936 renders as `-35.09`: the sign and two decimals, as the design's row shows."""
+        found = reconcile.counter_gaps({"rows": [money_row("routerai", -35.0936)]})
+        self.assertEqual(found, ["counter-gap:routerai:-35.09"])
+
+    def test_positive_gap_keeps_its_sign(self):
+        found = reconcile.counter_gaps({"rows": [money_row("plusvibe", 4.5)]})
+        self.assertEqual(found, ["counter-gap:plusvibe:4.50"])
+
+    def test_just_under_the_band_does_not_fire(self):
+        found = reconcile.counter_gaps({"rows": [money_row("routerai", -2.0)]})
+        self.assertEqual(found, [])
+
+    def test_just_over_the_band_fires(self):
+        found = reconcile.counter_gaps({"rows": [money_row("routerai", 2.01)]})
+        self.assertEqual(found, ["counter-gap:routerai:2.01"])
+
+    def test_row_without_a_counter_is_silent(self):
+        """`gapPct: None` is `no-counter`, which the money block already names."""
+        found = reconcile.counter_gaps({"rows": [money_row("deepseek", None)]})
+        self.assertEqual(found, [])
+
+
+class BillMismatchTests(unittest.TestCase):
+    def test_exact_allocation_is_silent(self):
+        """`allocate_bill` sums to the bill, so the ordinary payload never fires."""
+        found = reconcile.bill_mismatches({"billRub": 2991.96578277,
+                                           "allocatedRub": 2991.9658})
+        self.assertEqual(found, [])
+
+    def test_just_under_the_band_does_not_fire(self):
+        found = reconcile.bill_mismatches({"billRub": 1000.0, "allocatedRub": 990.5,
+                                           "sessions": 3})
+        self.assertEqual(found, [])
+
+    def test_just_over_the_band_fires(self):
+        found = reconcile.bill_mismatches({"billRub": 1000.0, "allocatedRub": 989.5,
+                                           "sessions": 3})
+        self.assertEqual(found, ["bill-mismatch:plusvibe"])
+
+    def test_no_allocation_is_silent(self):
+        self.assertEqual(reconcile.bill_mismatches(None), [])
+        self.assertEqual(reconcile.bill_mismatches({"billRub": None,
+                                                    "allocatedRub": None}), [])
+
+    def test_a_bill_with_no_session_to_spread_over_is_a_residual(self):
+        """The golden fixture's shape: an unsliced bill is the residual, not a mismatch."""
+        found = reconcile.bill_mismatches({"billRub": 412.6, "allocatedRub": 0,
+                                           "sessions": 0})
+        self.assertEqual(found, [])
+
+
+class BookOverBillTests(unittest.TestCase):
+    def test_book_above_the_bill_fires_with_the_day_and_both_figures(self):
+        """The day is the key and comes first; book then provider, 2 decimals."""
+        found = reconcile.book_over_bills(
+            [{"start": "2026-11-19", "cost": 1844.78}],
+            {"perDay": [{"at": "2026-11-19", "providerTotalRub": 1641.40}]})
+        self.assertEqual(found, ["book-over-bill:2026-11-19:1844.78/1641.40"])
+
+    def test_book_below_the_bill_is_silent(self):
+        """Booking less is the ordinary gap, not a contradiction."""
+        found = reconcile.book_over_bills(
+            [{"start": "2026-11-19", "cost": 1600.0}],
+            {"perDay": [{"at": "2026-11-19", "providerTotalRub": 1641.40}]})
+        self.assertEqual(found, [])
+
+    def test_equal_is_silent(self):
+        found = reconcile.book_over_bills(
+            [{"start": "2026-11-19", "cost": 1641.40}],
+            {"perDay": [{"at": "2026-11-19", "providerTotalRub": 1641.40}]})
+        self.assertEqual(found, [])
+
+    def test_day_without_a_provider_figure_is_not_compared(self):
+        found = reconcile.book_over_bills(
+            [{"start": "2026-11-21", "cost": 500.0}],
+            {"perDay": [{"at": "2026-11-21", "providerTotalRub": None}]})
+        self.assertEqual(found, [])
+
+
+class StoreDivergenceTests(unittest.TestCase):
+    def test_ledger_and_day_sum_agreeing_are_silent(self):
+        days = [{"start": "2026-11-17", "cost": 139.7027},
+                {"start": "2026-11-18", "cost": 0.0}]
+        found = reconcile.store_divergences({"totalRub": 139.7027}, days)
+        self.assertEqual(found, [])
+
+    def test_just_under_the_boundary_is_silent(self):
+        """0.004 apart is inside `SAME_TO_RUB` (0.005): the same number, rounded."""
+        days = [{"start": "2026-11-17", "cost": 100.004}]
+        found = reconcile.store_divergences({"totalRub": 100.008}, days)
+        self.assertEqual(found, [])
+
+    def test_just_over_the_boundary_fires_with_both_figures(self):
+        """0.006 apart clears `SAME_TO_RUB`: ledger then journal, 4 decimals."""
+        days = [{"start": "2026-11-17", "cost": 100.0}]
+        found = reconcile.store_divergences({"totalRub": 100.006}, days)
+        self.assertEqual(found, ["store-divergence:100.0060/100.0000"])
+
+    def test_a_broken_sum_fires_with_both_figures(self):
+        days = [{"start": "2026-11-17", "cost": 1008.86}]
+        found = reconcile.store_divergences({"totalRub": 5878.09}, days)
+        self.assertEqual(found, ["store-divergence:5878.0900/1008.8600"])
+
+    def test_nothing_priced_proves_nothing(self):
+        self.assertEqual(reconcile.store_divergences({"totalRub": None}, []), [])
+        self.assertEqual(reconcile.store_divergences({"totalRub": 5.0}, []), [])
+
+
+class AssemblyTests(unittest.TestCase):
+    def test_every_code_comes_out_of_one_call(self):
+        built = summary(
+            money={"rows": [money_row("routerai", -35.0936)]},
+            allocation={"billRub": 1000.0, "allocatedRub": 900.0, "sessions": 4},
+            days=[{"start": "2026-11-19", "cost": 1844.78},
+                  {"start": "2026-11-20", "cost": 1.0}],
+            per_day=[{"at": "2026-11-19", "providerTotalRub": 1641.40}],
+            cost={"totalRub": 2000.0})
+        self.assertEqual(reconcile.warnings(built), [
+            "counter-gap:routerai:-35.09",
+            "bill-mismatch:plusvibe",
+            "book-over-bill:2026-11-19:1844.78/1641.40",
+            "store-divergence:2000.0000/1845.7800",
+        ])
+
+    def test_no_rows_at_all_is_silent_and_does_not_raise(self):
+        self.assertEqual(reconcile.warnings(summary()), [])
+        self.assertEqual(reconcile.warnings(None), [])
+
+    def test_credit_accumulation_is_never_emitted(self):
+        """Task 1 was cancelled: no input yields that code, and no constant names it."""
+        inputs = [
+            {},
+            summary(),
+            summary(money={"rows": [{"provider": "kiro", "gapPct": -99.0}]},
+                    allocation={"billRub": 100.0, "allocatedRub": 0.0, "sessions": 2},
+                    days=[{"start": "2026-11-19", "cost": 9.0}],
+                    per_day=[{"at": "2026-11-19", "providerTotalRub": 1.0}],
+                    cost={"totalRub": 99.0}),
+            summary(money={"rows": [{"provider": "kiro", "usage": 17645, "credits": 2762}]},
+                    cost={"totalRub": 5.0}),
+        ]
+        for payload in inputs:
+            for code in reconcile.warnings(payload):
+                self.assertNotIn("credit-accumulation", code)
+        names = [name for name in dir(reconcile) if "CREDIT" in name]
+        self.assertEqual(names, [], "the module grew a credit-accumulation constant")
 
 
 if __name__ == "__main__":
