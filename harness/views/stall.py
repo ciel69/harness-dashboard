@@ -6,8 +6,10 @@ them:
 
 1. **the interval** of a dispatch is `[started_at, finished_at]`. A row without
    `finished_at` - and a row `status='unknown'`, which the reconcile closed with
-   an *estimated* `finished_at` - is capped at fifteen minutes from its start, so
-   an estimate is never counted as hours of work (requirement 2.5);
+   an *estimated* `finished_at` - ends at its start plus fifteen minutes, and a
+   row that already carries a finish earlier than that ends at min(finished_at,
+   started + 15 min): the cap is an upper bound, never a stretch of a short
+   interval, so an estimate is never counted as hours of work (requirement 2.5);
 2. **cut and merge**: every interval is cut to the window (`now` minus
    `windowDays`) and overlaps are merged **per repository** - two dispatches of
    two repositories running at once are one repository busy, not two;
@@ -15,18 +17,24 @@ them:
    standing. Gaps sort by duration, longest first, and a tie is broken by the
    start it opened at, earliest first (requirement 2.3);
 4. **`openTasks`** of a gap: the tasks that existed before it began and had not
-   finished when it began - a key that shows no creation stamp and no close is
-   the empty state, never a guess;
+   finished when it began. A task's finish is a real stamp only (`closed_at` else
+   `merged_at`); a row closed by its own status alone (`closed`/`merged`/`done`)
+   with no stamp is **closed** - its status is what closed it - so it is never
+   open in any gap. A task with no finish stamp at all is open from its creation
+   onward. A key that shows no creation stamp and no close is the empty state,
+   never a guess. The tasks counted are the ones of the repository the section
+   row belongs to (a task that names no repository is counted in no row);
 5. **`stuckRunning`**: a `running` dispatch older than six hours, and the age of
    the oldest one.
 
 A repository is reported when its dispatches number three or more inside the
 window (requirement 2.1). A dispatch row carries no repository of its own: its
 `task_key` joins the journal's `tasks`, and the task's `repo` is the repository
-the row belongs to. `spanHours` runs from the window's start to its end unless
-the repository's own merged intervals push it further inside that window,
-`busyHours` is the sum of the merged lengths, `idleHours` the difference, and
-`busyPct` is busy over span.
+the row belongs to. `spanHours` runs from the repository's own first merged
+interval to its own last one inside the window, and is the whole window only for
+a repository whose first interval opens at the window's start or whose last one
+closes at the window's end; `busyHours` is the sum of the merged lengths,
+`idleHours` the difference, and `busyPct` is busy over span.
 
 No file and no table is opened here: requirement 2.7 keeps `harness.sources` out
 of `views/`, so the `dispatches` the section is cut from and the `tasks` its gaps
@@ -68,6 +76,11 @@ RUNNING_STATUS = "running"
 # The four endings a task can have, beside its close stamps.
 CLOSED_WORDS = frozenset({"closed", "merged", "done"})
 
+# The finish a task closed by its status alone carries: it has no moment of its
+# own, so it reads as finished before any window can open - the epoch is earlier
+# than every gap the section can measure, which is exactly "closed, never open".
+CLOSED_AT_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+
 
 def build_block(snapshot, journal, now):
     """The `summary.stall` section: seven days ending at `now`, one row per repo.
@@ -82,15 +95,15 @@ def build_block(snapshot, journal, now):
     moment = _reference(now)
     since = moment - dt.timedelta(days=WINDOW_DAYS)
     state = journal or {}
-    legs = _leg_index(state.get("tasks") or (), moment)
+    tasks = state.get("tasks") or ()
     stuck = _stuck(state.get("dispatches") or (), moment)
-    windows = _repo_windows(state.get("dispatches") or (), state.get("tasks") or (),
-                            since, moment)
+    windows = _repo_windows(state.get("dispatches") or (), tasks, since, moment)
     repos = []
     for name in sorted(windows, key=lambda value: (value.lower(), value)):
         rows, started = windows[name]
         if started < MIN_DISPATCHES:
             continue
+        legs = _leg_index(_repo_tasks(tasks, name), moment)
         repos.append(_repo(name, rows, since, moment, legs))
     return {"windowDays": WINDOW_DAYS, "repos": repos, "stuckRunning": stuck}
 
@@ -148,12 +161,33 @@ def _repo_windows(dispatches, tasks, since, moment):
     return out
 
 
+def _repo_tasks(tasks, name):
+    """The task rows whose `repo` is `name`: the population this row's gaps count.
+
+    Rule 2 keeps repositories apart, so their task queues are apart too: a row
+    of `cinderhold` never reports `harness-dashboard`'s open tasks. A task that
+    names no repository (or a blank one) belongs to none of them and is counted
+    in no row, rather than guessed into one.
+    """
+    return [row for row in tasks
+            if _text(row.get("repo")) is not None
+            and _text(row.get("repo")).lower() == name.lower()]
+
+
 def _end_of(row, started):
-    """The interval's end for one dispatch row (requirement 2.5's fifteen minutes)."""
+    """The interval's end for one dispatch row (requirement 2.5's fifteen minutes).
+
+    A row with no `finished_at`, and a row `status='unknown'` whose finish is the
+    reconcile's estimate, is capped at fifteen minutes from its start. The cap is
+    a bound, not a floor: an `unknown` row whose own estimate ends earlier than
+    that (or a real finish that does) ends at `min(finished_at, started + 15 min)`,
+    so a short row is never stretched to the cap.
+    """
     status = str(row.get("status") or "").strip().lower()
     finished = parse_ts(row.get("finished_at"))
+    cap = started + dt.timedelta(minutes=CAP_MINUTES)
     if finished is None or status == UNKNOWN_STATUS:
-        return started + dt.timedelta(minutes=CAP_MINUTES)
+        return min(finished, cap) if finished is not None else cap
     return finished
 
 
@@ -201,11 +235,11 @@ def _merged(intervals, since, moment):
 def _repo(name, rows, since, moment, legs):
     """One repository's row: its span, the busy part, the idle part and the gaps."""
     merged = _merged(_intervals(rows), since, moment)
-    first = merged[0][0] if merged else since
-    last = merged[-1][1] if merged else moment
-    # The span the section reports runs over the repository's own activity inside
-    # the window; a repository with no merged interval is the window itself.
-    span_start, span_end = min(first, since), max(last, moment)
+    # The span the section reports is the repository's own activity inside the
+    # window: from its first merged interval to its last one. Only a repository
+    # with no merged interval (its rows were all cut away) is the window itself.
+    span_start = merged[0][0] if merged else since
+    span_end = merged[-1][1] if merged else moment
     span_hours = (span_end - span_start).total_seconds() / 3600.0
     busy_hours = sum((hi - lo).total_seconds() for lo, hi in merged) / 3600.0
     busy_hours = min(busy_hours, span_hours)
@@ -245,12 +279,14 @@ def _gaps(merged, span_start, span_end, legs):
 def _leg_index(tasks, moment):
     """`[(key, created, finished), ...]` for every task a gap may count.
 
-    A task's creation is its `created_at`; its finish is `closed_at` when it
-    carries one, else `merged_at`, else a closed word in its `status` (a closed
-    row without a stamp finished by the status the journal wrote, and an active
-    one is still open). `finished` is a datetime or `None` for a still-open task -
-    never a guessed stamp. Only tasks created before `moment` are kept: a task
-    created after the window closes cannot be open during a gap inside it.
+    A task's creation is its `created_at`; its finish is a real stamp - `closed_at`
+    when it carries one, else `merged_at`. A row closed by its own status alone
+    (a `closed`/`merged`/`done` word with no stamp) has no moment of its own: the
+    status is what closed it, so it is finished for every gap and counts as open
+    in none (`finished` is `CLOSED_AT_EPOCH`, earlier than any gap can be). A row
+    that is neither stamped nor closed is still open: `finished` is `None` - never
+    a guessed stamp. Only tasks created before `moment` are kept: a task created
+    after the window closes cannot be open during a gap inside it.
     """
     out = []
     for row in tasks:
@@ -260,9 +296,10 @@ def _leg_index(tasks, moment):
         created = parse_ts(row.get("created_at"))
         finished = parse_ts(row.get("closed_at")) or parse_ts(row.get("merged_at"))
         if finished is None and str(row.get("status") or "").strip().lower() in CLOSED_WORDS:
-            # A status-only close has no stamp; the row is finished, so it is
-            # never open. `moment` reads as "finished no later than now".
-            finished = moment
+            # A status-only close: the row is finished and is open in no gap. It
+            # carries no real moment, so the epoch stands in and is never later
+            # than a stamp would have been.
+            finished = CLOSED_AT_EPOCH
         if created is not None and created > moment:
             continue
         out.append((key, created, finished))
@@ -273,12 +310,14 @@ def _open_tasks(legs, beginning):
     """Requirement 2.4: tasks that existed before `beginning` and were not finished.
 
     A task with no `created_at` at all predates the window by construction (the
-    journal never learned when it started), so it counts as existing; a task with
-    no finish is still open. A task whose creation is not before the gap's start
-    did not exist then, and one finished at or before the start was not open.
+    journal never learned when it started), so it counts as existing. A task with
+    no finish stamp is still open; a status-only close already carries
+    `CLOSED_AT_EPOCH` as its finish and so is closed in every gap. A task whose
+    creation is not before the gap's start did not exist then, and one finished at
+    or before the start was not open - a task that closes inside the gap was.
     """
     count = 0
-    for _key, created, finished in list(legs):
+    for _key, created, finished in legs:
         if created is not None and created >= beginning:
             continue
         if finished is not None and finished <= beginning:

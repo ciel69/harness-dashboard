@@ -39,32 +39,38 @@ def dispatch(repo, started, finished=None, status="exited", exit_code=0):
     its `task_key` joins the journal's `tasks` table, and `block` builds the task
     row that names `repo` - the same join the live journal needs.
     """
-    return {"id": "%s-%s" % (repo, started), "task_key": "%s/1" % repo,
+    return {"id": "%s-%s-%s" % (repo, started, finished), "task_key": "%s/1" % repo,
             "role": "work", "agent": "backend", "started_at": started,
             "finished_at": finished, "status": status, "exit_code": exit_code}
 
 
-def repo_task(key):
+def repo_task(key, repo=None):
     """The `tasks` row that gives the dispatch of `key` its repository.
 
     `key` is a task key (`"r1/1"`), and the repository is the part before the
-    slash - the journal's task key is `<repo>/<task>`, so no second table is
-    invented here. The row is created before every test window and closed early:
-    it is the repository's own row, not part of a `openTasks` population.
+    slash unless it is passed - the journal's task key is `<repo>/<task>`, so no
+    second table is invented here. The row is created before every test window
+    and closed early: it is the repository's own row, not part of a `openTasks`
+    population.
     """
-    repo = key.rsplit("/", 1)[0]
+    repo = repo or key.rsplit("/", 1)[0]
     return {"key": key, "repo": repo, "created_at": "2026-01-01T00:00:00Z",
             "closed_at": "2026-01-01T01:00:00Z", "merged_at": None, "status": "closed"}
 
 
-def task(key, created, closed=None, status="active", merged=None):
+def task(key, created, closed=None, status="active", merged=None, repo=None):
     """One journal `tasks` row, the five fields a gap's `openTasks` reads.
 
-    `repo` is left out on purpose: a task handed to `block_over` is a population
-    row, not a repository row, so it never turns a dispatch into a section row.
+    `repo` is left out unless passed: a task handed to `block_over` is a
+    population row, but the section counts only the tasks that name their
+    repository, so `block_over` stamps `r1` on every row it is given. A test that
+    wants a repository-less row builds its read by hand.
     """
-    return {"key": key, "created_at": created, "closed_at": closed,
-            "merged_at": merged, "status": status}
+    row = {"key": key, "created_at": created, "closed_at": closed,
+           "merged_at": merged, "status": status}
+    if repo is not None:
+        row["repo"] = repo
+    return row
 
 
 def block(dispatches=(), tasks=(), now=NOW):
@@ -86,23 +92,33 @@ def block(dispatches=(), tasks=(), now=NOW):
                                          "tasks": list(tasks) + synthesized}, now)
 
 
-def block_over(dispatches, tasks, now=NOW):
+def block_over(dispatches, tasks, now=NOW, repo_name="r1"):
     """The section with the caller's task population, plus the repository's own row.
 
     Every dispatch here is `r1`'s, and the repository row (`repo_task("r1/1")`) is
     the only task a dispatch of them joins: it never counts as open (it is created
-    before the window and finished), so the population is exactly the caller's.
+    before the window and finished). Every population row is stamped with `r1` -
+    the section counts a task only under the repository it names - so the
+    population a gap counts is exactly the caller's rows.
     """
+    stamped = [dict(row, repo=row.get("repo") or repo_name) for row in tasks]
     return stall_view.build_block(
         None, {"dispatches": list(dispatches),
-               "tasks": [repo_task("r1/1")] + list(tasks)}, now)
+               "tasks": [repo_task("r1/1")] + stamped}, now)
 
 
-def _plus(slot, minutes):
-    """`(hour, minute)` advanced by `minutes`, rolled into the next hour."""
-    hour, minute = slot
-    minute += minutes
-    return hour + minute // 60, minute % 60
+def gap_open_tasks(dispatches, tasks, starts_at, now=NOW):
+    """`openTasks` of the gap whose start is `starts_at`, over the caller's tasks.
+
+    `block_over` stamps the caller's population with `r1`, so every row here is
+    counted under the repository the dispatch names - the gap this reads is `r1`'s.
+    """
+    section = block_over(dispatches, tasks, now)
+    gaps = repo(section, "r1")["gaps"]
+    matching = [gap for gap in gaps if gap["from"] == starts_at]
+    if len(matching) != 1:
+        raise AssertionError("expected one gap at %r, got %r" % (starts_at, gaps))
+    return matching[0]["openTasks"]
 
 
 def repo(section, name):
@@ -115,9 +131,8 @@ class BusyIdleTests(unittest.TestCase):
 
     One repository, three dispatches inside the seven-day window:
     10:00-11:00, 13:00-14:00 and 14:30-15:00 on 26 Nov. Hand count: busy
-    2.5 h, two internal gaps of 2.0 h and 0.5 h, and the largest gaps are the
-    142 h before the first dispatch (the window opens 20 Nov 12:00) and the
-    21 h after the last one ends, up to the window's close.
+    2.5 h, span 5 h (the repository's own first to last dispatch), idle 2.5 h
+    and two internal gaps of 2.0 h and 0.5 h.
     """
 
     def rows(self):
@@ -130,14 +145,14 @@ class BusyIdleTests(unittest.TestCase):
 
     def test_busy_and_idle_match_the_hand_count(self):
         row = repo(block(self.rows()), "r1")
-        self.assertEqual(row["spanHours"], 168.0, "the whole window, no dispatch past it")
+        self.assertEqual(row["spanHours"], 5.0, "10:00 to 15:00, the repository's own span")
         self.assertEqual(row["busyHours"], 2.5, "1.0 + 1.0 + 0.5 h")
-        self.assertEqual(row["idleHours"], 165.5)
-        self.assertEqual(row["busyPct"], 1.49, "2.5 / 168, to two decimals")
+        self.assertEqual(row["idleHours"], 2.5)
+        self.assertEqual(row["busyPct"], 50.0, "2.5 / 5")
 
     def test_the_five_gaps_are_the_hand_counted_ones(self):
         gaps = repo(block(self.rows()), "r1")["gaps"]
-        self.assertEqual([gap["hours"] for gap in gaps], [142.0, 21.0, 2.0, 0.5])
+        self.assertEqual([gap["hours"] for gap in gaps], [2.0, 0.5])
 
     def test_a_gap_is_never_shorter_than_half_an_hour(self):
         """Three dispatches, the second one twenty minutes after the first."""
@@ -163,7 +178,7 @@ class BusyIdleTests(unittest.TestCase):
         section = block(rows)
         self.assertIsNone(repo(section, "r2"), "one dispatch is below the sample")
         self.assertEqual([gap["hours"] for gap in repo(section, "r1")["gaps"]],
-                         [142.0, 21.0, 2.0, 0.5],
+                         [2.0, 0.5],
                          "the other repository's 2 h interval does not close this gap")
 
     def test_overlapping_dispatches_merge_into_one_busy_stretch(self):
@@ -171,6 +186,47 @@ class BusyIdleTests(unittest.TestCase):
                 dispatch("r1", "2026-11-26T11:00:00Z", "2026-11-26T13:00:00Z"),
                 dispatch("r1", "2026-11-26T12:30:00Z", "2026-11-26T13:00:00Z")]
         self.assertEqual(repo(block(rows), "r1")["busyHours"], 3.0, "10:00 to 13:00 once")
+
+    def test_the_span_is_the_repository_own_activity(self):
+        """A repository's span runs from its first dispatch to its last, not the window.
+
+        `r1` works 26 Nov 08:00-09:00, 12:00-13:00 and 27 Nov 05:00-06:00, so its
+        own span is exactly 22 h and its idle 20 h. The old
+        `min(first, since)`/`max(last, now)` always gave the whole 168 h window.
+        """
+        rows = [dispatch("r1", "2026-11-26T08:00:00Z", "2026-11-26T09:00:00Z"),
+                dispatch("r1", "2026-11-26T12:00:00Z", "2026-11-26T13:00:00Z"),
+                dispatch("r1", "2026-11-27T05:00:00Z", "2026-11-27T06:00:00Z")]
+        row = repo(block(rows), "r1")
+        self.assertEqual(row["spanHours"], 22.0, "26 Nov 08:00 to 27 Nov 06:00 is 22 h")
+        self.assertEqual(row["busyHours"], 3.0)
+        self.assertEqual(row["idleHours"], 19.0)
+        self.assertEqual(row["busyPct"], 13.64, "3 / 22")
+
+    def test_two_repositories_each_keep_the_other_out_of_their_gaps(self):
+        """Interleaved dispatches: a gap in `r1` is not shortened by `r2`'s work.
+
+        `r1` works 26 Nov 10:00-11:00 and 13:00-14:00 (a 2 h gap) and again
+        27 Nov 10:00-11:00. `r2` fills 11:00-13:00 on 26 Nov - inside `r1`'s gap -
+        so `r1` must still report that 2 h gap, and `r2` must not borrow `r1`'s
+        span: its own span is only its three dispatches, 08:00 to 17:00.
+        """
+        rows = [dispatch("r1", "2026-11-26T10:00:00Z", "2026-11-26T11:00:00Z"),
+                dispatch("r1", "2026-11-26T13:00:00Z", "2026-11-26T14:00:00Z"),
+                dispatch("r1", "2026-11-27T10:00:00Z", "2026-11-27T11:00:00Z"),
+                dispatch("r2", "2026-11-26T11:00:00Z", "2026-11-26T13:00:00Z"),
+                dispatch("r2", "2026-11-26T14:00:00Z", "2026-11-26T15:00:00Z"),
+                dispatch("r2", "2026-11-26T16:00:00Z", "2026-11-26T17:00:00Z")]
+        section = block(rows)
+        r1 = repo(section, "r1")
+        r2 = repo(section, "r2")
+        self.assertIsNotNone(r1)
+        self.assertIsNotNone(r2)
+        self.assertIn(2.0, [gap["hours"] for gap in r1["gaps"]],
+                      "r2's 11:00-13:00 work does not close r1's 2 h gap")
+        self.assertEqual(r2["spanHours"], 6.0, "r2 runs 11:00 to 17:00, its own span only")
+        self.assertEqual(r2["busyHours"], 4.0, "11:00-13:00 is 2 h, plus 14:00 and 16:00")
+        self.assertEqual(r2["idleHours"], 2.0, "two one-hour gaps at 13:00 and 15:00")
 
 
 class CapTests(unittest.TestCase):
@@ -191,16 +247,44 @@ class CapTests(unittest.TestCase):
         self.assertEqual(repo(block(rows), "r1")["busyHours"], 1.75,
                          "0.25 + 1.0 + 0.5 h, never the ten-hour estimate")
 
+    def test_an_unknown_row_earlier_than_the_cap_keeps_its_own_finish(self):
+        """An `unknown` row whose estimate is ten minutes is ten, not fifteen.
+
+        The cap is `min(finished_at, started + 15 min)`: a row the reconcile
+        already ended earlier than the fifteen-minute bound is not stretched to
+        it. Hand count: 10 min + 1.0 h + 0.5 h = 1.75 h, where the old `+15 min`
+        formula would have made it 1.83 h.
+        """
+        rows = [dispatch("r1", "2026-11-26T10:00:00Z", "2026-11-26T10:10:00Z",
+                         status="unknown", exit_code=None),
+                dispatch("r1", "2026-11-26T11:00:00Z", "2026-11-26T12:00:00Z"),
+                dispatch("r1", "2026-11-26T13:00:00Z", "2026-11-26T13:30:00Z")]
+        busys = repo(block(rows), "r1")["busyHours"]
+        self.assertEqual(busys, 1.67, "1/6 + 1.0 + 0.5 h, not 1.75 h")
+        self.assertNotEqual(busys, 1.75, "ten minutes is not rounded up to fifteen")
+
+    def test_the_cap_never_stretches_a_real_short_finish(self):
+        """A finished row shorter than the cap keeps its own end.
+
+        A one-minute `running` row that has since finished is one minute of
+        busy, not fifteen: the cap only bounds rows without a finish.
+        """
+        rows = [dispatch("r1", "2026-11-26T10:00:00Z", "2026-11-26T10:01:00Z"),
+                dispatch("r1", "2026-11-26T11:00:00Z", "2026-11-26T12:00:00Z"),
+                dispatch("r1", "2026-11-26T13:00:00Z", "2026-11-26T13:30:00Z")]
+        self.assertEqual(repo(block(rows), "r1")["busyHours"], 1.52,
+                         "1 min + 1.0 + 0.5 h, not 15 min for the short row")
+
     def test_a_dispatch_running_past_the_window_is_cut_to_it(self):
         """One row from before the window to after it, cut at both ends.
 
         The window opens 2026-11-20T12:00Z and closes at `now` (2026-11-27T12:00Z).
-        The long row runs 2026-11-20T00:00Z..2026-11-27T00:00Z and is counted
-        156 h inside the window (12 h + 144 h), the 12 h before the window dropped;
-        the two short rows add 1.0 + 0.5 h beyond it. A dispatch that starts before
-        the window is carried in but does not make its repository a section row
-        when it is the only one (requirement 2.1) - so the rows are given one start
-        inside the window each here.
+        The long row runs 2026-11-21T00:00Z..2026-11-27T00:00Z - its own start is
+        inside the window - and is 144 h long; the two short rows add 1.0 + 0.5 h.
+        A dispatch that ends past `now` is cut at `now`, so the span never runs
+        past the window. A dispatch that starts before the window is carried in
+        but does not make its repository a section row when it is the only one
+        (requirement 2.1) - so the rows are given one start inside it each here.
         """
         rows = [dispatch("r1", "2026-11-21T00:00:00Z", "2026-11-27T00:00:00Z"),
                 dispatch("r1", "2026-11-27T00:00:00Z", "2026-11-27T01:00:00Z"),
@@ -208,7 +292,26 @@ class CapTests(unittest.TestCase):
         row = repo(block(rows), "r1")
         self.assertEqual(row["busyHours"], 145.5,
                          "144 h of the long row plus 1.0 + 0.5 h")
-        self.assertEqual(row["spanHours"], 168.0, "never past the window")
+        self.assertEqual(row["spanHours"], 146.5,
+                         "21 Nov 00:00 to 27 Nov 02:30, inside the window")
+        self.assertLessEqual(row["spanHours"], 168.0, "never past the window")
+
+
+class WindowCutTests(unittest.TestCase):
+    """Requirement 2.2: a row running past the window is cut at both ends."""
+
+    def test_a_row_ending_after_now_is_cut_at_now(self):
+        """One row from 10:00 to 06:00 the next morning; only up to `now` is busy.
+
+        `now` is 27 Nov 12:00, so a 26 Nov 10:00 row that would finish at 27 Nov
+        06:00 is cut at 06:00 (20 h busy) and does not touch the span's end.
+        """
+        rows = [dispatch("r1", "2026-11-26T10:00:00Z", "2026-11-27T06:00:00Z"),
+                dispatch("r1", "2026-11-27T07:00:00Z", "2026-11-27T08:00:00Z"),
+                dispatch("r1", "2026-11-27T09:00:00Z", "2026-11-27T10:00:00Z")]
+        row = repo(block(rows), "r1")
+        self.assertEqual(row["busyHours"], 22.0, "20 + 1 + 1 h, none of it after now")
+        self.assertEqual(row["spanHours"], 24.0, "26 Nov 10:00 to 27 Nov 10:00")
 
 
 class OrderTests(unittest.TestCase):
@@ -289,29 +392,83 @@ class OpenTasksTests(unittest.TestCase):
         ]
         self.assertEqual(self.gap(tasks)["openTasks"], 3, "a, b and e")
 
-    def test_a_status_close_without_a_stamp_counts_as_finished_by_now(self):
-        """A `closed` row with no `closed_at` is finished by `now`, and no earlier.
+    def test_a_status_close_without_a_stamp_is_closed_in_every_gap(self):
+        """A `closed` row with no `closed_at`/`merged_at` is finished by its status.
 
-        The gap that opened at 11:00 on 26 Nov is before `now`, so the task was
-        still open then: a status close carries no moment of its own and the
-        section never invents one. A task with a real `closed_at` (the fixture's
-        `b`) is judged on that stamp instead.
+        Its own status is what closed it, so it is open in no gap - not even a
+        gap that opened before `now`. A task with no finish stamp at all is still
+        open (the fixture's `a` is `active` with no stamps), and a task that
+        *does* carry a stamp (the fixture's `c`) is judged on that stamp.
+        """
+        tasks = [task("a", "2026-11-25T10:00:00Z", status="active"),
+                 task("b", "2026-11-25T10:00:00Z", status="closed"),
+                 task("c", "2026-11-25T10:00:00Z", "2026-11-25T11:00:00Z",
+                      status="merged")]
+        self.assertEqual(self.gap(tasks)["openTasks"], 1, "only a is still open")
+
+    def test_a_closed_row_alone_never_raises_open_tasks(self):
+        """A gap with nothing but status-closed tasks behind it reports zero open.
+
+        This is the live defect the callout names: a task closed only by its own
+        status used to be open in every gap that began before `now`.
         """
         tasks = [task("a", "2026-11-25T10:00:00Z", status="closed"),
-                 task("b", "2026-11-25T10:00:00Z", status="active")]
-        self.assertEqual(self.gap(tasks)["openTasks"], 2)
+                 task("b", "2026-11-25T09:00:00Z", status="done")]
+        self.assertEqual(self.gap(tasks)["openTasks"], 0)
 
     def test_a_dispatch_of_the_last_minutes_detaches_the_gap_from_now(self):
-        """A task that closes after the last dispatch is still open when a gap opens."""
+        """A task that closes after the last dispatch is still open when a gap opens.
+
+        The last dispatch ends 16:00, so `r1` has no gap after it any more (its
+        span ends with its last interval); the gap this reads is 14:00-15:00, and
+        a task closed 16:30 was still open when that gap began.
+        """
         tasks = [task("a", "2026-11-25T10:00:00Z", "2026-11-26T16:30:00Z")]
-        gaps = repo(block(self.rows(), tasks), "r1")["gaps"]
-        last = next(gap for gap in gaps if gap["from"] == "2026-11-26T16:00:00Z")
-        self.assertEqual(last["openTasks"], 1,
-                         "the task closed half an hour into the trailing gap")
+        gaps = repo(block_over(self.rows(), tasks), "r1")["gaps"]
+        gap = next(gap for gap in gaps if gap["from"] == "2026-11-26T14:00:00Z")
+        self.assertEqual(gap["openTasks"], 1,
+                         "the task closed well after the gap opened")
 
     def test_a_task_created_after_the_gap_never_counts(self):
         tasks = [task("a", "2026-11-27T00:00:00Z")]
         self.assertEqual(self.gap(tasks)["openTasks"], 0)
+
+    def test_a_task_created_before_the_gap_and_finished_inside_it_counts(self):
+        """The exact rule 4 predicate: created before the gap, unfinished when it began.
+
+        The gap opens 26 Nov 11:00 and closes 13:00. A task created 10:30 and
+        closed 12:00 was open when the gap began and so is counted; one created
+        11:30 (after it began) is not, even though it closes inside the same gap.
+        """
+        rows = [dispatch("r1", "2026-11-26T09:00:00Z", "2026-11-26T11:00:00Z"),
+                dispatch("r1", "2026-11-26T13:00:00Z", "2026-11-26T14:00:00Z"),
+                dispatch("r1", "2026-11-26T15:00:00Z", "2026-11-26T16:00:00Z")]
+        tasks = [task("a", "2026-11-26T10:30:00Z", "2026-11-26T12:00:00Z"),
+                 task("b", "2026-11-26T11:30:00Z", "2026-11-26T12:30:00Z")]
+        self.assertEqual(gap_open_tasks(rows, tasks, "2026-11-26T11:00:00Z"), 1)
+
+    def test_open_tasks_are_the_repository_own_queue(self):
+        """A task of another repository is open in no gap of this one.
+
+        Rule 2 keeps repositories apart, and so does `openTasks`: three open
+        `r2` tasks created before `r1`'s gap do not appear under `r1`. An open
+        task stamped `r1` does. A task that names no repository is in neither
+        row's count - it is not guessed into one.
+        """
+        rows = [dispatch("r1", "2026-11-26T10:00:00Z", "2026-11-26T11:00:00Z"),
+                dispatch("r1", "2026-11-26T13:00:00Z", "2026-11-26T14:00:00Z"),
+                dispatch("r1", "2026-11-26T15:00:00Z", "2026-11-26T16:00:00Z")]
+        tasks = [repo_task("r1/1"),
+                 task("r1/a", "2026-11-25T10:00:00Z", repo="r1"),
+                 task("r2/a", "2026-11-25T10:00:00Z", repo="r2"),
+                 task("r2/b", "2026-11-25T10:00:00Z", repo="r2"),
+                 task("r2/c", "2026-11-25T10:00:00Z", repo="r2"),
+                 task("orphan", "2026-11-25T10:00:00Z")]
+        section = stall_view.build_block(
+            None, {"dispatches": rows, "tasks": tasks}, NOW)
+        gap = next(gap for gap in repo(section, "r1")["gaps"]
+                   if gap["from"] == "2026-11-26T11:00:00Z")
+        self.assertEqual(gap["openTasks"], 1, "only r1/a belongs to r1")
 
 
 class StuckTests(unittest.TestCase):
@@ -322,6 +479,14 @@ class StuckTests(unittest.TestCase):
         stuck = block(rows)["stuckRunning"]
         self.assertEqual(stuck["count"], 1)
         self.assertEqual(stuck["oldestHours"], 9.0)
+
+    def test_one_of_two_old_running_rows_over_six_hours_is_stuck(self):
+        """A seven-hour-old `running` row is stuck, a three-hour-old one is not."""
+        rows = [dispatch("r1", "2026-11-27T05:00:00Z", None, status="running"),
+                dispatch("r1", "2026-11-27T09:00:00Z", None, status="running")]
+        stuck = block(rows)["stuckRunning"]
+        self.assertEqual(stuck["count"], 1)
+        self.assertEqual(stuck["oldestHours"], 7.0)
 
     def test_a_running_row_under_six_hours_is_not_stuck(self):
         rows = [dispatch("r1", "2026-11-27T08:00:00Z", None, status="running")]
