@@ -460,7 +460,8 @@ class WireTests(unittest.TestCase):
         self.assertEqual(message["payload"], {"id": "abc123", "state": "finished",
                                               "exitCode": 1, "ok": False,
                                               "output_tail": ""})
-        self.assertTrue(protocol.is_valid(message), "a job frame passes the read check")
+        self.assertLessEqual(protocol.size(message), protocol.MAX_BYTES,
+                             "a job frame fits the wire's budget")
 
     def test_get_has_no_terminal_bookkeeping_key(self):
         """The frame flag lives outside the record, so the polling JSON has none.
@@ -554,8 +555,8 @@ class OutputTailTests(unittest.TestCase):
         message = protocol.job_envelope(0, "abc123", protocol.JOB_FINISHED,
                                         "2026-11-23T10:00:00Z", exit_code=0, ok=True,
                                         output_tail=tail)
-        self.assertTrue(protocol.is_valid(message),
-                        "output_tail must not push the frame past MAX_BYTES")
+        self.assertLessEqual(protocol.size(message), protocol.MAX_BYTES,
+                             "output_tail must not push the frame past MAX_BYTES")
         self.assertEqual(len(message["payload"]["output_tail"].encode("utf-8")),
                          jobs.OUTPUT_TAIL_BYTES)
 

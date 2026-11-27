@@ -24,10 +24,9 @@ stops it in its `finally`. A runtime that was never started still answers
 `/api/live` - a first subscription builds in the reader's thread - so a test can
 drive the engine without a thread of its own.
 
-**The legacy bus, until task 19.** `legacy_job_sink` is handed to the hub, so
-`Hub.publish_job` forwards each envelope to `bus.publish` as well as to the live
-sessions. After task 19 the argument (and the call site) is deleted; the one line
-`evals.attach(runtime.hub.publish_job)` in the CLI does not change.
+**The hub and the jobs.** `evals.attach(runtime.hub.publish_job)` in the CLI is
+the one publisher of `EvalJobs`: the hub fans each `job` envelope out to every
+live session. The SSE bus this hub also forwarded to is gone (live-dashboard 19).
 
 Read-only by construction: this module opens no file; the reads do.
 """
@@ -64,7 +63,7 @@ class BlockRuntime:
     `None` and the handler answers 503 instead of building a second one.
     """
 
-    def __init__(self, paths, *, allow_run=False, legacy_job_sink=None, clock=None,
+    def __init__(self, paths, *, allow_run=False, clock=None,
                  poll=None, idle_poll=None):
         self.paths = dict(paths or {})
         self.allow_run = bool(allow_run)
@@ -72,7 +71,7 @@ class BlockRuntime:
         self.registry = registry_module
         self.reads = Reads(self.paths, clock=self.clock)
         self.store = BlockStore()
-        self.hub = Hub(legacy_job_sink=legacy_job_sink)
+        self.hub = Hub()
         settings = {}
         if poll is not None:
             settings["poll"] = poll
