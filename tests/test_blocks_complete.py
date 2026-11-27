@@ -108,15 +108,21 @@ def warm_ids_from_design(text, order=()):
 
 
 class CompleteRegistryTests(unittest.TestCase):
-    """Exactly fourteen blocks, configured exactly as the design's table says."""
+    """Exactly the design's table of blocks, configured exactly as it says.
+
+    Fourteen rows came from `live-dashboard`; `sessions.summary` is the fifteenth,
+    added by `metrics-sections` 1 + `metrics-caller` 1-2 for the `summary.sessions`
+    section that lost its owner when the snapshot was deleted (the row is in the
+    design table with the same note).
+    """
 
     @classmethod
     def setUpClass(cls):
         cls.text = DESIGN.read_text(encoding="utf-8")
         cls.rows, cls.order = table_rows(cls.text)
 
-    def test_the_design_table_has_fourteen_rows(self):
-        self.assertEqual(len(self.order), 14, "the design's table moved")
+    def test_the_design_table_has_fifteen_rows(self):
+        self.assertEqual(len(self.order), 15, "the design's table moved")
         self.assertEqual(len(set(self.order)), len(self.order), "a row is written twice")
 
     def test_the_registry_is_exactly_the_design_list_in_order(self):

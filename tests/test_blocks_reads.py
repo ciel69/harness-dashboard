@@ -149,6 +149,42 @@ class FingerprintKeyTests(ReadsTestCase):
         self.assertEqual(len(reads.read("ledger").data), 2)
 
 
+class SessionFactsCacheTests(ReadsTestCase):
+    """The `sessionFacts` label is keyed on the store file it reads.
+
+    Without that key the section would answer the process's first read until a
+    restart: `count`, `byCaller` and `liveness` would freeze while the store moves
+    under them (metrics-caller 1+2, deep-gate round 1).
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.store = Path(self.state_dir) / "opencode.db"
+        self.store.write_text("one", encoding="utf-8")
+        self.paths["store"] = str(self.store)
+        self.calls = 0
+        original = reads_mod.sessions_source.read_session_facts
+
+        def counting(*args, **kwargs):
+            self.calls += 1
+            return {"sessions": [{"id": "ses_%d" % self.calls}], "warnings": []}
+
+        reads_mod.sessions_source.read_session_facts = counting
+        self.addCleanup(setattr, reads_mod.sessions_source, "read_session_facts", original)
+
+    def test_an_unchanged_store_is_read_once(self):
+        reads = self.reads()
+        self.assertEqual(reads.read("sessionFacts").data["sessions"][0]["id"], "ses_1")
+        self.assertEqual(reads.read("sessionFacts").data["sessions"][0]["id"], "ses_1")
+        self.assertEqual(self.calls, 1)
+
+    def test_a_moved_store_is_read_again(self):
+        reads = self.reads()
+        reads.read("sessionFacts")
+        self.store.write_text("a longer store file", encoding="utf-8")
+        self.assertEqual(reads.read("sessionFacts").data["sessions"][0]["id"], "ses_2")
+
+
 class SharedReadTests(ReadsTestCase):
     """3. One read, two blocks."""
 
