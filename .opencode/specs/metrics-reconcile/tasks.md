@@ -36,7 +36,7 @@ _Tests: mvp_
   - _Type: docs_
   - _Tests: no_
 
-- [~] 5. Одно определение возраста и точное сопоставление id терминала (волна 4)
+- [x] 5. Одно определение возраста и точное сопоставление id терминала (волна 4)
   - Файлы: `harness/util/dispatch_age.py` (новый), `harness/views/sync.py`, `harness/journal_writer/backfill.py`, `tests/test_dispatch_reconcile.py`.
   - Единственное определение `DISPATCH_AGE_SECONDS = 3600` переезжает в `harness/util/dispatch_age.py` (докстринг с единицей и ссылкой на спеку); `views/sync.py` реэкспортирует его под именем `SYNC_LIVE_DISPATCH_AGE_SECONDS`; `backfill.py` импортирует тот же объект из `harness/util/dispatch_age.py` и больше не содержит числового литерала возраста. Слой `journal_writer` по-прежнему импортирует только `util`/`sources`/`journal_writer`.
   - Правило `stale` сравнивает id как **целый токен**: подпись заявляет id только токеном `d-` + 17 цифр + `-` + 6 hex, сравнение — равенство токенов, не подстрока.
