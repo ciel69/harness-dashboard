@@ -67,6 +67,9 @@ class RawSession:
     source_path: Optional[str] = None
     source_offset: Optional[int] = None
     attrs: Optional[dict] = None
+    # Appended last so the positional order the earlier callers were written
+    # against does not move (metrics-kiro-ingest 1).
+    title: Optional[str] = None
 
 
 @dataclass

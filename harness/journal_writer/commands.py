@@ -13,7 +13,7 @@ import json
 import os
 import sqlite3
 
-from harness.journal_writer.backfill import apply_plan, plan_backfill
+from harness.journal_writer.backfill import apply_plan, plan_with_warnings
 from harness.journal_writer.paths import BadQuery
 from harness.journal_writer.schema import (
     COLUMNS,
@@ -267,17 +267,21 @@ def cmd_telemetry_meta(conn, args):
 def cmd_backfill(conn, args):
     if not (args.ledger or args.overhead or args.state):
         raise BadQuery("backfill needs --ledger, --overhead or --state")
-    plan = plan_backfill(args)
+    plan, warnings = plan_with_warnings(args)
     if args.dry_run:
         return {"ok": True, "dryRun": True, "table": "costs", "key": "",
                 "tables": sorted({entry[0] for entry in plan}),
                 "columns": sorted({col for entry in plan for col in entry[2]}),
-                "params": {"rows": len(plan)},
-                "plan": [{"table": table, "op": op, "key": values.get("key")}
+                "params": {"rows": len(plan)}, "warnings": warnings,
+                "plan": [{"table": table, "op": op,
+                          "key": values.get("key") or values.get("id")}
                          for table, op, values in plan]}
-    task_keys, cost_keys, dispatch_ids = apply_plan(conn, plan, insert_missing_task)
+    task_keys, cost_keys, dispatch_ids, session_ids = apply_plan(
+        conn, plan, insert_missing_task)
     return {"ok": True, "table": "costs", "key": str(len(cost_keys)),
-            "tasks": len(task_keys), "costs": len(cost_keys), "dispatches": len(dispatch_ids)}
+            "tasks": len(task_keys), "costs": len(cost_keys),
+            "dispatches": len(dispatch_ids), "sessions": len(session_ids),
+            "warnings": warnings}
 
 
 def cmd_query(conn, args):

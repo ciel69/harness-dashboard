@@ -54,7 +54,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from harness.journal_writer import ingest_target  # noqa: E402
+from harness.journal_writer import backfill, ingest_target, schema, tables  # noqa: E402
 from harness.sources import runtimes  # noqa: E402
 from harness.sources import sessions as sessions_module  # noqa: E402
 from harness.telemetry.ingest import CURSOR_KEY, ingest  # noqa: E402
@@ -744,6 +744,150 @@ def _resolved(state_dir):
 
 # The override variable the store reader honours (`sources/sessions.py`).
 HARNESS_ENV = "HARNESS_OPENCODE_DB"
+
+
+# ---------------------------------------------------------------------------
+# Kiro sessions: `.opencode/specs/metrics-kiro-ingest/design.md`, «Сессия».
+#
+# One `sessions` row per session directory, keyed `kiro:<bare id>` so a second
+# pass writes zero new rows; `origin` from the join (a `.harness/dispatch.json`
+# marker makes it `dispatch`, its absence `interactive`); a store root that is
+# not there is the `kiro-store-missing` warning and no row, never a raise.
+# ---------------------------------------------------------------------------
+
+# Two session directories: the first is joined by a marker in its workspace, the
+# second is an interactive session with no marker.
+KIRO_JOINED = "sess_aaaaaaaa-1111-4111-8111-111111111111"
+KIRO_PLAIN = "sess_bbbbbbbb-2222-4222-8222-222222222222"
+
+
+def _kiro_session(root, session_id, title, model, created, modified, workspace=None):
+    """One `<root>/<session_id>/` directory: a `session.json` and an empty stream."""
+    directory = os.path.join(root, session_id)
+    os.makedirs(directory)
+    row = {"id": session_id, "title": title, "agentMode": "vibe",
+           "modelId": model, "createdAt": created, "lastModifiedAt": modified}
+    if workspace:
+        row["workspacePaths"] = [workspace]
+    with open(os.path.join(directory, "session.json"), "w", encoding="utf-8") as handle:
+        json.dump(row, handle)
+    open(os.path.join(directory, "messages.jsonl"), "w", encoding="utf-8").close()
+    return directory
+
+
+def _kiro_store(tmp):
+    """The two-session store, its first session joined by a launcher marker."""
+    root = os.path.join(tmp, "kiro-sessions")
+    workspace = os.path.join(tmp, "repo")
+    os.makedirs(os.path.join(workspace, ".harness"), exist_ok=True)
+    with open(os.path.join(workspace, ".harness", "dispatch.json"), "w",
+              encoding="utf-8") as handle:
+        json.dump({"dispatchId": "d-20261127091916278-fe9293",
+                   "taskKey": "kiro-demo/1", "role": "backend",
+                   "agent": "backend"}, handle)
+    _kiro_session(root, KIRO_JOINED, "Joined worker", "claude-sonnet-5.5",
+                  "2026-11-22T09:00:00.000Z", "2026-11-22T09:30:00.000Z", workspace)
+    _kiro_session(root, KIRO_PLAIN, "A hand-run chat", "claude-sonnet-4.5",
+                  "2026-11-22T10:00:00.000Z", "2026-11-22T10:20:00.000Z")
+    return root
+
+
+class _KiroTarget:
+    """The `args`-shaped carrier `schema.connect` reads one path from."""
+
+    def __init__(self, path):
+        self.db = path
+        self._persisted_db = path
+        self.outbox = None
+
+
+def _kiro_args():
+    """The plan's args: no ledger/overhead/state, so the plan is the Kiro half alone.
+
+    The store root is not an attribute here: `plan_backfill(…, kiro_root=…)` carries
+    it, which is the adapter's own `KiroAdapter(root=...)` override and no new CLI flag.
+    """
+    return type("_KiroArgs", (), {"ledger": None, "overhead": None, "state": None})()
+
+
+def _kiro_rows(journal_path):
+    """Every `sessions` row of `runtime='kiro'`, keyed by `id`, as dicts."""
+    conn = sqlite3.connect(journal_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        return {row["id"]: dict(row) for row in conn.execute(
+            "SELECT * FROM sessions WHERE runtime = 'kiro' ORDER BY id").fetchall()}
+    finally:
+        conn.close()
+
+
+class KiroSessionTests(unittest.TestCase):
+    """Requirements 1.1, 1.2, 1.6, 1.8: the design's «Сессия» table, idempotent, a
+    missing store a warning rather than a failure."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="harness-ingest-kiro-")
+        self.journal = _make_journal(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_plan(self, store_root):
+        """One backfill pass over `store_root`; `(touched session ids, warnings)`."""
+        args = _kiro_args()
+        plan, warnings = backfill.plan_with_warnings(args, kiro_root=str(store_root))
+        conn = schema.connect(_KiroTarget(self.journal))
+        try:
+            _tasks, _costs, _dispatches, sessions = backfill.apply_plan(
+                conn, plan, tables.insert_missing_task)
+        finally:
+            schema.shutdown(conn)
+        return sessions, warnings
+
+    def test_two_sessions_carry_the_designs_table(self):
+        """One row each: prefixed `id`, bare `session_id`, the model, title, origin."""
+        touched, warnings = self.run_plan(_kiro_store(self.tmp))
+
+        self.assertEqual(warnings, [], "a store that exists carries no warning")
+        self.assertEqual(touched, {"kiro:" + KIRO_JOINED, "kiro:" + KIRO_PLAIN})
+        rows = _kiro_rows(self.journal)
+        self.assertEqual(set(rows), touched)
+
+        joined, plain = rows["kiro:" + KIRO_JOINED], rows["kiro:" + KIRO_PLAIN]
+        for row, session_id in ((joined, KIRO_JOINED), (plain, KIRO_PLAIN)):
+            self.assertEqual(row["session_id"], session_id, "the bare id, no prefix")
+            self.assertEqual(row["runtime"], "kiro")
+            self.assertTrue(row["started_at"] and row["ended_at"], "both stamps land")
+        self.assertEqual(joined["origin"], "dispatch", "the marker made the join")
+        self.assertEqual(plain["origin"], "interactive", "no marker, no dispatch")
+        self.assertEqual(json.loads(joined["models_json"]), ["claude-sonnet-5.5"])
+        self.assertEqual(json.loads(plain["models_json"]), ["claude-sonnet-4.5"])
+        self.assertEqual(joined["purpose"], "Joined worker")
+        self.assertEqual(plain["purpose"], "A hand-run chat")
+        self.assertEqual((joined["started_at"], joined["ended_at"]),
+                         ("2026-11-22T09:00:00.000Z", "2026-11-22T09:30:00.000Z"))
+
+    def test_a_second_pass_writes_no_new_row(self):
+        """The key is `runtime:session_id`: a re-plan upserts the same two ids."""
+        store = _kiro_store(self.tmp)
+        self.run_plan(store)
+        before = _session_count(self.journal)
+
+        touched, _warnings = self.run_plan(store)
+
+        self.assertEqual(len(touched), 2, "the second plan is the same two keys")
+        self.assertEqual(_session_count(self.journal), before, "no row was added")
+
+    def test_a_missing_store_is_a_warning_and_writes_nothing(self):
+        """`kiro-store-missing`, zero rows, and the plan never raises."""
+        args = _kiro_args()
+        missing = os.path.join(self.tmp, "no-such-store")
+
+        plan, warnings = backfill.plan_with_warnings(args, kiro_root=missing)
+
+        self.assertEqual([entry for entry in plan if entry[0] == "sessions"], [])
+        self.assertEqual(warnings, ["kiro-store-missing"])
+        self.assertEqual(_session_count(self.journal), 0)
 
 
 if __name__ == "__main__":
