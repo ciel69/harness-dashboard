@@ -13,16 +13,20 @@
   `derivedActions()` over `rules[]`, `summary.evals`, `summary.workP90` and
   `summary.fixShare`.
 
-  Every block is read through the store's guards, so a board without
-  `summary`, `rules` or a review at all renders its quietest honest state
-  (Requirement 9.7) - the empty panel names the command that writes the
-  first report, with the reviews directory the legacy page named.
+  Every read is guarded by the block that carries its path (task 13,
+  requirement 5.9): `reviews` by `review.list`, `rules` by `rules.list`,
+  `summary.evals` by `evals.runs`, `summary.workP90`/`summary.fixShare` by
+  `overview.kpi`, and `sources` by `meta.shell`. A block that has not arrived
+  leaves its paths as they were absent, so the page renders its quietest honest
+  state instead of crashing (Requirement 7.6) - the empty panel names the
+  command that writes the first report, with the reviews directory the legacy
+  page named.
 
-  While no board has arrived (`data === null`) the page renders nothing at
-  all: the shell owns the loading chrome, and an empty view beats a lying one.
+  While no block of this page has arrived the page renders nothing at all: the
+  shell owns the loading chrome, and an empty view beats a lying one.
 -->
 <template>
-  <template v-if="board.data !== null">
+  <template v-if="started">
     <section v-if="review === null" class="panel empty-state">
       <h3>{{ t("review.emptyTitle") }}</h3>
       <p>{{ t("review.emptyBody") }}</p>
@@ -191,8 +195,43 @@ function zeroFilled(value: unknown): number {
 
 const board = useAppState();
 
+/** The four blocks this page renders from (`route.blocks` in `./index.ts`). */
+const REVIEW_BLOCKS = ["review.list", "rules.list", "evals.runs", "overview.kpi"] as const;
+
+/** Whether a block has arrived (boot or live) - the guard of requirement 5.9. */
+function arrived(id: string): boolean {
+  return board.has([id]);
+}
+
+/**
+ * One `summary` path, read only when the block whose `carries` names it has
+ * arrived. A missing block leaves the path an empty record, so the page prints
+ * the same dashes and zeros an absent path produced in the legacy document.
+ */
+function summaryPath(blockId: string, path: string): Record<string, unknown> {
+  return arrived(blockId) ? record(record(board.data?.summary)[path]) : {};
+}
+
+/** The live half of the page, once at least one of its blocks has arrived. */
+const started = computed(() => REVIEW_BLOCKS.some((id) => arrived(id)));
+
+/** `sources` is carried whole by `meta.shell`, which the shell always subscribes. */
+const sources = computed(() => (arrived("meta.shell") ? record(board.data?.sources) : {}));
+
 /** Every review file, oldest first; the newest one is the report. */
-const reviews = computed(() => board.asArray(board.data?.reviews));
+const reviews = computed(() =>
+  arrived("review.list") ? board.asArray(board.data?.reviews) : [],
+);
+
+/** The rule registry (`rules.list`), or no rules before that block lands. */
+const rules = computed(() => (arrived("rules.list") ? board.asArray(board.data?.rules) : []));
+
+/** The live eval counters (`evals.runs`), or `{}` when that block is absent. */
+const liveEvals = computed(() => summaryPath("evals.runs", "evals"));
+
+/** The two KPI chips the derived actions read (`overview.kpi`). */
+const workP90 = computed(() => summaryPath("overview.kpi", "workP90"));
+const fixShare = computed(() => summaryPath("overview.kpi", "fixShare"));
 
 /** The newest review, or `null` before one lands. */
 const review = computed(() =>
@@ -238,7 +277,7 @@ const historyCaption = computed(() => {
 /** Runs at review time against runs live now - the legacy two-sided sentence. */
 const evalsCaption = computed(() => {
   const atReview = record(review.value?.evals);
-  const live = record(record(board.data?.summary).evals);
+  const live = liveEvals.value;
   return t("review.evalsAtReview", {
     runs: zeroFilled(atReview.runs),
     rows: zeroFilled(atReview.rows),
@@ -336,9 +375,8 @@ const regressions = computed<RegressionView[]>(() =>
  */
 function derivedActions(): string[] {
   const actions: string[] = [];
-  const rules = board.asArray(board.data?.rules);
   const statusCount = (status: string): number =>
-    rules.filter((raw) => record(raw).status === status).length;
+    rules.value.filter((raw) => record(raw).status === status).length;
   const legacy = statusCount("legacy");
   const proposed = statusCount("proposed");
   const active = statusCount("active");
@@ -347,13 +385,15 @@ function derivedActions(): string[] {
   if (active === 0) actions.push(t("action.noActive"));
   // Absent is not zero: `noEvals` claims a baseline is missing only when the
   // summary actually says no run is recorded.
-  if (board.asNumber(record(record(board.data?.summary).evals).runs) === 0) {
+  if (board.asNumber(liveEvals.value.runs) === 0) {
     actions.push(t("action.noEvals"));
   }
-  const workP90 = record(record(board.data?.summary).workP90);
-  if (workP90.status === "red") actions.push(t("action.workRed", { value: num(workP90.value, 1) }));
-  const fixShare = record(record(board.data?.summary).fixShare);
-  if (fixShare.status === "red") actions.push(t("action.fixRed", { value: num(fixShare.value, 1) }));
+  if (workP90.value.status === "red") {
+    actions.push(t("action.workRed", { value: num(workP90.value.value, 1) }));
+  }
+  if (fixShare.value.status === "red") {
+    actions.push(t("action.fixRed", { value: num(fixShare.value.value, 1) }));
+  }
   return actions;
 }
 
@@ -382,7 +422,7 @@ const moreFiles = computed(() => {
  * `scripts/`. A board with no `sources` names the bare script.
  */
 const reviewCommand = computed(() => {
-  const ledger = text(record(board.data?.sources).ledger);
+  const ledger = text(sources.value.ledger);
   const stateDir = ledger.replace(/[\\/][^\\/]+$/, "");
   const opencode = stateDir.replace(/[\\/][^\\/]+$/, "");
   const script = opencode !== "" ? `${opencode}\\scripts\\harness-review.ps1` : "harness-review.ps1";
@@ -390,7 +430,7 @@ const reviewCommand = computed(() => {
 });
 
 /** The reviews directory the empty state names. */
-const reviewsDir = computed(() => text(record(board.data?.sources).reviews));
+const reviewsDir = computed(() => text(sources.value.reviews));
 
 /** The legacy copy affordance: clipboard first, the code selected as a fallback. */
 async function onCopy(event: MouseEvent): Promise<void> {
