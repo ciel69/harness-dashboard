@@ -12,10 +12,13 @@ The RFC 6455 rules are tested at two levels, and both are needed:
   A `Client` helper writes what a browser writes (a *masked* frame) and reads
   what the server wrote (an *unmasked* one), so the bytes on the wire are the
   assertion and the framing is not shared with the code under test;
-* at the endpoint level, with the real `DashboardHandler` bound to a real
-  `DashboardServer` over a loopback socket the OS picked - the same driver
-  `test_realtime.py` uses for SSE - because "the upgrade landed on `/api/events`"
-  and "the same JSON came out of the socket" are properties of the route.
+* over a real `LiveReader` on the `/api/live` handler's read side, because "a
+  client close, a broken socket and a halt all end the reader once" is a property
+  of the route.
+
+The endpoint half this file used to carry (`/api/events`, SSE and the upgrade on
+it) went with the route in live-dashboard 19; the `/api/live` endpoint has its
+owner in `test_live_socket.py`.
 
 Behaviours, one test each (an owner per behaviour, no second file):
 
@@ -28,12 +31,6 @@ Behaviours, one test each (an owner per behaviour, no second file):
 5. a message split over three continuation frames arrives whole;
 6. a `ping` is answered with a `pong` carrying its payload;
 7. a received close is echoed with its code, and the loop ends;
-8. the endpoint: `101` and the accept header, then `hello` over the socket;
-9. the endpoint: a change produces an `invalidate` - and the envelope the
-   socket carried is byte-identical to what the SSE writer frames for it.
-
-A tenth asserts what the transport must *not* do: a non-upgrade request on the
-same path is still served as SSE, so the new route did not replace the old one.
 
 Round two (rt-6) adds the transport's limits and its read side, one test each:
 
@@ -43,16 +40,15 @@ Round two (rt-6) adds the transport's limits and its read side, one test each:
 13. a first frame with `fin=0` and then silence ends at the message deadline
     rather than hanging the reader;
 14. an idle socket (a timeout before any byte) answers `None`; a closed peer
-    raises;
-15. the endpoint answers a client `ping` with a `pong` carrying the same
-    payload - over a real socket, not a unit stub;
-16. `HEAD /api/events` with upgrade headers answers no `101`.
+    raises. (The socket-level ping/pong and the HEAD answer lived in the
+    `/api/events` endpoint half and went with it in live-dashboard 19;
+    `test_live_socket.py` owns the `/api/live` route's answers.)
 
 Round three splits the one read timeout into two, and each half gets its owner:
 
 17. two header bytes and then silence is a `ConnectionError` out of `recv` -
     the first byte of a frame may time out, any later byte may not;
-18. a `_Reader` over such a connection drops its subscriber and leaves no thread
+18. a `LiveReader` over such a connection drops its session and leaves no thread
     alive - the silent death the split timeout used to cause;
 19. fragments 300 ms apart but inside the message deadline are reassembled
     intact, with a small `idle_timeout` and a generous `message_deadline`;
@@ -60,9 +56,9 @@ Round three splits the one read timeout into two, and each half gets its owner:
 21. a 1 MiB frame dribbled in past the deadline is refused - the per-read
     recompute, not a per-frame one.
 
-The socket that answers `/api/live` shares `Connection` with `/api/events`, and
-two threads write it (the handler's writer and the reader answering a `pong`),
-so one more owner test pins the rule that keeps those writes whole:
+The socket that answers `/api/live` shares `Connection` with nothing else now,
+but two threads still write it (the handler's writer and the reader answering a
+`pong`), so one more owner test pins the rule that keeps those writes whole:
 
 22. every write takes `_send_lock`: two threads sending a thousand frames each
     through one `Connection` without a single interleaved byte, and the `pong`
@@ -75,12 +71,9 @@ Stdlib only, no network beyond loopback, no writes outside temp dirs.
 """
 from __future__ import annotations
 
-import json
-import os
 import socket
 import struct
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -90,12 +83,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from harness.app import server as web  # noqa: E402
-from harness.app.handlers import events as handler_events  # noqa: E402
-from harness.app.realtime import protocol, sse, ws  # noqa: E402
-from harness.app.realtime.bus import Bus  # noqa: E402
-from harness.app.realtime.watcher import Watcher, watched  # noqa: E402
-from harness.config import resolve_paths  # noqa: E402
+from harness.app.realtime import ws  # noqa: E402
 
 # The key and the accept value of RFC 6455 section 1.3, verbatim: the one sample
 # the RFC pins, so the arithmetic is checked against the document rather than
@@ -150,41 +138,6 @@ def _exact(sock, count):
                                  % (len(pieces), count))
         pieces += piece
     return pieces
-
-
-class _Buffered:
-    """A socket plus the bytes read with the `101` head, so no frame is lost.
-
-    The `101` and the first frame can arrive in one `recv`; this hands back
-    every byte in order rather than dropping the ones the header read kept.
-    """
-
-    def __init__(self, sock, pending=b""):
-        self.sock = sock
-        self.buffer = pending
-
-    def take(self, count, timeout=5.0):
-        self.sock.settimeout(timeout)
-        while len(self.buffer) < count:
-            piece = self.sock.recv(65536)
-            if not piece:
-                raise AssertionError("socket ended with %d of %d bytes"
-                                     % (len(self.buffer), count))
-            self.buffer += piece
-        out, self.buffer = self.buffer[:count], self.buffer[count:]
-        return out
-
-    def frame(self, timeout=5.0):
-        """One unmasked server frame as `(opcode, payload)`."""
-        head = self.take(2, timeout)
-        opcode = head[0] & 0x0F
-        assert not head[1] & 0x80, "a server frame came back masked"
-        length = head[1] & 0x7F
-        if length == 126:
-            length = struct.unpack("!H", self.take(2, timeout))[0]
-        elif length == 127:
-            length = struct.unpack("!Q", self.take(8, timeout))[0]
-        return opcode, self.take(length, timeout)
 
 
 class FrameTests(unittest.TestCase):
@@ -440,9 +393,9 @@ class FrameTests(unittest.TestCase):
     def test_fragments_inside_the_deadline_are_reassembled_though_slow(self):
         """Idle timeout 0.1 s, deadline 5 s, fragments 0.3 s apart: one message.
 
-        The reader polls every `sse.POLL_SECONDS`, so a message whose parts take
-        a third of a second cannot be judged by the poll - it must be judged by
-        the message deadline. This is the live client the old single number
+        The default idle timeout is a fraction of a second, so a message whose
+        parts take a third of a second cannot be judged by it - it must be judged
+        by the message deadline. This is the live client the old single number
         disconnected for network jitter alone.
         """
         def deliver():
@@ -735,243 +688,6 @@ class _NoBlocks:
 
     def want(self, block_id):
         pass
-
-
-class ReaderTests(unittest.TestCase):
-
-    def test_a_reader_over_a_stalled_frame_drops_its_subscriber(self):
-        """A frame of two header bytes and then silence ends the reader, not the bus.
-
-        This is the failure the split timeout exists to prevent: a `_Timeout`
-        escaping `recv` would kill the thread silently, the subscriber would stay
-        in the bus and the writer would keep sending to a peer that is gone.
-        """
-        server_end, client_end = socket.socketpair()
-        bus = Bus()
-        connection = ws.Connection(server_end)
-        subscriber = bus.subscribe(label="ws-stalled")
-        reader = handler_events._Reader(connection, bus, subscriber, message_deadline=0.3)
-        try:
-            reader.start()
-            client_end.sendall(bytes((0x81, 0x80)))   # a TEXT frame's header, no more
-            self.assertEqual(bus.count(), 1)
-            deadline = time.time() + 5
-            while bus.count() and time.time() < deadline:
-                time.sleep(0.02)
-            self.assertEqual(bus.count(), 0, "the reader left its subscriber in the bus")
-            reader.join(timeout=5)
-            self.assertFalse(reader.is_alive(), "the reader thread never returned")
-        finally:
-            connection.close()
-            try:
-                client_end.close()
-            except OSError:
-                pass
-            bus.close()
-
-
-class EndpointTests(unittest.TestCase):
-    """The real handler over a loopback socket: the RFC rules reach the route."""
-
-    def setUp(self):
-        self.dir = make_state()
-        self.paths = resolve_paths(self.dir, os.path.join(self.dir, "evals.jsonl"))
-        self.bus = Bus()
-        self.watcher = Watcher(self.paths["db"], watched(self.dir))
-        self.context = web.context_for(self.paths, allow_run=False,
-                                       watcher=self.watcher, bus=self.bus)
-        self.server = web.make_server("127.0.0.1", 0, self.context)
-        self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.sockets = []
-        self.pending = b""
-        self.stream = None
-
-    def tearDown(self):
-        for sock in self.sockets:
-            try:
-                sock.close()
-            except OSError:
-                pass
-        self.bus.close()
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=10)
-        import shutil
-        shutil.rmtree(self.dir, ignore_errors=True)
-
-    def upgrade(self):
-        """A socket upgraded to RFC 6455 on `/api/events`; returns it and the head."""
-        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
-        self.sockets.append(sock)
-        sock.sendall(
-            b"GET /api/events HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
-            b"Connection: Upgrade\r\nSec-WebSocket-Key: " + RFC_KEY.encode() + b"\r\n"
-            b"Sec-WebSocket-Version: 13\r\n\r\n")
-        head = b""
-        while CRLF not in head:
-            piece = sock.recv(65536)
-            if not piece:
-                break
-            head += piece
-        head, _, rest = head.partition(CRLF)
-        self.pending = rest
-        return sock, head
-
-    # -- 8. the endpoint answers the upgrade -------------------------------- #
-
-    def test_the_endpoint_completes_the_handshake_and_sends_hello(self):
-        """`101` with the accept value, then `hello` as the first socket frame."""
-        sock, head = self.upgrade()
-        self.assertTrue(head.startswith(b"HTTP/1.1 101 "), head)
-        self.assertIn(b"Sec-WebSocket-Accept: " + RFC_ACCEPT.encode(), head)
-        opcode, payload = self._frame(sock)
-        self.assertEqual(opcode, ws.TEXT)
-        hello = json.loads(payload.decode("utf-8"))
-        self.assertEqual(hello["type"], protocol.HELLO)
-        self.assertTrue(protocol.is_valid(hello))
-        self.assertGreater(hello["revision"], 0)
-
-    # -- 9. a change, and the same bytes as SSE ----------------------------- #
-
-    def test_a_change_produces_an_invalidate_byte_identical_to_sse(self):
-        """Requirement 2.4's change reaches the socket as the SSE writer frames it."""
-        sock, _ = self.upgrade()
-        self._frame(sock)                                    # hello
-        touch(self.paths["ledger"])
-        change = None
-        deadline = time.time() + 10
-        while time.time() < deadline:
-            opcode, payload = self._frame(sock)
-            message = json.loads(payload.decode("utf-8"))
-            if message["type"] == protocol.INVALIDATE:
-                change = message
-                break
-        self.assertIsNotNone(change, "a changed file produced no invalidate")
-        self.assertIn("ledger", change["payload"]["sections"])
-        # "Byte-identical to what the SSE writer frames" is checked on the very
-        # dict that arrived: the SSE text is `data: <json>`, so its payload line
-        # compared with the frame here is the one comparison that proves both
-        # transports speak one protocol.
-        sse_text = sse.frame(change)
-        sse_body = sse_text[len("data: "):].split("\n\n", 1)[0]
-        self.assertEqual(payload.decode("utf-8"), sse_body,
-                         "the WebSocket frame and the SSE line disagree")
-
-    # -- the second transport did not replace the first --------------------- #
-
-    def test_a_non_upgrade_request_stays_the_sse_answer(self):
-        """The same path without `Upgrade` is still `text/event-stream`, status 200."""
-        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
-        self.sockets.append(sock)
-        sock.sendall(b"GET /api/events HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n")
-        head = b""
-        while CRLF not in head:
-            piece = sock.recv(65536)
-            if not piece:
-                break
-            head += piece
-        status = int(head.split(b"\r\n", 1)[0].split()[1])
-        self.assertEqual(status, 200)
-        self.assertIn(b"Content-Type: text/event-stream", head)
-
-    def test_an_invalid_upgrade_is_answered_400(self):
-        """A request that asks to upgrade and cannot be honoured is a 400."""
-        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
-        self.sockets.append(sock)
-        sock.sendall(b"GET /api/events HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
-                     b"Connection: Upgrade\r\nSec-WebSocket-Version: 8\r\n\r\n")
-        head = b""
-        while b"\r\n\r\n" not in head:
-            piece = sock.recv(65536)
-            if not piece:
-                break
-            head += piece
-        self.assertEqual(int(head.split(b"\r\n", 1)[0].split()[1]), 400)
-
-    # -- 15. the endpoint reads the client: a ping is answered -------------- #
-
-    def test_the_endpoint_answers_a_client_ping_with_its_payload(self):
-        """A client `ping` sent to the live socket comes back as a `pong`.
-
-        This is the reader thread doing its job over a real socket: without it
-        the frame would sit unread until the connection died, and a browser's
-        liveness probe would never be answered.
-        """
-        sock, head = self.upgrade()
-        self.assertTrue(head.startswith(b"HTTP/1.1 101 "), head)
-        self._frame(sock)                                    # hello
-        sock.sendall(client_frame(ws.PING, b"probe"))
-        payload = b""
-        deadline = time.time() + 10
-        while time.time() < deadline:
-            opcode, body = self._frame(sock)
-            if opcode == ws.PONG and body == b"probe":
-                payload = body
-                break
-        self.assertEqual(payload, b"probe", "a client ping was never answered")
-
-    def test_a_client_close_ends_the_stream_and_drops_the_subscriber(self):
-        """A `close` frame is echoed and the subscriber leaves the bus."""
-        sock, _ = self.upgrade()
-        self._frame(sock)                                    # hello
-        before = self.bus.count()
-        self.assertGreaterEqual(before, 1, "the upgrade did not subscribe")
-        sock.sendall(client_frame(ws.CLOSE, struct.pack("!H", 1000)))
-        deadline = time.time() + 10
-        while time.time() < deadline and self.bus.count() >= before:
-            time.sleep(0.05)
-        self.assertEqual(self.bus.count(), before - 1, "the close left a subscriber")
-
-    # -- 16. a HEAD never gets a 101 ---------------------------------------- #
-
-    def test_head_with_upgrade_headers_answers_no_101(self):
-        """`HEAD /api/events` with upgrade headers answers SSE headers, no `101`."""
-        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
-        self.sockets.append(sock)
-        sock.sendall(
-            b"HEAD /api/events HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
-            b"Connection: Upgrade\r\nSec-WebSocket-Key: " + RFC_KEY.encode() + b"\r\n"
-            b"Sec-WebSocket-Version: 13\r\n\r\n")
-        head = b""
-        while b"\r\n\r\n" not in head:
-            piece = sock.recv(65536)
-            if not piece:
-                break
-            head += piece
-        status = head.split(b"\r\n", 1)[0]
-        self.assertNotIn(b"101", status, "a HEAD was answered with 101")
-        self.assertEqual(int(status.split()[1]), 200, status)
-        self.assertIn(b"Content-Type: text/event-stream", head)
-
-    # -- reading a frame the endpoint sent ---------------------------------- #
-
-    def _frame(self, sock):
-        """The next server frame, reading through any bytes that came with the head."""
-        if self.stream is None:
-            self.stream = _Buffered(sock, self.pending)
-        return self.stream.frame()
-
-
-def make_state():
-    """A throwaway state dir with a ledger line and a journal the real writer made."""
-    directory = tempfile.mkdtemp(prefix="realtime-ws-")
-    with open(os.path.join(directory, "harness-ledger.jsonl"), "w", encoding="utf-8") as fh:
-        fh.write('{"outcome": "green"}\n')
-    env = dict(os.environ)
-    env["HARNESS_DB_STATE_DIR"] = directory
-    import subprocess
-    subprocess.run([sys.executable, str(ROOT / "scripts" / "harness-db.py"),
-                    "--db", os.path.join(directory, "harness.db"), "init"],
-                   capture_output=True, text=True, check=True, env=env)
-    return directory
-
-
-def touch(path):
-    """Move `(mtime_ns, size)` past FS granularity - the same change the watcher sees."""
-    stat = os.stat(path)
-    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
 
 
 if __name__ == "__main__":

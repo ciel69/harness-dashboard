@@ -24,8 +24,8 @@ through the real `DashboardServer`, and measures what requirement 9 promises:
 * **9.1 (server half) / the brief's 4.7** - `GET /` answers from the store in
   under 100 ms and performs no `Reads.read`.
 * **9.5 / the brief's job check** - a `job` frame from `EvalJobs` reaches a
-  connection with **no** block subscriptions and the legacy bus, through the one
-  publisher `hub.publish_job`.
+  connection with **no** block subscriptions, through the one publisher
+  `hub.publish_job` (the only one since the SSE bus was deleted).
 * **9.5** - one socket and one subscription per block for the `overview` set.
 
 Stdlib only, loopback only, and no writes outside a temp copy of the fixture.
@@ -57,7 +57,6 @@ from harness.app.blocks.guarded import closure  # noqa: E402
 from harness.app.blocks.runtime import BlockRuntime  # noqa: E402
 from harness.app.jobs import EvalJobs  # noqa: E402
 from harness.app.realtime import live_protocol, ws  # noqa: E402
-from harness.app.realtime.bus import Bus  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
 from harness.sources import external as external_sources  # noqa: E402
 from harness.sources import sessions as sessions_source  # noqa: E402
@@ -215,9 +214,7 @@ class EngineCase(unittest.TestCase):
                                    os.path.join(self.state_dir, "harness-evals.jsonl"),
                                    None)
         self.now = NOW
-        self.bus = Bus()
-        self.runtime = BlockRuntime(self.paths, clock=lambda: self.now,
-                                    legacy_job_sink=self.bus.publish)
+        self.runtime = BlockRuntime(self.paths, clock=lambda: self.now)
         self.runtime.start()
         self.addCleanup(self.runtime.stop)
         self.context = web.context_for(self.paths, blocks=self.runtime,
@@ -454,9 +451,7 @@ class BootAndJobTests(EngineCase):
         self.assertLess(elapsed, ROOT_BUDGET_SECONDS,
                         "GET / took %.3fs" % elapsed)
 
-    def test_a_job_reaches_a_connection_with_no_subscriptions_and_the_bus(self):
-        reader = self.bus.subscribe()
-        self.addCleanup(reader.close)
+    def test_a_job_reaches_a_connection_with_no_subscriptions(self):
         runner = EvalJobs()
         runner.attach(self.runtime.hub.publish_job)
         self.addCleanup(runner.cancel_all)
@@ -473,10 +468,8 @@ class BootAndJobTests(EngineCase):
                 break
         self.assertIn("finished", states, "the socket never saw the job finish")
         self.assertEqual(wire.hello[0]["blocks"], registry.ids())
-        envelope = reader.get_next(timeout=5)
-        self.assertIsInstance(envelope, dict)
-        self.assertEqual(envelope.get("type"), "job",
-                         "the legacy bus never saw the envelope: %r" % (envelope,))
+        self.assertEqual(self.runtime.hub.count(), 1,
+                         "the job fan-out leaked or lost a session")
 
 
 class OverviewShapeTests(EngineCase):

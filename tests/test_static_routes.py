@@ -13,6 +13,10 @@ source map is an extra, so its absence is an honest **404**. Everything else is
 a 404 with a body naming the path, so a broken link never looks like a missing
 build.
 
+One more route owner lives here since live-dashboard 19: `GET /api/events` is a
+plain 404 (the SSE channel was deleted) while `/api/otel/*` still answers - the
+deletion of a public route and the family that stayed, in one assertion.
+
 The server runs over a temporary `build_root`: the repository's own `dist/` is
 not a fixture and a test must not depend on whether someone ran a build.
 """
@@ -192,6 +196,30 @@ class StaticRouteTests(unittest.TestCase):
         self.assertEqual(payload["error"], "not found: /styles.css")
         self.assertIn("routes", payload)
         self.assertNotIn("/styles.css", payload["routes"])
+
+    def test_the_sse_route_is_gone_and_otel_still_answers(self):
+        """`GET /api/events` is a 404 now; `/api/otel/*` is not (live-dashboard 19).
+
+        The SSE channel was deleted, so the route must be an ordinary 404 whose
+        route list no longer names it - not a 503 ("no realtime stack") and not a
+        stream. `/api/otel/config` answers from `harness.config` with no upstream
+        call, so it is the one otel route that proves the family is still routed
+        without depending on a Prometheus being up.
+        """
+        port = self.serve_shipped()
+        status, _headers, body = request(port, "/api/events")
+        self.assertEqual(status, 404)
+        payload = json.loads(body)
+        self.assertEqual(payload["error"], "not found: /api/events")
+        self.assertIn("routes", payload)
+        self.assertNotIn("/api/events", payload["routes"])
+        self.assertIn("/api/otel/query", payload["routes"])
+
+        otel_status, otel_headers, otel_body = request(port, "/api/otel/config")
+        self.assertEqual(otel_status, 200)
+        self.assertEqual(otel_headers["content-type"], "application/json; charset=utf-8")
+        self.assertIn("grafanaBase", json.loads(otel_body),
+                      "the otel family stopped answering with the SSE deletion")
 
 
 if __name__ == "__main__":

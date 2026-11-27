@@ -17,8 +17,8 @@ Five behaviours, one owner test each:
    runner and watching its job table stay empty, never by reading the flag;
 4. `eval_argv` builds today's argv for each allowed mode (`control`, `live`,
    `check`, `compare`) and rejects an unknown one;
-5. `cli.server_context` gives each context its own runner and bus, so a job
-   from a second context never reaches the first server's stream - and
+5. `cli.server_context` gives each context its own runner and hub, so a job
+   from a second context never reaches the first server's sessions - and
    `EvalJobs.attach` overwrites a binding rather than skipping it, and `None`
    detaches.
 
@@ -50,7 +50,6 @@ if ROOT not in sys.path:
 
 from harness.app import jobs  # noqa: E402
 from harness.app import server as web  # noqa: E402
-from harness.app.realtime.bus import CLOSED  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402  (the fixture's path map)
 
 # A command that ends at once with a code this test chose. It is python itself,
@@ -181,13 +180,15 @@ def _read_pid(path):
 class RunnerPerServerTests(unittest.TestCase):
     """5. Two contexts in one process never share a publisher.
 
-    `cli.server_context` builds a bus per context, so it must give each context
+    `cli.server_context` builds a hub per context, so it must give each context
     its own runner too: a job started through the second context's runner
-    publishes only into the second context's bus, never into the first server's
-    stream - which is exactly what a shared module-level `EvalJobs` would do.
+    publishes only into the second context's open sessions, never into the first
+    server's - which is exactly what a shared module-level `EvalJobs` would do.
+    Since live-dashboard 19 the hub is the one publisher (`evals.attach` points
+    the runner at `hub.publish_job`); the bus this test used to read is gone.
     """
 
-    def test_second_context_publishes_only_into_its_own_bus(self):
+    def test_second_context_publishes_only_into_its_own_hub(self):
         from harness.app import cli
 
         paths = resolve_paths(STATE_DIR, EVALS)
@@ -195,37 +196,21 @@ class RunnerPerServerTests(unittest.TestCase):
         second = cli.server_context(paths, "127.0.0.1", True)
         self.assertIsNot(first.evals, second.evals,
                          "each context must own its own runner, not a shared one")
-        first_reader = first.bus.subscribe()
-        second_reader = second.bus.subscribe()
-        second_seen = []
-
-        def watch():
-            while True:
-                message = second_reader.get_next(timeout=1)
-                if message is None or message is CLOSED:
-                    return
-                if isinstance(message, dict) and message.get("type") == "job":
-                    second_seen.append(message["payload"]["state"])
-                    if message["payload"]["state"] == "finished":
-                        return
-
-        poller = threading.Thread(target=watch, daemon=True)
-        poller.start()
+        first_session = first.blocks.hub.open("first")
+        second_session = second.blocks.hub.open("second")
         try:
             record = second.evals.start([sys.executable, "-c", "import sys; sys.exit(0)"],
                                         30, {"mode": "control", "task": ""})
             done = wait_for(lambda: (lambda job: job if job and job["state"] == "done"
                                      else None)(second.evals.get(record["id"])))
             self.assertIsNotNone(done, "the job started by the second context never finished")
-            self.assertTrue(wait_for(lambda: second_seen[-1:] == ["finished"], timeout=20),
-                            "the second bus never saw its own job's frames: %r" % second_seen)
-            self.assertEqual(second_seen[:2], ["started", "finished"])
-            self.assertEqual(first_reader.messages(), [],
-                             "a job from the second context reached the first bus")
+            states = [frame[2] for frame in second_session.take(5.0)]
+            self.assertTrue(states, "the second context's session saw no job frame")
+            self.assertEqual(first_session.take(0.05), [],
+                             "a job from the second context reached the first hub")
         finally:
-            poller.join(timeout=5)
-            first.bus.close()
-            second.bus.close()
+            first.blocks.hub.drop(first_session)
+            second.blocks.hub.drop(second_session)
 
     def test_attach_overwrites_a_previous_publisher_and_detaches(self):
         """`attach` owns the binding: it replaces, never silently keeps, and `None` clears."""

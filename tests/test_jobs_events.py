@@ -5,8 +5,11 @@
 
 `harness/app/jobs.py` gained a publisher: `start` says `started`, the end of a
 run says `finished`, `cancel` asks for `cancelled`. The wire shape is
-`protocol.job_envelope`, and it is pinned here exactly as the client half will
-read it. One owner test per behaviour:
+`protocol.job_envelope`, and it is pinned here exactly as the client half reads
+it. Since live-dashboard 19 these frames travel on `/api/live` only - the SSE
+route that used to carry them is gone; the socket end of that path is owned by
+`test_realtime.py` and `test_live_socket.py`, and this file stays the owner of
+the frame's content. One owner test per behaviour:
 
 1. `start` publishes exactly one `started` envelope, for the id `get()` answers,
    with no outcome yet - and it goes out before the thread can start, so a job
@@ -460,7 +463,8 @@ class WireTests(unittest.TestCase):
         self.assertEqual(message["payload"], {"id": "abc123", "state": "finished",
                                               "exitCode": 1, "ok": False,
                                               "output_tail": ""})
-        self.assertTrue(protocol.is_valid(message), "a job frame passes the read check")
+        self.assertLess(protocol.size(message), protocol.MAX_BYTES,
+                        "a job frame must fit the wire")
 
     def test_get_has_no_terminal_bookkeeping_key(self):
         """The frame flag lives outside the record, so the polling JSON has none.
@@ -479,7 +483,7 @@ class WireTests(unittest.TestCase):
                                         "2026-11-23T10:00:00Z")
         self.assertIsNone(message["payload"]["exitCode"])
         self.assertIsNone(message["payload"]["ok"])
-        self.assertEqual(message["revision"], 0, "no watcher is no revision, not an error")
+        self.assertEqual(message["revision"], 0, "no revision to name, not an error")
 
 
 class OutputTailTests(unittest.TestCase):
@@ -554,7 +558,7 @@ class OutputTailTests(unittest.TestCase):
         message = protocol.job_envelope(0, "abc123", protocol.JOB_FINISHED,
                                         "2026-11-23T10:00:00Z", exit_code=0, ok=True,
                                         output_tail=tail)
-        self.assertTrue(protocol.is_valid(message),
+        self.assertLess(protocol.size(message), protocol.MAX_BYTES,
                         "output_tail must not push the frame past MAX_BYTES")
         self.assertEqual(len(message["payload"]["output_tail"].encode("utf-8")),
                          jobs.OUTPUT_TAIL_BYTES)

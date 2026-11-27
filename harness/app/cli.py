@@ -35,8 +35,6 @@ from harness.app import server as web
 from harness.app.blocks.runtime import BlockRuntime
 from harness.app.jobs import EvalJobs
 from harness.app.payload import _revision_roots, build_payload
-from harness.app.realtime.bus import Bus
-from harness.app.realtime.watcher import Watcher, watched
 from harness.config import (BASE_DIR, DEFAULT_EVALS, DEFAULT_STATE_DIR, GRAFANA_BASE,
                             PRICING_FILE, PROMETHEUS_BASE, TEMPO_BASE, resolve_paths)
 from harness import selftest as selftest_package
@@ -46,7 +44,7 @@ VERSION = "1.0.0"
 # The runner one serving process owns: the CLI's own `EvalJobs`, handed to the
 # context while runs are allowed, so `POST /api/eval-run` runs something the
 # process actually made rather than a module-level singleton the carrier
-# happened to create. `server_context` re-attaches it to that context's bus.
+# happened to create. `server_context` attaches it to that context's hub.
 EVAL_JOBS = EvalJobs()
 
 # The bind addresses that mean "this machine only".
@@ -126,30 +124,26 @@ def server_context(paths, host, allow_run, now=None, evals=None, otel=None):
     `paths` is the resolved path map, `host` the bind address (`allow_run` was
     already narrowed by it in `main`), `evals` the process's job runner. The
     revision roots and the static table are the repository's own, computed once
-    so two requests cannot disagree about either. The realtime stack is built
-    here too, one watcher and one bus for the process: `GET /api/events` streams
-    from them, and a second watcher anywhere would be a second revision.
+    so two requests cannot disagree about either.
 
-    The block engine (`blocks/runtime.py`) is built here as well, and **once**:
-    the socket, the boot block and the scheduler all read the same registry,
-    store and hub, so a second one would be a second revision of every block.
-    Its hub takes `legacy_job_sink=bus.publish`, which is how a `job` frame still
-    reaches `/api/events` until task 19; the runner's one publisher is
-    `hub.publish_job` - the hub itself fans the envelope out to the live sessions
-    and forwards the same dict to the bus, so the CLI has one publisher, not two.
+    The block engine (`blocks/runtime.py`) is built here, and **once**: the
+    socket, the boot block and the scheduler all read the same registry, store
+    and hub, so a second one would be a second revision of every block. Its hub
+    is the one publisher of `job` frames - `evals.attach` points the runner at
+    `hub.publish_job` and every open socket receives them; the SSE bus that used
+    to be a second sink is gone (`live-dashboard` 19).
+
     The scheduler is **not** started here: `main` starts it before
     `serve_forever` and stops it in the `finally`, so a context built by a test
     owns no thread.
 
-    The bus is per context, so the runner must be too: when no runner is handed
+    The hub is per context, so the runner must be too: when no runner is handed
     in a **fresh** `EvalJobs` is built for this context, never a shared one, and
     a runner that *is* handed in (the CLI's singleton) is re-attached to this
     context's hub with `EvalJobs.attach` - always, so a second context in one
-    process cannot leave it publishing into the first server's stream.
+    process cannot leave it publishing into the first server's sockets.
     """
-    bus = Bus(clock=lambda: dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
-    blocks = BlockRuntime(paths, allow_run=allow_run, legacy_job_sink=bus.publish,
-                          clock=now)
+    blocks = BlockRuntime(paths, allow_run=allow_run, clock=now)
     if evals is None:
         evals = EvalJobs()
     evals.attach(blocks.hub.publish_job)
@@ -163,8 +157,6 @@ def server_context(paths, host, allow_run, now=None, evals=None, otel=None):
         evals=evals,
         started_at=dt.datetime.now(dt.timezone.utc),
         now=now,
-        watcher=Watcher(paths["db"], watched(paths["state_dir"])),
-        bus=bus,
         blocks=blocks,
         otel_bases=otel,
     )
@@ -280,11 +272,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\nstopped")
     finally:
-        # A killed dashboard must not leave an eval process tree behind, nor a
-        # stream holding a subscriber: `bus.close()` wakes every open SSE loop,
-        # and the scheduler's thread and pools go with the process.
+        # A killed dashboard must not leave an eval process tree behind: the
+        # runner is stopped here, and the scheduler's thread and pools go with
+        # the process.
         EVAL_JOBS.cancel_all()
         ctx.blocks.stop()
-        ctx.bus.close()
         server.server_close()
     return 0

@@ -412,14 +412,13 @@ class RegistryAccuracyTests(unittest.TestCase):
 
     def test_a_changed_source_changes_exactly_the_sections_that_read_it(self):
         """`ledger` touched -> exactly `ledger` + the blocks whose sources name it."""
-        from harness.app.realtime.protocol import sections_for
-
         before, after = self._touched(
             "ledger", "ledger",
             b'{"outcome": "green", "task": "accuracy-probe", "merged": true}\n')
         differences = payload_differences(before, after)
         changed = differences - {"revision", "generatedAt"}
-        expected = set(sections_for(["ledger"]))
+        expected = {key for key, spec in SECTION_REGISTRY.items()
+                    if "ledger" in spec.sources}
         # `revision` moves by definition (it hashes the payload) and is not a
         # content section; `generatedAt` is the frozen clock, so it does not.
         self.assertIn("revision", differences, "a change must move the revision")
@@ -436,14 +435,18 @@ class RegistryAccuracyTests(unittest.TestCase):
 
     def test_a_source_that_reaches_one_section_does_not_leak_to_another(self):
         """`rules` touched reaches `rules`/`summary.violations`, not the spend."""
-        from harness.app.realtime.protocol import sections_for
-
         before, after = self._touched(
             "rules", "rules",
             b'{"id": "accuracy-probe", "rule": "probe", "status": "advisory"}\n')
         changed = payload_differences(before, after) - {"revision", "generatedAt"}
-        expected = set(sections_for(["rules"]))
         self.assertTrue(changed, "touching the rules file changed nothing")
+        # The registry's own claim about which sections read `rules`. It used to
+        # be read through `realtime.protocol.sections_for`, which the SSE deletion
+        # (live-dashboard 19) removed with the channel; the claim it encoded is
+        # now spelled here, from `SECTION_REGISTRY`, and dies with this file when
+        # `/api/state` goes (live-dashboard 18).
+        expected = {key for key, spec in SECTION_REGISTRY.items()
+                    if "rules" in spec.sources}
         self.assertEqual(changed - expected, set(),
                          "sections changed that do not read rules: %s"
                          % sorted(changed - expected))

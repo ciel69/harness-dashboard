@@ -14,10 +14,9 @@ class:
   and `DEFAULT_CONTEXT`, the empty container a bare instantiation falls back to.
 
 `DashboardHandler` only routes: `/api/eval-job*` and `/api/eval-run` to
-`handlers/eval_runs.py`, `/api/state` to `handlers/state.py`, `/api/events` to
-`handlers/events.py`, `/api/live` to `handlers/live.py`, `/health` to
-`handlers/health.py`, `/api/otel/*` to `handlers/otel.py`, everything else to
-`handlers/static.py` or a 404. The
+`handlers/eval_runs.py`, `/api/state` to `handlers/state.py`, `/api/live` to
+`handlers/live.py`, `/health` to `handlers/health.py`, `/api/otel/*` to
+`handlers/otel.py`, everything else to `handlers/static.py` or a 404. The
 response helpers and the exception boundary live here so every route answers in
 one shape.
 
@@ -34,13 +33,11 @@ from urllib.parse import urlparse
 
 from harness import config
 from harness.app.handlers import eval_runs as eval_runs_handler
-from harness.app.handlers import events as events_handler
 from harness.app.handlers import health as health_handler
 from harness.app.handlers import live as live_handler
 from harness.app.handlers import otel as otel_handler
 from harness.app.handlers import static as static_handler
 from harness.app.handlers import state as state_handler
-from harness.app.realtime import sse as ssemod
 from harness.sources.cache import DataError, SourceCache
 
 # The name the server reports in its `Server:` header. The version travels with
@@ -48,11 +45,11 @@ from harness.sources.cache import DataError, SourceCache
 # that a process changes is a global again.
 SERVER_NAME = "HarnessDashboard"
 
-# The routes a 404 lists: the ones this server has always answered. The SSE
-# stream (`/api/events`, realtime task 3) is deliberately absent - it never
-# 404s and it is opened by the page, not typed by a visitor. `/api/live` is the
-# block socket (live-dashboard 1) and is named, because a plain GET to it is a
-# 426 and a typo in its spelling deserves a list to check against.
+# The routes a 404 lists: the ones this server has always answered. `/api/live`
+# is the block socket (live-dashboard 1) and is named, because a plain GET to it
+# is a 426 and a typo in its spelling deserves a list to check against. The SSE
+# stream `/api/events` was deleted by live-dashboard 19 and is absent on purpose:
+# it is a 404 like any other route this server does not have.
 ROUTES = ["/", "/api/state", "/api/live", "/health", "/app.js", "/app.js.map",
           "/README.md", "/api/otel/query", "/api/otel/query_range",
           "/api/otel/config", "/api/otel/prometheus/*", "/api/otel/tempo/*",
@@ -89,12 +86,6 @@ class ServerContext:
     build_root: str = ""
     evals: object = None
     now: object = None
-    # The realtime stack the SSE route streams from (`handlers/events.py`): the
-    # process's one watcher and one bus, built by `app/cli.py`. Both default to
-    # `None` so a context that never asked for realtime answers 503 rather than
-    # inventing a second watcher - two of them would be two revisions.
-    watcher: object = None
-    bus: object = None
     # The block engine (`app/blocks/`): the process's registry, store, scheduler
     # and hub, built by the process that wanted a live socket. **Nothing in this
     # revision builds it**: `app/cli.py` does not pass one, so a serving process
@@ -103,12 +94,9 @@ class ServerContext:
     # (a test, or that future CLI) carries one. `None` must answer 503 rather
     # than inventing a second store - two stores would be two revisions.
     blocks: object = None
-    # The SSE keep-alive period (`handlers/events.py`): `realtime.sse.PING_SECONDS`
-    # (20 s) unless a test lowers it so the ping is proved in a second rather than
-    # in the time the real period would take to run.
-    ping_every: float = ssemod.PING_SECONDS
     # The block socket's keep-alive (`handlers/live.py`): `live_protocol.PING_SECONDS`
-    # unless a test lowers it, for the same reason as `ping_every`.
+    # unless a test lowers it, so the ping is proved in a second rather than in
+    # the time the real period would take.
     live_ping_every: float = live_handler.live_protocol.PING_SECONDS
     # Address overrides for the `/api/otel/*` proxy (`handlers/otel.py`), keyed
     # by upstream name. Empty is the normal case - the handler then reads
@@ -288,8 +276,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
             eval_runs_handler.handle_post(self, ctx, route)
         elif eval_runs_handler.handles(route):
             eval_runs_handler.handle_get(self, ctx, route)
-        elif events_handler.handles(route):
-            events_handler.handle(self, ctx)
         elif live_handler.handles(route):
             live_handler.handle(self, ctx)
         elif route == "/api/state":
@@ -302,17 +288,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
                 static=None, build_root="", evals=None, started_at=None, now=None,
-                cache=None, watcher=None, bus=None, blocks=None, otel_bases=None,
+                cache=None, blocks=None, otel_bases=None,
                 prometheus_base=None, grafana_base=None, otel_timeout=None):
     """The `ServerContext` for one process, out of what the CLI decided.
 
     `static` defaults to an empty table, so a caller that only exercises the API
     answers 404 on `/` instead of reading a file it never named; a serving
-    process passes the table `app/cli.py` builds. `watcher` and `bus` are the
-    realtime stack `GET /api/events` streams from and default to `None` - a
-    context without them still answers every JSON route and refuses the stream.
-    `blocks` is the block engine (`BlockRuntime`) `GET /api/live` speaks to;
-    `None` makes the route answer 503 rather than build a second one.
+    process passes the table `app/cli.py` builds. `blocks` is the block engine
+    (`BlockRuntime`) `GET /api/live` speaks to; `None` makes the route answer 503
+    rather than build a second one.
 
     `prometheus_base` / `grafana_base` default to `harness.config`, and an
     `otel_bases` entry naming one of them wins over both - the per-request
@@ -330,8 +314,6 @@ def context_for(paths, *, revision_roots=(), allow_run=False, host="127.0.0.1",
         build_root=build_root,
         evals=evals,
         now=now,
-        watcher=watcher,
-        bus=bus,
         blocks=blocks,
         otel_bases=bases,
         prometheus_base=(prometheus_base or bases.get("prometheus")
