@@ -29,6 +29,13 @@ _Tests: mvp_
   - Проверка: `py -3 serve.py --selftest` зелёный, в выводе есть строка `reconcile` с тремя счётчиками причин.
   - _Requirements: 1.9_
 
+- [x] 4. Записать подтверждённый формат подписи терминала в design (волна 3)
+  - Файл: `.opencode/specs/metrics-reconcile/design.md`, раздел «Живые терминалы». Заменить спекуляцию «лаунчер подписывает терминал полным id диспатча» на подтверждённую по коду пару-пример (`harness-dashboard :: backend d-<utc>-<rand>` → тот же `d-<utc>-<rand>`) и явно записать правило `_claims_an_id` в `harness/journal_writer/backfill.py`: id распознаётся только как токен `d-` + 17 цифр + 6 hex; человеческие ярлыки дают `terminals-unverifiable` и возрастное правило не применяют.
+  - Приёмка: в разделе есть строка-пример «title → dispatch id» и правило `_claims_an_id` описано текстом; `node ~/.config/opencode/skills/kiro-specs/scripts/check-spec.mjs .opencode/specs/metrics-reconcile` = 0.
+  - _Requirements: 3.2_
+  - _Type: docs_
+  - _Tests: no_
+
 ## Task Dependency Graph
 
 ```json
@@ -36,7 +43,8 @@ _Tests: mvp_
   "waves": [
     { "id": 0, "tasks": ["1"] },
     { "id": 1, "tasks": ["2"] },
-    { "id": 2, "tasks": ["3"] }
+    { "id": 2, "tasks": ["3"] },
+    { "id": 3, "tasks": ["4"] }
   ]
 }
 ```

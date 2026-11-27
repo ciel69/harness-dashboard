@@ -16,13 +16,13 @@ _Tests: mvp_
   - Приёмка: `spec-run -Spec E:\my-projects\harness-dashboard\.opencode\specs\spec-budget\tasks.md -Start` создаёт строку `running` с `sessionId` из среды; повторный `-Start` даёт `already-running` и не создаёт вторую; `-Done` ставит `finishedAt`, находит сессии кондуктора в корне репозитория за окно и пишет `conductorRub`; `-Done` без старта — `not-running`; второй `-Done` файл не меняет.
   - _Requirements: 1.1-1.6, 2.1-2.6_
 
-- [~] 2. Сервер: `summary.specBudget`
+- [x] 2. Сервер: `summary.specBudget`
   - Файлы: `serve.py`, `tests/fixtures/spec-runs/spec-runs.sample.jsonl`.
   - `load_spec_runs` + `build_spec_budget` по контракту `design.md`; `totalRub` = задачи + кредиты + кондуктор; `perMergeRub` с «≈»; `null` вместо нуля при отсутствии метки или сессий.
   - Приёмка: `py -3 serve.py --selftest` зелёный плюс свойство «части не пересекаются» (`totalRub` равен сумме трёх и ни одна не входит дважды); на живых данных после метки спеки `spec-budget` строка содержит ненулевого кондуктора; без метки — `conductorStatus="unmarked"` и `conductorRub=null`; `summary.cost` и `summary.overhead` не изменились.
   - _Requirements: 3.1, 3.3, 3.5, 3.6, 4.1, 4.3_
 
-- [ ] 3. UI: полная цена в Projects и «за слитую задачу»
+- [~] 3. UI: полная цена в Projects и «за слитую задачу»
   - Файлы: `app.js`, `styles.css`, `README.md`.
   - Projects: колонки «полная цена ≈», «кондуктор», «кредиты», подсказка-разбивка с провенансом; «кондуктор не помечен» вместо нуля; метка «дорогая петля» при >3 гейтах; «в работе с …» для незакрытой метки.
   - KPI «за слитую задачу» — с «≈» и разбивкой в подсказке.
