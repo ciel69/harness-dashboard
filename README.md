@@ -663,6 +663,98 @@ a static file with a date and counters, nothing polls OpenCode, and the active s
 writing the plan and the step in progress are invisible here. A live session view is a separate unit,
 not a later field on this one.
 
+### `harness-spec-runs.jsonl` - the spec lifecycle marker
+
+A spec is worked on by a conductor that is not dispatched as a task, so its sessions belong to no
+ledger row. The marker file records when a spec's conductor work began and ended, and prices the
+sessions inside that window. It lives in the state directory beside the ledger
+(`~/.config/opencode/state/harness-spec-runs.jsonl`, override `ORCA_ORCH_SPEC_RUNS`).
+
+The producer is `orca-orch.ps1 spec-run -Spec <tasks.md> -Start|-Done [-Session <id>]`: `-Start`
+opens a record, `-Done` closes the open one, prices the conductor's window and rewrites the record in
+place (temp file + rename, so a reader never sees half a marker file). One JSON object per line, and
+the record carries exactly these keys:
+
+`key`, `repo`, `spec`, `specPath`, `startedAt`, `finishedAt`, `status`, `sessionId`, `sessionIds`,
+`conductorRub`, `conductorCredits`, `credits`, `tokensIn`, `tokensOut`, `cacheRead`, `metricsSource`,
+`runtime`, `conductorStatus`, `gates`, `sharedSessions`.
+
+Lifecycle rules:
+
+* `status` is `running` from `-Start` until `-Done` sets it to `done`; `finishedAt` is `null` while it
+  runs.
+* A second `-Start` for the same `specPath` answers `already-running`, returns the open record and
+  **writes nothing** - one open marker per spec, so a window can never be doubled.
+* `-Done` without an open record for that spec fails with `not-running` and writes nothing: a `-Done`
+  without `-Start` is a mistake, not a zero-cost run.
+* `conductorStatus` is `ok` when the window measured money, `unknown` when it found sessions but no
+  cost - never `0` for "found nothing".
+
+The window and the disjointness rule:
+
+* The conductor's window is `[startedAt - 120s, finishedAt]`. It opens 120 s before the marker because
+  the conductor session is created before `-Start` runs, and an exact start would always miss it.
+* The window is searched over sessions whose `location.directory` is the repository root. Sessions
+  whose directory is a task worktree path from `orca-orch.json` are excluded, which is why the
+  conductor's sessions and the tasks' sessions are disjoint and a session is billed to exactly one of
+  the three parts of `summary.specBudget`.
+* When the record carries a `sessionId` (from `OPENCODE_SESSION_ID` at `-Start`, plus `-Session`), that
+  session is read directly and no window search runs. A session that an earlier closed run of the same
+  repo already billed is not counted twice: it goes into `sharedSessions` and raises
+  `shared-sessions`.
+* `metricsSource` names how the figures were obtained (`session-api`, `window`, `kiro-session`,
+  `mixed`), and `runtime` is `opencode`, `kiro`, `mixed` or `null`.
+
+Credits versus rubles:
+
+* `conductorCredits` is Kiro consumption - the sum of prompt-turn usage of Kiro sessions inside the
+  window. It is its own unit and is **never added to `conductorRub`**, which holds provider-billed
+  rubles only (`null` when the window measured none).
+* `sessionIds`, `tokensIn`, `tokensOut`, `cacheRead` and `gates` describe the same window; `gates` is
+  the number of gate rows of that spec inside it, counted once at `-Done` so a later gate cannot change
+  a closed record.
+
+### `summary.specBudget` - the full price of one spec in three parts
+
+Published by the block `budget.summary` (module
+`harness/app/blocks/collectors/spec_budget.py`, view `harness/views/spec_budget.py`) under the document
+path `summary.specBudget`. The section answers one question - what a spec cost in total - and splits
+the answer into three parts that do not overlap:
+
+| Part | What it is | Source |
+|---|---|---|
+| `tasksRub` | provider billing of the spec's tasks | the ledger's `costRub`, summed over the spec's rows |
+| `tasksCreditsRub` | Kiro consumption of the spec's tasks | `creditsEstimate.rub`, summed only over rows with no measured `costRub` |
+| `conductorRub` | the conductor's own work | the `harness-spec-runs.jsonl` marker |
+
+The three are disjoint session sets: a ledger row is either provider-billed or Kiro-credited - Kiro
+never passes through the provider - and the conductor half comes from the marker's window, which
+excludes the task worktrees. A row carrying **both** a measured `costRub` and a `creditsEstimate.rub`
+is a producer defect: it adds no credits (the estimate is a comparison figure) and is counted in
+`creditsAlsoMeasured` with the warning `credits-also-measured`.
+
+Null and completeness rules:
+
+* `null` means unknown and is never printed as `0`. No Kiro work in the spec's rows leaves
+  `tasksCreditsRub` `null`; an unmarked spec leaves `conductorRub` `null` with
+  `conductorStatus: "unmarked"`.
+* `conductorStatus` is one of `ok`, `unmarked`, `unknown`, `partial` or `running`. `ok` means every
+  closed run measured its money; `unknown` means a run measured nothing; `partial` is a spec whose
+  closed runs mix measured and unmeasured money - the measured sum is printed, the total is not
+  complete; `running` means a marker is still open and `runningSince` carries its start.
+* A `running` or `partial` conductor makes `totalComplete` false and `perMergeRub` null.
+* `totalRub` is still printed when a part is unknown, but the flag says the sum is missing a piece.
+* `perMergeRub` is `totalRub / merged` and always carries `perMergeApprox: true` beside it; it is
+  `null` rather than `0` or a partial quotient when nothing was merged or the total is incomplete.
+  `merged` counts only rows with a merge stamp (`mergedAt` or `mergeHead`), and `mergedUnstamped`
+  names the rest, with the warning `merge-stamp-missing`.
+
+One `items[]` row per `(repo, spec name)` carries the three parts plus `repo`, `spec`, `totalRub`,
+`totalComplete`, `merged`, `perMergeRub`, `perMergeApprox`, `conductorStatus`, `runningSince`, `gates`,
+`creditsAlsoMeasured`, `mergedUnstamped`, `statusWithoutFinish` and `provenance`. `totals` sums the
+three parts, a part left `null` everywhere stays `null`, and `warnings` lists which of the six codes
+above fired.
+
 ### The live channel - `/api/live`
 
 The dashboard has no snapshot route. Each page draws once from the boot block inlined into `/` and then
