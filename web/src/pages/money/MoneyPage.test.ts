@@ -3,7 +3,7 @@
 // negative, and the slow lane's arrival rule.
 //
 // The board is seeded the way the shell seeds it - `applyBoot` with the page's
-// five blocks plus `meta.shell`, not `fetchState` (requirement 7.2) - and
+// five blocks plus `meta.shell` (requirement 7.2) - and
 // everything downstream (the guards, `entities/money`, the real ECharts
 // instance behind `BaseChart`) runs for real, so "the same instance and
 // exactly one `setOption`" is an observation of the live chart. The catalogues

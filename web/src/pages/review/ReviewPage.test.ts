@@ -8,7 +8,7 @@
 // empty state instead of inventing a live count).
 //
 // The store is seeded the way the shell seeds it: block frames through
-// `applyBoot`, not `fetchState` - a migrated page's data is block data
+// `applyBoot` - a migrated page's data is block data
 // (requirement 7.2). The dictionary is registered the way the app's single
 // loader registers it: the legacy tables read from disk (a page test may not
 // import `app/`, the layer above it) folded with this slice's own catalogues,

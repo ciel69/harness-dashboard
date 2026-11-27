@@ -37,12 +37,12 @@ export interface PageRoute {
   labelKey: string;
   /**
    * The live blocks the page draws from, besides `meta.shell`, which the shell
-   * subscribes to on every route. Absent means "not migrated yet": the shell
-   * then reads the old board with `loadAll()`. An empty list is a page that
-   * reads `/api/otel/*` instead and must load no board at all - the shell
-   * subscribes only to `meta.shell` there. `router.ts` never reads this field:
-   * it is the shell's contract with the page, carried through the route so no
-   * caller has to keep a second table of which page wants what.
+   * subscribes to on every route. Every page declares this list (task 20): an
+   * empty list is a page that reads `/api/otel/*` instead and must load no
+   * board at all - the shell subscribes only to `meta.shell` there. `router.ts`
+   * never reads this field: it is the shell's contract with the page, carried
+   * through the route so no caller has to keep a second table of which page
+   * wants what.
    */
   blocks?: string[];
 }

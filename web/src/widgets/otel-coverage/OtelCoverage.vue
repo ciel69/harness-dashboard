@@ -96,8 +96,8 @@ interface OtelCoverageProps {
 const props = defineProps<OtelCoverageProps>();
 
 /** The fetch cycle; the chart state is derived from it and the grid, not stored. */
-type FetchState = "loading" | "ready" | "unavailable";
-const fetchState = ref<FetchState>("loading");
+type LoadState = "loading" | "ready" | "unavailable";
+const loadState = ref<LoadState>("loading");
 
 /** One answer per field, keyed by `SeriesKey`; `null` until the first refresh. */
 const answers = ref<CoverageAnswers | null>(null);
@@ -107,9 +107,9 @@ const fields = fieldsOf(seriesMap);
 
 /** The cells with their sentences; empty while the first refresh is in flight. */
 const grid = computed<CoverageGridCell[]>(() => {
-  if (fetchState.value === "loading") return [];
+  if (loadState.value === "loading") return [];
   return buildCoverageGrid(seriesMap, answers.value ?? {}, {
-    unavailable: fetchState.value === "unavailable",
+    unavailable: loadState.value === "unavailable",
   });
 });
 
@@ -126,16 +126,16 @@ const rows = computed(() => {
 
 /** The heatmap option; `null` while nothing has been answered yet. */
 const option = computed<EChartsOption | null>(() => {
-  if (fetchState.value === "loading") return null;
+  if (loadState.value === "loading") return null;
   return toOption(seriesMap, answers.value ?? {}, {
-    unavailable: fetchState.value === "unavailable",
+    unavailable: loadState.value === "unavailable",
   });
 });
 
 /** Loading and unavailable come from the cycle; `ok`/`empty` from the grid. */
 const chartState = computed<ChartState>(() => {
-  if (fetchState.value === "loading") return "loading";
-  if (fetchState.value === "unavailable") return "unavailable";
+  if (loadState.value === "loading") return "loading";
+  if (loadState.value === "unavailable") return "unavailable";
   return chartStateOf(grid.value);
 });
 
@@ -166,12 +166,12 @@ async function refresh(): Promise<void> {
     );
     for (const [field, answer] of settled) next[field] = answer;
     answers.value = next;
-    fetchState.value = "ready";
+    loadState.value = "ready";
   } catch {
     // `otelQuery` throws one error: the stack cannot answer (502/504, no
     // network). Every cell then reads «метрики недоступны» - never «нет
     // данных», which would claim a quiet but reachable stack (R7.3).
-    fetchState.value = "unavailable";
+    loadState.value = "unavailable";
   } finally {
     inFlight = false;
   }

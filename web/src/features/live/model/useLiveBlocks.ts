@@ -69,9 +69,8 @@ export interface UseLiveBlocksOptions extends LiveClientOptions {
 
 /**
  * The full id set a route wants: the shell block plus the page's own blocks,
- * deduplicated, the shell first. `blocks` absent is a page that has not
- * migrated - it asks for the shell alone and the shell reads the old board on
- * its own; `blocks: []` is a page that wants no data at all.
+ * deduplicated, the shell first. `blocks` absent is treated as no blocks: a
+ * page declares an empty list for `/api/otel/*` and its own ids otherwise.
  */
 export function liveIdsFor(blocks: readonly string[] | undefined): string[] {
   const ids: string[] = [SHELL_BLOCK];

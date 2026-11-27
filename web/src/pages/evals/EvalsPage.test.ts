@@ -15,15 +15,15 @@
 //   * the run block rides `useEvalRun`: the one button POSTs the legacy body,
 //     progress shows, cancel posts, a terminal frame ends the wait, and the
 //     settled panel carries the output plus the Orca note read off the frames
-//     the socket delivered - no `/api/state` read happens for this route;
+//     the socket delivered - no snapshot read happens for this route;
 //   * the matrix counts a regression only as a pass followed by a fail;
 //   * Judge & write and Close space go through the same run, and the close
 //     note follows the `evals.setup` frame that moved the space.
 //
-// The store is seeded the way the shell seeds it: `applyBoot`/`applyBlock`, not
-// `fetchState` - a migrated page's data is block data (requirement 7.2). No
-// `fetch` is stubbed: a read of `/api/state` here would fail the case, which is
-// exactly the contract.
+// The store is seeded the way the shell seeds it: `applyBoot`/`applyBlock` -
+// a migrated page's data is block data (requirement 7.2). No `fetch` is
+// stubbed: a board read here would fail the case, which is exactly the
+// contract.
 
 import fs from "node:fs";
 import path from "node:path";

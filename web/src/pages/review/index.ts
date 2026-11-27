@@ -7,8 +7,8 @@
 // client did.
 //
 // `blocks` (live-dashboard task 13) is the page's declaration that it reads
-// `/api/live`: the shell subscribes `meta.shell` plus these four blocks, and no
-// `/api/state` request is made for this route (requirements 5.1/7.2). The ids
+// `/api/live`: the shell subscribes `meta.shell` plus these four blocks, and
+// makes no snapshot request for this route (requirements 5.1/7.2). The ids
 // are the registry's own (`harness/app/blocks/collectors/`), one per path the
 // page prints: the review files, the rule registry, the eval counters and the
 // two KPI chips (`summary.workP90`, `summary.fixShare`).

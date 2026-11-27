@@ -6,15 +6,15 @@
 // nothing else does:
 //
 //   * `apiUrl` - a path plus an optional query, joined the one way
-//     `/api/state?sections=...` and `/api/otel/query?query=...` are spelled, so
-//     a caller that already carries its `?` does not end up with two;
+//     `/api/otel/query?query=...` is spelled, so a caller that already carries
+//     its `?` does not end up with two;
 //   * `RequestFailed` - a non-2xx answer turned into a throw, for the callers
 //     that treat "not ok" as a fault rather than a value.
 //
 // `fetch` is called here exactly once, through `request()`. A client that
-// needs ETag semantics (`state-client.ts`) or a documented status pair
-// (`otel-client.ts`) still goes through it: the transport is one function, so
-// "where does a request leave this app" has one answer.
+// needs a documented status pair (`otel-client.ts`) still goes through it: the
+// transport is one function, so "where does a request leave this app" has one
+// answer.
 
 /** A path and a query that may or may not already carry its `?`. */
 export function apiUrl(path: string, query?: string | null): string {
@@ -49,8 +49,8 @@ export class RequestFailed extends Error {
 
 /**
  * The transport. One `fetch`, `cache: 'no-store'` by default because every
- * answer here is a board that moves: a cached `/api/state` would freeze the
- * tab, and a cached Prometheus answer would keep drawing yesterday.
+ * answer here is data that moves: a cached answer would freeze the tab and keep
+ * drawing yesterday's numbers.
  */
 export async function request(path: string, init: RequestInit = {}): Promise<Response> {
   return fetch(path, { cache: "no-store", ...init });

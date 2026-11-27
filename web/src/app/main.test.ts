@@ -85,7 +85,7 @@ describe("app entry: boot before mount, socket after the first paint", () => {
     await flushPromises();
     const elapsed = performance.now() - started;
 
-    // The page painted, from the boot block, with no `/api/state` read.
+    // The page painted, from the boot block, with no board read.
     expect(document.querySelector("#app h1")?.textContent).toBe("Harness dashboard");
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(elapsed).toBeLessThan(300);

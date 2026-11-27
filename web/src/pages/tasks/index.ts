@@ -12,8 +12,8 @@
 // dictionary the app's single loader registers.
 //
 // `blocks` (live-dashboard task 11) is the page's declaration that it reads
-// `/api/live`: the shell subscribes `meta.shell` plus this block, and no
-// `/api/state` request is made for this route (requirement 5.9). The id is the
+// `/api/live`: the shell subscribes `meta.shell` plus this block, and makes no
+// snapshot request for this route (requirement 5.9). The id is the
 // registry's own (`harness/app/blocks/collectors/tasks.py`); the block carries
 // the whole `ledger` array the table renders.
 

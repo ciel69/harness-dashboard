@@ -19,7 +19,6 @@
   "app.freshness.unknown": "снимок не прочитан",
   "app.generated": "обновлено {time}Z",
   "app.lang": "Язык интерфейса",
-  "app.loadError": "Не удалось загрузить /api/state: {msg}",
   "app.loading": "загрузка…",
   "app.more": "… ещё {n}",
   "app.refresh": "Обновить",

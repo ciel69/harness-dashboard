@@ -12,8 +12,8 @@
 // (`tabPath`), so the tab still addresses `/projects`.
 
 // `blocks` (live-dashboard task 15) is the page's declaration that it reads
-// `/api/live`: the shell subscribes `meta.shell` plus these three ids, and no
-// `/api/state` request is made for this route. The ids are the registry's own
+// `/api/live`: the shell subscribes `meta.shell` plus these three ids, and
+// makes no snapshot request for this route. The ids are the registry's own
 // and their `carries` are exactly the paths this page reads:
 //
 //   * `projects.list` - `summary.projects` (the index cards, the detail's own

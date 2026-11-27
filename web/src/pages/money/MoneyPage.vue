@@ -308,7 +308,7 @@ const sources = computed(() => (arrived("meta.shell") ? asRecord(payload.value?.
 /** The warnings of the page's blocks (and the shell's), as the store keeps them. */
 const warnings = computed(() => board.warnings(["meta.shell", ...PAGE_BLOCKS]));
 
-/** The quiet state before the first block; a live page no longer waits on `/api/state`. */
+/** The quiet state before the first block; a live page waits on the socket. */
 const pending = computed(() => !PAGE_BLOCKS.some((id) => arrived(id)));
 const pendingText = computed(() => t("page.money.pending"));
 

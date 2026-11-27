@@ -10,8 +10,8 @@
 // read the ported table, and a second "Money" sentence would be a fork of it.
 //
 // `blocks` is the page's declaration that it reads `/api/live` (requirement
-// 5.1): the shell subscribes `meta.shell` plus these five ids, and no
-// `/api/state` request is made for this route. The ids and the paths they
+// 5.1): the shell subscribes `meta.shell` plus these five ids, and makes no
+// snapshot request for this route. The ids and the paths they
 // carry are the registry's own (`design.md`, "Реестр блоков"): the hero and
 // the KPI section read `overview.money`, the charts `overview.trend`, the
 // spec table `projects.list`, the top-10 `tasks.rows`, and the spend

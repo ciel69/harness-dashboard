@@ -11,8 +11,8 @@
 //     never crashes the page (requirement 5.9);
 //   * a board with nothing at all stays upright: dashes and empty states.
 //
-// The store is seeded the way the shell seeds it: `applyBoot`/`applyBlock`, not
-// `fetchState` - a migrated page's data is block data (requirement 7.2).
+// The store is seeded the way the shell seeds it: `applyBoot`/`applyBlock` -
+// a migrated page's data is block data (requirement 7.2).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";

@@ -12,8 +12,8 @@
 // way every slice catalogue is.
 //
 // `blocks` (live-dashboard task 12) is the page's declaration that it reads
-// `/api/live`: the shell subscribes `meta.shell` plus these three, and no
-// `/api/state` request is made for this route. Each id is one path owner from
+// `/api/live`: the shell subscribes `meta.shell` plus these three, and makes
+// no snapshot request for this route. Each id is one path owner from
 // the registry (`harness/app/blocks/collectors/`): the rule rows, the ledger's
 // counts behind them, and the reviews whose decisions the page prints.
 

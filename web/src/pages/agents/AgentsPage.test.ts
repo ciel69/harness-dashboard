@@ -12,8 +12,8 @@
 //   * the window the page hands the view rolls with the clock: six hours,
 //     step 90, ending at now.
 //
-// The board is served through the store the way the shell serves it (a
-// stubbed transport, the golden fixture); the OTel calls are spies, as in the
+// The board is seeded through the store the way the shell seeds it (the golden
+// fixture as a block frame); the OTel calls are spies, as in the
 // widget's own test - this page owns what it asks for, not how a chart draws
 // an answer, and the URL grammar is `entities/grafana-link`'s own test.
 
@@ -40,26 +40,18 @@ function emptyMatrix(): OtelQueryResult {
   return { status: "success", data: { resultType: "matrix", result: [] } };
 }
 
-/** Answers every transport read with one canned board, as `app.test.ts` does. */
-function serveBoard(body: unknown): void {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      async () =>
-        new Response(JSON.stringify(body), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-    ),
-  );
-}
-
-/** The board loaded into the store, and the page mounted over it. */
+/** The golden document folded into the store as one block frame, then mounted. */
 async function mountOverBoard(): Promise<VueWrapper> {
   const pinia = createPinia();
   setActivePinia(pinia);
   const board = useAppState();
-  await board.loadAll();
+  board.applyBlock({
+    type: "block",
+    block: "meta.shell",
+    revision: 1,
+    at: "2026-11-20T12:00:00Z",
+    data: golden as Record<string, unknown>,
+  });
   return mount(AgentsPage, { global: { plugins: [pinia] } });
 }
 
@@ -77,7 +69,6 @@ afterEach(() => {
 
 describe("AgentsPage: the sessions view, the way in, and what was dropped", () => {
   it("renders over a payload with none of the dropped blocks: the view is there, no KPI table is", async () => {
-    serveBoard(golden);
     vi.spyOn(api, "otelQueryRange").mockResolvedValue(emptyMatrix());
     vi.spyOn(api, "otelConfig").mockResolvedValue({ grafanaBase: BASE });
 

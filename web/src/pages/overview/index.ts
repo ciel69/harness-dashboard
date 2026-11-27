@@ -7,8 +7,8 @@
 // registration.
 //
 // `blocks` (live-dashboard task 5) is the page's declaration that it reads
-// `/api/live`: the shell subscribes `meta.shell` plus these six blocks, and no
-// `/api/state` request is made for this route (requirement 5.1/6.2). The ids
+// `/api/live`: the shell subscribes `meta.shell` plus these six blocks, and
+// makes no snapshot request for this route (requirement 5.1/6.2). The ids
 // are the registry's own (`harness/app/blocks/collectors/overview.py`), one per
 // widget group the page draws.
 
