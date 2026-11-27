@@ -10,16 +10,26 @@
 // following page takes the next ten, so a page that lands later never needs
 // renumbering. `labelKey` is the tab's own sentence, from the shared
 // dictionary the app's single loader registers.
+//
+// `blocks` (live-dashboard task 11) is the page's declaration that it reads
+// `/api/live`: the shell subscribes `meta.shell` plus this block, and no
+// `/api/state` request is made for this route (requirement 5.9). The id is the
+// registry's own (`harness/app/blocks/collectors/tasks.py`); the block carries
+// the whole `ledger` array the table renders.
 
 import type { Component } from "vue";
 
 import TasksPage from "./TasksPage.vue";
+
+/** The one block the page reads: the ledger rows, in registry order. */
+export const TASKS_BLOCKS = ["tasks.rows"] as const;
 
 export const route = {
   path: "/tasks/:key?",
   name: "tasks",
   order: 20,
   labelKey: "tab.tasks",
+  blocks: [...TASKS_BLOCKS],
 } as const;
 
 export const component: Component = TasksPage;
