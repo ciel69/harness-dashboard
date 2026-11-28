@@ -38,7 +38,8 @@
 
 Файл `$StateDir\harness-role-calls.jsonl`; `$StateDir = Split-Path $StatePath -Parent` (133), поэтому
 `ORCA_ORCH_STATE` переносит и журнал: тест указывает временный `ORCA_ORCH_STATE` и не трогает живой.
-Одна строка JSON на вызов команды, append-only:
+Одна строка JSON на вызов команды, append-only. Пример ниже — вызов с явным `-Role architect`
+(`role` заполнено только потому, что роль названа явно; вызов без роли пишет `role=null`):
 
 ```json
 {"at":"2026-11-28T04:12:33.4810000Z","kind":"spec","role":"architect",
@@ -202,8 +203,20 @@
   `opencode run --standalone --agent spec-check --auto --model plusvibe/deepseek-v4.1-flash-1017 "<prompt>"`
   → код 0, баннер `spec-check · deepseek-v4.1-flash-1017`, агент ответил (факт 10). Приёмка задачи 1
   (шаг 11) подтверждает то же через сам `spec`: запись со `role=spec-check`.
-- Остаются явно названные допущения, не блокирующие одобрение: список маркеров `unauthorized` и
-  написание id моделей PlusVibe (см. выше); цена промаха в обоих случаях — `failed`.
+- Остальные неизвестные вынесены в раздел `## Assumptions` ниже.
+
+## Assumptions
+
+Допущения, не проверенные на этой машине; ни одно не блокирует одобрение.
+
+1. **Список маркеров `unauthorized`** — исходный набор (раздел «Детектор `unauthorized`»); точный текст
+   ошибки Kiro при сбое авторизации не наблюдался. Риск переделки: если реальный текст другой, Kiro-вызов
+   получит `failed`, а не `unauthorized`, и пауза не включится; правка — один массив констант в
+   `Invoke-Spec`, схема записи и контракт stdout не меняются.
+2. **Написание id моделей PlusVibe** — каталог содержит id с тем же написанием, что у Kiro (проверено только
+   для `claude-opus-5.5` и `claude-sonnet-5.5` по `opencode.jsonc`). Риск переделки: для непроверенного id
+   правило префикса `plusvibe/` даёт `failed`; правка — таблица соответствий в одном месте выбора модели,
+   остальной контракт не меняется.
 
 ## Отложено
 
@@ -246,5 +259,11 @@ New-Item -ItemType Directory -Force "$env:TEMP\rc" | Out-Null
 $o = 'C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1'; $repo = 'E:\my-projects\harness-dashboard'
 $j = "$env:TEMP\rc\harness-role-calls.jsonl"
 ```
+
+Скрипт запускается **дочерним процессом**, а не из той же сессии PowerShell:
+`powershell -NoProfile -File $o spec … 2> "$env:TEMP\rc\err.txt"`. Причина: `Add-Warning` пишет через
+`[Console]::Error.WriteLine`, и `2> file` внутри того же процесса PowerShell 5.1 этот поток не перехватывает;
+дочерний процесс к тому же делает `$LASTEXITCODE` честным. Все проверки stderr (шаги 2, 8, 11, 12) читают
+`$env:TEMP\rc\err.txt`; записи `harness-role-calls.jsonl` не зависят от способа запуска.
 
 Подробные команды и ожидания — в задаче 1 в `tasks.md`.

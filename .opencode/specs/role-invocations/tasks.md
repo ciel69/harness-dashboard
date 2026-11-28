@@ -25,13 +25,15 @@ _Tests: mvp_
     строка `$script:RuntimeGiven = $PSBoundParameters.ContainsKey('Runtime')` рядом со строкой
     `$script:BaseGiven`, `function Invoke-Spec` и новые функции `Find-RoleKiroExe`,
     `Find-RoleOpencodeExe`, `Exit-Json`, `Write-RoleCall`, `Read-LastKiroCall`. Функции `Get-KiroExe`,
-    `Get-OpencodeExe`, `Invoke-Converge` и команды `start`, `gate`, `close`, guard `spec-deferred` не
-    меняются.
+    `Get-OpencodeExe`, `Invoke-Converge`, `Invoke-Start`, `Invoke-Gate`, `Invoke-Close` (тела целиком, включая
+    `Fail 'spec-deferred'` внутри `Invoke-Start` и `Invoke-Converge`) и три однострочные ветки `switch ($Command)`
+    для `start`, `gate`, `close` не меняются.
   - Контракт дословно — `design.md`: таблица полей записи, таблица `status`, детектор `unauthorized`
     (только `$r.err`, закрытый список маркеров), пауза 30 минут, порядок действий `Invoke-Spec`,
     правило префикса `plusvibe/`, «Контракт stdout». Код 2 — только через `Exit-Json`; `role-profile-missing` —
     `Fail` с кодом 1 после записи строки. Код процесса `spec` при `failed`/`unauthorized` остаётся 0.
-  - Приёмка (команды из «Приёмка (общая)» в `design.md`, затем строго в этом порядке: каждый шаг
+  - Приёмка (команды из «Приёмка (общая)» в `design.md`; `spec` запускается дочерним процессом
+    `powershell -NoProfile -File $o spec … 2> "$env:TEMP\rc\err.txt"`, stderr-проверки читают этот файл; затем строго в этом порядке: каждый шаг
     опирается на состояние `$j` после предыдущих; заглушки и шаги с явным `-Runtime` не зависят от паузы):
     1. `$env:ORCA_ORCH_KIRO_EXE='Z:\nope\kiro-cli.exe'; & $o spec -Brief "@$env:TEMP\rc\b.txt" -Scope $repo -Runtime kiro`
        → `$LASTEXITCODE -eq 2`, JSON `code: runtime-unavailable`; последняя строка `$j`:
@@ -55,7 +57,8 @@ _Tests: mvp_
        `status=unauthorized`, `runtime=kiro`, код процесса `spec` 0; (b) `.cmd`, пишущий `unauthorized` в
        stdout и выходящий с 0 → `status=ok` (не `unauthorized`), `runtime=kiro`, код 0;
        (c) отдельная заглушка `stub-marker.cmd` (не (a) и не (b)), которая при запуске пишет файл-маркер
-        `$env:TEMP\rc\stub-ran.txt`, плюс
+        `$env:TEMP\rc\stub-ran.txt` и **заканчивается строкой `exit /b 0`** (иначе `status=ok` во втором
+        вызове шага 12 ни на чём не держится), плюс
        `-Runtime kiro -Role no-such-role` → код 1, `code: role-profile-missing`, строка со `status=failed`,
        `exit=null`, `runtime=kiro`; маркер не создан (модель не стартовала: профиль проверен до запуска).
        Поле `credits` в этом шаге не проверяется: `Get-KiroCredits` может подхватить параллельную живую
@@ -66,14 +69,17 @@ _Tests: mvp_
        вызова сохранён.
     9. Регресс: `Select-String -Path $o -Pattern "\[string\]\$Runtime = 'opencode'"` находит строку;
        `[Parser]::ParseFile` — ноль ошибок; механически: через `FindAll` по `FunctionDefinitionAst`
-       `.Extent.Text` функций `Get-KiroExe`, `Get-OpencodeExe`, `Invoke-Converge` в
-       `$env:TEMP\rc\orca-orch.before.ps1` и в `$o` посимвольно равны. Для `start` и `gate` (ветки `switch`) отчёт
-       содержит (i) диапазоны строк веток `start`/`gate`/`close`/`spec-deferred` в `before`, полученные через
-        `FindAll` по `SwitchStatementAst` (`Extent.StartLineNumber`–`Extent.EndLineNumber` каждой ветки), а
-        не со слов исполнителя; (ii) номера строк изменённых hunk'ов в `before` (`git diff --no-index
-        --unified=0 <before> $o`, старая сторона); (iii) вывод, что ни один hunk не пересекает диапазоны из (i);
-       слово «не затрагивает» без номеров строк и без диапазонов из (i) не принимается;
-       диапазоны берутся из `$env:TEMP\rc\orca-orch.before.ps1`, а не из изменённого файла.
+        `.Extent.Text` функций `Get-KiroExe`, `Get-OpencodeExe`, `Invoke-Converge`, `Invoke-Start`, `Invoke-Gate`,
+        `Invoke-Close` в `$env:TEMP\rc\orca-orch.before.ps1` и в `$o` посимвольно равны (логика `start`, `gate`,
+        `close` живёт в этих функциях, а `Fail 'spec-deferred'` — внутри `Invoke-Start` и `Invoke-Converge`,
+        поэтому отдельной ветки `spec-deferred` в `switch` нет). Три однострочные ветки `switch ($Command)`
+        (`'start' { Invoke-Start }`, `'gate' { Invoke-Gate }`, `'close' { Invoke-Close }`, в `before` строки
+        4178, 4203, 4207) в `before` и в `$o` совпадают слово в слово. Отчёт содержит (i) для каждой из шести
+        функций строки `StartLineNumber`–`EndLineNumber` в `before` и результат сравнения `Extent.Text`
+        (`равны`/`различаются`), полученные через `FindAll`, а не со слов исполнителя; (ii) текст трёх веток
+        `switch` из `before` и из `$o` рядом; слово «не затрагивает» без этих данных не принимается.
+        Номера строк изменённых hunk'ов (`git diff --no-index --unified=0 <before> $o`, старая сторона) отчёт
+        тоже приводит; решает сравнение `Extent.Text`, диапазоны берутся из `before`, а не из изменённого файла.
     10. `Remove-Item $j -Recurse -Force` (файл остался от шагов 1–8, плюс каталог-ловушка шага 8), затем
         `Remove-Item Env:ORCA_ORCH_KIRO_EXE`; без флагов, при доступном Kiro и `-Brief` на `b.txt` →
         `runtime=kiro`, `role=null`, `fallback=null`; в `$j` ровно одна строка (поведение Kiro-ветки сохранено,
@@ -84,7 +90,7 @@ _Tests: mvp_
          `-Runtime opencode -Role spec-check -Caller conductor` на `b.txt` → код 0, строка `$j`: `role=spec-check`,
          `runtime=opencode`, `exit=0`; stdout `agent=spec-check`, `role=spec-check`, `agentProfile=applied`; stderr
          БЕЗ `implicit-role`. Отчёт содержит stdout `agent`, `agentProfile`, `exitCode`, stderr дословно и строку из `$j`.
-     12. Граница правила 1.10 — Kiro: заглушка `stub-marker.cmd` через `ORCA_ORCH_KIRO_EXE`,
+     12. Граница правила 1.10 — Kiro: заглушка `stub-marker.cmd` (с `exit /b 0`, см. шаг 6) через `ORCA_ORCH_KIRO_EXE`,
          `-Runtime kiro -Role spec-check` → код 1, `role-profile-missing`, маркер не создан (роль на Kiro не
          применяется, поэтому AGENTS.md не велит передавать её на `auto`); тот же вызов без `-Role` →
          `status=ok`, `role=null`, код 0, stderr без `implicit-role` и без `role-profile-missing`.
