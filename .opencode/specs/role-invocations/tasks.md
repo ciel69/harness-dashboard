@@ -1,5 +1,9 @@
 # Implementation Plan: role-invocations
 
+Status: deferred (owner decision 2026-11-27) — do not gate or dispatch until the owner asks; the
+metric half already exists in the bot (`hbm matrix`, `calls` in `hbm agent`), and what remains needs
+`orca-orch` and dashboard changes plus a paid Kiro route. Tracked as item 9.
+
 Mode: stabilise
 
 _Tests: mvp_
