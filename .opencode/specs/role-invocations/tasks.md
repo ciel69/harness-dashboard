@@ -1,46 +1,113 @@
 # Implementation Plan: role-invocations
 
-Status: deferred (owner decision 2026-11-27) — do not gate or dispatch until the owner asks; the
-metric half already exists in the bot (`hbm matrix`, `calls` in `hbm agent`), and what remains needs
-`orca-orch` and dashboard changes plus a paid Kiro route. Tracked as item 9.
-
 Mode: stabilise
 
 _Tests: mvp_
 
 ## Overview
 
-Сначала контракт и запись (одна функция, пишущая JSONL при любом исходе), затем ingest в `dispatches`, затем метрики и документация правил. Ветка Kiro остаётся рабочей: при её возврате `-Runtime auto` снова выбирает её без ручного вмешательства.
+Одна механика: `orca-orch.ps1 spec` получает выбор runtime и записывает каждый вызов в
+`harness-role-calls.jsonl`. Две задачи: сама команда (файл вне git) и правило выбора runtime в
+`AGENTS.md`. Ingest в `dispatches`, переключение источника `hbm`/`views` и цена вызова сознательно вне
+этой спеки — причины в Non-Goals `requirements.md` и в разделе «Отложено» `design.md`.
+
+`_Tests: mvp` означает: тестов на PowerShell-скрипт вне репозитория не пишем, приёмка — команды и их
+вывод. Поэтому у обеих задач стоит `_Tests: no` с причиной, а не молчание.
+
+Исполнитель задачи 1 до правок сохраняет копию: `Copy-Item $o "$env:TEMP\rc\orca-orch.before.ps1"`.
+Брифы исполнителя запрещают `orca-orch`, самопроверку и самогейт.
 
 ## Tasks
 
-- [ ] 1. CLI и запись вызова
-  - Файлы: `~/.config/opencode/scripts/orca-orch.ps1`.
-  - Добавить `-Role`, `-Runtime auto|kiro|opencode`, `-Model`, `-Caller` к `spec`; `-Runtime auto` = Kiro при доступном бинарнике и последней kiro-записи без `kiro-unauthorized`, иначе OpenCode с `fallback=kiro-unavailable`; явный `-Runtime kiro` при недоступном Kiro = `exit 2`, код `runtime-unavailable`, подсказка `-Runtime opencode`.
-  - Вызов OpenCode-ветки: `opencode run --agent <role> --model <id> --file <briefFile>`; если `--agent` не поддерживается установленной версией — warning `agent-flag-missing` и вызов с `--model`, роль не подменяется.
-  - Функция `Write-RoleCall` дописывает одну строку в `~/.config/opencode/state/harness-role-calls.jsonl` по контракту из design.md при успехе, ошибке модели и ошибке runtime; `caller` обязателен в каждой строке: `-Caller`, иначе `ORCA_ORCH_CALLER`, иначе `unknown`; `owner` ставится для интерактивного запуска, даже если сессия работала под `build`/`conductor`.
-  - Проверка: `orca-orch.ps1 spec -Runtime kiro -Brief @b.md` при отключённом Kiro даёт `exit 2` и строку в JSONL; `-Runtime opencode -Caller owner` даёт строку с `runtime=opencode` и `caller=owner`; повторный запуск не перезаписывает предыдущие строки; ни одна строка не содержит `caller=null` или пустой `caller`.
-  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 4.1, 4.2, 4.3_
+- [ ] 1. `spec`: выбор runtime и запись вызова
+  - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` — только `param()` (добавить
+    `[string]$Role`, `[string]$Caller`; умолчание `[string]$Runtime = 'opencode'` и `$Model` не трогать),
+    строка `$script:RuntimeGiven = $PSBoundParameters.ContainsKey('Runtime')` рядом со строкой
+    `$script:BaseGiven`, `function Invoke-Spec` и новые функции `Find-RoleKiroExe`,
+    `Find-RoleOpencodeExe`, `Exit-Json`, `Write-RoleCall`, `Read-LastKiroCall`. Функции `Get-KiroExe`,
+    `Get-OpencodeExe`, `Invoke-Converge` и команды `start`, `gate`, `close`, guard `spec-deferred` не
+    меняются.
+  - Контракт дословно — `design.md`: таблица полей записи, таблица `status`, детектор `unauthorized`
+    (только `$r.err`, закрытый список маркеров), пауза 30 минут, порядок действий `Invoke-Spec`,
+    правило префикса `plusvibe/`, «Контракт stdout». Код 2 — только через `Exit-Json`; `role-profile-missing` —
+    `Fail` с кодом 1 после записи строки. Код процесса `spec` при `failed`/`unauthorized` остаётся 0.
+  - Приёмка (команды из «Приёмка (общая)» в `design.md`, затем строго в этом порядке: каждый шаг
+    опирается на состояние `$j` после предыдущих; заглушки и шаги с явным `-Runtime` не зависят от паузы):
+    1. `$env:ORCA_ORCH_KIRO_EXE='Z:\nope\kiro-cli.exe'; & $o spec -Brief "@$env:TEMP\rc\b.txt" -Scope $repo -Runtime kiro`
+       → `$LASTEXITCODE -eq 2`, JSON `code: runtime-unavailable`; последняя строка `$j`:
+       `status=runtime-unavailable`, `exit=null`, `runtime=kiro`.
+    2. `Remove-Item Env:ORCA_ORCH_KIRO_EXE; & $o spec -Brief "@..." -Scope $repo -Runtime opencode -Caller owner -Model plusvibe/deepseek-v4.1-flash-1017`
+       → код 0, строка: `runtime=opencode`, `caller=owner`, **`role=null`**, `exit=0`, `rub=null`;
+       в stdout `agent=architect`, `role=null`, `agentProfile=applied` (профиль запуска виден только там);
+        stderr содержит ровно одну строку `implicit-role:`.
+    3. `-Runtime opencode -Role no-such-role` → код 1, `code: role-profile-missing`, строка со `status=failed`,
+       `exit=null`, `durationSec=null`; `-Role architect -Agent backend` → код 1, `code: bad-args`, число строк
+       в `$j` не выросло.
+    4. `ORCA_ORCH_KIRO_EXE` на несуществующий путь, `-Runtime` не передан → `runtime=opencode`,
+       `fallback=kiro-missing`, `role=null`.
+    5. Пауза (реальный Kiro, один дешёвый вызов): дописать в `$j` строку с `runtime=kiro`,
+       `status=unauthorized`, `at=Get-NowIso` и запустить без флагов при доступном Kiro →
+       `runtime=opencode`, `fallback=kiro-unauthorized`; заменить `at` на момент 31 минуту назад →
+       `runtime=kiro`, `fallback=null`.
+    6. Заглушки Kiro (без оплаты), **оба вызова с явным `-Runtime kiro`**: после первой заглушки последняя
+       kiro-строка — `unauthorized`, и вызов без `-Runtime` ушёл бы на OpenCode по паузе. Путь заглушки —
+       `ORCA_ORCH_KIRO_EXE`. (a) `.cmd`, пишущий `Error: not logged in` в stderr и выходящий с 1 →
+       `status=unauthorized`, `runtime=kiro`, код процесса `spec` 0; (b) `.cmd`, пишущий `unauthorized` в
+       stdout и выходящий с 0 → `status=ok` (не `unauthorized`), `runtime=kiro`, код 0;
+       (c) отдельная заглушка `stub-marker.cmd` (не (a) и не (b)), которая при запуске пишет файл-маркер
+        `$env:TEMP\rc\stub-ran.txt`, плюс
+       `-Runtime kiro -Role no-such-role` → код 1, `code: role-profile-missing`, строка со `status=failed`,
+       `exit=null`, `runtime=kiro`; маркер не создан (модель не стартовала: профиль проверен до запуска).
+       Поле `credits` в этом шаге не проверяется: `Get-KiroCredits` может подхватить параллельную живую
+       сессию в том же каталоге.
+    7. Два вызова подряд (`-Runtime opencode`) → в `$j` на две строки больше, хеш первой строки не изменился.
+    8. Ошибка записи: `New-Item -ItemType Directory "$env:TEMP\rc\harness-role-calls.jsonl"` до вызова
+       (`-Runtime opencode`) → stderr `role-call-write-failed:`, JSON `writeFailed: true`, код 0, результат
+       вызова сохранён.
+    9. Регресс: `Select-String -Path $o -Pattern "\[string\]\$Runtime = 'opencode'"` находит строку;
+       `[Parser]::ParseFile` — ноль ошибок; механически: через `FindAll` по `FunctionDefinitionAst`
+       `.Extent.Text` функций `Get-KiroExe`, `Get-OpencodeExe`, `Invoke-Converge` в
+       `$env:TEMP\rc\orca-orch.before.ps1` и в `$o` посимвольно равны. Для `start` и `gate` (ветки `switch`) отчёт
+       содержит (i) диапазоны строк веток `start`/`gate`/`close`/`spec-deferred` в `before`, полученные через
+        `FindAll` по `SwitchStatementAst` (`Extent.StartLineNumber`–`Extent.EndLineNumber` каждой ветки), а
+        не со слов исполнителя; (ii) номера строк изменённых hunk'ов в `before` (`git diff --no-index
+        --unified=0 <before> $o`, старая сторона); (iii) вывод, что ни один hunk не пересекает диапазоны из (i);
+       слово «не затрагивает» без номеров строк и без диапазонов из (i) не принимается;
+       диапазоны берутся из `$env:TEMP\rc\orca-orch.before.ps1`, а не из изменённого файла.
+    10. `Remove-Item $j -Recurse -Force` (файл остался от шагов 1–8, плюс каталог-ловушка шага 8), затем
+        `Remove-Item Env:ORCA_ORCH_KIRO_EXE`; без флагов, при доступном Kiro и `-Brief` на `b.txt` →
+        `runtime=kiro`, `role=null`, `fallback=null`; в `$j` ровно одна строка (поведение Kiro-ветки сохранено,
+        предупреждения о профиле нет, `agentProfile=none`); вызов НЕ падает `role-profile-missing`, stderr не
+         содержит `implicit-role` (на Kiro неявная роль — сегодняшнее поведение; доказывает, что правило 1.10
+         не ломает Kiro).
+    11. OpenCode, явная read-only роль (факт 10 в `design.md` измерен напрямую, здесь — через `spec`):
+         `-Runtime opencode -Role spec-check -Caller conductor` на `b.txt` → код 0, строка `$j`: `role=spec-check`,
+         `runtime=opencode`, `exit=0`; stdout `agent=spec-check`, `role=spec-check`, `agentProfile=applied`; stderr
+         БЕЗ `implicit-role`. Отчёт содержит stdout `agent`, `agentProfile`, `exitCode`, stderr дословно и строку из `$j`.
+     12. Граница правила 1.10 — Kiro: заглушка `stub-marker.cmd` через `ORCA_ORCH_KIRO_EXE`,
+         `-Runtime kiro -Role spec-check` → код 1, `role-profile-missing`, маркер не создан (роль на Kiro не
+         применяется, поэтому AGENTS.md не велит передавать её на `auto`); тот же вызов без `-Role` →
+         `status=ok`, `role=null`, код 0, stderr без `implicit-role` и без `role-profile-missing`.
+         Если на шагах 11–12 stderr покажет неожиданный отказ или подмену агента — исполнитель не правит
+         спеку, а сообщает это вопросом.
+  - _Type: backend_
+  - _Tests: no_ (скрипт вне git, раннера тестов для него нет; приёмка — вывод команд из списка выше).
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10 (механическая приёмка: шаги 2, 10, 11, 12), 1.11, 1.12, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 2.10, 2.11_
 
-- [ ] 2. Ingest записей в журнал
-  - Файлы: `harness/journal_writer/backfill.py`, `tests/test_ingest.py`.
-  - Читатель `role-calls`: маппинг строки в `dispatches` (`id = "role:" + sha1(at+role+runtime+model)[0:16]`, `role='spec'`, `agent=role`, `started_at=at`, `finished_at=at+durationSec`, `status` из `exit`, `credits`, `cost_rub=rub`), `INSERT OR REPLACE`; событие `events.kind='role-call'`.
-  - Тест на фикстуре из трёх строк (успех, провал, `unknown` caller): три строки `dispatches`, повторный ingest — те же три.
-  - Проверка: `py -3 serve.py --selftest` зелёный; `tests/test_ingest.py` зелёный.
-  - _Requirements: 3.1, 3.5_
-
-- [ ] 3. Метрики роли в боте
-  - Файлы: `C:\Users\alex4\.orca\bots\harness-boss\bin\hbm.py`, `memory\hbm-cli.md`.
-  - `hbm agent <role>` добавляет блок `calls` из `harness-role-calls.jsonl` (по модели и вызывающему) — читается напрямую, работает до ingest; `hbm matrix` остаётся источником после ingest.
-  - `hbm matrix <role> --pipeline` оставляет только роль-вызовы (`conductor`, `agent:<name>`); полный вывод помечает интерактивные строки `owner*` и никогда не суммирует их с пайплайном; каждый агрегат несёт разбивку по вызывающему.
-  - Проверка: `hbm agent architect` на реальном файле печатает ≥1 группу; `hbm matrix architect --pipeline` не содержит строк `owner*`; `hbm matrix architect` показывает `owner`, `owner (via X)` и `X (role call)` разными строками; `py -3 bin\test_hbm.py` → `SMOKE ok`.
-  - _Requirements: 3.2, 3.3, 3.4, 3.6, 3.7, 3.8_
-
-- [ ] 4. Правила выбора runtime
-  - Файлы: `~/.config/opencode/AGENTS.md`.
-  - В таблицу «Implementation runtime» добавить строку: spec authoring/гейт исполняются на Kiro, при недоступном Kiro — на OpenCode с моделью из `-Model` (по умолчанию `plusvibe/deepseek-v4.1-flash-1017`), роль и требования к вердикту не меняются; явный `-Runtime kiro` не подменяется.
-  - Проверка: раздел описывает `auto` и явный выбор, совпадает с поведением задачи 1.
-  - _Requirements: 4.1, 4.2, 4.3_
+- [ ] 2. Правило выбора runtime в AGENTS.md
+  - Файлы: `C:\Users\alex4\.config\opencode\AGENTS.md` — таблица «Implementation runtime» и один
+    абзац под ней.
+  - Строка: авторство спеки и гейт исполняются на Kiro; при недоступном Kiro (или паузе 30 минут после
+    `unauthorized`) — на OpenCode с моделью из `-Model` (по умолчанию `plusvibe/deepseek-v4.1-flash-1017`;
+    id без `/` получает префикс `plusvibe/`); бриф и требования к вердикту не меняются; роль без `-Role`: на Kiro — без профиля, на OpenCode — профиль `architect` с правом правки (в записи `role=null`), поэтому эффективный профиль при фолбэке меняется, а гейт, идущий на OpenCode, обязан вызываться с явным `-Runtime opencode -Role spec-check` (read-only), иначе он теряет read-only (команда печатает stderr-предупреждение `implicit-role`); правило относится только к ветке OpenCode: на Kiro роль не применяется (профиля `spec-check` нет), гейт на `auto` роли не передаёт, а `-Role spec-check` на Kiro дал бы `role-profile-missing`; явный
+    `-Runtime kiro` не подменяется и падает кодом 2 `runtime-unavailable`; явная роль без профиля —
+    код 1 `role-profile-missing`, а не вызов под чужим профилем; каждый вызов дописывается в
+    `harness-role-calls.jsonl` в каталоге состояния.
+  - Приёмка: формулировка совпадает с поведением задачи 1; названы оба кода (`2` и `1`), пауза, префикс (и что `google/…`, `z-ai/…` id префикс не получают), правило `-Runtime opencode -Role spec-check` для гейта только на OpenCode (и явно — что на Kiro роль не передаётся)
+    и путь файла записей.
+  - _Type: docs_
+  - _Tests: no_ (документ).
+  - _Requirements: 1.10_
 
 ## Task Dependency Graph
 
@@ -48,14 +115,18 @@ _Tests: mvp_
 {
   "waves": [
     { "id": 0, "tasks": ["1"] },
-    { "id": 1, "tasks": ["2"] },
-    { "id": 2, "tasks": ["3", "4"] }
+    { "id": 1, "tasks": ["2"], "dependsOn": [0] }
   ]
 }
 ```
 
 ## Notes
 
-- Задача 1 меняет файл вне git-репозитория (`~/.config/opencode/scripts`), поэтому диф задачи 1 прикладывается как файл целиком в отчёт, а не как `git diff`.
-- Порог «Kiro недоступен» держится на последней записи JSONL с `runtime=kiro`; ручной флаг `-Runtime` всегда главнее автоматики.
-- Двойной счёт стоимости (сессия OpenCode + запись вызова) — известный риск, зафиксирован в design.md; в задаче 2 строки с `sessionId` помечаются, чтобы `hbm cost` мог их исключать.
+- Задача 1 меняет файл вне git-репозитория, поэтому диф прикладывается фрагментами функций в отчёте.
+- Шаги приёмки с запуском модели: 2, 4, 5, 7, 10, 11 — по одному короткому вызову (OpenCode на flash — копейки,
+  Kiro в шагах 5 и 10 — доли кредита); шаги 1, 3, 6, 8, 9, 12 идут на заглушках или отказываются до запуска
+  модели.
+- Порог «Kiro недоступен» держится на `status=unauthorized` в последней kiro-строке не старше 30 минут;
+  обычный `failed` Kiro не отключает, иначе один сетевой сбой сжёг бы оплаченный runtime.
+- Ingest и метрики вынесены в следующую спеку: `dispatches.task_key` (`NOT NULL`), отсутствующая
+  колонка `caller` и писатель `commands.py` требуют решения до маппинга.
