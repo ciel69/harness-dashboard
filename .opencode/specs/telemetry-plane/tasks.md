@@ -1,5 +1,9 @@
 # Implementation Plan: telemetry-plane
 
+Status: complete — 19 of 19 in scope. Task 20 (hook spool for claude/codex, Requirement 7.7) is
+optional and deferred by measurement: those runtimes account for 2 dispatches against 890 in Orca,
+so the spool buys nothing today. It stays in the list as `- [ ]*`, which never blocks a parent.
+
 Mode: stabilize
 
 _Tests: yes_
@@ -395,7 +399,7 @@ _Tests: yes_
     стороны через один и тот же путь и сверить, что числа равны **и больше нуля**. Всё остальное
     уже сделано и смержено.
 
-- [ ] 20. (отложено, P2) Спyл хуков для claude и codex
+- [ ]* 20. (отложено, P2) Спyл хуков для claude и codex
   - Файлы: `harness/telemetry/hooks.py`, `~/.config/opencode/hooks/*.cmd` (вне git).
   - Своя обёртка в цепочке хуков пишет событие в `state/harness-hooks.jsonl` и не мешает обёртке
     Орки. Сейчас не делается: в диспатчах Орки этих рантаймов 2 против 890.

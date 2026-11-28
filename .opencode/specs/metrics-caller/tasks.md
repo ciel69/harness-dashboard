@@ -44,3 +44,5 @@ _Tests: mvp_
 
 - Факты сессий читаются из стора на каждый запрос; резолв живёт в представлении, чтобы `summary.agents` использовал те же правила.
 - `callerStats` вместо `warnings`: паритет меняется только двумя добавленными ключами.
+
+- Converge 2026-11-28: CONVERGED, 0 gaps (range base..master, spec-converge on Flash).

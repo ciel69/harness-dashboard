@@ -52,3 +52,5 @@ _Tests: mvp_
 - Задача 2 опирается на существующие `marker`/`join_of`: файл `.harness/dispatch.json` пишет launcher, и это единственный путь, где роль сохранена.
 - Задача 3 не переписывает спан-билдеры: только подключает их к записи.
 - `usageSummary` и `creditSplit` не смешиваются в одной сумме — иначе допуск 1% проверяет другое число.
+
+- Converge 2026-11-28: CONVERGED, 0 gaps (range base..master, spec-converge on Flash).

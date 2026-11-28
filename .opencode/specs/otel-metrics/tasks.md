@@ -627,3 +627,5 @@ claude-code по решению владельца) и пишет `docs/otel-pro
 | `spec-budget` 2–3, `live-sync` 2 | не телеметрия | вне этой спеки |
 | Отложено (не зависимость) | Langfuse; Loki (пятый сервис); Grafana-плагин SQLite | `docs/otel-stack.md`, «Отложенные варианты»; решения владельца |
 | Архив удалённого (задача 24) | `~/.config/opencode/state/archive/otel-delete-<дата>/` + git-тег `pre-otel-delete` | владелец `alex4`; срок хранения **30 дней** от даты задачи 24 (`archive-expires` в `docs/otel-stack.md`); `--check-proof` печатает `WARN archive-expired`, пока архив не удалён после срока |
+
+- Converge 2026-11-28: CONVERGED, 0 gaps (range base..master, spec-converge on Flash).

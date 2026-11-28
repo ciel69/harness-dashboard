@@ -1,5 +1,12 @@
 # Implementation Plan: realtime
 
+Status: superseded by `live-dashboard` — the SSE notice channel, `Watcher`, `Bus`, `sse.py` and
+`/api/state|/api/events` were removed by `live-dashboard` 18–20; job frames now ride `/api/live`
+(`harness/app/handlers/live.py`, `hub.publish_job`, `GET /api/eval-job/<id>`). The requirements and
+design below describe the removed channel and are history, not a work item. Task 7 is implemented
+through the new transport. Verified by the converge pass 2026-11-28: `GAPS 4` all attributed to this
+supersession, no repair tasks added.
+
 Mode: stabilize
 
 _Tests: yes_

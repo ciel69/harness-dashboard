@@ -62,3 +62,5 @@ _Tests: mvp_
 - `journalSessions` — единственное чтение строк журнала `sessions`: им пользуются `summary.kiro` и `summary.sessions` (в caller источники переключаются на `("sessionFacts", "journalSessions")`), поэтому второго чтения и второй метки не появляется.
 - `calls` в `agents` мягко зависит от отложенной `role-invocations`: нет файла — пустой список.
 - Метка `profiles` не совпадает с меткой `agents` верхнего уровня `summary` в `sections.py`: `agents` — имя payload-ключа, `profiles` — имя чтения.
+
+- Converge 2026-11-28: two runs on the same range disagreed - the first reported GAPS 1 without a recoverable finding, the second CONVERGED with FINDINGS: none. Recorded as unresolved rather than bought again: a third run needs a reason.
