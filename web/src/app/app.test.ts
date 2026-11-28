@@ -32,13 +32,14 @@ import { defineComponent, h } from "vue";
 import { type Boot } from "@/shared/api";
 import { useAppState } from "@/entities/app-state";
 import { liveIdsFor } from "@/features/live";
+import { t } from "@/shared/i18n";
 import { MONEY_BLOCKS } from "@/pages/money";
 import { OVERVIEW_BLOCKS } from "@/pages/overview";
 
 import App from "./App.vue";
 import { registerCatalogues } from "./i18n-register";
 import { normaliseHash } from "./legacy-hash";
-import { collectRoutes, collectTabs, createAppRouter, pageModules, type PageModules } from "./router";
+import { collectRoutes, collectTabs, createAppRouter, NAV_GROUPS, pageModules, type PageModules } from "./router";
 
 /** The fake socket: open/close, and the frames it was sent. */
 class FakeSocket {
@@ -272,6 +273,50 @@ describe("router: pages collected, not declared", () => {
     await router.push("/nonsense");
     expect(router.currentRoute.value.path).toBe("/overview");
   });
+
+  it("lays the real pages out in the design's order, with the groups it names", () => {
+    // Requirement 1.1/1.2 over the slices on disk: overview first, four groups
+    // in `NAV_GROUPS` order, and the two exception pages absent from the strip
+    // while their routes stay.
+    const tabs = collectTabs(pageModules());
+    expect(tabs.map((tab) => tab.name)).toEqual([
+      "overview",
+      "tasks",
+      "projects",
+      "money",
+      "rules",
+      "review",
+      "evals",
+      "observability",
+    ]);
+    expect(tabs.map((tab) => tab.group)).toEqual([
+      "overview",
+      "work",
+      "work",
+      "work",
+      "harness",
+      "harness",
+      "harness",
+      "telemetry",
+    ]);
+    // `NAV_GROUPS` is the one ordered list, and the pages do not invent keys.
+    const known = new Set(NAV_GROUPS.map((group) => group.key));
+    for (const tab of tabs) expect(known.has(tab.group as never)).toBe(true);
+
+    // The two exceptions: no tab, but a route each - one hidden, one a forward.
+    const routes = collectRoutes(pageModules());
+    expect(routes.find((record) => record.name === "session")).toHaveProperty("component");
+    expect(routes.find((record) => record.name === "agents")).toMatchObject({
+      path: "/agents",
+      redirect: "/observability",
+    });
+  });
+
+  it("sends #/agents to the page it now belongs to", async () => {
+    const router = createAppRouter(pageModules());
+    await router.push(normaliseHash("#/agents"));
+    expect(router.currentRoute.value.path).toBe("/observability");
+  });
 });
 
 describe("the shell on /api/live", () => {
@@ -485,6 +530,79 @@ describe("the shell on /api/live", () => {
     });
     await flushPromises();
     expect(second.wrapper.text()).toContain("out of date (2");
+    // The build failure is an `error`: the strip takes it, with `banner-error`.
+    expect(second.wrapper.find(".status-strip .banner-error").exists()).toBe(true);
+    expect(second.wrapper.find(".status-strip .banner-warn").exists()).toBe(false);
     second.wrapper.unmount();
+  });
+});
+
+describe("the shell's own chrome", () => {
+  it("draws both navigations, four groups in the rail, and no tab strip of the old kind", async () => {
+    const { wrapper } = await mountShell("/overview");
+    // Both are mounted; the stylesheet decides which one is visible at a
+    // width, so a DOM test can see both without emulating a media query.
+    expect(wrapper.find("aside.nav-rail").exists()).toBe(true);
+    expect(wrapper.find("nav.nav-strip").exists()).toBe(true);
+    expect(wrapper.find("nav.tabs").exists()).toBe(false);
+
+    // Four groups in `NAV_GROUPS` order, each with its caption from the catalogue.
+    const captions = wrapper.findAll(".nav-rail .nav-group__label").map((node) => node.text());
+    expect(captions).toEqual(NAV_GROUPS.map((group) => t(group.labelKey)));
+
+    // Every tab the collector produced has exactly one link in the rail, and
+    // the open page is the one marked.
+    const tabs = collectTabs(pageModules());
+    expect(wrapper.findAll(".nav-rail .nav-item")).toHaveLength(tabs.length);
+    expect(wrapper.find('.nav-rail .nav-item[aria-selected="true"]').text()).toContain("Overview");
+    wrapper.unmount();
+  });
+
+  it("names the open page in an h2 above the view, and draws no h1", async () => {
+    const { wrapper } = await mountShell("/overview");
+    expect(wrapper.find("h1").exists()).toBe(false);
+    expect(wrapper.find("h2[data-view-title]").text()).toBe("Overview");
+    // The title follows the route.
+    const router = wrapper.vm.$router as unknown as { push: (path: string) => Promise<void> };
+    await router.push("/money");
+    await flushPromises();
+    expect(wrapper.find("h2[data-view-title]").text()).toBe("Money");
+    wrapper.unmount();
+  });
+
+  it("shows the freshness indicator from its four states, and the strip only for warn/error", async () => {
+    const { wrapper, pinia } = await mountShell("/overview");
+    const store = useAppState(pinia);
+    const badge = wrapper.find(".freshness");
+    expect(badge.exists()).toBe(true);
+    // No boot document yet: connecting, and no hook while there is no cache.
+    expect(badge.attributes("data-freshness")).toBe("connecting");
+    expect(badge.find("[data-boot-stale]").exists()).toBe(false);
+    // Nothing to report: the strip is absent, not empty.
+    expect(wrapper.find(".status-strip").exists()).toBe(false);
+
+    // A boot document older than the server's own 300 s mark: cache, with the
+    // hook. The build is `ok`, and a `cache` indicator is `info`, not `warn`:
+    // nothing takes the strip (R2.1, R2.3).
+    store.applyBoot({
+      v: 1,
+      builtAt: new Date(Date.now() - 400_000).toISOString(),
+      stale: true,
+      blocks: {
+        "meta.shell": {
+          revision: 1,
+          at: "2026-11-20T12:00:00Z",
+          data: { sources: {}, summary: { build: { status: "ok" } } },
+          stale: true,
+        },
+      },
+    });
+    lastSocket().open();
+    await flushPromises();
+    expect(wrapper.find(".freshness").attributes("data-freshness")).toBe("cache");
+    expect(wrapper.find(".freshness[data-boot-stale]").exists()).toBe(true);
+    // `cache` is `info`, not `warn`: the strip stays empty for it (R2.1).
+    expect(wrapper.find(".status-strip").exists()).toBe(false);
+    wrapper.unmount();
   });
 });

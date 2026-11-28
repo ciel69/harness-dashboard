@@ -9,8 +9,10 @@
 // "nothing is bound" - the sentence the legacy drill-down showed when it had
 // no session either.
 //
-// `order` 90 puts the tab after Review: this page is a destination a link
-// addresses (`#/session/<id>`), not a stop in the daily round.
+// `nav: false` (redesign-foundation R1.6, decision D-5) takes the page out of
+// the navigation and keeps the route: this is a destination a link addresses
+// (`#/session/<id>`, from the sessions list `redesign-observability` adds),
+// not a stop in the daily round.
 //
 // `blocks: []` (live-dashboard task 17): the page carries links, not board
 // numbers - the two destinations are built from `/api/otel/config` - so the
@@ -19,7 +21,8 @@
 export const route = {
   path: "/session/:id?",
   name: "session",
-  order: 90,
+  order: 100,
+  nav: false,
   labelKey: "session.tab",
   blocks: [],
 };

@@ -1,10 +1,9 @@
 // Public API of the `review` page slice (FSD R2.4).
 //
 // `route` is the declaration `app/router.ts` collects: the tab's address,
-// identity, its position in the strip (the legacy order: overview, tasks,
-// money, telemetry, projects, rules, evals, review) and its label key - the
-// legacy `tab.review` sentence, so the strip spells the tab as the old
-// client did.
+// identity, its position inside the "Harness" group (Rules, Review, Evals -
+// redesign-foundation R1.2) and its label key - the legacy `tab.review`
+// sentence, so the navigation spells the tab as the old client did.
 //
 // `blocks` (live-dashboard task 13) is the page's declaration that it reads
 // `/api/live`: the shell subscribes `meta.shell` plus these four blocks, and
@@ -29,7 +28,8 @@ export const REVIEW_BLOCKS = [
 export const route = {
   path: "/review",
   name: "review",
-  order: 8,
+  order: 60,
+  group: "harness",
   labelKey: "tab.review",
   blocks: [...REVIEW_BLOCKS],
 };

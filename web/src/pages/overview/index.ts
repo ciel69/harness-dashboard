@@ -27,11 +27,12 @@ export const OVERVIEW_BLOCKS = [
   "budget.summary",
 ] as const;
 
-/** The tab: first in the strip, addressed as the fallback by the router. */
+/** The tab: first in the navigation (`order` 10), addressed as the fallback by the router. */
 export const route = {
   path: "/overview",
   name: "overview",
   order: 10,
+  group: "overview",
   labelKey: "tab.overview",
   blocks: [...OVERVIEW_BLOCKS],
 };

@@ -291,13 +291,15 @@ afterEach(() => {
 });
 
 describe("the page slice's declaration", () => {
-  it("owns /observability, ordered after evals at the list's last decade", () => {
+  it("owns /observability, ordered in the Telemetry group", () => {
     expect(route).toMatchObject({
       path: "/observability",
       name: "observability",
-      // The design's page list ends with this view; the decades keep every
-      // neighbour's slot free (overview 10 ... evals 70, review 80, session 90).
-      order: 100,
+      // redesign-foundation R1.2 moved the design's list: overview 10, tasks
+      // 20, projects 30, money 40, rules 50, review 60, evals 70,
+      // observability 80, agents 90, session 100.
+      order: 80,
+      group: "telemetry",
       labelKey: "obs.tab",
     });
   });

@@ -33,8 +33,9 @@ export const PROJECTS_BLOCKS = [
 export const route = {
   path: "/projects/:repo(.*)?",
   name: "projects",
-  /** Tab position: the legacy strip order is ..., money, telemetry, projects, ... */
-  order: 50,
+  /** Tab position: "Work" reads tasks, projects, money (redesign-foundation R1.2). */
+  order: 30,
+  group: "work",
   labelKey: "tab.projects",
   blocks: [...PROJECTS_BLOCKS],
 } as const;
