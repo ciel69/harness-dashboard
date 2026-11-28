@@ -24,21 +24,30 @@ _Tests: mvp_
     `[string]$Role`, `[string]$Caller`; умолчание `[string]$Runtime = 'opencode'` и `$Model` не трогать),
     строка `$script:RuntimeGiven = $PSBoundParameters.ContainsKey('Runtime')` рядом со строкой
     `$script:BaseGiven`, `function Invoke-Spec` и новые функции `Find-RoleKiroExe`,
-    `Find-RoleOpencodeExe`, `Exit-Json`, `Write-RoleCall`, `Read-LastKiroCall`. Функции `Get-KiroExe`,
-    `Get-OpencodeExe`, `Invoke-Converge`, `Invoke-Start`, `Invoke-Gate`, `Invoke-Close` (тела целиком, включая
-    `Fail 'spec-deferred'` внутри `Invoke-Start` и `Invoke-Converge`) и три однострочные ветки `switch ($Command)`
-    для `start`, `gate`, `close` не меняются.
+    `Find-RoleOpencodeExe`, `Exit-Json`, `Write-RoleCall`, `Read-LastKiroCall` (других новых функций нет). Все
+    остальные функции скрипта, кроме `Invoke-Spec`, не меняются ни на символ — включая общий код `Fail`,
+    `Write-Failure`, `Get-VerdictFromText`, `Invoke-Native`, `Get-KiroCredits`, `Assert-AgentAllowed`,
+    `Get-KiroAgentProfile`, `New-Dispatch`, `Get-KiroExe`, `Get-OpencodeExe`, `Invoke-Converge`, `Invoke-Start`,
+    `Invoke-Gate`, `Invoke-Close` (тела целиком, включая `Fail 'spec-deferred'` внутри `Invoke-Start` и
+    `Invoke-Converge`), верхнеуровневый `catch` с `exit 1` и ветки `switch ($Command)` для `start`, `gate`,
+    `close`, `converge`. Код `role-profile-missing` получается без правки `Assert-AgentAllowed` и
+    `Get-KiroAgentProfile`: проверка профиля делается внутри `Invoke-Spec`.
   - Контракт дословно — `design.md`: таблица полей записи, таблица `status`, детектор `unauthorized`
     (только `$r.err`, закрытый список маркеров), пауза 30 минут, порядок действий `Invoke-Spec`,
     правило префикса `plusvibe/`, «Контракт stdout». Код 2 — только через `Exit-Json`; `role-profile-missing` —
     `Fail` с кодом 1 после записи строки. Код процесса `spec` при `failed`/`unauthorized` остаётся 0.
   - Приёмка (команды из «Приёмка (общая)» в `design.md`; `spec` запускается дочерним процессом
-    `powershell -NoProfile -File $o spec … 2> "$env:TEMP\rc\err.txt"`, stderr-проверки читают этот файл; затем строго в этом порядке: каждый шаг
+    `cmd /c "powershell -NoProfile -File $o spec … 2>$env:TEMP\rc\err.txt"` (код из `$LASTEXITCODE`) или
+    `Start-Process … -RedirectStandardError … -Wait -PassThru` (код из `.ExitCode`); прямой `powershell … 2> err.txt`
+    из родительского PowerShell 5.1 не используется — префикс `powershell.exe : ` и `CategoryInfo` в `err.txt` при
+    допустимой форме не ожидаются; stderr-проверки читают этот файл; затем строго в этом порядке: каждый шаг
     опирается на состояние `$j` после предыдущих; заглушки и шаги с явным `-Runtime` не зависят от паузы):
-    1. `$env:ORCA_ORCH_KIRO_EXE='Z:\nope\kiro-cli.exe'; & $o spec -Brief "@$env:TEMP\rc\b.txt" -Scope $repo -Runtime kiro`
+    1. `$env:ORCA_ORCH_KIRO_EXE='Z:\nope\kiro-cli.exe'`, затем дочерний процесс
+        `cmd /c "powershell -NoProfile -File $o spec -Brief @$env:TEMP\rc\b.txt -Scope $repo -Runtime kiro 2>$env:TEMP\rc\err.txt"`
        → `$LASTEXITCODE -eq 2`, JSON `code: runtime-unavailable`; последняя строка `$j`:
        `status=runtime-unavailable`, `exit=null`, `runtime=kiro`.
-    2. `Remove-Item Env:ORCA_ORCH_KIRO_EXE; & $o spec -Brief "@..." -Scope $repo -Runtime opencode -Caller owner -Model plusvibe/deepseek-v4.1-flash-1017`
+    2. `Remove-Item Env:ORCA_ORCH_KIRO_EXE`, затем дочерний процесс
+        `cmd /c "powershell -NoProfile -File $o spec -Brief @$env:TEMP\rc\b.txt -Scope $repo -Runtime opencode -Caller owner -Model plusvibe/deepseek-v4.1-flash-1017 2>$env:TEMP\rc\err.txt"`
        → код 0, строка: `runtime=opencode`, `caller=owner`, **`role=null`**, `exit=0`, `rub=null`;
        в stdout `agent=architect`, `role=null`, `agentProfile=applied` (профиль запуска виден только там);
         stderr содержит ровно одну строку `implicit-role:`.
@@ -68,18 +77,28 @@ _Tests: mvp_
        (`-Runtime opencode`) → stderr `role-call-write-failed:`, JSON `writeFailed: true`, код 0, результат
        вызова сохранён.
     9. Регресс: `Select-String -Path $o -Pattern "\[string\]\$Runtime = 'opencode'"` находит строку;
-       `[Parser]::ParseFile` — ноль ошибок; механически: через `FindAll` по `FunctionDefinitionAst`
-        `.Extent.Text` функций `Get-KiroExe`, `Get-OpencodeExe`, `Invoke-Converge`, `Invoke-Start`, `Invoke-Gate`,
-        `Invoke-Close` в `$env:TEMP\rc\orca-orch.before.ps1` и в `$o` посимвольно равны (логика `start`, `gate`,
-        `close` живёт в этих функциях, а `Fail 'spec-deferred'` — внутри `Invoke-Start` и `Invoke-Converge`,
-        поэтому отдельной ветки `spec-deferred` в `switch` нет). Три однострочные ветки `switch ($Command)`
-        (`'start' { Invoke-Start }`, `'gate' { Invoke-Gate }`, `'close' { Invoke-Close }`, в `before` строки
-        4178, 4203, 4207) в `before` и в `$o` совпадают слово в слово. Отчёт содержит (i) для каждой из шести
-        функций строки `StartLineNumber`–`EndLineNumber` в `before` и результат сравнения `Extent.Text`
-        (`равны`/`различаются`), полученные через `FindAll`, а не со слов исполнителя; (ii) текст трёх веток
-        `switch` из `before` и из `$o` рядом; слово «не затрагивает» без этих данных не принимается.
-        Номера строк изменённых hunk'ов (`git diff --no-index --unified=0 <before> $o`, старая сторона) отчёт
-        тоже приводит; решает сравнение `Extent.Text`, диапазоны берутся из `before`, а не из изменённого файла.
+        `[Parser]::ParseFile` — ноль ошибок; механически, и **именно это сравнение, а не список hunk'ов, решает
+        требование 1.12**: (a) через `FindAll` по `FunctionDefinitionAst` берутся ВСЕ функции из
+        `$env:TEMP\rc\orca-orch.before.ps1` кроме `Invoke-Spec`; каждая должна существовать в `$o` и иметь
+        `.Extent.Text`, посимвольно равный `before` — в том числе общий код, от которого зависят `start`, `gate`,
+        `close` и сам `spec`: `Fail`, `Write-Failure`, `Get-VerdictFromText`, `Invoke-Native`, `Get-KiroCredits`,
+        `Assert-AgentAllowed`, `Get-KiroAgentProfile`, `New-Dispatch`, `Get-KiroExe`, `Get-OpencodeExe`,
+        `Invoke-Converge`, `Invoke-Start`, `Invoke-Gate`, `Invoke-Close` (имена — примеры, проверка идёт по всему
+        списку функций `before`, а не по ним); (b) в `$o` допустимы только новые имена функций из пяти, которые
+        добавляет задача: `Find-RoleKiroExe`, `Find-RoleOpencodeExe`, `Exit-Json`, `Write-RoleCall`,
+        `Read-LastKiroCall` (предупреждение `implicit-role` выводит существующий `Add-Warning`, отдельной функции
+        под него нет); любое другое новое имя — нарушение; (c) верхнеуровневый `catch` с `exit 1` в конце скрипта
+        (в `before` строки 4269–4271) и четыре ветки `switch ($Command)` — `'start' { Invoke-Start }`,
+        `'gate' { Invoke-Gate }`, `'close' { Invoke-Close }` (в `before` строки 4178, 4203, 4207) и
+        `'converge' { Invoke-Converge }` (4218) — в `before` и в `$o` совпадают слово в слово (логика `start`,
+        `gate`, `close` живёт в функциях, а `Fail 'spec-deferred'` — внутри `Invoke-Start` и `Invoke-Converge`,
+        поэтому отдельной ветки `spec-deferred` в `switch` нет). Отчёт содержит (i) для КАЖДОЙ функции из (a) строки
+        `StartLineNumber`–`EndLineNumber` в `before` и результат сравнения `Extent.Text` (`равны`/`различаются`),
+        полученные через `FindAll`, а не со слов исполнителя; (ii) список имён новых функций в `$o`; (iii) текст
+        четырёх веток `switch` и блока `catch` из `before` и из `$o` рядом; слово «не затрагивает» без этих данных
+        не принимается. Номера строк изменённых hunk'ов (`git diff --no-index --unified=0 <before> $o`, старая
+        сторона) отчёт тоже приводит, но они лишь справка: при расхождении с (a)–(c) верно сравнение
+        `Extent.Text`; диапазоны берутся из `before`, а не из изменённого файла.
     10. `Remove-Item $j -Recurse -Force` (файл остался от шагов 1–8, плюс каталог-ловушка шага 8), затем
         `Remove-Item Env:ORCA_ORCH_KIRO_EXE`; без флагов, при доступном Kiro и `-Brief` на `b.txt` →
         `runtime=kiro`, `role=null`, `fallback=null`; в `$j` ровно одна строка (поведение Kiro-ветки сохранено,

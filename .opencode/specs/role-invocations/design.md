@@ -261,9 +261,15 @@ $j = "$env:TEMP\rc\harness-role-calls.jsonl"
 ```
 
 Скрипт запускается **дочерним процессом**, а не из той же сессии PowerShell:
-`powershell -NoProfile -File $o spec … 2> "$env:TEMP\rc\err.txt"`. Причина: `Add-Warning` пишет через
-`[Console]::Error.WriteLine`, и `2> file` внутри того же процесса PowerShell 5.1 этот поток не перехватывает;
-дочерний процесс к тому же делает `$LASTEXITCODE` честным. Все проверки stderr (шаги 2, 8, 11, 12) читают
-`$env:TEMP\rc\err.txt`; записи `harness-role-calls.jsonl` не зависят от способа запуска.
+`cmd /c "powershell -NoProfile -File $o spec … 2>$env:TEMP\rc\err.txt"` (код — `$LASTEXITCODE` после
+`cmd /c`, он равен коду дочернего `powershell`) либо `Start-Process powershell -ArgumentList … -RedirectStandardError
+"$env:TEMP\rc\err.txt" -RedirectStandardOutput "$env:TEMP\rc\out.txt" -Wait -PassThru`, код берётся из `.ExitCode`.
+Запуск `powershell … 2> err.txt` прямо из родительского PowerShell 5.1 не используется: он заворачивает stderr
+потомка в `ErrorRecord` и дописывает к первой строке префикс `powershell.exe : ` и блок `CategoryInfo`; с
+`cmd /c` и с `Start-Process` этого префикса в `err.txt` быть не должно (его появление — ошибка способа запуска, а не
+скрипта). Причина дочернего процесса: `Add-Warning` пишет через `[Console]::Error.WriteLine`, и `2> file` внутри того
+же процесса PowerShell 5.1 этот поток не перехватывает; дочерний процесс к тому же делает код выхода честным. Все
+проверки stderr (шаги 2, 8, 11, 12) читают `$env:TEMP\rc\err.txt`; записи `harness-role-calls.jsonl` не зависят
+от способа запуска.
 
 Подробные команды и ожидания — в задаче 1 в `tasks.md`.
