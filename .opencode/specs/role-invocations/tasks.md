@@ -57,7 +57,8 @@ _Tests: mvp_
     4. `ORCA_ORCH_KIRO_EXE` на несуществующий путь, `-Runtime` не передан → `runtime=opencode`,
        `fallback=kiro-missing`, `role=null`.
     5. Пауза (реальный Kiro, один дешёвый вызов): дописать в `$j` строку с `runtime=kiro`,
-       `status=unauthorized`, `at=Get-NowIso` и запустить без флагов при доступном Kiro →
+       `status=unauthorized`, `at=[DateTime]::UtcNow.ToString('o')` (ровно тот формат, что даёт `Get-NowIso`, строка 782
+        скрипта; в родительской сессии функция недоступна) и запустить без флагов при доступном Kiro →
        `runtime=opencode`, `fallback=kiro-unauthorized`; заменить `at` на момент 31 минуту назад →
        `runtime=kiro`, `fallback=null`.
     6. Заглушки Kiro (без оплаты), **оба вызова с явным `-Runtime kiro`**: после первой заглушки последняя
@@ -78,25 +79,44 @@ _Tests: mvp_
        вызова сохранён.
     9. Регресс: `Select-String -Path $o -Pattern "\[string\]\$Runtime = 'opencode'"` находит строку;
         `[Parser]::ParseFile` — ноль ошибок; механически, и **именно это сравнение, а не список hunk'ов, решает
-        требование 1.12**: (a) через `FindAll` по `FunctionDefinitionAst` берутся ВСЕ функции из
-        `$env:TEMP\rc\orca-orch.before.ps1` кроме `Invoke-Spec`; каждая должна существовать в `$o` и иметь
-        `.Extent.Text`, посимвольно равный `before` — в том числе общий код, от которого зависят `start`, `gate`,
+        требование 1.12**: (a) через `FindAll(…, $true)` по `FunctionDefinitionAst` берутся ВСЕ функции из
+        `$env:TEMP\rc\orca-orch.before.ps1` кроме `Invoke-Spec`. **Имена в скрипте не уникальны**:
+        `Resolve-DispatchModel` объявлена дважды (в `before` строки 1207 и 1925), и словарь по имени хранит только
+        последнюю, поэтому правка первой копии прошла бы проверку. Функции поэтому сопоставляются по паре
+        **(имя, порядковый номер вхождения)**, где номер — позиция среди одноимённых функций, отсортированных по
+        `StartLineNumber`; для каждого имени число вхождений в `before` и в `$o` должно совпасть (для
+        `Invoke-Spec` — одно и там и там; любая лишняя или пропавшая копия — нарушение). Каждая пара должна
+        иметь `.Extent.Text`, посимвольно равный `before` — в том числе общий код, от которого зависят `start`, `gate`,
         `close` и сам `spec`: `Fail`, `Write-Failure`, `Get-VerdictFromText`, `Invoke-Native`, `Get-KiroCredits`,
         `Assert-AgentAllowed`, `Get-KiroAgentProfile`, `New-Dispatch`, `Get-KiroExe`, `Get-OpencodeExe`,
         `Invoke-Converge`, `Invoke-Start`, `Invoke-Gate`, `Invoke-Close` (имена — примеры, проверка идёт по всему
         списку функций `before`, а не по ним); (b) в `$o` допустимы только новые имена функций из пяти, которые
         добавляет задача: `Find-RoleKiroExe`, `Find-RoleOpencodeExe`, `Exit-Json`, `Write-RoleCall`,
         `Read-LastKiroCall` (предупреждение `implicit-role` выводит существующий `Add-Warning`, отдельной функции
-        под него нет); любое другое новое имя — нарушение; (c) верхнеуровневый `catch` с `exit 1` в конце скрипта
+        под него нет); любое другое новое имя — нарушение; вложенные функции внутри `Invoke-Spec` и других функций **не
+         объявляются** (`FindAll` рекурсивен и посчитает их новым именем); (c) верхнеуровневый `catch` с `exit 1` в конце скрипта
         (в `before` строки 4269–4271) и четыре ветки `switch ($Command)` — `'start' { Invoke-Start }`,
         `'gate' { Invoke-Gate }`, `'close' { Invoke-Close }` (в `before` строки 4178, 4203, 4207) и
         `'converge' { Invoke-Converge }` (4218) — в `before` и в `$o` совпадают слово в слово (логика `start`,
         `gate`, `close` живёт в функциях, а `Fail 'spec-deferred'` — внутри `Invoke-Start` и `Invoke-Converge`,
-        поэтому отдельной ветки `spec-deferred` в `switch` нет). Отчёт содержит (i) для КАЖДОЙ функции из (a) строки
-        `StartLineNumber`–`EndLineNumber` в `before` и результат сравнения `Extent.Text` (`равны`/`различаются`),
-        полученные через `FindAll`, а не со слов исполнителя; (ii) список имён новых функций в `$o`; (iii) текст
-        четырёх веток `switch` и блока `catch` из `before` и из `$o` рядом; слово «не затрагивает» без этих данных
-        не принимается. Номера строк изменённых hunk'ов (`git diff --no-index --unified=0 <before> $o`, старая
+        поэтому отдельной ветки `spec-deferred` в `switch` нет); (d) **верхнеуровневые операторы**: каждый элемент
+         `EndBlock.Statements` корневого `ScriptBlockAst` (в `before` их 18 верхнеуровневых, не считая функций: `$ErrorActionPreference = 'Stop'`
+         на строке 123, `$StatePath`/`ORCA_ORCH_STATE` на 131, `$StateDir`/`$DispatchRoot`/`$LockPath` на 133–135,
+         `$KiroDefaultExe` на 136, `$HarnessDbCli` на 139, `$script:RunBound` на 1733 и остальные), который не
+         функция и не завершающий `try`/`catch` (его покрывает (c)), в `$o` должен совпасть по `.Extent.Text` с
+         `before`, оператор за оператором в порядке следования; число таких операторов в `$o` равно числу в
+         `before` плюс ровно один — присваивание `$script:RuntimeGiven = …`; любое другое добавление, удаление или
+         правка — нарушение (от них зависят `start`, `gate`, `close`, `converge`); (e) **блок `param()`**: для каждого
+         параметра, кроме двух новых — `$Role` и `$Caller`, — имя, атрибуты, тип и значение по умолчанию (включая
+         `$Model`, которое заморожено требованием 1.12) в `$o` посимвольно равны `before` (сравнивается
+         `.Extent.Text` каждого `ParameterAst`); новых параметров ровно два, других нет. Отчёт содержит (i) для
+         КАЖДОЙ функции из (a) строки `StartLineNumber`–`EndLineNumber` в `before` и в `$o` и результат сравнения
+         `Extent.Text` (`равны`/`различаются`), полученные через `FindAll`, а не со слов исполнителя, — в том числе
+         **обе** `Resolve-DispatchModel` с их строками (вхождения 1 и 2) и вердиктом по каждой; (ii) список имён
+         новых функций в `$o`; (iii) текст четырёх веток `switch` и блока `catch` из `before` и из `$o` рядом;
+         (iv) список сравнённых операторов из (d) (номер, первая строка текста, строка в `before`, `равны`/`различаются`)
+         и единственный добавленный; (v) таблицу параметров из (e): имя, `before`, `$o`, вердикт, и два новых;
+         слово «не затрагивает» без этих данных не принимается. Номера строк изменённых hunk'ов (`git diff --no-index --unified=0 <before> $o`, старая
         сторона) отчёт тоже приводит, но они лишь справка: при расхождении с (a)–(c) верно сравнение
         `Extent.Text`; диапазоны берутся из `before`, а не из изменённого файла.
     10. `Remove-Item $j -Recurse -Force` (файл остался от шагов 1–8, плюс каталог-ловушка шага 8), затем
