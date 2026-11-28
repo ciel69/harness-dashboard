@@ -103,7 +103,8 @@
 
 ## Порядок действий `Invoke-Spec`
 
-1. `-Brief` пуст → `Fail bad-args` (как сегодня), без записи.
+1. `-Brief` пуст → `Fail bad-args` (как сегодня), без записи. (Брифа-файла, которого нет, здесь ещё не
+   видно: он читается на шаге 5.)
 2. Разбор аргументов (до любого побочного эффекта), все отказы `Fail bad-args`, без записи:
    - `-Runtime`: `$script:RuntimeGiven` ложно → `auto`; иначе только `auto|kiro|opencode`;
    - `-Caller` по шаблону `^(owner|conductor|unknown|agent:[A-Za-z0-9._-]+)$`;
@@ -112,6 +113,12 @@
 3. `dir`: `-Scope` или текущий; нет → `dir-not-found` (как сегодня).
 4. Механический этап `Invoke-SpecMechanical` и `spec-invalid` — как сегодня.
 5. Если роль непуста — `Assert-AgentAllowed <роль> <resolved dir>` (как сегодня; `agent-replaced` без записи).
+   Затем `$briefText = Resolve-Text $Brief`: **до выбора runtime**. Нечитаемый brief (`-Brief @<файл>`, файла
+   нет) — `Fail file-not-found` (код `Resolve-Text`, не меняется; код процесса 1), без записи: ни резолверы
+   runtime, ни модель не запускаются. Сегодня `Resolve-Text` стоит после `Assert-AgentAllowed` и перед
+   `Get-KiroExe` (3569–3570), так что порядок «brief, затем runtime» сохраняется; запись со `status=failed`
+   пишется только для вызова, у которого модель стартовала (или отказ `role-profile-missing` после выбора
+   runtime).
 6. Выбор runtime (`Find-RoleKiroExe`, `Find-RoleOpencodeExe`, пауза) → `runtime` и `fallback`; если
    запрошенного нет → запись `runtime-unavailable` и `Exit-Json` с кодом 2.
 7. Профиль роли и запуск:
@@ -175,10 +182,14 @@
 - `Find-RoleOpencodeExe` → путь или `$null`: та же логика, что `Get-OpencodeExe` (686–693), но без `Fail`.
 - `Exit-Json($Obj, [int]$Code)`: `Write-Json $Obj 5`, затем `exit $Code`. Форма вывода при коде 2 — как у
   `Write-Failure` (365–379) плюс поля вызова:
-  `{"ok":false,"error":"…","code":"runtime-unavailable","hint":"…","role":…,"runtime":…,"caller":"…","status":"runtime-unavailable","fallback":…,"writeFailed":false}`.
+  `{"ok":false,"error":"…","code":"runtime-unavailable","hint":"…","role":…,"runtime":…,"caller":"…","status":"runtime-unavailable","fallback":…,"writeFailed":false}`
+  (ключи именно в этом порядке; `writeFailed` — `true`, если запись строки не удалась; `warnings` добавляет
+  `Write-Json` в конец, только если `Add-Warning` что-то добавил).
 - `Write-RoleCall` → `$true`/`$false` (успех записи): собирает `[ordered]` с полями выше, одну попытку
   повторяет, ловит любое исключение, печатает `role-call-write-failed: <причина>` в stderr.
-- `Read-LastKiroCall` → последняя разобранная строка журнала с `runtime=kiro` или `$null`.
+- `Read-LastKiroCall` → последняя читаемая строка журнала с `runtime=kiro` (разобрана как JSON, `at`
+  разбирается; остальные пропускаются) или `$null`. Это та же формулировка, что в требовании 1.5 и в разделе
+  «Пауза `auto`».
 
 `Get-KiroExe` и `Get-OpencodeExe` не меняются: их читают другие команды, и `ORCA_ORCH_KIRO_EXE` на них
 не влияет (это сознательно).
@@ -192,9 +203,28 @@
 в записи. `role` в stdout равен полю `role` записи (`null` без явной роли). В ветке OpenCode:
 `agent` — профиль запуска (без явной роли `architect`), `agentProfile = "applied"`, `effort`, `credits`, `creditsConfidence`,
 `creditsSource` — `null`, остальные ключи те же. Отказ `role-profile-missing` идёт обычным выводом
-`Write-Failure` (ключи `ok:false`, `error`, `code`, `hint`) плюс `role`, `runtime`, `status`,
-`writeFailed` через `Extra`. `exitCode` в stdout — тот же `$r.code`, что поле `exit` в записи; единственное исключение —
+`Write-Failure` с `Extra` (точная форма ниже, «Отказ `role-profile-missing`»). `exitCode` в stdout — тот же `$r.code`, что поле `exit` в записи; единственное исключение —
 `Agent not found`: там запись `exit=null` (модель не стартовала), а stdout `exitCode=1` (код процесса `opencode`).
+
+### Отказ `role-profile-missing` (stdout, ключ за ключом)
+
+Вызов: сначала `Write-RoleCall` (результат — `$wf = -not $ok`), затем
+`Fail 'role-profile-missing' <message> <hint> @{ role = <роль>; runtime = <runtime>; status = 'failed'; writeFailed = $wf }`.
+`Write-Failure` (365–379) строит `[ordered]`: `ok`, `error`, `code`, `hint`, затем ключи `Extra` в порядке
+`role`, `runtime`, `status`, `writeFailed` (ни один из них не совпадает с уже существующим ключом, поэтому
+ничего не отбрасывается), затем `warnings` — только если `Add-Warning` что-то добавил. Итог, ровно:
+
+```json
+{"ok":false,"error":"role profile 'no-such-role' is not available on opencode","code":"role-profile-missing","hint":"declare the profile (opencode.jsonc agent, or ~/.kiro/agents for kiro) or call without -Role","role":"no-such-role","runtime":"opencode","status":"failed","writeFailed":false}
+```
+
+`error` — строка `role profile '<роль>' is not available on <runtime>`, `hint` — строка выше дословно;
+`role` — непустая эффективная роль (отказ бывает только для явной роли); `runtime` — `kiro` или
+`opencode`; `status` — всегда `failed`; `writeFailed` — `true`, если запись строки не удалась. Ключей
+`caller`, `fallback`, `model`, `exitCode` в этом выводе нет (они — в записи). Код процесса 1.
+
+Отказ `runtime-unavailable` (код 2) идёт через `Exit-Json`, не через `Write-Failure`; его ключи перечислены
+в разделе «Новые функции скрипта».
 
 ## Clarifications
 
@@ -217,6 +247,16 @@
    для `claude-opus-5.5` и `claude-sonnet-5.5` по `opencode.jsonc`). Риск переделки: для непроверенного id
    правило префикса `plusvibe/` даёт `failed`; правка — таблица соответствий в одном месте выбора модели,
    остальной контракт не меняется.
+
+3. **Словарь `caller`** — решение принято здесь, реализация — в `role-calls-ingest`. Писатель хранит
+   `owner | conductor | agent:<name> | unknown` (`-Caller`, `ORCA_ORCH_CALLER`). Существующий резолвер
+   `caller_of` (`harness/views/sessions.py:165-187`) печатает `owner`, `conductor`, `automation`, `probe`,
+   `unknown`, `owner (via <agent>)`, `<agent> (role call)`. Соответствие записи → сессии, живущее в ingest
+   (код ingest, не писателя и не `views`): `owner`→`owner`, `conductor`→`conductor`, `unknown`→`unknown`,
+   `agent:<name>`→`<name> (role call)`. `automation` и `probe` — значения `origin` сессии: писатель их не
+   порождает (`-Caller automation|probe` — `bad-args`), соответствия для них нет и ingest не изобретает его;
+   `owner (via <agent>)` получается разбором родителя сессии, а не из записи. Риск переделки: если ingest
+   решит иначе, меняется одна таблица в нём; схема записи и stdout не меняются.
 
 ## Отложено
 
@@ -262,7 +302,9 @@ $j = "$env:TEMP\rc\harness-role-calls.jsonl"
 
 Скрипт запускается **дочерним процессом**, а не из той же сессии PowerShell:
 `cmd /c "powershell -NoProfile -File $o spec … 2>$env:TEMP\rc\err.txt"` (код — `$LASTEXITCODE` после
-`cmd /c`, он равен коду дочернего `powershell`) либо `Start-Process powershell -ArgumentList … -RedirectStandardError
+`cmd /c`: `cmd` оказывается в цепочке, и `$LASTEXITCODE` равен коду дочернего `powershell` только когда
+сам `cmd` отработал — исполнитель проверяет, что `err.txt` не содержит сообщений `cmd` вроде
+`is not recognized`, а код не `9009`/`1` от самого `cmd`) либо `Start-Process powershell -ArgumentList … -RedirectStandardError
 "$env:TEMP\rc\err.txt" -RedirectStandardOutput "$env:TEMP\rc\out.txt" -Wait -PassThru`, код берётся из `.ExitCode`.
 Запуск `powershell … 2> err.txt` прямо из родительского PowerShell 5.1 не используется: он заворачивает stderr
 потомка в `ErrorRecord` и дописывает к первой строке префикс `powershell.exe : ` и блок `CategoryInfo`; с

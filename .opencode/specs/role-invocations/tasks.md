@@ -52,8 +52,12 @@ _Tests: mvp_
        в stdout `agent=architect`, `role=null`, `agentProfile=applied` (профиль запуска виден только там);
         stderr содержит ровно одну строку `implicit-role:`.
     3. `-Runtime opencode -Role no-such-role` → код 1, `code: role-profile-missing`, строка со `status=failed`,
-       `exit=null`, `durationSec=null`; `-Role architect -Agent backend` → код 1, `code: bad-args`, число строк
-       в `$j` не выросло.
+       `exit=null`, `durationSec=null`; stdout этого отказа — ровно восемь ключей в порядке `ok`, `error`, `code`, `hint`,
+       `role`, `runtime`, `status`, `writeFailed` (`design.md`, «Отказ `role-profile-missing`»; без `caller`/`fallback`;
+       `warnings` последним только если он был); `-Role architect -Agent backend` → код 1, `code: bad-args`, число строк
+       в `$j` не выросло; `-Brief @$env:TEMP\rc\nope.txt` (файла нет) → код 1, `code: file-not-found`, число строк в
+       `$j` не выросло, `ORCA_ORCH_KIRO_EXE` на несуществующий путь при этом не приводит к `runtime-unavailable`
+       (brief читается до выбора runtime).
     4. `ORCA_ORCH_KIRO_EXE` на несуществующий путь, `-Runtime` не передан → `runtime=opencode`,
        `fallback=kiro-missing`, `role=null`.
     5. Пауза (реальный Kiro, один дешёвый вызов): дописать в `$j` строку с `runtime=kiro`,
@@ -100,12 +104,17 @@ _Tests: mvp_
         `'converge' { Invoke-Converge }` (4218) — в `before` и в `$o` совпадают слово в слово (логика `start`,
         `gate`, `close` живёт в функциях, а `Fail 'spec-deferred'` — внутри `Invoke-Start` и `Invoke-Converge`,
         поэтому отдельной ветки `spec-deferred` в `switch` нет); (d) **верхнеуровневые операторы**: каждый элемент
-         `EndBlock.Statements` корневого `ScriptBlockAst` (в `before` их 18 верхнеуровневых, не считая функций: `$ErrorActionPreference = 'Stop'`
-         на строке 123, `$StatePath`/`ORCA_ORCH_STATE` на 131, `$StateDir`/`$DispatchRoot`/`$LockPath` на 133–135,
-         `$KiroDefaultExe` на 136, `$HarnessDbCli` на 139, `$script:RunBound` на 1733 и остальные), который не
+          `EndBlock.Statements` корневого `ScriptBlockAst` (в `before` их 18 верхнеуровневых, не считая функций; исполнитель
+          сверяет **имена**, а не число; порядок и строки в `before` проверены `Parser.ParseFile`: 1 `$ErrorActionPreference = 'Stop'` (123);
+          2 `try` смены консольной кодировки (126); 3 `if ($env:ORCA_ORCH_STATE) … else …` для `$StatePath` (131);
+          4 `$StateDir` (133); 5 `$DispatchRoot` (134); 6 `$LockPath` (135); 7 `$KiroDefaultExe` (136);
+          8 `$HarnessDbCli` (139); 9 `$Utf8NoBom` (140); 10 `$Utf8Bom` (141); 11 `$script:Warnings` (142);
+          12 `$script:BaseGiven` (144); 13 `$script:StateMigrated` (145); 14 `$script:HarnessDbPython` (414);
+          15 `$script:HarnessDbReady` (415); 16 `$script:HarnessDbTasks` (417); 17 `$script:RunBound` (1733);
+          18 завершающий `try`/`catch` (4162; он покрыт пунктом (c), остальные 17 — этим пунктом), который не
          функция и не завершающий `try`/`catch` (его покрывает (c)), в `$o` должен совпасть по `.Extent.Text` с
          `before`, оператор за оператором в порядке следования; число таких операторов в `$o` равно числу в
-         `before` плюс ровно один — присваивание `$script:RuntimeGiven = …`; любое другое добавление, удаление или
+         `before` плюс ровно один (счёт без завершающего `try`/`catch`: 17 в `before`, 18 в `$o`) — присваивание `$script:RuntimeGiven = …`; любое другое добавление, удаление или
          правка — нарушение (от них зависят `start`, `gate`, `close`, `converge`); (e) **блок `param()`**: для каждого
          параметра, кроме двух новых — `$Role` и `$Caller`, — имя, атрибуты, тип и значение по умолчанию (включая
          `$Model`, которое заморожено требованием 1.12) в `$o` посимвольно равны `before` (сравнивается
@@ -123,13 +132,13 @@ _Tests: mvp_
         `Remove-Item Env:ORCA_ORCH_KIRO_EXE`; без флагов, при доступном Kiro и `-Brief` на `b.txt` →
         `runtime=kiro`, `role=null`, `fallback=null`; в `$j` ровно одна строка (поведение Kiro-ветки сохранено,
         предупреждения о профиле нет, `agentProfile=none`); вызов НЕ падает `role-profile-missing`, stderr не
-         содержит `implicit-role` (на Kiro неявная роль — сегодняшнее поведение; доказывает, что правило 1.10
-         не ломает Kiro).
+         содержит `implicit-role` (на Kiro неявная роль — сегодняшнее поведение; доказывает требование 1.4:
+         сегодняшний вызов без роли не ломается).
     11. OpenCode, явная read-only роль (факт 10 в `design.md` измерен напрямую, здесь — через `spec`):
          `-Runtime opencode -Role spec-check -Caller conductor` на `b.txt` → код 0, строка `$j`: `role=spec-check`,
          `runtime=opencode`, `exit=0`; stdout `agent=spec-check`, `role=spec-check`, `agentProfile=applied`; stderr
          БЕЗ `implicit-role`. Отчёт содержит stdout `agent`, `agentProfile`, `exitCode`, stderr дословно и строку из `$j`.
-     12. Граница правила 1.10 — Kiro: заглушка `stub-marker.cmd` (с `exit /b 0`, см. шаг 6) через `ORCA_ORCH_KIRO_EXE`,
+     12. Граница Kiro (требования 1.4 и 1.9): заглушка `stub-marker.cmd` (с `exit /b 0`, см. шаг 6) через `ORCA_ORCH_KIRO_EXE`,
          `-Runtime kiro -Role spec-check` → код 1, `role-profile-missing`, маркер не создан (роль на Kiro не
          применяется, поэтому AGENTS.md не велит передавать её на `auto`); тот же вызов без `-Role` →
          `status=ok`, `role=null`, код 0, stderr без `implicit-role` и без `role-profile-missing`.
@@ -137,7 +146,7 @@ _Tests: mvp_
          спеку, а сообщает это вопросом.
   - _Type: backend_
   - _Tests: no_ (скрипт вне git, раннера тестов для него нет; приёмка — вывод команд из списка выше).
-  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10 (механическая приёмка: шаги 2, 10, 11, 12), 1.11, 1.12, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 2.10, 2.11_
+  - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.11, 1.12, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 2.10, 2.11_
 
 - [ ] 2. Правило выбора runtime в AGENTS.md
   - Файлы: `C:\Users\alex4\.config\opencode\AGENTS.md` — таблица «Implementation runtime» и один
@@ -173,5 +182,17 @@ _Tests: mvp_
   модели.
 - Порог «Kiro недоступен» держится на `status=unauthorized` в последней kiro-строке не старше 30 минут;
   обычный `failed` Kiro не отключает, иначе один сетевой сбой сжёг бы оплаченный runtime.
+- Шаг 5 — единственный шаг приёмки, которому нужен настоящий платный вызов Kiro. Если Kiro недоступен, приёмка
+  **останавливается** и сообщает об этом владельцу; шаг не заменяется заглушкой (заглушки шага 6 проверяют
+  другое — классификацию `status`, а не выбор по паузе при реальном бинарнике).
+- Разбор `cmd /c "… 2> err.txt"`: `cmd` стоит в цепочке, `$LASTEXITCODE` равен коду дочернего `powershell` только
+  когда сам `cmd` отработал; исполнитель проверяет, что `err.txt` не содержит сообщений `cmd` (`is not recognized`),
+  а код не `9009` от самого `cmd`.
+- Словарь `caller` записи (`owner | conductor | agent:<name> | unknown`) не совпадает с `caller_of`
+  (`harness/views/sessions.py:165-187`); соответствие (`agent:<name>` → `<name> (role call)`, остальные как есть;
+  `automation`/`probe` писатель не порождает) записывает ingest — `requirements.md` 2.5, `design.md` Assumptions 3.
+- История гейтов: T3 Opus принял дизайн пять раз; последние два раунда касались текста приёмки и словаря. Владелец
+  закрыл цикл без финального гейта 2026-11-28; контроль — глубокий diff-гейт, который обязан проверить
+  доказательство нетронутого кода из шага 9 и соответствие `caller` (словарь писателя и таблица для ingest).
 - Ingest и метрики вынесены в следующую спеку: `dispatches.task_key` (`NOT NULL`), отсутствующая
   колонка `caller` и писатель `commands.py` требуют решения до маппинга.
