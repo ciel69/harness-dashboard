@@ -205,7 +205,7 @@ describe("the negatives", () => {
     expect(row.text()).toContain("7 → 0");
     expect(row.text()).toContain("n=0");
     expect(row.text()).toContain("the probe failed");
-    expect(row.text()).toContain("0.50 ₽");
+    expect(row.text()).toContain("0,50 ₽");
     expect(row.text()).toContain("harness-review.ps1 -Revoke probe -Apply");
   });
 });

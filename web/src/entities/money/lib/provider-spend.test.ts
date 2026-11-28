@@ -207,72 +207,72 @@ const nothingMeasured: ProviderSpend = {
 const expected: Record<string, Record<"ru" | "en", string[]>> = {
   "two-providers": {
     ru: [
-      "PlusVibe: провайдер 594.53 \u20bd \u00b7 распределено 404.59 \u20bd \u00b7 не отнесено 189.95 \u20bd",
-      "DeepSeek: распределено 17.37 \u20bd \u00b7 баланс 0.70 $ \u00b7 провайдер дневную сумму не отдаёт",
-      "итого: провайдер 594.53 \u20bd + 1 без дневной цифры \u00b7 распределено 422.00 \u20bd \u00b7 не отнесено 189.95 \u20bd",
+      "PlusVibe: провайдер 594,53 \u20bd \u00b7 распределено 404,59 \u20bd \u00b7 не отнесено 189,95 \u20bd",
+      "DeepSeek: распределено 17,37 \u20bd \u00b7 баланс 0,70 $ \u00b7 провайдер дневную сумму не отдаёт",
+      "итого: провайдер 594,53 \u20bd + 1 без дневной цифры \u00b7 распределено 422,00 \u20bd \u00b7 не отнесено 189,95 \u20bd",
     ],
     en: [
-      "PlusVibe: provider 594.53 \u20bd \u00b7 attributed 404.59 \u20bd \u00b7 unattributed 189.95 \u20bd",
-      "DeepSeek: attributed 17.37 \u20bd \u00b7 balance 0.70 $ \u00b7 the provider does not publish a daily figure",
-      "total: provider 594.53 \u20bd + 1 without a daily figure \u00b7 attributed 422.00 \u20bd \u00b7 unattributed 189.95 \u20bd",
+      "PlusVibe: provider 594,53 \u20bd \u00b7 attributed 404,59 \u20bd \u00b7 unattributed 189,95 \u20bd",
+      "DeepSeek: attributed 17,37 \u20bd \u00b7 balance 0,70 $ \u00b7 the provider does not publish a daily figure",
+      "total: provider 594,53 \u20bd + 1 without a daily figure \u00b7 attributed 422,00 \u20bd \u00b7 unattributed 189,95 \u20bd",
     ],
   },
   "one-with-one-without": {
     ru: [
-      "PlusVibe: провайдер 699.92 \u20bd \u00b7 распределено 429.09 \u20bd \u00b7 не отнесено 270.83 \u20bd",
-      "DeepSeek: распределено 287.23 \u20bd \u00b7 баланс 0.55 $ \u00b7 провайдер дневную сумму не отдаёт",
-      "итого: провайдер 699.92 \u20bd + 1 без дневной цифры \u00b7 распределено 716.32 \u20bd \u00b7 не отнесено 270.83 \u20bd",
+      "PlusVibe: провайдер 699,92 \u20bd \u00b7 распределено 429,09 \u20bd \u00b7 не отнесено 270,83 \u20bd",
+      "DeepSeek: распределено 287,23 \u20bd \u00b7 баланс 0,55 $ \u00b7 провайдер дневную сумму не отдаёт",
+      "итого: провайдер 699,92 \u20bd + 1 без дневной цифры \u00b7 распределено 716,32 \u20bd \u00b7 не отнесено 270,83 \u20bd",
     ],
     en: [
-      "PlusVibe: provider 699.92 \u20bd \u00b7 attributed 429.09 \u20bd \u00b7 unattributed 270.83 \u20bd",
-      "DeepSeek: attributed 287.23 \u20bd \u00b7 balance 0.55 $ \u00b7 the provider does not publish a daily figure",
-      "total: provider 699.92 \u20bd + 1 without a daily figure \u00b7 attributed 716.32 \u20bd \u00b7 unattributed 270.83 \u20bd",
+      "PlusVibe: provider 699,92 \u20bd \u00b7 attributed 429,09 \u20bd \u00b7 unattributed 270,83 \u20bd",
+      "DeepSeek: attributed 287,23 \u20bd \u00b7 balance 0,55 $ \u00b7 the provider does not publish a daily figure",
+      "total: provider 699,92 \u20bd + 1 without a daily figure \u00b7 attributed 716,32 \u20bd \u00b7 unattributed 270,83 \u20bd",
     ],
   },
   "all-with-figures": {
     ru: [
-      "PlusVibe: провайдер 500.00 \u20bd \u00b7 распределено 400.00 \u20bd \u00b7 не отнесено 100.00 \u20bd",
-      "DeepSeek: провайдер 20.00 \u20bd \u00b7 распределено 19.00 \u20bd \u00b7 не отнесено 1.00 \u20bd",
-      "итого: провайдер 520.00 \u20bd \u00b7 распределено 419.00 \u20bd \u00b7 не отнесено 101.00 \u20bd",
+      "PlusVibe: провайдер 500,00 \u20bd \u00b7 распределено 400,00 \u20bd \u00b7 не отнесено 100,00 \u20bd",
+      "DeepSeek: провайдер 20,00 \u20bd \u00b7 распределено 19,00 \u20bd \u00b7 не отнесено 1,00 \u20bd",
+      "итого: провайдер 520,00 \u20bd \u00b7 распределено 419,00 \u20bd \u00b7 не отнесено 101,00 \u20bd",
     ],
     en: [
-      "PlusVibe: provider 500.00 \u20bd \u00b7 attributed 400.00 \u20bd \u00b7 unattributed 100.00 \u20bd",
-      "DeepSeek: provider 20.00 \u20bd \u00b7 attributed 19.00 \u20bd \u00b7 unattributed 1.00 \u20bd",
-      "total: provider 520.00 \u20bd \u00b7 attributed 419.00 \u20bd \u00b7 unattributed 101.00 \u20bd",
+      "PlusVibe: provider 500,00 \u20bd \u00b7 attributed 400,00 \u20bd \u00b7 unattributed 100,00 \u20bd",
+      "DeepSeek: provider 20,00 \u20bd \u00b7 attributed 19,00 \u20bd \u00b7 unattributed 1,00 \u20bd",
+      "total: provider 520,00 \u20bd \u00b7 attributed 419,00 \u20bd \u00b7 unattributed 101,00 \u20bd",
     ],
   },
   "two-without-figures": {
     ru: [
-      "PlusVibe: провайдер 300.00 \u20bd \u00b7 распределено 300.00 \u20bd \u00b7 не отнесено 0.00 \u20bd",
-      "DeepSeek: распределено не измерено \u00b7 баланс 0.55 $ \u00b7 провайдер дневную сумму не отдаёт",
-      "routerai: провайдер не измерено \u00b7 распределено 10.00 \u20bd \u00b7 не отнесено не измерено",
-      "итого: провайдер 300.00 \u20bd + 2 без дневной цифры \u00b7 распределено 310.00 \u20bd \u00b7 не отнесено 0.00 \u20bd",
+      "PlusVibe: провайдер 300,00 \u20bd \u00b7 распределено 300,00 \u20bd \u00b7 не отнесено 0,00 \u20bd",
+      "DeepSeek: распределено не измерено \u00b7 баланс 0,55 $ \u00b7 провайдер дневную сумму не отдаёт",
+      "routerai: провайдер не измерено \u00b7 распределено 10,00 \u20bd \u00b7 не отнесено не измерено",
+      "итого: провайдер 300,00 \u20bd + 2 без дневной цифры \u00b7 распределено 310,00 \u20bd \u00b7 не отнесено 0,00 \u20bd",
     ],
     en: [
-      "PlusVibe: provider 300.00 \u20bd \u00b7 attributed 300.00 \u20bd \u00b7 unattributed 0.00 \u20bd",
-      "DeepSeek: attributed not measured \u00b7 balance 0.55 $ \u00b7 the provider does not publish a daily figure",
-      "routerai: provider not measured \u00b7 attributed 10.00 \u20bd \u00b7 unattributed not measured",
-      "total: provider 300.00 \u20bd + 2 without a daily figure \u00b7 attributed 310.00 \u20bd \u00b7 unattributed 0.00 \u20bd",
+      "PlusVibe: provider 300,00 \u20bd \u00b7 attributed 300,00 \u20bd \u00b7 unattributed 0,00 \u20bd",
+      "DeepSeek: attributed not measured \u00b7 balance 0,55 $ \u00b7 the provider does not publish a daily figure",
+      "routerai: provider not measured \u00b7 attributed 10,00 \u20bd \u00b7 unattributed not measured",
+      "total: provider 300,00 \u20bd + 2 without a daily figure \u00b7 attributed 310,00 \u20bd \u00b7 unattributed 0,00 \u20bd",
     ],
   },
   "old-single": {
-    ru: ["провайдер: 594.53 \u20bd сегодня \u00b7 распределено 404.59 \u20bd \u00b7 не отнесено 189.95 \u20bd"],
-    en: ["provider: 594.53 \u20bd today \u00b7 attributed 404.59 \u20bd \u00b7 unattributed 189.95 \u20bd"],
+    ru: ["провайдер: 594,53 \u20bd сегодня \u00b7 распределено 404,59 \u20bd \u00b7 не отнесено 189,95 \u20bd"],
+    en: ["provider: 594,53 \u20bd today \u00b7 attributed 404,59 \u20bd \u00b7 unattributed 189,95 \u20bd"],
   },
   "old-single-holes": {
-    ru: ["провайдер: 594.53 \u20bd сегодня \u00b7 распределено не измерено \u00b7 не отнесено не измерено"],
-    en: ["provider: 594.53 \u20bd today \u00b7 attributed not measured \u00b7 unattributed not measured"],
+    ru: ["провайдер: 594,53 \u20bd сегодня \u00b7 распределено не измерено \u00b7 не отнесено не измерено"],
+    en: ["provider: 594,53 \u20bd today \u00b7 attributed not measured \u00b7 unattributed not measured"],
   },
   holes: {
     ru: [
-      "PlusVibe: провайдер 594.53 \u20bd \u00b7 распределено 404.59 \u20bd \u00b7 не отнесено не измерено",
-      "DeepSeek: распределено 17.37 \u20bd \u00b7 баланс не измерено \u00b7 провайдер дневную сумму не отдаёт",
-      "итого: провайдер 594.53 \u20bd + 1 без дневной цифры \u00b7 распределено 422.00 \u20bd \u00b7 не отнесено не измерено",
+      "PlusVibe: провайдер 594,53 \u20bd \u00b7 распределено 404,59 \u20bd \u00b7 не отнесено не измерено",
+      "DeepSeek: распределено 17,37 \u20bd \u00b7 баланс не измерено \u00b7 провайдер дневную сумму не отдаёт",
+      "итого: провайдер 594,53 \u20bd + 1 без дневной цифры \u00b7 распределено 422,00 \u20bd \u00b7 не отнесено не измерено",
     ],
     en: [
-      "PlusVibe: provider 594.53 \u20bd \u00b7 attributed 404.59 \u20bd \u00b7 unattributed not measured",
-      "DeepSeek: attributed 17.37 \u20bd \u00b7 balance not measured \u00b7 the provider does not publish a daily figure",
-      "total: provider 594.53 \u20bd + 1 without a daily figure \u00b7 attributed 422.00 \u20bd \u00b7 unattributed not measured",
+      "PlusVibe: provider 594,53 \u20bd \u00b7 attributed 404,59 \u20bd \u00b7 unattributed not measured",
+      "DeepSeek: attributed 17,37 \u20bd \u00b7 balance not measured \u00b7 the provider does not publish a daily figure",
+      "total: provider 594,53 \u20bd + 1 without a daily figure \u00b7 attributed 422,00 \u20bd \u00b7 unattributed not measured",
     ],
   },
   "nothing-measured": {
@@ -325,8 +325,8 @@ describe("the gap sign", () => {
       },
       TODAY,
     ).lines;
-    expect(positive.endsWith("не отнесено 189.95 \u20bd")).toBe(true);
-    expect(negative.endsWith("не отнесено -2.50 \u20bd")).toBe(true);
+    expect(positive.endsWith("не отнесено 189,95 \u20bd")).toBe(true);
+    expect(negative.endsWith("не отнесено -2,50 \u20bd")).toBe(true);
   });
 });
 
@@ -385,15 +385,15 @@ describe("the estimate", () => {
     use("ru");
     const view = money.providerBlockView(estimateBlock, TODAY);
     expect(view.lines).toEqual([
-      "PlusVibe: провайдер 699.92 \u20bd \u00b7 распределено 429.09 \u20bd \u00b7 не отнесено 270.83 \u20bd",
-      "DeepSeek: распределено 287.23 \u20bd \u00b7 баланс 0.55 $ \u00b7 провайдер дневную сумму не отдаёт",
-      "итого: провайдер 699.92 \u20bd + 1 без дневной цифры \u00b7 распределено 716.32 \u20bd \u00b7 не отнесено 270.83 \u20bd",
-      "\u2248 271.29 \u20bd в 16 сессиях не распределено: ставка выведена из оплаченных диспатчей",
+      "PlusVibe: провайдер 699,92 \u20bd \u00b7 распределено 429,09 \u20bd \u00b7 не отнесено 270,83 \u20bd",
+      "DeepSeek: распределено 287,23 \u20bd \u00b7 баланс 0,55 $ \u00b7 провайдер дневную сумму не отдаёт",
+      "итого: провайдер 699,92 \u20bd + 1 без дневной цифры \u00b7 распределено 716,32 \u20bd \u00b7 не отнесено 270,83 \u20bd",
+      "\u2248 271,29 \u20bd в 16 сессиях не распределено: ставка выведена из оплаченных диспатчей",
     ]);
     const tip = view.title.split("\n");
     expect(tip.slice(-3)).toEqual([
-      "plusvibe/claude-sonnet-5.5: 269.83 \u20bd за 71\u2009987\u2009997 токенов (8 сессий, смешанная ставка)",
-      "plusvibe/deepseek-v4.1-flash-1017: 1.46 \u20bd за 358\u2009951\u2009356 токенов (8 сессий, смешанная ставка)",
+      "plusvibe/claude-sonnet-5.5: 269,83 \u20bd за 71\u2009987\u2009997 токенов (8 сессий, смешанная ставка)",
+      "plusvibe/deepseek-v4.1-flash-1017: 1,46 \u20bd за 358\u2009951\u2009356 токенов (8 сессий, смешанная ставка)",
       "оценка приблизительна и никогда не входит в измеренный итог",
     ]);
     expect(tip[0]).toBeTruthy();
@@ -403,11 +403,11 @@ describe("the estimate", () => {
     use("en");
     const en = money.providerBlockView(estimateBlock, TODAY);
     expect(en.lines[en.lines.length - 1]).toBe(
-      "\u2248 271.29 \u20bd across 16 sessions unattributed: rate derived from priced dispatches",
+      "\u2248 271,29 \u20bd across 16 sessions unattributed: rate derived from priced dispatches",
     );
     expect(en.title.split("\n").slice(-3)).toEqual([
-      "plusvibe/claude-sonnet-5.5: 269.83 \u20bd over 71\u2009987\u2009997 tokens (8 sessions, blended rate)",
-      "plusvibe/deepseek-v4.1-flash-1017: 1.46 \u20bd over 358\u2009951\u2009356 tokens (8 sessions, blended rate)",
+      "plusvibe/claude-sonnet-5.5: 269,83 \u20bd over 71\u2009987\u2009997 tokens (8 sessions, blended rate)",
+      "plusvibe/deepseek-v4.1-flash-1017: 1,46 \u20bd over 358\u2009951\u2009356 tokens (8 sessions, blended rate)",
       "the estimate is an approximation and never enters a measured total",
     ]);
   });
@@ -461,10 +461,10 @@ describe("the '+N without a daily figure' counter", () => {
         { id: "deepseek", providerTodayRub: "0" },
       ]),
     ).toBe(
-      "total: provider 500.00 \u20bd \u00b7 attributed not measured \u00b7 unattributed not measured",
+      "total: provider 500,00 \u20bd \u00b7 attributed not measured \u00b7 unattributed not measured",
     );
     expect(suffix([{ id: "plusvibe", providerTodayRub: 0 }, { id: "deepseek" }])).toBe(
-      "total: provider 500.00 \u20bd + 1 without a daily figure \u00b7 attributed not measured \u00b7 unattributed not measured",
+      "total: provider 500,00 \u20bd + 1 without a daily figure \u00b7 attributed not measured \u00b7 unattributed not measured",
     );
     use("ru");
     expect(
@@ -473,7 +473,7 @@ describe("the '+N without a daily figure' counter", () => {
         { id: "deepseek", providerTodayRub: null },
       ]),
     ).toBe(
-      "итого: провайдер 500.00 \u20bd + 2 без дневной цифры \u00b7 распределено не измерено \u00b7 не отнесено не измерено",
+      "итого: провайдер 500,00 \u20bd + 2 без дневной цифры \u00b7 распределено не измерено \u00b7 не отнесено не измерено",
     );
   });
 });

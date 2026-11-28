@@ -185,18 +185,18 @@ describe("the golden board, from block frames", () => {
 
     // The hero: the confirmed part, formatted as the legacy formatted it.
     const hero = wrapper.find("[data-money-hero]");
-    expect(hero.find(".kpi-value").text()).toContain("862.48");
+    expect(hero.find(".kpi-value").text()).toContain("862,48");
     // Task bill unknown (null), overhead 1.50, the share of the two printed.
     expect(hero.text()).toContain("No data: tasks");
-    expect(hero.text()).toContain("not linked to tasks 1.50 \u20bd");
-    expect(hero.text()).toContain("100.0% of the whole bill");
+    expect(hero.text()).toContain("not linked to tasks 1,50\u00a0\u20bd");
+    expect(hero.text()).toContain("100,0% of the whole bill");
     expect(hero.text()).toContain("sessions 1/2");
-    expect(hero.text()).toContain("upper bound 862.48 \u20bd");
-    expect(hero.text()).toContain("Kiro \u2248 7.31 \u20bd");
+    expect(hero.text()).toContain("upper bound 862,48\u00a0\u20bd");
+    expect(hero.text()).toContain("Kiro \u2248 7,31\u00a0\u20bd");
 
     // The reconciliation line (task 11), byte for byte.
     expect(wrapper.find("[data-money-recon]").text()).toBe(
-      "confirmed by counters 862.48 \u20bd \u00b7 estimate: no data \u00b7 no counter: DeepSeek",
+      "confirmed by counters 862,48\u00a0\u20bd \u00b7 estimate: no data \u00b7 no counter: DeepSeek",
     );
 
     // No task is priced in the golden: the cards give way to the legacy
@@ -214,23 +214,23 @@ describe("the golden board, from block frames", () => {
     expect(wrapper.find("[data-projects-count]").text()).toBe("4 project(s)");
     const cinderhold = wrapper.find("[data-projects-table]").findAll("tbody tr")[2];
     expect(cinderhold.text()).toContain("cinderhold");
-    expect(cinderhold.text()).toContain("51.38");
+    expect(cinderhold.text()).toContain("51,38");
     expect(cinderhold.text()).toContain("measured");
     // The captions of the distribution, from the payload's own arithmetic.
     expect(wrapper.find("[data-projects-alloc]").text()).toBe(
-      "PlusVibe bill 412.60 \u20bd \u00b7 window 2026-11 \u00b7 weights: tokens",
+      "PlusVibe bill 412,60\u00a0\u20bd \u00b7 window 2026-11 \u00b7 weights: tokens",
     );
     expect(wrapper.find("[data-projects-residual]").text()).toBe(
-      "The store cannot see 387.64 \u20bd of 862.48 \u20bd confirmed (kiro-credits-and-bills)",
+      "The store cannot see 387,64\u00a0\u20bd of 862,48\u00a0\u20bd confirmed (kiro-credits-and-bills)",
     );
-    expect(wrapper.find("[data-projects-unknown]").text()).toContain("3.50 in 1 session(s)");
+    expect(wrapper.find("[data-projects-unknown]").text()).toContain("3,50 in 1 session(s)");
 
     // The specs: one spec, priced rubles unknown, tokens compact.
     expect(wrapper.find("[data-specs-count]").text()).toBe("6 task(s) in 1 spec(s)");
     const specRow = wrapper.find("[data-specs-table]").find("tbody tr");
     expect(specRow.text()).toContain("demo-green");
     expect(specRow.find("td:nth-child(5)").text()).toBe("\u2014"); // costRub is null: a dash
-    expect(specRow.text()).toContain("25.9k");
+    expect(specRow.text()).toContain("25,9\u00a0тыс.");
 
     // The cost chart: no priced bucket in the golden window, so the legacy
     // empty sentence, and no chart at all - not an axis of zeros.
@@ -241,9 +241,9 @@ describe("the golden board, from block frames", () => {
 
     // The provider caption: the golden's provider list, three lines.
     const provider = wrapper.find("[data-provider-block]").text();
-    expect(provider).toContain("PlusVibe: provider 18.40 \u20bd");
-    expect(provider).toContain("DeepSeek: attributed 0.00 \u20bd \u00b7 balance 17.62 $");
-    expect(provider).toContain("total: provider 18.40 \u20bd + 1 without a daily figure");
+    expect(provider).toContain("PlusVibe: provider 18,40 ₽");
+    expect(provider).toContain("DeepSeek: attributed 0,00 ₽ \u00b7 balance 17,62 $");
+    expect(provider).toContain("total: provider 18,40 ₽ + 1 without a daily figure");
   });
 
   it("draws the rest of the page while the slow money.by-project is still in flight", async () => {
@@ -262,7 +262,7 @@ describe("the golden board, from block frames", () => {
     expect(wrapper.find("[data-projects-alloc]").exists()).toBe(false);
 
     // The rest of the page: hero, specs table, the chart's own empty sentence.
-    expect(wrapper.find("[data-money-hero]").find(".kpi-value").text()).toContain("862.48");
+    expect(wrapper.find("[data-money-hero]").find(".kpi-value").text()).toContain("862,48");
     expect(wrapper.find("[data-specs-table]").exists()).toBe(true);
     expect(wrapper.find("[data-widget=\"money-cost\"] .empty-state--empty").exists()).toBe(true);
   });
@@ -340,15 +340,15 @@ describe("the acceptance negatives", () => {
     const cards = wrapper.find("[data-money-kpis]").findAll(".kpi");
     expect(cards).toHaveLength(3);
     expect(cards[0].text()).toContain("Worker time");
-    expect(cards[0].text()).toContain("60.00");
+    expect(cards[0].text()).toContain("60,00");
     expect(cards[0].find(".kpi-sub").text()).toBe("60% \u00b7 work"); // share of the task bill
-    expect(cards[1].text()).toContain("30.00");
-    expect(cards[2].text()).toContain("10.00");
+    expect(cards[1].text()).toContain("30,00");
+    expect(cards[2].text()).toContain("10,00");
     expect(cards[2].find(".kpi-sub").text()).toBe("10% of the bill");
     // The caption over the cards states the coverage.
     expect(wrapper.find("[data-roles-caption]").text()).toContain("priced 3 of 3 ledger rows");
     // The credits note is back, with the golden's own credits figure.
-    expect(wrapper.find("[data-money-note]").text()).toContain("Kiro credits: 2.75 cr");
+    expect(wrapper.find("[data-money-note]").text()).toContain("Kiro credits: 2,75 cr");
   });
 
   it("sums the three parts from budget.summary, with the dash for an unknown one and the mark for an incomplete total", async () => {
@@ -358,7 +358,7 @@ describe("the acceptance negatives", () => {
     const part = (name: string) => wrapper.find(`[data-spec-total-part="${name}"]`);
     expect(part("conductor").find(".kpi-value").text()).toBe("\u2014");
     expect(part("tasks").find(".kpi-sub").text()).toBe("ledger");
-    expect(part("total").find(".kpi-value").text()).toBe("\u2248 0.00\u20bd");
+    expect(part("total").find(".kpi-value").text()).toBe("\u2248 0,00₽");
     expect(part("total").find(".kpi-sub").text()).toBe("at least: a part is not known yet");
 
     // A complete item prints the plain total; without the block there is no section.
@@ -369,7 +369,7 @@ describe("the acceptance negatives", () => {
       summary: { ...(golden.summary as Board), specBudget: { items: [item], totals: { tasksRub: 3, tasksCreditsRub: 1, conductorRub: 2, totalRub: 6 } } },
     });
     await settle();
-    expect(full.find('[data-spec-total-part="total"] .kpi-value').text()).toBe("6.00\u20bd");
+    expect(full.find('[data-spec-total-part="total"] .kpi-value').text()).toBe("6,00₽");
     expect(mountMoney(golden, ["budget.summary"]).find("[data-spec-total]").exists()).toBe(false);
   });
 });
@@ -445,7 +445,7 @@ describe("the informer rule over the store", () => {
       notMerge: false,
       replaceMerge: ["series"],
     });
-    expect(wrapper.find("[data-money-hero]").text()).toContain("tasks 42.00 \u20bd");
+    expect(wrapper.find("[data-money-hero]").text()).toContain("tasks 42,00\u00a0\u20bd");
   });
 
   it("re-feeds the same instance once when the grain switch moves to weeks", async () => {

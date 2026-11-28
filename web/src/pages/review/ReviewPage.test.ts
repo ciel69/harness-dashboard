@@ -187,8 +187,8 @@ describe("the negatives", () => {
       "1 proposed rule(s) await a lab probe and an adoption date.",
       "No rule is active yet. One rule per cycle: fix its thresholds in the registry before the probe.",
       "No eval baseline. Record one lab run with -Live -Record, then prove the check with -Control.",
-      "Work p90 is 45.2 min against a 30 min limit: split the next task before dispatch instead of extending the box.",
-      "Fix-round share is 12.0% against a 10% limit: the brief or the contract is incomplete, not the worker.",
+      "Work p90 is 45,2 min against a 30 min limit: split the next task before dispatch instead of extending the box.",
+      "Fix-round share is 12,0% against a 10% limit: the brief or the contract is incomplete, not the worker.",
     ]);
     // Two review files: the caption names the count and the newest date.
     expect(text).toContain("2 review files present; this is the newest (2026-11-18).");

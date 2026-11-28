@@ -1,10 +1,14 @@
 // The formatting helpers, ported from the legacy page's `format.js`.
 //
-// These are the strings the legacy board printed, and "ported" means the output
-// is byte-identical: `money(0.43)` is `"0.430 ₽"` and not `"0,43 ₽"`; `num(NaN)`
-// is the em dash and not `"NaN"`; `int("")` is the em dash and not `"0"`. The
-// empty string, `null`, `undefined` and a non-finite number all read as "we do
-// not have this value" and get `DASH` - a zero would be a claim about the data.
+// The port keeps the legacy output byte-for-byte, then redesign-format R15/R17
+// moves six formatters to the Russian convention: `money(0.43)` is `"0,430 ₽"`
+// with a no-break space, not `"0.430 ₽"`; `int(1234567)` is `"1 234 567"`, not
+// `"1234567"`; `compactNum(1234567)` is `"1,23 млн"`, not `"1.23M"`.
+//
+// The empty string, `null`, `undefined` and a non-finite number all read as "we
+// do not have this value" and get `DASH` - a zero would be a claim about the
+// data. The one exception is the frozen `exactNum`, which keeps the legacy
+// reading of `''` as zero: it is now allowed only in a `title` attribute.
 //
 // The ruble sign goes through `t('unit.rub')`, as in the legacy file: the unit
 // is a translated string, not a currency symbol baked into a formatter. Task 6
@@ -46,32 +50,88 @@ export const DASH = "\u2014";
 
 const SEPARATOR = "\u2009";
 
+/* redesign-format R15.1: the symbols are pinned in the source, never derived
+   from `Intl`. The group separator of `ru-RU` and its minimal grouping depend
+   on the host's ICU/CLDR data, and one input has to give one byte on every
+   machine. Digits still come from `toFixed`/`Math.round`; the separators are
+   inserted here, explicitly. */
+const GROUP = "\u00a0";
+
+/** Inserts a no-break space every three digits of a finished integer string. */
+function groupInteger(text: string): string {
+  const negative = text.startsWith("-");
+  const digits = negative ? text.slice(1) : text;
+  // `toFixed` switches to exponential notation past 1e21; there is no integer
+  // part to walk there, so the string is printed as it came.
+  if (!/^\d+$/.test(digits)) return text;
+  let grouped = "";
+  for (let i = 0; i < digits.length; i += 1) {
+    const fromRight = digits.length - i;
+    if (i > 0 && fromRight % 3 === 0) grouped += GROUP;
+    grouped += digits[i];
+  }
+  return negative ? `-${grouped}` : grouped;
+}
+
+/**
+ * `toFixed(digits)`, a comma for the decimal point, and optional grouping -
+ * applied to the digits the rounded string actually has, so `999.995` groups
+ * as `1 000` and not as `999`.
+ */
+function decimal(value: number, digits: number, grouping: boolean): string {
+  const text = value.toFixed(digits).replace(".", ",");
+  if (!grouping) return text;
+  const comma = text.indexOf(",");
+  if (comma === -1) return groupInteger(text);
+  return `${groupInteger(text.slice(0, comma))}${text.slice(comma)}`;
+}
+
 /**
  * A non-finite / missing value, or the number, coerced for a formatter.
  *
- * `''` is **not** refused here, and that is deliberate: `Number('') === 0`, so
- * the legacy board printed `0.0` for an empty string, and this port prints the
- * same. The owner test proves it against the legacy module itself rather than
- * against a hand-written expectation, so the quirk is recorded, not debated.
+ * The empty string is "we do not have this value" here, not zero: `Number('')`
+ * is `0`, and a zero would be a claim about data we never received (R17.2).
+ * The five formatters that keep the legacy reading of `''` call
+ * `finiteLegacy` instead.
  */
 function finite(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * The pre-R15 coercion, kept only for the frozen `exactNum`.
+ *
+ * `''` is **not** refused here: `Number('') === 0`, so the legacy board printed
+ * `0` for an empty string, and `exactNum` still prints the same. Its owner test
+ * pins that against the legacy module itself rather than against a hand-written
+ * expectation, so the quirk is recorded, not debated.
+ */
+function finiteLegacy(value: unknown): number | null {
   if (value === null || value === undefined) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
 
-/** `num(value, digits = 1)` - fixed decimals, dash when there is no value. */
+/** `num(value, digits = 1)` - fixed decimals, grouped, comma, dash when missing. */
 export function num(value: unknown, digits = 1): string {
   const n = finite(value);
   if (n === null) return DASH;
-  return n.toFixed(digits);
+  return decimal(n, digits, true);
 }
 
-/** `int(value)` - the nearest whole number, no group separators. */
+/**
+ * `int(value)` - the nearest whole number, grouped from the fourth digit.
+ *
+ * Rounds with `Math.round` before grouping, not `toFixed(0)`: `toFixed` keeps
+ * the sign of a rounded-away negative (`(-0.4).toFixed(0)` is "-0"), while
+ * `Math.round(-0.4)` is `-0` and `String(-0)` is "0" - the spec's reading.
+ */
 export function int(value: unknown): string {
   const n = finite(value);
   if (n === null) return DASH;
-  return String(Math.round(n));
+  return groupInteger(String(Math.round(n)));
 }
 
 /* Money is what the ledger calls credits, and it is denominated in rubles.
@@ -80,35 +140,50 @@ function moneyDigits(n: number): number {
   return Math.abs(n) < 1 && n !== 0 ? 3 : 2;
 }
 
-/** `money(value)` - two decimals, three below one, with the ruble label. */
+/**
+ * `money(value)` - two decimals, three below one, grouped, then a no-break
+ * space and the ruble label, so the number and its unit never split a line.
+ */
 export function money(value: unknown): string {
   const n = finite(value);
   if (n === null) return DASH;
-  return `${n.toFixed(moneyDigits(n))} ${unitLabel()}`;
+  return `${decimal(n, moneyDigits(n), true)}\u00a0${unitLabel()}`;
 }
 
 /** `moneyCell(value)` - the same digits without the unit, for a `<td>`. */
 export function moneyCell(value: unknown): string {
   const n = finite(value);
   if (n === null) return DASH;
-  return n.toFixed(moneyDigits(n));
+  return decimal(n, moneyDigits(n), true);
 }
 
 /* Exact rubles for the detail panel: billing keeps four decimals, and the
-   difference between 0.4 and 0.44 is a real one. */
+   difference between 0.4 and 0.44 is a real one. Grouping matches `money`:
+   this is the same table, one column over. */
 export function moneyExact(value: unknown): string {
   const n = finite(value);
   if (n === null) return DASH;
-  return `${n.toFixed(4)} ${unitLabel()}`;
+  return `${decimal(n, 4, true)}\u00a0${unitLabel()}`;
 }
 
-/** `compactNum(value)` - millions and thousands, rounded below ten thousand. */
+/**
+ * `compactNum(value)` - billions and millions with two decimals, thousands with
+ * one, anything below ten thousand rounded and grouped.
+ *
+ * The branch is chosen on `|n|` **before** rounding, so a value just under a
+ * threshold prints as it is instead of jumping into the next unit:
+ * `compactNum(999999)` is `"1000,0 тыс."`, not `"1,00 млн"` - the number
+ * rounded up, but the reader was told "thousands", and that stays true.
+ * The mantissa is not grouped: `"1,23 млн"`, never `"1 ,23 млн"`.
+ */
 export function compactNum(value: unknown): string {
   const n = finite(value);
   if (n === null) return DASH;
-  if (Math.abs(n) >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
-  if (Math.abs(n) >= 1e4) return `${(n / 1e3).toFixed(1)}k`;
-  return String(Math.round(n));
+  const magnitude = Math.abs(n);
+  if (magnitude >= 1e9) return `${decimal(n / 1e9, 2, false)}\u00a0млрд`;
+  if (magnitude >= 1e6) return `${decimal(n / 1e6, 2, false)}\u00a0млн`;
+  if (magnitude >= 1e4) return `${decimal(n / 1e3, 1, false)}\u00a0тыс.`;
+  return groupInteger(String(Math.round(n)));
 }
 
 /**
@@ -117,7 +192,7 @@ export function compactNum(value: unknown): string {
  * follows the host locale, and this string is asserted against a fixture.
  */
 export function exactNum(value: unknown): string {
-  const n = finite(value);
+  const n = finiteLegacy(value);
   if (n === null) return DASH;
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, SEPARATOR);
 }

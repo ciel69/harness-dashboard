@@ -176,8 +176,8 @@ describe("the ledger table on the golden board", () => {
     // Key numbers of the golden, formatted the legacy way, in the compact
     // columns a scan actually opens: the estimated row's combined price under
     // its `≈`, and the claim's minutes since start.
-    expect(wrapper.text()).toContain("≈ 5.09");
-    expect(wrapper.text()).toContain("21720 min");
+    expect(wrapper.text()).toContain("≈ 5,09");
+    expect(wrapper.text()).toContain("21\u00a0720 min");
 
     // The violating row carries the warn mark with its reason.
     const violating = rows.find((row) => row.text().includes("1.3"));
@@ -238,11 +238,11 @@ describe("the ledger table on the golden board", () => {
 
     // A num column starts descending, and the arrow says so.
     expect(header!.text()).toContain("▼");
-    // Descending work minutes: 31.5 first; the two rows without the value
+    // Descending work minutes: 31,5 first; the two rows without the value
     // stay last, in the ledger's own order - the sort runs over the filtered
     // list, not over the previously sorted one.
     const texts = wrapper.findAll("tbody tr").map((row) => row.text());
-    expect(texts[0]).toContain("31.5");
+    expect(texts[0]).toContain("31,5");
     expect(texts[3]).toContain("1.2");
     expect(texts[4]).toContain("2.2");
     expect(texts[5]).toContain("2.3");

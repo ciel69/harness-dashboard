@@ -86,7 +86,7 @@ describe("the task panel", () => {
 
     // A field's value keeps the ledger's exact figures: 44 minutes is "44.0",
     // and the coverage cell counts dispatches, never zeroes them.
-    expect(valueOf(wrapper, "minutesTotal").text()).toBe("44.0 min");
+    expect(valueOf(wrapper, "minutesTotal").text()).toBe("44,0 min");
     expect(valueOf(wrapper, "costCoverage").text()).toBe("2 of 2 dispatches");
     expect(valueOf(wrapper, "tokensIn").text()).toBe("1\u2009000");
 
@@ -106,7 +106,7 @@ describe("the task panel", () => {
 
     // Three decimals, the legacy panel's own choice: credits are small and
     // two of them differ in the third.
-    expect(valueOf(wrapper, "credits").text()).toBe("2.750 cr");
+    expect(valueOf(wrapper, "credits").text()).toBe("2,750 cr");
   });
 
   it("carries the trace link: Tempo Explore, the predicate, the row key", async () => {
@@ -150,7 +150,7 @@ describe("the task panel", () => {
 
     // The rule band shows on the value that broke it.
     const workMax = valueOf(wrapper, "workMinutesMax");
-    expect(workMax.text()).toBe("31.5 min");
+    expect(workMax.text()).toBe("31,5 min");
     expect(workMax.classes()).toContain("viol");
 
     // A requested-changes verdict is a red chip, in the rounds group.
@@ -175,7 +175,7 @@ describe("the task panel", () => {
     const groups = wrapper.findAll(".task-panel .group").map((group) => group.text());
     expect(groups).toContain("Что это");
 
-    expect(valueOf(wrapper, "minutesTotal").text()).toBe("44.0 мин");
+    expect(valueOf(wrapper, "minutesTotal").text()).toBe("44,0 мин");
     // The outcome is the server's own word, not a translated one.
     expect(wrapper.find(".task-panel .chips .chip").text()).toBe("closed");
   });
