@@ -19,7 +19,7 @@ _Tests: mvp_
 
 ## Tasks
 
-- [ ] 1. `spec`: выбор runtime и запись вызова
+- [x] 1. `spec`: выбор runtime и запись вызова
   - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` — только `param()` (добавить
     `[string]$Role`, `[string]$Caller`; умолчание `[string]$Runtime = 'opencode'` и `$Model` не трогать),
     строка `$script:RuntimeGiven = $PSBoundParameters.ContainsKey('Runtime')` рядом со строкой
@@ -148,7 +148,7 @@ _Tests: mvp_
   - _Tests: no_ (скрипт вне git, раннера тестов для него нет; приёмка — вывод команд из списка выше).
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.11, 1.12, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 2.10, 2.11_
 
-- [ ] 2. Правило выбора runtime в AGENTS.md
+- [x] 2. Правило выбора runtime в AGENTS.md
   - Файлы: `C:\Users\alex4\.config\opencode\AGENTS.md` — таблица «Implementation runtime» и один
     абзац под ней.
   - Строка: авторство спеки и гейт исполняются на Kiro; при недоступном Kiro (или паузе 30 минут после
