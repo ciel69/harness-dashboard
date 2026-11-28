@@ -918,7 +918,6 @@ const projectRows = computed(() => {
   padding: 14px 16px;
   color: var(--text);
   text-decoration: none;
-  box-shadow: var(--lift);
   transition: border-color var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out);
 }
@@ -1013,7 +1012,6 @@ const projectRows = computed(() => {
   border-radius: var(--radius);
   padding: 12px 14px 13px;
   min-width: 0;
-  box-shadow: var(--lift);
 }
 
 .kpi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

@@ -139,6 +139,17 @@ a { color: var(--accent); }
   gap: var(--space-4);
 }
 
+/* Below 1080 px the pair stacks. The rule is written twice on purpose:
+   `.panel-grid` is the plain form, and `.panel-grid.panel-grid` is what outranks
+   a page's scoped `.panel-grid[data-v-…]` (two classes beat one class plus an
+   attribute-free element). A page that restates the two-column grid must not be
+   able to reintroduce horizontal overflow at 390 px - measured: it did, at
+   460 px of scroll width. */
+@media (max-width: 1079px) {
+  .panel-grid,
+  .panel-grid.panel-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 .head-right { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); min-width: 0; }
 .head-right > .muted { font-size: var(--type-micro-size); }
 
@@ -213,7 +224,6 @@ code, .code {
 @media (max-width: 1079px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .shell__content { padding: var(--space-4) var(--space-4) 48px; }
-  .panel-grid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 639px) {

@@ -932,7 +932,6 @@ const colPerMergeText = computed(() => t("money.colPerMergeShort"));
   border-radius: var(--radius);
   padding: 12px 14px 13px;
   min-width: 0;
-  box-shadow: var(--lift);
 }
 
 .kpi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

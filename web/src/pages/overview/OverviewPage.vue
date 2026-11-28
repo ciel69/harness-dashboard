@@ -676,22 +676,11 @@ const verdict = computed<VerdictView>(() => {
   border-radius: var(--radius);
   padding: 10px 12px 9px;
   min-width: 0;
-  box-shadow: var(--lift);
 }
 
-.kpi[data-status="red"] {
-  border-left-color: var(--red);
-}
-.kpi[data-status="yellow"] {
-  border-left-color: var(--yellow);
-}
-.kpi[data-status="green"] {
-  border-left-color: var(--green);
-}
-.kpi[data-status="unknown"],
-.kpi[data-status="neutral"] {
-  border-left-color: var(--line-2);
-}
+/* The severity of a card is its dot and its chip, both from the shared status
+   layer; the left edge stays a hairline for every value, so a card does not
+   look alarmed just because it has a tone (W-10). */
 
 .kpi-head {
   display: flex;
@@ -877,10 +866,6 @@ const verdict = computed<VerdictView>(() => {
 }
 .swatch-green {
   background: var(--green);
-}
-
-.panel-grid {
-  margin-top: 0;
 }
 
 @media (max-width: 1100px) {

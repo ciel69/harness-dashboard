@@ -100,13 +100,29 @@
 
 /* ---------- the narrow rail: glyphs only ---------- */
 
+/* Every rule below is scoped to the rail: the strip reuses `.nav-item`, and a
+   bare `.nav-item__label` here would hide the strip's captions at every width
+   below 1280 px - which is almost every width. */
 @media (max-width: 1279px) {
   .nav-rail { padding: var(--space-3) var(--space-1); }
-  .nav-group { margin-bottom: var(--space-2); }
-  .nav-group__label { padding: var(--space-2) 0 var(--space-1); text-align: center; }
-  .nav-group:not(:first-child) { border-top: 1px solid var(--line); padding-top: var(--space-2); }
-  .nav-item { justify-content: center; padding: 0; }
-  .nav-item__label {
+  .nav-rail .nav-group { margin-bottom: var(--space-2); }
+  .nav-rail .nav-group__label {
+    /* On a 56 px rail a caption cannot fit: it becomes the separator the
+       group needs, and the `title` on each link still names the group. */
+    padding: var(--space-3) 0 0;
+    height: 1px;
+    margin: var(--space-2) var(--space-2) 0;
+    font-size: 0;
+    text-align: center;
+    letter-spacing: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    border-top: 1px solid var(--line);
+  }
+  .nav-rail .nav-group:first-child .nav-group__label { display: none; }
+  .nav-rail .nav-group:not(:first-child) { padding-top: 0; }
+  .nav-rail .nav-item { justify-content: center; padding: 0; }
+  .nav-rail .nav-item__label {
     position: absolute;
     width: 1px;
     height: 1px;

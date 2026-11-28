@@ -1,21 +1,28 @@
-/* Table rules taken from the legacy page stylesheet. */
+/* Table rules taken from the legacy page stylesheet.
+ *
+ * Two numbers are the shell's, not the table's: the wrapper's border is a soft
+ * hairline (`--line-soft`, the design's "внутренние разделители"), and the
+ * sticky header sits under the 64 px application bar, not under zero. The
+ * wrapper has no `max-height` on purpose (requirement 17.4, and the Tasks page's
+ * own 6.1): a table scrolls with the page, not inside a second scroll box.
+ */
 
-.table-wrap { overflow: auto; border: 1px solid var(--line-soft); border-radius: var(--radius); max-height: 66vh; }
+.table-wrap { overflow: auto; border: 1px solid var(--line-soft); border-radius: var(--radius); }
 
 table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12.5px; }
 thead th {
   position: sticky;
-  top: 0;
+  top: var(--top-bar-h);
   z-index: 1;
   background: var(--panel-2);
   box-shadow: 0 1px 0 var(--line);
   color: var(--muted);
   text-align: left;
   font-weight: 600;
-  font-size: 11px;
+  font-size: var(--type-micro-size);
   letter-spacing: .03em;
   text-transform: uppercase;
-  padding: 8px 10px;
+  padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
@@ -25,7 +32,7 @@ thead th.sortable { cursor: pointer; user-select: none; }
 }
 thead th .arrow { color: var(--teal); margin-left: 3px; }
 tbody td {
-  padding: 7px 10px;
+  padding: 7px var(--space-3);
   border-bottom: 1px solid var(--line-soft);
   white-space: nowrap;
   vertical-align: top;
@@ -37,7 +44,7 @@ tbody tr:last-child td { border-bottom: 0; }
 tbody tr[data-key] { cursor: pointer; }
 tbody tr.selected td { background: rgba(77, 179, 255, .1); box-shadow: inset 2px 0 0 var(--accent); }
 td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
-td.viol { color: #ffbaba; }
+td.viol { color: var(--chip-red-ink); }
 td.strong { color: var(--text); }
 tr.row-revert td { background: rgba(255, 123, 123, .07); }
 @media (hover: hover) and (pointer: fine) {

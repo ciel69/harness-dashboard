@@ -4,8 +4,9 @@
  * duration scale, so every state change reads the same. The rules the values
  * follow (redesign-foundation, design.md "Токены"):
  *
- *   * an element has either a 1 px hairline or a shadow, never both - that is
- *     why `--lift` is gone and cards carry a border only;
+ *   * an element has either a 1 px hairline or a shadow, never both - which is
+ *     why the old soft lift (a hairline plus a wide shadow) was retired and
+ *     cards carry a border only;
  *   * the three "no estimate" statuses (neutral, unknown, sparse) share one
  *     grey and differ by their caption, never by a shade;
  *   * every text pair on `--bg`, `--panel` and `--panel-2` is >= 4.5 : 1
