@@ -86,7 +86,9 @@ describe("app entry: boot before mount, socket after the first paint", () => {
     const elapsed = performance.now() - started;
 
     // The page painted, from the boot block, with no board read.
-    expect(document.querySelector("#app h1")?.textContent).toBe("Harness dashboard");
+    expect(document.querySelector("#app h2[data-view-title]")?.textContent).toBe("Overview");
+    expect(document.querySelector("#app h1")).toBeNull();
+    expect(document.querySelector("#app .top-bar")?.getAttribute("aria-label")).toBe("Harness dashboard");
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(elapsed).toBeLessThan(300);
 

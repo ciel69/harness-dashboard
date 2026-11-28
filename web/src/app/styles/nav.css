@@ -1,0 +1,168 @@
+/* The navigation: the rail (>= 1080 px) and the strip (< 1080 px).
+ *
+ * Sizes come from design.md "Навигация" and are not negotiated per page: an
+ * item is 32 px high with 12 px of side padding and an 8 px radius, the active
+ * item is `--raised` with a 2 px `--accent` bar, and the 56 px rail
+ * (1080-1279 px) hides the caption and keeps the glyph.
+ *
+ * Only `--accent` and `--raised` appear as state: nothing else in the rail
+ * carries colour, so "where am I" reads before "what is broken".
+ */
+
+/* ---------- the rail ---------- */
+
+.nav-rail {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100vh;
+  overflow-y: auto;
+  padding: var(--space-3) var(--space-2);
+  background: var(--bg-rail);
+  border-right: 1px solid var(--line);
+}
+
+.nav-rail__inner { display: flex; flex-direction: column; }
+
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: var(--space-4);
+}
+.nav-group:last-child { margin-bottom: 0; }
+
+.nav-group__label {
+  display: block;
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  color: var(--dim);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+/* ---------- an item ---------- */
+
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+
+.nav-item__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  color: var(--dim);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.nav-item__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+@media (hover: hover) and (pointer: fine) {
+  .nav-item:hover { color: var(--ink); background: rgba(255, 255, 255, .03); }
+}
+
+.nav-item[aria-selected="true"] {
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+.nav-item[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+}
+.nav-item[aria-selected="true"] .nav-item__icon { background: rgba(77, 179, 255, .16); color: var(--accent); }
+
+/* ---------- the narrow rail: glyphs only ---------- */
+
+@media (max-width: 1279px) {
+  .nav-rail { padding: var(--space-3) var(--space-1); }
+  .nav-group { margin-bottom: var(--space-2); }
+  .nav-group__label { padding: var(--space-2) 0 var(--space-1); text-align: center; }
+  .nav-group:not(:first-child) { border-top: 1px solid var(--line); padding-top: var(--space-2); }
+  .nav-item { justify-content: center; padding: 0; }
+  .nav-item__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+}
+
+/* ---------- the strip: the same items, scrolling sideways ---------- */
+
+.nav-strip {
+  display: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: 40px;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  overscroll-behavior-x: contain;
+}
+
+.nav-strip__slot { display: inline-flex; flex: 0 0 auto; }
+
+.nav-strip__sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 20px;
+  margin: 0 var(--space-3);
+  background: var(--line);
+}
+
+.nav-strip .nav-item { height: 40px; flex: 0 0 auto; }
+.nav-strip .nav-item[aria-selected="true"] { background: none; box-shadow: none; }
+.nav-strip .nav-item[aria-selected="true"]::before {
+  top: auto;
+  left: var(--space-2);
+  right: var(--space-2);
+  bottom: 0;
+  width: auto;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+}
+
+@media (max-width: 1079px) {
+  .nav-rail { display: none; }
+  .nav-strip { display: flex; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-item { transition: none; }
+}
+

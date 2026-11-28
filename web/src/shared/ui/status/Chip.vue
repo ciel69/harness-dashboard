@@ -1,0 +1,45 @@
+<script setup lang="ts">
+// The status word of a severity, as a pill.
+//
+// The mapping is total and lives in `tones.ts`:
+//
+//   red     -> red     "over limit"
+//   yellow  -> yellow  "near limit"
+//   green   -> green   "within limit"
+//   sparse  -> gray    "few samples"      (new in this foundation)
+//   unknown -> gray    "no data"
+//   neutral -> gray    "no limit"
+//
+// A key outside the six reads as `unknown`, so a board that one day sends a
+// seventh word degrades to a readable chip instead of an empty one.
+
+import { computed } from "vue";
+
+import { t } from "@/shared/i18n";
+
+import { STATUS_KEYS, type StatusKey } from "./status-keys";
+import { TONE_OF } from "./tones";
+
+const props = withDefaults(
+  defineProps<{
+    /** The severity value; anything outside the six reads as `unknown`. */
+    status?: string;
+    /** Print the caption; off for a chip that only carries a figure. */
+    label?: boolean;
+  }>(),
+  { status: "unknown", label: true },
+);
+
+const key = computed<StatusKey>(() =>
+  (STATUS_KEYS as readonly string[]).includes(props.status) ? (props.status as StatusKey) : "unknown",
+);
+const tone = computed(() => TONE_OF[key.value]);
+const caption = computed(() => t(`status.${key.value}`));
+</script>
+
+<template>
+  <span class="chip" :data-tone="tone" :data-status="key">
+    <span v-if="label" class="chip__text">{{ caption }}</span>
+    <slot />
+  </span>
+</template>

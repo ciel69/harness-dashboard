@@ -1,89 +1,124 @@
 <script setup lang="ts">
 // The application shell: the chrome every view shares, and nothing else.
 //
-// The page it replaces had a fixed skeleton (`index.html`): the top bar, the
-// banners, the tab strip, and the view underneath. The Vue client owns those
-// bones here, and each view is a page slice rendered through the router -
-// `pages/<name>/index.ts` declares itself, `router.ts` collects it, and this
-// component never names a page.
+// **The grid.** Two columns - the rail and everything else - with the header,
+// the status strip and the page stacked in the right column (design.md
+// "Каркас и сетка"). Below 1080 px the rail is replaced by a horizontal strip
+// inside that column, and the grid collapses to one column; both navigations
+// are always mounted and CSS decides which one is visible, which is what lets
+// the owner test see both without emulating a media query.
 //
-// What the shell knows about the board is exactly what its own chrome needs:
+// **What the shell knows about the board** is exactly what its own chrome needs:
 //
-//   * the boot-stale banner - the page was painted from the inlined boot block
-//     and the live frames have not caught up yet (`app.bootStale`, with the
-//     age); it blocks nothing and comes down on the first live frame of every
-//     block the page subscribed to (requirement 4.6);
-//   * the build banner - `summary.build.status !== 'ok'` names the command
-//     that fixes it (`build.stale` / `build.missing`), and never blocks the
-//     pages: the `<RouterView>` renders whatever the board says;
-//   * the source-warnings line - the union of the subscribed blocks' own
-//     warnings (requirement 5.4), first four spelled out and a count for the
-//     rest, the legacy sentence as is.
+//   * the data's freshness - four states, one word each, in the header
+//     indicator (requirement 3; the rule is `entities/app-state`'s
+//     `freshnessState`, the sampling is `useFreshness`);
+//   * the source warnings - the union of the subscribed blocks' own, level
+//     `warn` (requirement 2.2), first four spelled out and a count for the
+//     rest;
+//   * the build - `summary.build.status !== 'ok'` names the command that fixes
+//     it, at level `error` (requirement 2.2).
+//
+// An informational message never enters the strip: the boot-stale case moved
+// into the indicator (requirement 2.1), and the strip is absent, not empty,
+// when it has nothing to say (requirement 2.3).
 //
 // **Every page's data comes from `/api/live`.** A page slice declares the block
-// ids it draws from in `route.blocks` (requirement 5.1); this shell subscribes
-// `meta.shell` plus those ids through `useLiveBlocks`, and the route's frames
-// reach the store. `blocks: []` is a page whose data is `/api/otel/*`:
-// `meta.shell` only (requirement 5.7). There is no snapshot read and no second
-// channel: one socket, the open route's id set, nothing else.
+// ids it draws from in `route.blocks`; this shell subscribes `meta.shell` plus
+// those ids through `useLiveBlocks`, and the route's frames reach the store.
+// `blocks: []` is a page whose data is `/api/otel/*`: `meta.shell` only.
 //
-// Every read of the board goes through the store's guards, so a golden
-// payload whose blocks are the `<volatile>` sentinel - or absent, or of the
-// wrong type - renders a quiet chrome instead of throwing (Requirement 4.5).
-// The status dot, the generated-at stamp and the freshness lines belong to
-// the views that own those numbers; the shell does not half-draw them.
+// **The page's name** is an `h2[data-view-title]` drawn here, above the view
+// (requirement 1.3). There is no `h1` in the markup: the application's name
+// lives in `document.title` and in the header's `aria-label`.
 
-import { computed, onMounted, watch } from "vue";
+import { computed, onMounted, toRef, watch } from "vue";
 import { useRoute } from "vue-router";
 
-import { bootAgeMs, bootStale, useAppState } from "@/entities/app-state";
-import { LangSwitch } from "@/features/lang-switch";
+import { freshAgeSeconds, freshnessState, momentStamp, useAppState } from "@/entities/app-state";import { LangSwitch } from "@/features/lang-switch";
 import { liveIdsFor, useLiveBlocks } from "@/features/live";
 import { t } from "@/shared/i18n";
+import { NavRail, NavStrip } from "@/shared/ui/nav";
+import { StatusStrip, type StatusMessage } from "@/shared/ui/status";
+import { TopBar, useFreshness } from "@/shared/ui/top-bar";
 
-import { collectTabs, pageModules, type PageModules } from "./router";
+import { collectTabs, NAV_GROUPS, pageModules, type PageModules } from "./router";
 
-/** The tab strip, collected once per mount from the page slices on disk. */
+/** The page slices, collected once per mount from the modules on disk. */
 const pages: PageModules = pageModules();
-const tabs = collectTabs(pages);
 
-/** The one tab panel the routed view owns; the tabs address it. */
+/**
+ * The tabs the navigation draws: collected, filtered and grouped by name.
+ * `NavEntry.group` is a string on purpose - the navigation is a `shared`
+ * component and may not import `PageRoute` from the app layer above it.
+ */
+const navTabs = collectTabs(pages).map((tab) => ({
+  name: tab.name,
+  path: tab.path,
+  labelKey: tab.labelKey,
+  ...(tab.group === undefined ? {} : { group: tab.group }),
+}));
+
+/** The one panel the routed view owns; the navigation addresses it. */
 const VIEW_ID = "app-view";
 
 const board = useAppState();
 const route = useRoute();
 
 /**
- * The blocks the open route declares: `route.blocks` is the page slice's own
- * statement (requirement 5.1), carried on the route record nothing else reads.
- * A page that declares none draws no board data - it is treated as `[]`, the
- * same as a `/api/otel/*` page.
+ * The open route's own declaration. A route the slices do not know - the
+ * catch-all before it resolves - has no name, no caption and no blocks.
  */
-function blocksOf(name: unknown): string[] {
-  if (typeof name !== "string") return [];
+function pageOf(name: unknown): { name: string; labelKey: string; blocks: string[] } | null {
+  if (typeof name !== "string") return null;
   for (const page of Object.values(pages)) {
-    if (page.route.name === name) return page.route.blocks ?? [];
+    if (page.route.name === name) {
+      return { name: page.route.name, labelKey: page.route.labelKey, blocks: page.route.blocks ?? [] };
+    }
   }
-  return [];
+  return null;
 }
 
-const routeBlocks = computed(() => blocksOf(route.name));
-/** The full id set the open route wants: `meta.shell` plus its own blocks. */
-const ids = computed(() => liveIdsFor(routeBlocks.value));
+const openPage = computed(() => pageOf(route.name));
 
-// The socket is created on the first `sync()`, never in setup: the contract is
-// that no `new WebSocket` - and no `fetch` - happens before the first render
-// commit (requirement 4.5). `immediate: false` holds it back; `onMounted` below
-// is where the first commit has happened (`main.ts` mounts after the boot).
+/** The full id set the open route wants: `meta.shell` plus its own blocks. */
+const ids = computed(() => liveIdsFor(openPage.value?.blocks ?? []));
+
+// The socket is created on the first `sync()`, never in setup: no `new
+// WebSocket` and no `fetch` happens before the first render commit.
 const live = useLiveBlocks(() => ids.value, { immediate: false });
+
+/**
+ * The header's indicator. The rule is the entity's; this module supplies the
+ * four questions `useFreshness` asks - the socket's answer, the state, the
+ * moment's stamp and the boot's age - each read at the moment of asking, so a
+ * frame that just landed is already visible.
+ */
+const freshness = useFreshness({
+  isOpen: () => live.isOpen(),
+  resolve: (socketOpen, elapsedMs) =>
+    freshnessState(
+      board.boot,
+      board.blockStates,
+      ids.value,
+      socketOpen,
+      elapsedMs,
+      Date.now(),
+    ),
+  moment: () => momentStamp(board.boot, board.blockStates, ids.value),
+  ageSeconds: () => freshAgeSeconds(board.boot, Date.now()),
+});
+
+/** The page's name for the header: the open route's own caption. */
+const titleKey = computed(() => openPage.value?.labelKey ?? "app.title");
 
 /** The warnings the chrome lists: the subscribed blocks' own, deduplicated. */
 const warningList = computed<unknown[]>(() => board.warnings(ids.value));
 
 /**
- * The payload's own warnings, as the legacy warn banner spelled them
- * (requirement 5.4): the union of the subscribed blocks' warnings, counted
- * once each, the first four spelled out and the rest as a `… N more` line.
+ * The payload's own warnings, as the legacy warn banner spelled them: the
+ * union of the subscribed blocks' warnings, counted once each, the first four
+ * spelled out and the rest as a `... N more` line.
  */
 const warningsLine = computed<string | null>(() => {
   const list = warningList.value;
@@ -104,17 +139,14 @@ function buildOf(payload: Record<string, unknown> | null): Record<string, unknow
 }
 
 /**
- * The build banner: the command that fixes it, or `null` when the build is
- * `ok`. The legacy rules, kept sentence by sentence - a board that names no
- * build says `missing`, a `stale` build counts its own `changed` files (a
- * `changed` that is not a list counts nothing), and before the first block
- * arrives nothing is reported at all.
+ * The build message, or `null` when the build is `ok`. The legacy rules, kept
+ * sentence by sentence: a board that names no build says `missing`, a `stale`
+ * build counts its own `changed` files, and before the first block arrives
+ * nothing is reported at all.
  */
-const buildBanner = computed<string | null>(() => {
+const buildLine = computed<string | null>(() => {
   const build = buildOf(board.data);
   if (build === null) {
-    // No payload yet: keep the banner hidden, as the legacy page did before
-    // its first read. A payload with no build block is a `missing` build.
     if (board.data === null) return null;
     return t("build.missing");
   }
@@ -125,20 +157,14 @@ const buildBanner = computed<string | null>(() => {
 });
 
 /**
- * The boot-stale line: shown while the inlined boot block is older than the
- * server's own 300 s mark, or while a block the page subscribed to is still the
- * boot version the server flagged stale (requirement 4.6). It blocks nothing -
- * the pages draw from whatever the store holds - and it comes down as the live
- * frames replace each block.
+ * What the strip shows: the build first (an `error`, and it explains why the
+ * page is behind), then the warnings. `StatusStrip` keeps that order.
  */
-const bootStaleLine = computed<string | null>(() => {
-  const boot = board.boot;
-  const states = board.blockStates;
-  const order = ids.value;
-  const now = Date.now();
-  if (!bootStale(boot, states, order, now)) return null;
-  const seconds = Math.round(bootAgeMs(boot?.builtAt ?? "", now) / 1000);
-  return t("app.bootStale", { age: Number.isFinite(seconds) ? seconds : 0 });
+const statusMessages = computed<StatusMessage[]>(() => {
+  const messages: StatusMessage[] = [];
+  if (buildLine.value !== null) messages.push({ level: "error", text: buildLine.value });
+  if (warningsLine.value !== null) messages.push({ level: "warn", text: warningsLine.value });
+  return messages;
 });
 
 /** The id of the tab that names the current view, for the panel's label. */
@@ -151,60 +177,56 @@ const panelLabelledBy = computed(() =>
  * the blocks two routes share).
  */
 function followRoute(): void {
-  // The router resolves its first route asynchronously (`main.ts` mounts after
-  // `isReady`), so an unresolved name has no id set yet - nothing is
-  // subscribed on a guess.
   if (route.name === undefined) return;
   live.sync();
+  // A navigation changes the id set, and so the moment the indicator prints:
+  // sample the socket now rather than on the next tick of the clock.
+  freshness.refresh();
 }
 
 // A navigation is a new id set: the difference is subscribed, the dropped ids
-// are unsubscribed. `flush: "post"` is the contract with the first paint: the
-// route's frames are asked for only after its render has committed
-// (requirement 4.5 - no socket before paint). The first run is left to
-// `onMounted`, so no request or socket precedes it.
+// are unsubscribed. `flush: "post"` is the contract with the first paint; the
+// first run is left to `onMounted`, so nothing is asked for before it.
 watch(() => route.name, followRoute, { flush: "post" });
 
+// A new value is a new moment: the indicator re-samples as frames land, which
+// is what takes `[data-boot-stale]` down on the very first live frame.
+watch(toRef(board, "blockStates"), () => freshness.refresh(), { flush: "post" });
+
 onMounted(() => {
-  // The first commit has happened (the boot block was applied before mount):
-  // only now does the page's data start arriving.
   followRoute();
 });
 </script>
 
 <template>
-  <header class="topbar">
-    <div class="brand">
-      <h1>{{ t("app.title") }}</h1>
+  <div class="shell" :aria-label="t('app.title')">
+    <NavRail :tabs="navTabs" :groups="NAV_GROUPS" :active="String(route.name ?? '')" :controls="VIEW_ID" />
+
+    <div class="shell__main">
+      <TopBar :label-key="titleKey" :freshness="freshness.view.value">
+        <template #actions>
+          <LangSwitch />
+        </template>
+      </TopBar>
+
+      <NavStrip :tabs="navTabs" :groups="NAV_GROUPS" :active="String(route.name ?? '')" :controls="VIEW_ID" />
+
+      <StatusStrip :messages="statusMessages" />
+
+      <main class="shell__content">
+        <RouterView v-slot="{ Component, route: view }">
+          <div
+            :key="view.path"
+            :id="VIEW_ID"
+            class="view"
+            data-enter
+            role="tabpanel"
+            :aria-labelledby="panelLabelledBy"
+          >
+            <component :is="Component" v-if="Component" />
+          </div>
+        </RouterView>
+      </main>
     </div>
-    <div class="top-actions">
-      <LangSwitch />
-    </div>
-  </header>
-
-  <div v-if="bootStaleLine" class="banner banner-warn" data-boot-stale>{{ bootStaleLine }}</div>
-  <div v-if="warningsLine" class="banner banner-warn">{{ warningsLine }}</div>
-  <div v-if="buildBanner" class="banner banner-warn">{{ buildBanner }}</div>
-
-  <nav v-if="tabs.length" class="tabs" role="tablist" :aria-label="t('app.views')">
-    <RouterLink
-      v-for="tab in tabs"
-      :id="`tab-${tab.name}`"
-      :key="tab.name"
-      :to="tab.path"
-      role="tab"
-      :aria-selected="route.name === tab.name ? 'true' : 'false'"
-      :aria-controls="VIEW_ID"
-    >
-      {{ t(tab.labelKey) }}
-    </RouterLink>
-  </nav>
-
-  <main>
-    <RouterView v-slot="{ Component, route: view }">
-      <div :key="view.path" :id="VIEW_ID" class="view" role="tabpanel" :aria-labelledby="panelLabelledBy">
-        <component :is="Component" v-if="Component" />
-      </div>
-    </RouterView>
-  </main>
+  </div>
 </template>

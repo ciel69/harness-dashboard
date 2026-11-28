@@ -215,6 +215,43 @@ describe("router: pages collected, not declared", () => {
     const tabs = collectTabs(modules);
     expect(tabs.map((tab) => tab.name)).toEqual(["money", "overview", "tasks"]);
     expect(tabs.map((tab) => tab.path)).toEqual(["/money", "/overview", "/tasks"]);
+    // A page that declares no group is still a tab, and says so: no `group`.
+    expect(tabs.every((tab) => tab.group === undefined)).toBe(true);
+  });
+
+  it("skips a hidden tab and a redirect, and carries the group through", () => {
+    const declared: PageModules = {
+      "../../pages/overview/index.ts": {
+        route: { path: "/overview", name: "overview", order: 10, labelKey: "tab.overview", group: "overview" },
+        component: page,
+      },
+      "../../pages/session/index.ts": {
+        route: { path: "/session/:id?", name: "session", order: 90, labelKey: "session.tab", nav: false },
+        component: page,
+      },
+      "../../pages/agents/index.ts": {
+        route: { path: "/agents", name: "agents", order: 40, labelKey: "tab.agents", redirect: "/observability" },
+        component: page,
+      },
+      "../../pages/observability/index.ts": {
+        route: { path: "/observability", name: "observability", order: 80, labelKey: "obs.tab", group: "telemetry" },
+        component: page,
+      },
+    };
+
+    // `nav: false` and `redirect` produce no tab; the routes still exist.
+    const tabs = collectTabs(declared);
+    expect(tabs.map((tab) => tab.name)).toEqual(["overview", "observability"]);
+    expect(tabs.map((tab) => tab.group)).toEqual(["overview", "telemetry"]);
+
+    const routes = collectRoutes(declared);
+    // The redirect record is a forward with no component, even though the
+    // slice carries one: a component here would mount the old view.
+    const agents = routes.find((record) => record.name === "agents");
+    expect(agents).toEqual({ path: "/agents", name: "agents", redirect: "/observability" });
+    expect(agents).not.toHaveProperty("component");
+    // The hidden page keeps its route and its view.
+    expect(routes.find((record) => record.name === "session")).toHaveProperty("component");
   });
 
   it("registers one route per page, with the catch-all behind them", () => {
@@ -259,7 +296,11 @@ describe("the shell on /api/live", () => {
     const socket = lastSocket();
     socket.open();
     expect(socket.blocksOf("subscribe")).toEqual(["meta.shell", ...OVERVIEW_BLOCKS]);
-    expect(wrapper.find("h1").text()).toBe("Harness dashboard");
+    // The page's name is the shell's `h2`; the application's name moved out of
+    // the markup into `document.title` and the header's `aria-label`.
+    expect(wrapper.find("h1").exists()).toBe(false);
+    expect(wrapper.find("h2[data-view-title]").text()).toBe("Overview");
+    expect(wrapper.find(".top-bar").attributes("aria-label")).toBe("Harness dashboard");
     wrapper.unmount();
   });
 

@@ -21,6 +21,15 @@ export {
   warningsOf,
 } from "./model/block-state";
 export type { BlockSource, BlockState, BlockStates } from "./model/block-state";
+export {
+  CONNECT_GRACE_MS,
+  freshAgeSeconds,
+  freshnessState,
+  momentStamp,
+  newestAt,
+  readableBuiltAt,
+} from "./model/freshness";
+export type { FreshnessBoot, FreshnessState } from "./model/freshness";
 // The store is created by `useAppState()`; the id is named once, here, so a
 // test that resets the store does not spell the string itself.
 export { APP_STATE_ID, useAppState } from "./model/store";
