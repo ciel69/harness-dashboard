@@ -18,7 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { mount, type VueWrapper } from "@vue/test-utils";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -346,5 +346,84 @@ describe("the empty bucket (R13.3)", () => {
     expect(buckets[0].classes()).not.toContain("bucket--empty");
     expect(buckets[0].find("ul").exists()).toBe(true);
     expect(buckets[1].classes()).toContain("bucket--empty");
+  });
+});
+
+// The failure frame (R17.3, foundation): a block that answered with an `error`
+// frame is named where its data would be, and the page keeps whatever the last
+// good value was. `data-block-error` is the contract; the code is the sentence.
+describe("the error frame (R17.3)", () => {
+  it("names `review.list` in the report and in all four buckets", async () => {
+    const wrapper = mountReview(golden);
+    useAppState().applyError({
+      type: "error",
+      block: "review.list",
+      code: "collector_failed",
+      message: "boom",
+    });
+    await flushPromises();
+
+    const code = '[data-block-error="collector_failed"]';
+    // The report's own panel: the four stat cards stay, the code joins them.
+    const report = wrapper.findAll('[data-section="data"] > .panel')[0];
+    expect(report.find(code).exists()).toBe(true);
+    expect(report.findAll(".stat")).toHaveLength(4);
+    // Each bucket prints the code beside its phrase, and keeps the phrase.
+    const buckets = wrapper.findAll(".bucket").slice(0, 4);
+    expect(buckets).toHaveLength(4);
+    for (const bucket of buckets) {
+      expect(bucket.find(code).exists()).toBe(true);
+    }
+    expect(wrapper.text()).toContain("Nothing to revert.");
+    expect(wrapper.text()).toContain("No eval regressions recorded.");
+  });
+
+  it("prints the code under the command when no report arrived", async () => {
+    const wrapper = mountReview({ sources: { reviews: "C:/state/reviews" } }, ["review.list"]);
+    expect(wrapper.find(".empty-state").exists()).toBe(true);
+
+    useAppState().applyError({
+      type: "error",
+      block: "review.list",
+      code: "collector_failed",
+      message: "boom",
+    });
+    await flushPromises();
+
+    const empty = wrapper.find(".empty-state");
+    // The empty state itself is untouched; the code sits under the command.
+    expect(empty.find(".code-block").exists()).toBe(true);
+    expect(empty.find('[data-block-error="collector_failed"]').exists()).toBe(true);
+  });
+
+  it("drops the derived actions when a block they read failed", async () => {
+    const wrapper = mountReview({
+      rules: [{ status: "legacy" }],
+      reviews: [
+        {
+          date: "2026-11-18",
+          file: "r.json",
+          parsed: {},
+          history: {},
+          propose: [],
+          decide: [],
+          revert: [],
+          regressions: [],
+        },
+      ],
+    });
+    expect(wrapper.text()).toContain("1 legacy rule(s) are in force");
+
+    useAppState().applyError({
+      type: "error",
+      block: "rules.list",
+      code: "collector_failed",
+      message: "boom",
+    });
+    await flushPromises();
+
+    const actions = wrapper.findAll(".bucket")[4];
+    expect(actions.find("ol li").exists()).toBe(false);
+    expect(actions.find('[data-block-error="collector_failed"]').exists()).toBe(true);
   });
 });
