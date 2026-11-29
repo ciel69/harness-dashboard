@@ -151,9 +151,9 @@ describe("toActivityOption", () => {
     expect((option!.calendar as { range: unknown[] }).range).toEqual(["2026-11-05", "2026-11-08"]);
     expect(cells).toHaveLength(4);
 
-    // A year-wide window with only two active days: 366 cells, the other 364
-    // quiet. This is the regression the owner saw - a grid that only appeared
-    // where the data was, at the right end of the panel.
+    // A year-wide window with only two active days: 365 cells (2026 is not a
+    // leap year), the other 363 quiet. This is the regression the owner saw - a
+    // grid that only appeared where the data was, at the right end of the panel.
     const sparse = {
       year: {
         from: "2026-01-01",

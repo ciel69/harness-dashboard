@@ -7,12 +7,12 @@
 // zero, and an unmeasured day is an outline at its total height when the
 // server carried one - a marker, not a claim.
 //
-// The colours are the foundation's chart ink system ("Чернила графиков"): the
-// four parts are one total, so they take the grey ladder and no chromatic at
-// all, adjacent parts are separated by a 1 px gap in the panel's own colour,
-// and the unmeasured day is a frame in the axis hairline. This file is also
-// where the whole slice's ink lives, because all five builders need the same
-// fourteen values and a second copy would drift.
+// The colours are the foundation's chart ink system ("Чёрнила графиков"): the
+// four parts of one total take the ordered ramp (`RAMP`: lime -> mint -> teal ->
+// steel blue), adjacent parts are separated by a 1 px gap in the panel's own
+// colour, and the unmeasured day is a frame in `INK.gray` - a marker, never a
+// column of zeros. This file is also where the whole slice's ink lives, because
+// all five builders need the same fourteen values and a second copy would drift.
 
 import { moneyCell } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
@@ -30,11 +30,13 @@ import type { EChartsOption } from "@/shared/ui/chart";
 export const INK = {
   accent: "#cdf564", // var(--accent) at full strength
   series2: "rgba(124, 196, 255, 0.75)", // var(--series-2): #7CC4FF at 75 %
-  gray: "#9ba1a8", // var(--gray): the reference line and the ladder's top
+  gray: "#9ba1a8", // var(--gray): every reference line (median, target, limit)
   pos: "#5be49b", // var(--pos)
   warn: "#ff9f45", // var(--warn)
   neg: "#ff6b6b", // var(--neg)
   axisLabel: "#9aa1a6", // var(--muted)
+  /** The field's darkest colour: the last point's plate text sits on the accent. */
+  bg: "#08080a", // var(--bg)
   splitLine: "rgba(255, 255, 255, 0.07)",
   axisLine: "rgba(255, 255, 255, 0.14)",
   /** The cross-hair the cursor draws: the accent at 45 %, never a fill. */

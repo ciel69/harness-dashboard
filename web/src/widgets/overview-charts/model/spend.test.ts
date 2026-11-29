@@ -148,8 +148,13 @@ describe("toSpendOption", () => {
     expect(RAMP[0]).toBe("#cdf564");
     expect(new Set(RAMP).size).toBe(4);
 
-    // One family, ordered: each step is at least 1.35 : 1 from the one before it
-    // against the panel, so the boundary reads even without the 1 px separator.
+    // One family, ordered: each step stands a measured distance from the one
+    // before it against the panel, so the boundary reads even without the 1 px
+    // separator. The numbers are the design's own (design.md, "Чёрнила
+    // графиков": 1,39 / 1,50 / 1,58), held to the token table's ±0.05 tolerance
+    // and to a floor that keeps a shrinking step visible. Pair 1 is 1,386 by
+    // arithmetic and the design rounds it up to 1,39; the 0.02 floor margin is
+    // what turns a 0.03 drift red, since the ±0.05 tolerance alone would not.
     const luminance = (hex: string): number => {
       const body = hex.replace("#", "");
       const channels = [0, 2, 4].map((index) => parseInt(body.slice(index, index + 2), 16) / 255);
@@ -163,8 +168,18 @@ describe("toSpendOption", () => {
       const b = luminance(right);
       return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
     };
+    const DESIGN_STEPS = [1.39, 1.5, 1.58];
     for (let index = 1; index < RAMP.length; index += 1) {
-      expect(contrast(RAMP[index - 1], RAMP[index]), `step ${index}`).toBeGreaterThanOrEqual(1.35);
+      const measured = contrast(RAMP[index - 1], RAMP[index]);
+      const design = DESIGN_STEPS[index - 1];
+      expect(
+        Math.abs(measured - design),
+        `step ${index}: ${measured.toFixed(3)} vs the design's ${design}`,
+      ).toBeLessThanOrEqual(0.05);
+      expect(
+        measured,
+        `step ${index}: ${measured.toFixed(3)} must not fall below ${Math.max(1.38, design - 0.02)}`,
+      ).toBeGreaterThanOrEqual(Math.max(1.38, design - 0.02));
     }
   });
 

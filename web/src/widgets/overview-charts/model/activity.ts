@@ -35,7 +35,8 @@ export const HEAT_STEPS = [
  * the calendar only showed the weeks that had data - November appeared at the
  * right end of a year-wide grid, and the panel read as a broken chart. The
  * quiet fill keeps every day of the window a cell, visibly present and visibly
- * quieter than any active one.
+ * quieter than any active one. The value is the design's: `redesign-overview`,
+ * «Секция 4-6 — графики», «тихая клетка» — 6 % белого над панелью.
  */
 export const EMPTY_FILL = "rgba(255, 255, 255, 0.06)";
 

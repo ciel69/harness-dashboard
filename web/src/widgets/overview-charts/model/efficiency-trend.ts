@@ -511,7 +511,8 @@ export function toTrendOption(
           show: true,
           position: "top",
           distance: 6,
-          color: INK.panel,
+          // The design's own pair: the accent plate with `--bg` text (16,05 : 1).
+          color: INK.bg,
           backgroundColor: INK.accent,
           borderRadius: 4,
           padding: [2, 5],
