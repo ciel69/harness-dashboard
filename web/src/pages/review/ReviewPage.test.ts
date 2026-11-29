@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAppState, type StatePayload } from "@/entities/app-state";
 import type { Boot } from "@/shared/api";
@@ -93,6 +93,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount();
+  vi.useRealTimers();
 });
 
 describe("the golden report", () => {
@@ -234,5 +235,116 @@ describe("the route declaration", () => {
   it("declares the four blocks the page reads and nothing else", () => {
     expect(route.blocks).toEqual(["review.list", "rules.list", "evals.runs", "overview.kpi"]);
     expect(route.blocks).toEqual([...REVIEW_BLOCKS]);
+  });
+});
+
+describe("the report's age (R13.4)", () => {
+  /** The report the age test draws; `date` omitted means the undated file. */
+  function reportOf(date?: string): StatePayload {
+    return { reviews: [{ ...(date === undefined ? {} : { date }), file: "r.json" }] };
+  }
+
+  it("marks a report older than a week, in whole UTC days", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+    const wrapper = mountReview(reportOf("2026-11-18"));
+
+    const mark = wrapper.find("[data-review-age]");
+    expect(mark.exists()).toBe(true);
+    expect(mark.text()).toBe("11 d ago");
+    // The date line itself stays byte-for-byte what it was.
+    expect(wrapper.text()).toContain("Latest review — 2026-11-18");
+  });
+
+  it("says nothing at seven days and marks the eighth", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+
+    const week = mountReview(reportOf("2026-11-22"));
+    expect(week.find("[data-review-age]").exists()).toBe(false);
+
+    const eighth = mountReview(reportOf("2026-11-21"));
+    expect(eighth.find("[data-review-age]").text()).toBe("8 d ago");
+  });
+
+  it("gives an undated report no age at all", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+    const wrapper = mountReview(reportOf(undefined));
+
+    expect(wrapper.find("[data-review-age]").exists()).toBe(false);
+    expect(wrapper.text()).toContain("undated");
+  });
+});
+
+describe("the regressions bucket (R13.2)", () => {
+  it("points at the Evals page instead of repeating the table", () => {
+    const wrapper = mountReview({
+      reviews: [
+        {
+          date: "2026-11-18",
+          file: "r.json",
+          history: {},
+          propose: [],
+          decide: [],
+          revert: [],
+          regressions: [{ task: "1.1", run: "run_b", minutes: 30, credits: 0.5 }],
+        },
+      ],
+    });
+
+    const bucket = wrapper.findAll(".bucket")[3];
+    expect(bucket.find("table").exists()).toBe(false);
+    const link = bucket.find('a[href="#/evals"]');
+    expect(link.exists()).toBe(true);
+    expect(link.text()).toBe("Evals");
+    expect(bucket.text()).toContain("→");
+    // The count stays in the heading; the table left the page for good.
+    expect(bucket.find(".chip").text()).toBe("1");
+    expect(wrapper.findAll("table")).toHaveLength(0);
+  });
+});
+
+describe("the empty bucket (R13.3)", () => {
+  it("is one 44 px row with its zero chip, not a panel", () => {
+    const wrapper = mountReview({
+      reviews: [
+        { date: "2026-11-18", file: "r.json", propose: [], decide: [], revert: [], regressions: [] },
+      ],
+    });
+
+    const buckets = wrapper.findAll(".bucket");
+    expect(buckets).toHaveLength(5);
+    for (const index of [0, 1, 2, 3]) {
+      expect(buckets[index].classes()).toContain("bucket--empty");
+      expect(buckets[index].find("ul").exists()).toBe(false);
+      expect(buckets[index].find("table").exists()).toBe(false);
+      expect(buckets[index].find(".chip").text()).toBe("0");
+    }
+    expect(buckets[0].text()).toContain("Nothing uncovered");
+    expect(buckets[1].text()).toContain("No decisions in this review.");
+    expect(buckets[2].text()).toContain("Nothing to revert.");
+    expect(buckets[3].text()).toContain("No eval regressions recorded.");
+    // The actions bucket is never a row: it always carries its list.
+    expect(buckets[4].classes()).not.toContain("bucket--empty");
+  });
+
+  it("keeps the panel when the bucket has something in it", () => {
+    const wrapper = mountReview({
+      reviews: [
+        {
+          date: "2026-11-18",
+          file: "r.json",
+          propose: [{ rule: "first-gate", count: 2 }],
+          decide: [],
+          revert: [],
+          regressions: [],
+        },
+      ],
+    });
+    const buckets = wrapper.findAll(".bucket");
+    expect(buckets[0].classes()).not.toContain("bucket--empty");
+    expect(buckets[0].find("ul").exists()).toBe(true);
+    expect(buckets[1].classes()).toContain("bucket--empty");
   });
 });

@@ -30,11 +30,12 @@
   the shell owning the loading chrome.
 -->
 <template>
-  <section v-if="hasRules" class="panel">
+  <section v-if="hasRules" class="panel" data-rules-root data-section="data">
     <header class="panel-head">
       <h2>{{ t("rules.title") }}</h2>
       <span class="muted rules-count">{{ countLine }}</span>
     </header>
+    <BlockError v-if="rulesError !== null" :code="rulesError" />
     <p class="caption">{{ t("rules.caption") }}</p>
 
     <div class="table-wrap">
@@ -64,7 +65,7 @@
               <div v-if="row.body !== ''" class="muted rule-text">{{ row.body }}</div>
             </td>
             <td><span class="chip" :class="row.statusChip">{{ row.status }}</span></td>
-            <td class="mono metric-cell">
+            <td class="mono metric-cell" :data-block-error="row.ledgerError ?? undefined">
               {{ row.metric }}
               <div v-if="row.measured !== ''" class="dim">{{ row.measured }}</div>
             </td>
@@ -108,6 +109,7 @@ import { computed } from "vue";
 import { useAppState } from "@/entities/app-state";
 import { t } from "@/shared/i18n";
 import { DASH, num } from "@/shared/lib";
+import { BlockError } from "@/shared/ui/empty";
 
 /** A payload block as a record, or `{}` for anything that is not one. */
 function record(value: unknown): Record<string, unknown> {
@@ -185,6 +187,16 @@ const REVIEWS_BLOCK = "review.list";
 /** Whether the registry block has arrived; the panel and the table follow it. */
 const hasRules = computed(() => board.has([RULES_BLOCK]));
 
+/**
+ * The failure frames of the two blocks that own a section here (foundation
+ * R17.3). `rules.list` paints its error inside the panel it builds, so the
+ * line only exists once the registry itself is there; a `overview.violations`
+ * failure leaves the ledger column at `DASH` with the code on the cell, which
+ * is the one place that column can carry it.
+ */
+const rulesError = computed(() => board.blockError(RULES_BLOCK)?.code ?? null);
+const ledgerError = computed(() => board.blockError(VIOLATIONS_BLOCK)?.code ?? null);
+
 /** The registry, one record per rule; anything but an array reads as empty. */
 const rules = computed<Record<string, unknown>[]>(() =>
   board.has([RULES_BLOCK]) ? board.asArray(board.data?.rules).map(record) : [],
@@ -249,6 +261,8 @@ interface RuleRow {
   statusChip: string;
   metric: string;
   measured: string;
+  /** The ledger block's failure code, hung on the cell that reads it. */
+  ledgerError: string | null;
   before: string;
   after: string;
   nAfter: string | null;
@@ -277,9 +291,11 @@ const rows = computed<RuleRow[]>(() =>
         ? String(decision.after)
         : DASH;
     const ledgerCount = byRuleCounts.value.get(id);
+    // Absent is not zero: a block that never arrived, and one whose frame
+    // failed, print the dash rather than a count nobody measured.
     const measured =
-      ledgerCount === undefined
-        ? ""
+      ledgerError.value !== null || ledgerCount === undefined
+        ? DASH
         : ledgerCount.computable
           ? t("rules.inLedger", { n: tv(ledgerCount.count) })
           : t("rules.fromLedgerNa");
@@ -290,6 +306,7 @@ const rows = computed<RuleRow[]>(() =>
       statusChip: statusChipClass(text(rule.status)),
       metric: text(rule.metric) || DASH,
       measured,
+      ledgerError: ledgerError.value,
       before,
       after,
       nAfter:
@@ -349,10 +366,19 @@ function selectCodeOf(button: HTMLElement): void {
 </script>
 
 <style scoped>
+/* `tables.css` pins the header under the 64 px application bar, but a
+   `.table-wrap` is itself a scrollport, so the header is displaced 64 px down
+   and covers the first registry row. The wrapper scrolls sideways at 390 px
+   and never down, so the header stays in flow inside it. */
+.table-wrap thead th {
+  top: 0;
+}
+
 /* The legacy cell widths of `renderRules`, moved from inline styles to rules:
    the wide cells wrap, everything else stays on one line. */
 .rule-cell {
   white-space: normal;
+  min-width: 200px;
   max-width: 340px;
 }
 .rule-text {

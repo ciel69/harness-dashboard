@@ -156,7 +156,7 @@
   "evals.legendRegression": "регрессия (успех → провал на той же задаче)",
   "evals.meta": "прогонов {runs} · строк {rows} · задач {tasks} · {reg}",
   "evals.minutesMissing": "минуты не записаны",
-  "evals.more": "Команды и пространства Orca",
+  "evals.more": "Команды для терминала",
   "evals.noRegressions": "регрессий нет",
   "evals.noRuns": "прогонов нет",
   "evals.passRate": "успех {n}%",

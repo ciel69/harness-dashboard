@@ -1,3 +1,6 @@
 {
-  "evals.runOutcome": "выполнено за {sec} с · код {code}"
+  "evals.runOutcome": "выполнено за {sec} с · код {code}",
+  "evals.sectionData": "Данные",
+  "evals.sectionActions": "Действия",
+  "evals.runCostAfter": "Сумма появится в матрице после прогона: колонка «Кредиты»"
 }
