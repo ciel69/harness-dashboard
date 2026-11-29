@@ -31,7 +31,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
 
 **Волна 5 — приёмка.** Задача 12 — сплошной прогон и проверка, что ни одно правило не осталось необъявленным.
 
-Правила для исполнителей: один овнер-тест на поведение; `h1` шапки не возвращается; `[data-boot-stale]` живёт только на индикаторе в состоянии `cache`; `orca-orch`, самопроверка и самогейт запрещены; красный тест проверяется в worktree и на базе.
+Правила для исполнителей: один овнер-тест на поведение; `h1` шапки не возвращается; `[data-boot-stale]` живёт только на индикаторе и означает boot-производное значение, а не состояние; слова «кэш» в интерфейсе нет; `orca-orch`, самопроверка и самогейт запрещены; красный тест проверяется в worktree и на базе.
 
 ## Tasks
 
@@ -79,9 +79,9 @@ Mode: строгая последовательность · Tests: mvp у ка�
 
 - [ ] 5. `TopBar` и индикатор свежести с правилом 0,5 с
   - Файлы: `web/src/shared/ui/top-bar/` (новый слайс: `TopBar.vue`, `FreshnessBadge.vue`, `useFreshness.ts`, `index.ts`).
-  - Что сделать: `TopBar` — `header.top-bar`, слоты `title`, `state`, `actions`. `FreshnessBadge` — `div.freshness[data-freshness]` с точкой 8 px, текстом 12 px и моментом 11 px mono; хук `[data-boot-stale]` ставится **только** в состоянии `cache`. `useFreshness` — состояние из четырёх по таблице `design.md` («Свежесть данных»): таймер 500 мс ставится один раз при монтировании и очищается в `onBeforeUnmount`; момент данных — по цепочке «`boot.builtAt` → максимум `at` блоков → `DASH`» с проверкой `Date.parse(builtAt)`.
-  - Контракт: четыре состояния `connecting` / `live` / `cache` / `offline`; «нет соединения» перекрывает «из кэша» при закрытом сокете дольше 500 мс; при `boot === null` в окне 500 мс — `connecting`, момент `DASH`; N = округлённый `bootAgeMs`, при `Infinity` — `DASH`.
-  - Владеющие тесты: `web/src/entities/app-state/model/freshness.test.ts` — четыре состояния по таблице `design.md` («Свежесть данных») и цепочка момента на фейковых часах: `boot === null` → `connecting` с моментом `DASH`; `builtAt: "not-a-date"` → `cache` с возрастом `DASH` и моментом по блокам; открытый сокет → `live`; закрытый дольше 500 мс → `offline` при любом `bootStale`; `app.test.ts:342-365` сохраняется с учётом окна (`FakeSocket` открывается в пределах 500 мс).
+  - Что сделать: `TopBar` — `header.top-bar`, слоты `title`, `state`, `actions`. `FreshnessBadge` — `div.freshness[data-freshness]` с точкой 8 px, текстом 12 px и моментом 11 px mono; хук `[data-boot-stale]` ставится, пока значение boot-производное, в любом из трёх состояний. `useFreshness` — состояние транспорта по таблице `design.md` («Свежесть данных»): таймер 500 мс ставится один раз при монтировании и очищается в `onBeforeUnmount`, тик раз в секунду замечает закрытие сокета; момент данных — по цепочке «`boot.builtAt` → максимум `at` блоков → ничего» с проверкой `Date.parse(builtAt)`, печатается локальной парой `localClock`/`localDateTime`.
+  - Контракт: три состояния `connecting` / `live` / `offline`; открытый сокет — `live` при любом `bootStale`; при `boot === null` в окне 500 мс — `connecting`, момента нет; закрытый дольше 500 мс — `offline` с фразой «снимок от»; время — в зоне браузера, `shortTime`/`shortDateTime` остаются замороженными и в подписях не используются.
+  - Владеющие тесты: `web/src/entities/app-state/model/freshness.test.ts` — три состояния транспорта на фейковых часах и цепочка момента: открытый сокет → `live`; закрытый в окне → `connecting`; закрытый дольше 500 мс → `offline`; `boot === null` → `connecting` без момента; `builtAt: "not-a-date"` → момент по блокам, строка не печатается; `app.test.ts:342-365` сохраняется с учётом окна (`FakeSocket` открывается в пределах 500 мс).
   - Приёмка: `npx vitest run src/shared/ui/top-bar src/app/app.test.ts` зелёный.
   - _Type: ui_
   - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5_

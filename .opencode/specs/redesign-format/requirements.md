@@ -36,7 +36,7 @@ Data impact: none. Спека меняет только строки на экр
 
 ## Контракт `format.ts`
 
-**Экспортируемая поверхность** `web/src/shared/lib/format.ts` (`format.ts:18-158`, реэкспорт `shared/lib/index.ts:7-24`): `RUB_KEY`, `unitLabel()`, `ESCAPES`, `esc()`, `DASH`, `num(value, digits = 1)`, `int(value)`, `money(value)`, `moneyCell(value)`, `moneyExact(value)`, `compactNum(value)`, `exactNum(value)`, `cellClass(...)`, `dayRange(from, to)`, `shortTime(iso)`, `shortDateTime(iso)`. Через `entities/money` форматтеры **не** реэкспортируются (`entities/money/index.ts:14-33`).
+**Экспортируемая поверхность** `web/src/shared/lib/format.ts` (`format.ts:30-296`, реэкспорт `shared/lib/index.ts:8-26`): `RUB_KEY`, `unitLabel()`, `ESCAPES`, `esc()`, `DASH`, `num(value, digits = 1)`, `int(value)`, `money(value)`, `moneyCell(value)`, `moneyExact(value)`, `compactNum(value)`, `exactNum(value)`, `cellClass(...)`, `dayRange(from, to)`, замороженная пара UTC `shortTime(iso)`, `shortDateTime(iso)` и рядом с ней локальная пара `localClock(iso)` → `15:26`, `localDateTime(iso)` → `29.11 15:26` (часовой пояс хоста, разделители написаны в коде, `format.ts:245-277`). Через `entities/money` форматтеры **не** реэкспортируются (`entities/money/index.ts:14-33`).
 
 Сегодня шесть форматтеров печатают `toFixed` с точкой (`format.ts:67,87,94,102,109,110`), без разделителя тысяч; `exactNum` группирует тонким пробелом U+2009 регулярным выражением (`format.ts:47,122`); общий `finite()` приводит `''` к нулю (`format.ts:57-61`). `unitLabel()` возвращает захардкоженный `"\u20bd"` (`format.ts:15,26-28`), хотя шапка файла (`format.ts:9-12`) называет `t('unit.rub')` источником. В обеих локалях `unit.rub === "₽"` (`legacy.ru.json`, `legacy.en.json`), поэтому расхождение не наблюдаемо.
 

@@ -1,13 +1,17 @@
-// Owner test for the header indicator's rule (redesign-foundation R3.1-R3.4).
+// Owner test for the header indicator's rule (redesign-foundation R3.1-R3.5).
 //
-// The rule is pure, so this file is table-driven: a boot document, the blocks'
-// own stamps and the socket's answer produce exactly one of four states. The
-// four scenarios the design names are each a case:
+// The rule is pure, so this file is table-driven: the socket's answer and the
+// time since the shell mounted produce exactly one of three states. The point
+// of the change is what the state is *not*: an open socket is `live` whether or
+// not a frame has moved since the page was built, because the transport is
+// what the badge names and the moment's clock carries the data's age.
 //
-//   * `boot === null`            -> `connecting`, moment `DASH`;
-//   * `builtAt: "not-a-date"`    -> `cache`, age `DASH`, moment from the blocks;
-//   * open socket                -> `live`;
-//   * closed past 500 ms         -> `offline`, whatever `bootStale` says.
+//   * closed inside the 500 ms grace  -> `connecting`;
+//   * open, at any age of the data    -> `live`;
+//   * closed past the grace window    -> `offline`.
+//
+// The moment's chain is a separate question and keeps its own cases: a readable
+// `boot.builtAt`, else the newest block stamp, else nothing (`DASH`).
 //
 // It lives beside the rule, in the entity, because `shared` may not import
 // `entities`: the *drawing* test (`shared/ui/top-bar`) can only see what the
@@ -15,12 +19,11 @@
 
 import { describe, expect, it } from "vitest";
 
-import { DASH, shortDateTime } from "@/shared/lib";
+import { localClock } from "@/shared/lib";
 
 import type { BlockStates } from "./block-state";
 import {
   CONNECT_GRACE_MS,
-  freshAgeSeconds,
   freshnessState,
   momentStamp,
   newestAt,
@@ -62,64 +65,36 @@ describe("freshness: the moment's chain", () => {
     expect(momentStamp(boot(10, "not-a-date"), states, ["meta.shell", "overview.kpi"])).toBe(
       "2026-11-20T11:30:00Z",
     );
-    // With no source at all the moment is `null`, which the badge prints as DASH.
+    // With no source at all the moment is `null`, and the badge prints nothing.
     expect(momentStamp(null, {}, ["meta.shell"])).toBeNull();
-    expect(shortDateTime(momentStamp(null, {}, []))).toBe(DASH);
   });
 
-  it("measures the age in seconds, and refuses to measure an unreadable one", () => {
-    expect(freshAgeSeconds(boot(149), NOW)).toBe(149);
-    expect(freshAgeSeconds(boot(149, "not-a-date"), NOW)).toBeNull();
-    expect(freshAgeSeconds(null, NOW)).toBeNull();
+  it("formats the moment as a local clock time, not as the raw stamp", () => {
+    // The chain hands over the raw stamp; the formatter prints the reader's own
+    // zone. The zone itself is pinned in `shared/lib/format.test.ts`, where the
+    // formatter lives.
+    const stamp = momentStamp(boot(0), {}, ["meta.shell"]);
+    expect(stamp).toBe("2026-11-20T12:00:00.000Z");
+    expect(localClock(stamp)).toMatch(/^\d{2}:\d{2}$/);
   });
 });
 
-describe("freshness: the four states", () => {
-  it("boot === null inside the grace window is connecting, with DASH as the moment", () => {
-    expect(freshnessState(null, {}, ["meta.shell"], false, 0, NOW)).toBe("connecting");
-    expect(momentStamp(null, {}, ["meta.shell"])).toBeNull();
-    expect(freshAgeSeconds(null, NOW)).toBeNull();
+describe("freshness: the three states of the transport", () => {
+  it("a closed socket inside the grace window is connecting", () => {
+    expect(freshnessState(false, 0)).toBe("connecting");
+    expect(freshnessState(false, CONNECT_GRACE_MS)).toBe("connecting");
   });
 
-  it("boot === null with the socket open is live, and still has no moment", () => {
-    expect(freshnessState(null, {}, ["meta.shell"], true, 0, NOW)).toBe("live");
+  it("a closed socket past the grace window is offline", () => {
+    expect(freshnessState(false, CONNECT_GRACE_MS + 1)).toBe("offline");
+    expect(freshnessState(false, 60_000)).toBe("offline");
   });
 
-  it("an unreadable builtAt is cache with a dash for the age", () => {
-    const unreadable = boot(0, "not-a-date");
-    const states: BlockStates = { "meta.shell": held("2026-11-20T11:30:00Z", "boot", true) };
-    const state = freshnessState(unreadable, states, ["meta.shell"], false, CONNECT_GRACE_MS, NOW);
-    expect(state).toBe("cache");
-    expect(freshAgeSeconds(unreadable, NOW)).toBeNull();
-    // The moment comes from the blocks, not from the unreadable string.
-    expect(momentStamp(unreadable, states, ["meta.shell"])).toBe("2026-11-20T11:30:00Z");
-  });
-
-  it("an open socket with fresh blocks is live; a stale boot value keeps it in cache", () => {
-    const fresh: BlockStates = { "meta.shell": held("2026-11-20T11:59:59Z") };
-    expect(freshnessState(boot(1), fresh, ["meta.shell"], true, 5000, NOW)).toBe("live");
-
-    const staleBoot: BlockStates = { "meta.shell": held("2026-11-20T11:30:00Z", "boot", true) };
-    expect(freshnessState(boot(1), staleBoot, ["meta.shell"], true, 5000, NOW)).toBe("cache");
-  });
-
-  it("an old boot age is cache even with an open socket", () => {
-    const fresh: BlockStates = { "meta.shell": held("2026-11-20T11:59:59Z") };
-    // 400 s > BOOT_STALE_MS (300 s): the client's own clock is the second opinion.
-    expect(freshnessState(boot(400), fresh, ["meta.shell"], true, 5000, NOW)).toBe("cache");
-  });
-
-  it("a socket closed past the grace window is offline, whatever the boot says", () => {
-    const fresh: BlockStates = { "meta.shell": held("2026-11-20T11:59:59Z") };
-    // Boot present and stale: `cache` would be the state if the socket mattered not.
-    expect(freshnessState(boot(400), fresh, ["meta.shell"], false, CONNECT_GRACE_MS, NOW)).toBe("cache");
-    expect(freshnessState(boot(400), fresh, ["meta.shell"], false, CONNECT_GRACE_MS + 1, NOW)).toBe("offline");
-    // No boot at all: still offline - a closed socket is a closed socket.
-    expect(freshnessState(null, {}, ["meta.shell"], false, 2000, NOW)).toBe("offline");
-  });
-
-  it("inside the grace window a closed socket is connecting, not offline", () => {
-    const fresh: BlockStates = { "meta.shell": held("2026-11-20T11:59:59Z") };
-    expect(freshnessState(boot(1), fresh, ["meta.shell"], false, CONNECT_GRACE_MS, NOW)).toBe("connecting");
+  it("an open socket is live, at any age of the data", () => {
+    // Once from the moment of mounting...
+    expect(freshnessState(true, 0)).toBe("live");
+    // ...and long after the boot document aged past `BOOT_STALE_MS`: no frame
+    // having arrived is not a reason to call a healthy socket a cache.
+    expect(freshnessState(true, 400_000)).toBe("live");
   });
 });

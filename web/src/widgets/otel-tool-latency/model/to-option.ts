@@ -31,7 +31,7 @@
 
 import type { PromSeries } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { int, shortTime } from "@/shared/lib";
+import { int, localClock } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 import { chartMotion, INK, TOOLTIP_CSS } from "@/shared/ui/chart";
 
@@ -58,13 +58,13 @@ function parsePoint(raw: unknown): number | null {
 }
 
 /**
- * One spelling of a moment on this page: `shortTime` of the UTC ISO string
- * ("2026-11-29 04:26"). `shortTime` reads ISO and escapes everything else, so
- * a number here would print as a number - the epoch-milliseconds axis this
- * page shipped once.
+ * One spelling of a moment on this page: `localClock`, the time of day in the
+ * reader's own zone ("15:26"). The instant comes from the bucket's epoch
+ * seconds, so the axis is compared with the reader's clock, not with UTC on the
+ * wire; `shortTime` stays frozen for anything that must not move.
  */
 function axisLabelOf(sec: number): string {
-  return shortTime(new Date(sec * 1000).toISOString());
+  return localClock(new Date(sec * 1000).toISOString());
 }
 
 function collectSeriesPoints(
@@ -161,8 +161,9 @@ export function toToolLatencyOption(
     // `left` holds a whole tick with its unit ("1 000 мс"); `right` holds half of
     // the last axis label, which ECharts centres on the plot's right edge - at
     // 16 px the caption was cut by the panel's border (measured at 1440 on
-    // «Стоимость», the same axis rule here).
-    grid: { left: 58, right: 52, top: 44, bottom: 28 },
+    // «Стоимость», the same axis rule here). The label is a clock time now
+    // («15:26», ~30 px), so the room it needs is 24 px, not 52.
+    grid: { left: 58, right: 24, top: 44, bottom: 28 },
     xAxis: {
       type: "category",
       data: categories,

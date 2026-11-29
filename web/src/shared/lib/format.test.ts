@@ -16,7 +16,7 @@
 // the six mutable formatters group with U+00A0, and the frozen `exactNum`
 // keeps U+2009 (the thin space).
 
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   DASH,
@@ -26,6 +26,8 @@ import {
   esc,
   exactNum,
   int,
+  localClock,
+  localDateTime,
   money,
   moneyCell,
   moneyExact,
@@ -120,6 +122,46 @@ describe("format.ts: the twelve inputs, one row per formatter", () => {
       "\u2014", "\u2014", "\u2014", "\u2014", "0.43", "12", "-3.5", "1234567", "12345", "0.005",
       "not-a-number", "\u2014",
     ]);
+  });
+});
+
+describe("format.ts: the local pair beside the frozen one", () => {
+  // The zone is set **in the test**, not on the machine: a suite whose
+  // expectations change with the host's clock is not a test. `Europe/Moscow` is
+  // the reader the owner reported the defect on (UTC+3, no DST since 2014).
+  const ORIGINAL_TZ = process.env.TZ;
+
+  beforeAll(() => {
+    process.env.TZ = "Europe/Moscow";
+  });
+
+  afterAll(() => {
+    process.env.TZ = ORIGINAL_TZ;
+  });
+
+  it("localDateTime prints the instant in the browser's own zone", () => {
+    // 12:26 UTC on the wire, 15:26 on the reader's clock.
+    expect(localDateTime("2026-11-29T12:26:00Z")).toBe("29.11 15:26");
+    // The frozen formatter keeps printing the same instant as it always did.
+    expect(shortDateTime("2026-11-29T12:26:00Z")).toBe("29.11 12:26");
+  });
+
+  it("localClock prints the time of day, and rolls over at local midnight", () => {
+    expect(localClock("2026-11-29T12:26:00Z")).toBe("15:26");
+    // 21:05 UTC is 00:05 on the next local day: the clock is the zone's, and
+    // the date is somebody else's question (`localDateTime`).
+    expect(localClock("2026-11-29T21:05:00Z")).toBe("00:05");
+    expect(localClock("2026-11-29T07:03:00Z")).toBe("10:03");
+  });
+
+  it("refuses a value that is not an instant, and never prints a dash as one", () => {
+    expect(localDateTime("")).toBe(DASH);
+    expect(localDateTime(null)).toBe(DASH);
+    expect(localClock(undefined)).toBe(DASH);
+    // A non-ISO string is the text it was, not a date parsed out of it:
+    // `Date.parse("12")` answers a day in 2001.
+    expect(localDateTime("not-a-date")).toBe("not-a-date");
+    expect(localClock("12")).toBe("12");
   });
 });
 

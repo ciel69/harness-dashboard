@@ -72,7 +72,7 @@
                 <tr>
                   <th>{{ t("evals.colTask") }}</th>
                   <th v-for="column in matrix.columns" :key="column.id" class="run">
-                    {{ column.id }}<span class="run-date">{{ shortTime(column.at) }} · {{ t("evals.passRate", { n: column.rate }) }}</span>
+                    {{ column.id }}<span class="run-date">{{ localDateTime(column.at) }} · {{ t("evals.passRate", { n: column.rate }) }}</span>
                   </th>
                   <th v-if="matrix.dispatchedCount > 0" class="run">
                     {{ t("evals.colDispatched") }}<span class="run-date">{{ t("evals.colDispatchedSub") }}</span>
@@ -268,7 +268,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useAppState } from "@/entities/app-state";
 import { useEvalRun } from "@/features/eval-run";
 import { t } from "@/shared/i18n";
-import { DASH, money, moneyCell, num, shortTime } from "@/shared/lib";
+import { DASH, localDateTime, money, moneyCell, num } from "@/shared/lib";
 import { BlockError } from "@/shared/ui/empty";
 
 /** A payload block as a record, or `{}` for anything that is not one. */

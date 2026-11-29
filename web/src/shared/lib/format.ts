@@ -14,6 +14,14 @@
 // is a translated string, not a currency symbol baked into a formatter. Task 6
 // moves the catalogue; until then the label is the legacy one and
 // `unitLabel()` is the single place that spells it.
+//
+// **Two time zones live here on purpose.** `shortTime`/`shortDateTime` are
+// frozen by `redesign-format` R15.4 and print the ISO text's own prefix, which
+// is UTC on the wire; `localDateTime`/`localClock` beside them parse the
+// instant and print it in the browser's zone. Human-facing labels - the header
+// indicator, a table's date column, a chart's time axis - take the local pair,
+// because the reader compares them with their own clock. Anything that must
+// stay byte-stable keeps the frozen pair.
 
 /** The ruble sign, as the legacy catalogue's `unit.rub` carries it. */
 const UNIT_RUB = "\u20bd";
@@ -216,6 +224,57 @@ export function dayRange(from: unknown, to: unknown): string {
 }
 
 const ISO_PREFIX = /^(\d{4})-(\d{2})-(\d{2})T?(\d{2}:\d{2})?/;
+
+/** The instant a value names, or `null` when it names none. */
+function instant(isoValue: unknown): Date | null {
+  if (!isoValue) return null;
+  const text = String(isoValue);
+  // Only ISO text is an instant here: `Date.parse("12")` answers a date in
+  // 2001, and a reader would get a plausible-looking wrong moment instead of
+  // the value that was actually handed over.
+  if (!ISO_PREFIX.test(text)) return null;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? new Date(ms) : null;
+}
+
+/** Two digits, so a moment never reads `9.1` or `5:26`. */
+function two(value: number): string {
+  return value < 10 ? `0${value}` : String(value);
+}
+
+/**
+ * "2026-11-29T12:26:00Z" -> "29.11 15:26": the instant, in the **browser's own
+ * zone**.
+ *
+ * This is the human-facing half of the pair: a reader compares the badge, a
+ * table cell or an axis with their own clock, so the number has to be their
+ * local time. The frozen `shortTime`/`shortDateTime` keep printing the ISO
+ * text's own prefix (UTC) for anything that has to stay byte-stable.
+ *
+ * The separators are written here, not taken from `Intl` (redesign-format
+ * R15.1): the shape of the string is the product's, only the zone is the
+ * host's. A value that is not ISO comes back as the text it was.
+ */
+export function localDateTime(isoValue: unknown): string {
+  if (!isoValue) return DASH;
+  const at = instant(isoValue);
+  if (at === null) return String(isoValue);
+  return `${two(at.getDate())}.${two(at.getMonth() + 1)} ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+/**
+ * "2026-11-29T12:26:00Z" -> "15:26": the time of day in the browser's own zone.
+ *
+ * The short form for places where the day is already established by the
+ * surrounding context - a chart axis inside a range picker, the header
+ * indicator. Same non-ISO fallback as `localDateTime`.
+ */
+export function localClock(isoValue: unknown): string {
+  if (!isoValue) return DASH;
+  const at = instant(isoValue);
+  if (at === null) return String(isoValue);
+  return `${two(at.getHours())}:${two(at.getMinutes())}`;
+}
 
 /** "2026-11-18T15:23:00Z" -> "2026-11-18 15:23"; a non-ISO string is escaped. */
 export function shortTime(isoValue: unknown): string {

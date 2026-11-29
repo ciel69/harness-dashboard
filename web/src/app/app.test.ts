@@ -570,20 +570,20 @@ describe("the shell's own chrome", () => {
     wrapper.unmount();
   });
 
-  it("shows the freshness indicator from its four states, and the strip only for warn/error", async () => {
+  it("reports the transport from its three states, and the strip only for warn/error", async () => {
     const { wrapper, pinia } = await mountShell("/overview");
     const store = useAppState(pinia);
     const badge = wrapper.find(".freshness");
     expect(badge.exists()).toBe(true);
-    // No boot document yet: connecting, and no hook while there is no cache.
+    // No boot document yet, socket not open: connecting, no hook, no moment.
     expect(badge.attributes("data-freshness")).toBe("connecting");
     expect(badge.find("[data-boot-stale]").exists()).toBe(false);
     // Nothing to report: the strip is absent, not empty.
     expect(wrapper.find(".status-strip").exists()).toBe(false);
 
-    // A boot document older than the server's own 300 s mark: cache, with the
-    // hook. The build is `ok`, and a `cache` indicator is `info`, not `warn`:
-    // nothing takes the strip (R2.1, R2.3).
+    // A boot document older than the server's own 300 s mark. The socket opens,
+    // so the transport is live - even though the only value on screen is the
+    // boot one, which the hook marks. Nothing calls that a cache any more.
     store.applyBoot({
       v: 1,
       builtAt: new Date(Date.now() - 400_000).toISOString(),
@@ -599,9 +599,10 @@ describe("the shell's own chrome", () => {
     });
     lastSocket().open();
     await flushPromises();
-    expect(wrapper.find(".freshness").attributes("data-freshness")).toBe("cache");
+    expect(wrapper.find(".freshness").attributes("data-freshness")).toBe("live");
     expect(wrapper.find(".freshness[data-boot-stale]").exists()).toBe(true);
-    // `cache` is `info`, not `warn`: the strip stays empty for it (R2.1).
+    expect(wrapper.find(".freshness").text()).not.toContain("кэш");
+    // An indicator is never `warn`: the strip stays empty for it (R2.1).
     expect(wrapper.find(".status-strip").exists()).toBe(false);
     wrapper.unmount();
   });

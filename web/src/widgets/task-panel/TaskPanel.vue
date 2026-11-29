@@ -93,7 +93,7 @@ import { computed, onBeforeUnmount, watch } from "vue";
 
 import { exploreUrl, traceQlByTask } from "@/entities/grafana-link";
 import type { DerivedTaskRow } from "@/entities/task";
-import { DASH, int, moneyExact, num, shortTime } from "@/shared/lib";
+import { DASH, int, localDateTime, moneyExact, num } from "@/shared/lib";
 import { t } from "@/shared/i18n";
 
 import { acquireScrollLock, releaseScrollLock } from "./model/scroll-lock";
@@ -262,7 +262,9 @@ function fieldValue(key: string, row: DerivedTaskRow): PanelValue {
        the page: the thin space the legacy `exactNum` used is gone (R6.7). */
     return { text: int(value), cls: "", title: "", chip: null };
   }
-  if (key === "createdAt") return { text: shortTime(value), cls: "", title: "", chip: null };
+  /* The panel is read beside the reader's own clock: the local stamp, not the
+     UTC prefix of the ISO string (which printed three hours behind it). */
+  if (key === "createdAt") return { text: localDateTime(value), cls: "", title: "", chip: null };
   if (key === "outcome") {
     return { text: "", cls: "", title: "", chip: { status: outcomeStatus(value), label: String(value) } };
   }

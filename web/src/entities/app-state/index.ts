@@ -23,7 +23,6 @@ export {
 export type { BlockSource, BlockState, BlockStates } from "./model/block-state";
 export {
   CONNECT_GRACE_MS,
-  freshAgeSeconds,
   freshnessState,
   momentStamp,
   newestAt,
