@@ -28,6 +28,9 @@ import { toSessionsOption } from "./model/to-option";
 const RANGE_A: Range = { start: 1000, end: 4600, step: 60 };
 const RANGE_B: Range = { start: 1000, end: 8200, step: 120 };
 
+/** The window's own name, handed down by the page that owns the control. */
+const WINDOW = "1 ч";
+
 /** The measured catalog with `spanCalls` stripped of its runtime label. */
 const RUNTIMELESS_CATALOG: SeriesMap = {
   ...seriesMap,
@@ -83,7 +86,7 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
 
     const range = ref<Range>({ ...RANGE_A });
     const wrapper = mount(OtelSessions, {
-      props: { range, catalog: RUNTIMELESS_CATALOG },
+      props: { range, windowLabel: WINDOW, catalog: RUNTIMELESS_CATALOG },
     });
     await settle();
     // Even changing range must not produce a query for a labelless dimension.
@@ -112,7 +115,7 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     const spy = vi.spyOn(api, "otelQueryRange").mockResolvedValue(answer);
 
     const wrapper = mount(OtelSessions, {
-      props: { range: ref({ ...RANGE_A }), size: { width: 480, height: 220 } },
+      props: { range: ref({ ...RANGE_A }), windowLabel: WINDOW, size: { width: 480, height: 220 } },
     });
     await settle();
 
@@ -147,6 +150,7 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     const wrapper = mount(OtelSessions, {
       props: {
         range: ref({ ...RANGE_A }),
+        windowLabel: WINDOW,
         catalog: LABELED_SESSIONS_CATALOG,
         size: { width: 480, height: 220 },
       },

@@ -2,8 +2,9 @@
 //
 // Acceptance criteria:
 //   - builds `increase` over the catalog's `retryCount` series via `retriesQuery`;
-//   - when `retryCount` has no points (empty result), shows «нет данных» +
-//     «серии пока нет» (en: «no data» + «no series yet»), contains no `0` and
+//   - when `retryCount` has nothing to draw - an empty result, or a matrix of
+//     zeros because no retry happened in the window - it names the window
+//     («За окно 1 ч данных нет», en «No data for 1h»), contains no `0` and
 //     never says «ретраев не было» / «no retries occurred»;
 //   - 502 / unavailable shows «метрики недоступны» (distinct from empty);
 //   - changing `range` keeps the same ECharts instance and calls `setOption` once.
@@ -21,6 +22,9 @@ import OtelRetries, { toRetriesOption } from "./OtelRetries.vue";
 
 const RANGE_A: Range = { start: 1000, end: 4600, step: 60 };
 const RANGE_B: Range = { start: 1000, end: 8200, step: 120 };
+
+/** The window's own name, handed down by the page that owns the control. */
+const WINDOW = "1 ч";
 
 async function settle(): Promise<void> {
   await nextTick();
@@ -40,7 +44,7 @@ afterEach(() => {
 });
 
 describe("OtelRetries: «Ретраи» view (R8.3)", () => {
-  it("negative: retryCount with no points renders «нет данных» + «серии пока нет», never 0 or «ретраев не было»", async () => {
+  it("negative: retryCount with no points names the window, never 0 or «ретраев не было»", async () => {
     const emptyAnswer: OtelQueryResult = {
       status: "success",
       data: { resultType: "matrix", result: [] },
@@ -48,7 +52,7 @@ describe("OtelRetries: «Ретраи» view (R8.3)", () => {
     const spy = vi.spyOn(api, "otelQueryRange").mockResolvedValue(emptyAnswer);
 
     const wrapper = mount(OtelRetries, {
-      props: { range: ref({ ...RANGE_A }) },
+      props: { range: ref({ ...RANGE_A }), windowLabel: WINDOW },
     });
     await settle();
 
@@ -56,12 +60,47 @@ describe("OtelRetries: «Ретраи» view (R8.3)", () => {
     expect(spy).toHaveBeenCalledWith(retriesQuery(seriesMap, RANGE_A.step), RANGE_A);
 
     const text = wrapper.text().toLowerCase();
-    expect(text).toContain("нет данных");
-    expect(text).toContain("серии пока нет");
+    // The window is named (RANGE_A is one hour) and the sentence carries no
+    // figure that could be read as a measurement.
+    expect(text).toContain("за окно 1 ч данных нет");
     expect(text).not.toContain("ретраев не было");
     expect(text).not.toMatch(/\b0\b/);
     expect(toRetriesOption([])).toBeNull();
     expect(wrapper.find("svg").exists()).toBe(false);
+  });
+
+  it("negative: a matrix of zeros in the window is the same sentence, not a zero line", async () => {
+    // Measured on the live stack 2026-11-29: `sum(increase(...[90s]))` over six
+    // hours answered 241 zero points, and the panel drew a flat line over an
+    // empty grid - which reads as a broken chart.
+    const zeros: OtelQueryResult = {
+      status: "success",
+      data: {
+        resultType: "matrix",
+        result: [
+          {
+            metric: {},
+            values: [
+              [1000, "0"],
+              [1060, "0"],
+              [1120, "0"],
+            ],
+          },
+        ],
+      },
+    };
+    vi.spyOn(api, "otelQueryRange").mockResolvedValue(zeros);
+
+    const wrapper = mount(OtelRetries, {
+      props: { range: ref({ ...RANGE_A }), windowLabel: WINDOW },
+    });
+    await settle();
+
+    expect(wrapper.find(".empty-state--empty").text()).toBe("За окно 1 ч данных нет");
+    expect(wrapper.find("svg").exists()).toBe(false);
+    expect(
+      (wrapper.vm as unknown as { getInstance: () => unknown }).getInstance(),
+    ).toBeNull();
   });
 
   it("renders unavailable text on 502, distinct from empty", async () => {
@@ -70,7 +109,7 @@ describe("OtelRetries: «Ретраи» view (R8.3)", () => {
     );
 
     const wrapper = mount(OtelRetries, {
-      props: { range: ref({ ...RANGE_A }) },
+      props: { range: ref({ ...RANGE_A }), windowLabel: WINDOW },
     });
     await settle();
 
@@ -117,7 +156,7 @@ describe("OtelRetries: «Ретраи» view (R8.3)", () => {
 
     const range = ref<Range>({ ...RANGE_A });
     const wrapper = mount(OtelRetries, {
-      props: { range, size: { width: 480, height: 220 } },
+      props: { range, windowLabel: WINDOW, size: { width: 480, height: 220 } },
     });
     await settle();
 
@@ -133,3 +172,4 @@ describe("OtelRetries: «Ретраи» view (R8.3)", () => {
     expect(setOptionSpy).toHaveBeenCalledTimes(1);
   });
 });
+

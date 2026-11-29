@@ -4,5 +4,6 @@
   "obs.range.period.1h": "1h",
   "obs.range.period.6h": "6h",
   "obs.range.period.24h": "24h",
-  "obs.range.period.7d": "7d"
+  "obs.range.period.7d": "7d",
+  "obs.range.hours": "{n}h"
 }

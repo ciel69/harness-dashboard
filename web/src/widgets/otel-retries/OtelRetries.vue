@@ -1,10 +1,12 @@
 <!--
   Widget «Ретраи» (R8.3, R7.1, R7.3):
   Builds `increase` over the catalog's `retryCount` series via `retriesQuery`.
-  When Prometheus returns no points (the counter is `absent-until-event` or
-  empty), the view says «нет данных — серии пока нет» (en: «no data — no series
-  yet») — never «ретраев не было» and never a zero line: an absent series does
-  not prove an absent retry.
+  When Prometheus returns nothing to draw - no points at all (the counter is
+  `absent-until-event`), or a matrix of zeros because no retry happened in the
+  window - the view names the window it asked about («За окно 6 ч данных нет»,
+  en: «No data for 6h») and never prints a zero line: an absent series does not
+  prove an absent retry, and a flat zero reads as a broken chart (measured
+  2026-11-29: 241 zero points over six hours).
 -->
 <template>
   <section class="panel otel-retries" data-widget="otel-retries">
@@ -15,7 +17,7 @@
       ref="chart"
       :option="option"
       :state="query.state.value"
-      :empty-text="t('obs.retries.noData')"
+      :empty-text="emptyText"
       :unavailable-text="t('obs.retries.unavailable')"
       :loading-text="t('obs.retries.loading')"
       :group="group"
@@ -36,6 +38,8 @@ import type { Ref } from "vue";
 export interface OtelRetriesProps {
   /** Time window for the range query (`Ref<Range>` or plain `Range`). */
   range?: Range | Ref<Range>;
+  /** The window's own name («6 ч», `6h`), for the empty sentence. */
+  windowLabel: string;
   /** Catalog override for deterministic testing. */
   catalog?: SeriesMap;
   /** ECharts connection group. */
@@ -159,6 +163,10 @@ const activeCatalog = computed<SeriesMap>(() => props.catalog ?? seriesMap);
 const query = useRangeQuery(
   (r: Range) => otelQueryRange(retriesQuery(activeCatalog.value, r.step), r),
   { range: rangeRef },
+);
+
+const emptyText = computed<string>(() =>
+  t("obs.retries.noData", { window: props.windowLabel }),
 );
 
 const option = computed<EChartsOption | null>(() => {

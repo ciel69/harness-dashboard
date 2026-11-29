@@ -67,6 +67,18 @@ function parsePoint(raw: unknown): number | null {
 }
 
 /**
+ * A tool name a reader can use, or the caller's words for one that says
+ * nothing: a missing label and the producer's `unknown` placeholder are the
+ * same absence, and neither belongs in a legend (`otel-cost` carries the same
+ * rule for currency).
+ */
+function toolOr(raw: string | undefined, fallback: string): string {
+  const value = (raw ?? "").trim();
+  if (value === "" || value.toLowerCase() === "unknown") return fallback;
+  return value;
+}
+
+/**
  * One spelling of a moment on this page: `shortTime` of the UTC ISO string
  * ("2026-11-29 04:26"). `shortTime` reads ISO and escapes everything else, so
  * a number here would print as a number - the epoch-milliseconds axis this
@@ -99,12 +111,20 @@ function collectSeriesPoints(
  * - when `toolLabel` is non-null and `byTool` carries data, up to 10 bar series
  *   (one per tool, sorted by peak p95 descending).
  *
+ * A tool whose every point in the window is zero draws no column and earns no
+ * legend entry: the panel is a reading of latency, not a list of names.
+ *
+ * A tool the producer left unnamed is not called `unknown` in the legend -
+ * `unknown` is Prometheus's spelling of an absent label value, not a word a
+ * reader can use - it reads `toolMissing` («инструмент не указан»).
+ *
  * Returns `null` when every input series is empty or carries no finite points.
  * `reducedMotion` turns the entry growth off; the caller reads the media query.
  */
 export function toToolLatencyOption(
   input: ToolLatencyInput | null | undefined,
   reducedMotion = false,
+  toolMissing = "unknown",
 ): EChartsOption | null {
   if (!input) return null;
 
@@ -118,13 +138,12 @@ export function toToolLatencyOption(
 
   if (toolLabel !== null && Array.isArray(input.byTool)) {
     for (const item of input.byTool) {
-      const toolName = item.metric?.[toolLabel]?.trim() || "unknown";
+      const toolName = toolOr(item.metric?.[toolLabel], toolMissing);
       const rawPoints = item.values ?? (item.value ? [item.value] : []);
       let bucket = byToolMaps.get(toolName);
       for (const [ts, raw] of rawPoints) {
         const value = parsePoint(raw);
         if (value === null || !Number.isFinite(ts)) continue;
-        timestamps.add(ts);
         if (!bucket) {
           bucket = new Map<number, number>();
           byToolMaps.set(toolName, bucket);
@@ -132,6 +151,15 @@ export function toToolLatencyOption(
         bucket.set(ts, value);
       }
     }
+  }
+
+  // A tool that moved nothing in this window is not a column: its name would
+  // sit in the legend over a bar the reader cannot see.
+  for (const [tool, map] of byToolMaps) {
+    if ([...map.values()].every((value) => value === 0)) byToolMaps.delete(tool);
+  }
+  for (const map of byToolMaps.values()) {
+    for (const ts of map.keys()) timestamps.add(ts);
   }
 
   const hasQuantiles = p50Map.size > 0 || p95Map.size > 0 || p99Map.size > 0;
@@ -221,7 +249,10 @@ export function toToolLatencyOption(
       left: 0,
       textStyle: { color: INK.axisLabel, fontSize: 11 },
     },
-    grid: { left: 52, right: 16, top: 44, bottom: 28 },
+    // `right` holds half of the last axis label, which ECharts centres on the
+    // plot's right edge - at 16 px the caption was cut by the panel's border
+    // (measured at 1440 on «Стоимость», the same axis rule here).
+    grid: { left: 52, right: 52, top: 44, bottom: 28 },
     xAxis: {
       type: "category",
       data: categories,

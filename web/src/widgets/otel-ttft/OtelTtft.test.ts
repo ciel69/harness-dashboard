@@ -1,12 +1,15 @@
 // Owner test for `widgets/otel-ttft` (frontend-vue task 14, R8.4, R7.1, R7.3).
 //
 // Acceptance criteria:
-//   - with `absent-by-design` (the measured catalog's state), shows
-//     «продьюсер не отдаёт TTFT» together with the catalog's `note` and
-//     calls `otelQueryRange` ZERO times;
+//   - with `absent-by-design` (the measured catalog's state), shows one short
+//     sentence - «Провайдер не отдаёт TTFT» - and calls `otelQueryRange` ZERO
+//     times. The catalog's `note` (repository paths, predicate fields) is data
+//     for the next person who edits the collector and never reaches the panel
+//     (`docs/frontend.md`, R12.1) - the negative below asserts it stays out;
 //   - with a synthetic `present` entry in the catalog, calls `otelQueryRange`
 //     with the strings produced by `ttftQuery`;
-//   - empty answer when `present` shows «нет данных», 502 shows «метрики недоступны»;
+//   - an empty answer when `present` names the window; a 502 shows
+//     «метрики недоступны»;
 //   - changing `range` when `present` keeps the same ECharts instance.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +25,9 @@ import OtelTtft, { TTFT_QUANTILES } from "./OtelTtft.vue";
 
 const RANGE_A: Range = { start: 1000, end: 4600, step: 60 };
 const RANGE_B: Range = { start: 1000, end: 8200, step: 120 };
+
+/** The window's own name, handed down by the page that owns the control. */
+const WINDOW = "1 ч";
 
 const SYNTHETIC_PRESENT_CATALOG: SeriesMap = {
   ...seriesMap,
@@ -55,12 +61,12 @@ afterEach(() => {
 });
 
 describe("OtelTtft: «TTFT» view (R8.4)", () => {
-  it("negative: with absent-by-design, otelQueryRange is never called and the reason + catalog note are visible", async () => {
+  it("negative: with absent-by-design, otelQueryRange is never called and the panel says one short sentence", async () => {
     const spy = vi.spyOn(api, "otelQueryRange");
 
     const range = ref<Range>({ ...RANGE_A });
     const wrapper = mount(OtelTtft, {
-      props: { range },
+      props: { range, windowLabel: WINDOW },
     });
     await settle();
 
@@ -71,8 +77,14 @@ describe("OtelTtft: «TTFT» view (R8.4)", () => {
     expect(spy).not.toHaveBeenCalled();
 
     const text = wrapper.text();
-    expect(text).toContain("продьюсер не отдаёт TTFT");
-    expect(text).toContain(seriesMap.series.ttft.note!);
+    expect(text).toContain("Провайдер не отдаёт TTFT");
+    // The catalog's `note` is a measurement record, not interface text: it names
+    // `ops/otel/predicates.json` and `llm_span.carries.ttft_ms`, and the panel
+    // must carry neither (R12.1). This is the deliberate reversal of the old
+    // assertion, which required the note on screen.
+    expect(text).not.toContain(seriesMap.series.ttft.note!);
+    expect(text).not.toContain("ops/otel");
+    expect(text).not.toContain("predicates");
     expect(wrapper.find("svg").exists()).toBe(false);
   });
 
@@ -98,6 +110,7 @@ describe("OtelTtft: «TTFT» view (R8.4)", () => {
     const wrapper = mount(OtelTtft, {
       props: {
         range,
+        windowLabel: WINDOW,
         catalog: SYNTHETIC_PRESENT_CATALOG,
         size: { width: 480, height: 220 },
       },
@@ -130,6 +143,7 @@ describe("OtelTtft: «TTFT» view (R8.4)", () => {
     const wrapper = mount(OtelTtft, {
       props: {
         range: ref({ ...RANGE_A }),
+        windowLabel: WINDOW,
         catalog: SYNTHETIC_PRESENT_CATALOG,
       },
     });

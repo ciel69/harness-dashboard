@@ -1,7 +1,7 @@
 {
   "obs.ttft.title": "TTFT",
-  "obs.ttft.absent": "producer does not emit TTFT",
-  "obs.ttft.noData": "no data",
+  "obs.ttft.absent": "The provider does not emit TTFT",
+  "obs.ttft.noData": "No data for {window}",
   "obs.ttft.unavailable": "metrics unavailable",
   "obs.ttft.loading": "loading…"
 }

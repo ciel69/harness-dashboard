@@ -18,6 +18,7 @@ export {
   STEP_POINTS,
   stepOf,
   useMetricRange,
+  windowNameOf,
   windowOf,
 } from "./model/useMetricRange";
 export type {

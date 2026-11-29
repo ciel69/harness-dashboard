@@ -16,7 +16,10 @@
                       this widget does not invent one;
     * `ok`            a table of rows;
     * `empty`         the stack answered and has no session in this window -
-                      the sentence names the window instead of printing a zero;
+                      the sentence names the window instead of printing a zero:
+                      an empty `result`, or a list of sessions whose every
+                      `increase()` in the window is zero (measured 2026-11-29:
+                      67 sessions, 67 zeros);
     * `unavailable`   the stack could not answer (502/504, no network, an error
                       body) - never "no sessions", which would be a lie;
     * `noLabel`       the catalogue has no `session_id` on the session counter,
@@ -37,13 +40,13 @@
   <section
     class="panel otel-session-list"
     data-widget="otel-session-list"
-    :data-session-state="state"
+    :data-session-state="shown"
   >
     <header class="panel-head">
       <h2 class="otel-session-list__title">{{ t("obs.sessions.listTitle") }}</h2>
     </header>
 
-    <div v-if="state === 'ok'" class="table-wrap">
+    <div v-if="shown === 'ok'" class="table-wrap">
       <table :aria-label="t('obs.sessions.listTitle')">
         <thead>
           <tr>
@@ -70,12 +73,12 @@
       </table>
     </div>
 
-    <EmptyState v-else-if="state === 'loading'" kind="loading" for="otel-session-list">
+    <EmptyState v-else-if="shown === 'loading'" kind="loading" for="otel-session-list">
       <template #body>{{ t("obs.sessions.loading") }}</template>
     </EmptyState>
 
     <EmptyState
-      v-else-if="state === 'noLabel'"
+      v-else-if="shown === 'noLabel'"
       kind="unavailable"
       for="otel-session-list"
       data-session-nolabel
@@ -83,7 +86,7 @@
       <template #body>{{ t("obs.sessions.noLabel") }}</template>
     </EmptyState>
 
-    <EmptyState v-else-if="state === 'empty'" kind="empty" for="otel-session-list">
+    <EmptyState v-else-if="shown === 'empty'" kind="empty" for="otel-session-list">
       <template #body>{{ t("obs.sessions.emptyWindow", { window: windowLabel }) }}</template>
     </EmptyState>
 
@@ -127,6 +130,13 @@ export interface OtelSessionListProps {
  * Rows from a matrix answer: one per `session_id`, events summed over the
  * window, ordered by that sum and then by id, capped at the limit.
  *
+ * A series that summed to zero over the window is **not** a row. `increase()`
+ * answers a row of zeros for a session that moved nothing, and printing fifty
+ * of those with `0` in the events column is the table spelling a measurement
+ * that does not exist (measured 2026-11-29: 67 sessions, every one of them
+ * zero). The window's sentence is the honest reading, and it is what an empty
+ * list renders.
+ *
  * Everything whose label is missing or empty collapses into one line that is
  * not a link: `#/session/` has no session behind it.
  */
@@ -146,8 +156,9 @@ export function sessionRowsOf(
       sum += value;
     }
     // A series without one finite point is not a row: printing 0 would claim a
-    // session that moved nothing, which is not what "no points" means.
-    if (!measured) continue;
+    // session that moved nothing, which is not what "no points" means. A series
+    // that summed to zero is the same claim with points in it.
+    if (!measured || sum === 0) continue;
     totals.set(id, (totals.get(id) ?? 0) + sum);
   }
 
@@ -211,6 +222,14 @@ const state = computed<QueryState | "noLabel">(() =>
 
 const rows = computed<SessionRow[]>(() =>
   state.value === "ok" ? sessionRowsOf(query.data.value ?? [], t("obs.sessions.unlabeled")) : [],
+);
+
+/**
+ * The state as drawn: an `ok` answer in which no session moved anything is the
+ * empty sentence, not a table of zeros.
+ */
+const shown = computed<QueryState | "noLabel">(() =>
+  state.value === "ok" && rows.value.length === 0 ? "empty" : state.value,
 );
 </script>
 

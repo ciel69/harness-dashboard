@@ -6,13 +6,23 @@
 // *state* must be identical everywhere, because it is the state the user reads:
 //
 //   loading      nothing has been asked yet (or a refresh is in flight)
-//   ok           a 2xx answer whose `result` has at least one series
-//   empty        a **successful** answer with an empty `result` - the stack is
+//   ok           a 2xx answer that carries something to draw: at least one
+//                series, each holding a finite, non-zero point
+//   empty        a **successful** answer with nothing to draw - an empty
+//                `result`, or a matrix whose every point is zero. The stack is
 //                up and has nothing. This is not `ok` with zeros: drawing a
 //                zero line would claim a measurement that does not exist.
 //   unavailable  the stack cannot answer: `OtelUnavailableError` (502/504/no
 //                network) or a `status: "error"` body. Also not `empty`, and
 //                also not `ok`.
+//
+// The all-zero shape is not hypothetical. Measured 2026-11-29 against the live
+// stack: a six-hour window of `sum by (harness_runtime) (increase(
+// traces_span_metrics_calls_total{gen_ai_operation_name="invoke_agent"}[90s]))`
+// answered two series of 121 zeros, and the retries counter answered 241 - the
+// views drew flat lines over empty grids, which reads as a broken chart. A
+// matrix of zeros after `increase()` is "nothing happened in this window", the
+// same statement an empty `result` makes.
 //
 // The timer is `usePolling`: every `intervalMs` (30 s by default), paused while
 // the tab is hidden, and `refresh()` on demand inside `start()`. A refresh
@@ -56,12 +66,37 @@ export interface UseRangeQueryReturn {
 }
 
 /**
- * The one rule for `empty`: a successful answer whose series list is empty or
- * absent. Exported because the widgets' tests assert on the same predicate.
+ * True when at least one series holds a finite, non-zero point.
+ *
+ * A missing point (`""`, `null`, a hole) is not a zero and neither is a `NaN`
+ * from `histogram_quantile`: both are skipped, so a matrix made of them has no
+ * signal either.
+ */
+function hasSignal(series: readonly PromSeries[]): boolean {
+  for (const item of series) {
+    const points = item.values ?? (item.value ? [item.value] : []);
+    for (const [, raw] of points) {
+      if (raw === null || raw === undefined || raw === "") continue;
+      const value = Number(raw);
+      if (Number.isFinite(value) && value !== 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The one rule for `empty`: a successful answer with nothing to draw.
+ *
+ * Two shapes answer to it, and they are the same statement about the window -
+ * "the stack is up and nothing happened here": an empty `result`, and a matrix
+ * whose every series is a row of zeros. Anything that is not a success is not
+ * empty; it is `unavailable`, which is a different sentence.
  */
 export function isRangeEmpty(answer: OtelQueryResult): boolean {
+  if (answer.status !== "success") return false;
   const series = answer.data?.result;
-  return answer.status === "success" && (!Array.isArray(series) || series.length === 0);
+  if (!Array.isArray(series) || series.length === 0) return true;
+  return !hasSignal(series);
 }
 
 /** Turns a thrown value into the state the chart shows. */

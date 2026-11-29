@@ -1,9 +1,12 @@
 <!--
   Widget «TTFT» (R8.4, R7.1, R7.3):
   When the catalog entry for `ttft` is `absent-by-design` (or `ttftQuery`
-  returns `null`), it shows «продьюсер не отдаёт TTFT» together with the
-  catalog's `note` and performs NO request at all (never substituting TTFT with
-  step duration). When the entry is `present`, it queries p50 / p95 / p99 via
+  returns `null`), it shows one short sentence - «Провайдер не отдаёт TTFT» -
+  and performs NO request at all (never substituting TTFT with step duration).
+  The catalog's `note` is a measurement record for whoever edits
+  `ops/otel/predicates.json`: it names repository paths and predicate fields,
+  so it stays in the data and never reaches the panel (`docs/frontend.md`,
+  R12.1). When the entry is `present`, it queries p50 / p95 / p99 via
   `ttftQuery` and renders through `BaseChart`.
 -->
 <template>
@@ -35,6 +38,8 @@ import type { Ref } from "vue";
 export interface OtelTtftProps {
   /** Time window for the range query (`Ref<Range>` or plain `Range`). */
   range?: Range | Ref<Range>;
+  /** The window's own name («6 ч», `6h`), for the empty sentence. */
+  windowLabel: string;
   /** Catalog override for deterministic testing (e.g. synthetic `present` entry). */
   catalog?: SeriesMap;
   /** ECharts connection group. */
@@ -234,12 +239,14 @@ const query = useRangeQuery(
 
 const chartState = computed<QueryState>(() => (isAbsent.value ? "empty" : query.state.value));
 
+/**
+ * The one sentence the panel says. `absent` is short on purpose: the catalog's
+ * `note` carries repository paths and predicate names, which are a record for
+ * the next person who edits the collector, not interface text (R12.1).
+ */
 const emptyText = computed<string>(() => {
-  if (isAbsent.value) {
-    const note = ttftEntry.value?.note?.trim();
-    return note ? `${t("obs.ttft.absent")} — ${note}` : t("obs.ttft.absent");
-  }
-  return t("obs.ttft.noData");
+  if (isAbsent.value) return t("obs.ttft.absent");
+  return t("obs.ttft.noData", { window: props.windowLabel });
 });
 
 const option = computed<EChartsOption | null>(() => {

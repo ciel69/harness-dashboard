@@ -1,6 +1,7 @@
 {
   "obs.toolLatency.title": "Задержка инструментов",
-  "obs.toolLatency.empty": "нет данных",
+  "obs.toolLatency.empty": "За окно {window} данных нет",
+  "obs.toolLatency.toolMissing": "инструмент не указан",
   "obs.toolLatency.unavailable": "метрики недоступны",
   "obs.toolLatency.loading": "загрузка…",
   "obs.toolLatency.p50": "p50",

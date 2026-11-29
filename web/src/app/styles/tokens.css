@@ -155,6 +155,12 @@
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --dur-fast: 150ms;
   --dur-enter: 200ms;
+  /* The drawer's pair. A surface sliding in from the edge has the room for a
+     longer move than a fade, so the panel enters over `--dur-drawer`; the scrim
+     that comes with it, and the panel on its way out, are quicker than the
+     thing the reader is waiting for (an exit that lingers reads as lag). */
+  --dur-drawer: 240ms;
+  --dur-overlay: 180ms;
 
   /* layout: the shell's own numbers, named once */
   --rail-wide: 224px;

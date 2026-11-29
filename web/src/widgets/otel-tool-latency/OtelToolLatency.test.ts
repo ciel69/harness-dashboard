@@ -38,6 +38,9 @@ registerMessages("ru", ruMessages);
 const RANGE: Range = { start: 1732000000, end: 1732003600, step: 900 };
 const STEPS = [RANGE.start, RANGE.start + 900, RANGE.start + 1800];
 
+/** The window's own name, handed down by the page that owns the control. */
+const WINDOW = "1 ч";
+
 /** One quantile line's points, one answer each. */
 const P50: Array<[number, string]> = [[STEPS[0], "120"], [STEPS[1], "125"], [STEPS[2], "130"]];
 const P95: Array<[number, string]> = [[STEPS[0], "800"], [STEPS[1], "810"], [STEPS[2], "820"]];
@@ -104,7 +107,7 @@ const mounted: VueWrapper[] = [];
 
 function mountLatency(range: Ref<Range>, map: SeriesMap): VueWrapper {
   const wrapper = mount(OtelToolLatency, {
-    props: { range, catalog: map, size: { width: 640, height: 320 } },
+    props: { range, windowLabel: WINDOW, catalog: map, size: { width: 640, height: 320 } },
   });
   mounted.push(wrapper);
   return wrapper;
@@ -188,7 +191,7 @@ describe("otel-tool-latency", () => {
     const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
     await settle();
 
-    expect(wrapper.find(".empty-state--empty").text()).toBe("нет данных");
+    expect(wrapper.find(".empty-state--empty").text()).toBe("За окно 1 ч данных нет");
     // No fabricated zero anywhere the user can read.
     expect(wrapper.find("svg").exists()).toBe(false);
     expect(chartOf(wrapper)).toBeNull();
@@ -209,7 +212,7 @@ describe("otel-tool-latency", () => {
 
     // R7.3: the stack failing is its own sentence, never "no data".
     expect(wrapper.find(".empty-state--unavailable").text()).toBe("метрики недоступны");
-    expect(wrapper.find(".empty-state--unavailable").text()).not.toBe("нет данных");
+    expect(wrapper.find(".empty-state--unavailable").text()).not.toBe("За окно 1 ч данных нет");
     expect(wrapper.find(".empty-state--empty").exists()).toBe(false);
     expect(wrapper.find("svg").exists()).toBe(false);
   });

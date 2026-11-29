@@ -103,9 +103,17 @@ export function toSessionsOption(
     for (const [ts, raw] of s.values ?? []) {
       const num = Number(raw);
       if (!Number.isFinite(num)) continue;
-      timestamps.add(ts);
       byTs.set(ts, (byTs.get(ts) ?? 0) + num);
     }
+  }
+
+  // A group that moved nothing in this window draws no segment: keeping it
+  // would put a name in the legend over a stack the reader cannot see.
+  for (const [name, byTs] of groups) {
+    if ([...byTs.values()].every((value) => value === 0)) groups.delete(name);
+  }
+  for (const byTs of groups.values()) {
+    for (const ts of byTs.keys()) timestamps.add(ts);
   }
 
   if (timestamps.size === 0 || groups.size === 0) return null;
