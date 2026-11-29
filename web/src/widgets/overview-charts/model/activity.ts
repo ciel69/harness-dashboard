@@ -243,7 +243,29 @@ export function monthNames(locale: string): string[] {
 const DEFAULT_CELL_SIZE = 9;
 
 /** The month row's size where there is room for all twelve names. */
-export const DEFAULT_MONTH_LABEL_PX = 10;
+export const DEFAULT_MONTH_LABEL_PX = 11;
+
+/** The design's cap for the widest row: 53 × 16 already fits, and a larger cell
+ * would make the year look sparse rather than big. */
+export const CALENDAR_MAX_CELL_PX = 16;
+/** The smallest cell worth drawing. */
+const CALENDAR_MIN_CELL_PX = 4;
+/** The gap between two cells: 3 px where a cell can give it, a hairline where
+ * the row is narrow enough that 3 px would eat the cell itself. */
+const WIDE_GAP_FROM_PX = 10;
+const WIDE_GAP_PX = 1.5;
+const NARROW_GAP_PX = 0.5;
+/** A year is fifty-three week columns and seven weekday rows, and twelve month
+ * anchors along the top. */
+const CALENDAR_WEEKS = 53;
+const CALENDAR_ROWS = 7;
+const CALENDAR_MONTHS = 12;
+/** The month row above the grid, the breath under it, and the legend line. */
+const MONTH_BAND_PX = 20;
+const LEGEND_GAP_PX = 10;
+const LEGEND_BAND_PX = 20;
+/** px of text width one point of the month font occupies, measured. */
+const MONTH_PX_PER_POINT = 3.4;
 
 /**
  * How the calendar is laid out inside its box, measured by the component.
@@ -253,23 +275,70 @@ export const DEFAULT_MONTH_LABEL_PX = 10;
  * guessed at the panel's width would be wrong in both places.
  */
 export interface ActivityGeometry {
-  /** Cell edge in px - square by construction, ~9 at 1440 and ~5 at 390. */
+  /** Cell edge in px - square by construction, capped at 16. */
   cellSize: number;
+  /** Half the gap between two cells: the cell's own border, in px. */
+  cellGap: number;
   /** Draw every `monthStep`-th month name, so neighbours never collide. */
   monthStep: number;
   /** The grid's top offset: clears the month row, centres what is left. */
   top: number;
   /** The month row's font size, in px. */
   monthLabelSize: number;
+  /** The grid's left offset: the weekday column plus the centring slack. */
+  left: number;
 }
 
 /** The geometry a caller that measures nothing gets (tests, first paint). */
 export const DEFAULT_GEOMETRY: ActivityGeometry = {
   cellSize: DEFAULT_CELL_SIZE,
+  cellGap: 1,
   monthStep: 1,
   top: 26,
   monthLabelSize: DEFAULT_MONTH_LABEL_PX,
+  left: CALENDAR_LEFT,
 };
+
+/**
+ * The calendar's geometry for a row of `width` px.
+ *
+ * A year is fifty-three week columns, so the cell is what the row can give:
+ * `pitch = width / 53`, then `cell = pitch - 2·gap`, capped at 16. The gap is
+ * subtracted rather than ignored because ECharts draws a cell's border *outside*
+ * its `cellSize` - a 16 px cell with a 1.5 px border costs 19 px of the row.
+ *
+ * What is left over is split evenly, so the grid sits centred instead of
+ * stretched or flush left, and the month names are stepped (never shrunk) to
+ * whatever the resulting columns carry.
+ */
+export function calendarGeometryOf(width: number): ActivityGeometry {
+  const usable = Math.max(0, width - CALENDAR_LEFT - CALENDAR_RIGHT);
+  const pitch = Math.floor(usable / CALENDAR_WEEKS);
+  const cellGap = pitch >= WIDE_GAP_FROM_PX ? WIDE_GAP_PX : NARROW_GAP_PX;
+  const cellSize = Math.max(
+    CALENDAR_MIN_CELL_PX,
+    Math.min(CALENDAR_MAX_CELL_PX, pitch - Math.round(cellGap * 2)),
+  );
+  const gridWidth = CALENDAR_WEEKS * (cellSize + cellGap * 2);
+  const left = CALENDAR_LEFT + Math.max(0, Math.round((usable - gridWidth) / 2));
+
+  const monthLabelSize = DEFAULT_MONTH_LABEL_PX;
+  const monthSpacing = gridWidth / CALENDAR_MONTHS;
+  const labelWidth = monthLabelSize * MONTH_PX_PER_POINT;
+  const monthStep = Math.max(1, Math.ceil((labelWidth * 1.15) / monthSpacing));
+
+  return { cellSize, cellGap, monthStep, top: MONTH_BAND_PX, monthLabelSize, left };
+}
+
+/** The box the calendar needs - the month row, seven rows, a breath, the legend. */
+export function calendarChartHeight(geometry: ActivityGeometry): number {
+  return calendarLegendTop(geometry) + LEGEND_BAND_PX;
+}
+
+/** Where the legend's top edge sits, from the same geometry. */
+export function calendarLegendTop(geometry: ActivityGeometry): number {
+  return MONTH_BAND_PX + CALENDAR_ROWS * (geometry.cellSize + geometry.cellGap * 2) + LEGEND_GAP_PX;
+}
 
 /**
  * The calendar option over the activity days.
@@ -403,15 +472,15 @@ export function toActivityOption(
       // ran into "РёСЋвЂ¦" at the boundary, five month labels outside the host).
       // `left: 34` clears the weekday column; `right: 8` keeps the final month
       // label inside the panel. `top: 26` clears the month row.
-      // `CALENDAR_LEFT` clears the weekday column, `CALENDAR_RIGHT` keeps the
-      // final month label inside the panel; `top` comes from the component,
-      // which centres the grid in the box after the month row.
-      left: CALENDAR_LEFT,
+      // `left` comes from the component (the weekday column plus whatever
+      // centring the cells leave), `right` keeps the final month label inside
+      // the panel; `top` centres the grid in the box after the month row.
+      left: geometry.left,
       right: CALENDAR_RIGHT,
       top: geometry.top,
       cellSize: geometry.cellSize,
       splitLine: { show: false },
-      itemStyle: { color: "rgba(0, 0, 0, 0)", borderColor: CELL_BORDER, borderWidth: 1 },
+      itemStyle: { color: "rgba(0, 0, 0, 0)", borderColor: CELL_BORDER, borderWidth: geometry.cellGap },
       // The border in the page's own background color is the gap the legacy
       // grid drew between cells: contiguous ECharts cells read as one block
       // without it.

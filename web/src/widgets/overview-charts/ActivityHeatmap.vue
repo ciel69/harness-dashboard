@@ -11,7 +11,7 @@
   same as a data change does.
 -->
 <template>
-  <section class="panel heatmap-panel" data-widget="activity">
+  <section class="panel heatmap-panel" data-widget="activity" :style="{ '--chart-height': `${chartHeight}px` }">
     <header class="panel-head">
       <h2>{{ titleText }}</h2>
       <div class="seg" role="group" :aria-label="t('heat.toggleMetric')">
@@ -49,7 +49,7 @@
       <p
         v-if="chartOption !== null"
         class="heat-legend"
-        :style="{ top: `${legendTop}px`, left: `${CALENDAR_LEFT}px` }"
+        :style="{ top: `${legendTop}px`, left: `${geometry.left}px` }"
         data-heat-legend
       >
         <span class="heat-legend-label">{{ t("heat.legendLess") }}</span>
@@ -72,10 +72,10 @@ import { BaseChart, type ChartSize } from "@/shared/ui/chart";
 
 import {
   activityTitleOf,
-  CALENDAR_LEFT,
-  CALENDAR_RIGHT,
+  calendarChartHeight,
+  calendarGeometryOf,
+  calendarLegendTop,
   DEFAULT_GEOMETRY,
-  DEFAULT_MONTH_LABEL_PX,
   HEAT_STEPS,
   toActivityOption,
   type ActivityGeometry,
@@ -160,58 +160,22 @@ const texts = computed<ActivityTexts>(() => ({
 }));
 
 /**
- * The calendar's geometry, from the panel's own box.
+ * The calendar's geometry, measured here and computed in the model.
  *
- * A year is fifty-three week columns, so the cell size is whatever the panel
- * can give: ~9 px in a five-column panel at 1440 and ~5 px at 390, never more
- * than 14 (a 14 px year needs 742 px plus the weekday column - wider than this
- * panel has ever been). Cells stay square because ECharts takes one number.
- *
- * The month row is fixed-size and *stepped* instead of shrunk: at 1440 every
- * name fits over its own column, at 390 every second one does (Jan, Mar, May…),
- * and each kept name still sits on its month's first week column. The step is
- * what the old code did with a 6 px font - which is why the row read as one
- * grey word.
+ * A year is fifty-three week columns, so the cell is whatever the row can give,
+ * capped at 16 px: at the full-width band that is 16 px with a 3 px gap, at 390
+ * it is 4 px with a 1 px gap. `calendarGeometryOf` owns that arithmetic (and its
+ * tests); this file only measures the box and applies the result.
  */
 const chartHost = ref<HTMLElement | null>(null);
 const geometry = ref<ActivityGeometry>(DEFAULT_GEOMETRY);
-
-/** The weekday column plus the right gutter the option itself reserves. */
-const CALENDAR_CHROME_PX = CALENDAR_LEFT + CALENDAR_RIGHT;
-/** A year is fifty-three week columns, whatever the block's window. */
-const CALENDAR_WEEKS = 53;
-/** The grid is seven weekday rows. */
-const CALENDAR_ROWS = 7;
-/** px of text width one point of the month font occupies, measured. */
-const MONTH_PX_PER_POINT = 3.4;
-/** Twelve month anchors a year. */
-const MONTHS_PER_YEAR = 12;
-/** The smallest cell worth drawing, and the largest a panel can use. */
-const MIN_CELL_PX = 4;
-const MAX_CELL_PX = 14;
 
 function fitCalendar(): void {
   const host = chartHost.value;
   if (host === null) return;
   const width = host.clientWidth;
-  const height = host.clientHeight;
   if (width <= 0) return;
-
-  const usable = width - CALENDAR_CHROME_PX;
-  const cellSize = Math.max(MIN_CELL_PX, Math.min(MAX_CELL_PX, Math.floor(usable / CALENDAR_WEEKS)));
-
-  const monthLabelSize = DEFAULT_MONTH_LABEL_PX;
-  const monthSpacing = usable / MONTHS_PER_YEAR;
-  const labelWidth = monthLabelSize * MONTH_PX_PER_POINT;
-  const monthStep = Math.max(1, Math.ceil((labelWidth * 1.15) / monthSpacing));
-
-  // Centre what the cells leave: seven square rows under the month row, and the
-  // rest of the box split above and below, so the grid does not hang from the
-  // top of a 220 px band.
-  const grid = cellSize * CALENDAR_ROWS;
-  const top = height > 0 ? Math.max(monthLabelSize + 8, Math.round((height - grid) / 2)) : DEFAULT_GEOMETRY.top;
-
-  geometry.value = { cellSize, monthStep, top, monthLabelSize };
+  geometry.value = calendarGeometryOf(width);
 }
 
 let labelObserver: ResizeObserver | null = null;
@@ -240,8 +204,9 @@ const chartOption = computed(() =>
   ),
 );
 
-/** The legend's top: the last cell row plus a breath, in the chart's own box. */
-const legendTop = computed(() => geometry.value.top + geometry.value.cellSize * CALENDAR_ROWS + 10);
+/** The legend's top, and the box's height: both come from the same geometry. */
+const legendTop = computed(() => calendarLegendTop(geometry.value));
+const chartHeight = computed(() => calendarChartHeight(geometry.value));
 
 /** The panel's own headline: the year's counts, or the plain title without data. */
 const titleText = computed(() => {

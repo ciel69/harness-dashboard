@@ -216,6 +216,10 @@ export function toSpendOption(
     type: "bar",
     stack: "spend",
     barWidth: "55%",
+    // At a full-width band the category pitch is ~80 px; a percentage width
+    // alone would turn each day into a slab, so the bar keeps its own cap and
+    // the gaps grow instead.
+    barMaxWidth: 30,
     // The 1 px gap between neighbouring parts is the panel showing through, so
     // the boundary reads even where two ramp steps come close. No gradient on a
     // bar: the area gradient belongs to line charts only.
@@ -230,6 +234,7 @@ export function toSpendOption(
     name: texts.notMeasured,
     type: "bar",
     barWidth: "55%",
+    barMaxWidth: 30,
     barMinHeight: 2,
     silent: false,
     itemStyle: {

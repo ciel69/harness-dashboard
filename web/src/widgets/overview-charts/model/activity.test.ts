@@ -6,6 +6,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CALENDAR_LEFT,
+  CALENDAR_RIGHT,
+  calendarChartHeight,
+  calendarGeometryOf,
+  calendarLegendTop,
   DEFAULT_GEOMETRY,
   DEFAULT_MONTH_LABEL_PX,
   EMPTY_FILL,
@@ -97,6 +102,37 @@ describe("activityTitleOf", () => {
     expect(activityTitleOf(daysOnly)).toMatchObject({ days: 1, actions: 2 });
     expect(activityTitleOf(undefined)).toBeNull();
     expect(activityTitleOf({ year: { days: [] }, days: [] })).toBeNull();
+  });
+});
+
+describe("calendarGeometryOf", () => {
+  it("caps the cell at 16 px and centres what the row leaves", () => {
+    // The full-width band: 1126 px of host, 32 px of gutter, 53 weeks.
+    const wide = calendarGeometryOf(1126);
+    expect(wide.cellSize).toBe(16);
+    // 3 px between cells (the border is drawn outside `cellSize`).
+    expect(wide.cellGap).toBe(1.5);
+    // 53 x (16 + 3) = 1007 px of grid, so 43 px of slack on each side.
+    expect(wide.left).toBe(CALENDAR_LEFT + 44);
+    // All twelve month names fit 240 px apart.
+    expect(wide.monthStep).toBe(1);
+    expect(wide.monthLabelSize).toBe(DEFAULT_MONTH_LABEL_PX);
+  });
+
+  it("shrinks the gap and the cell in a 390 px row, and steps the months", () => {
+    const narrow = calendarGeometryOf(324);
+    expect(narrow.cellSize).toBe(4);
+    expect(narrow.cellGap).toBe(0.5);
+    // 53 x 5 = 265 px - still inside the 292 px the row gives.
+    expect(53 * (narrow.cellSize + narrow.cellGap * 2)).toBeLessThanOrEqual(324 - CALENDAR_LEFT - CALENDAR_RIGHT);
+    expect(narrow.monthStep).toBe(2);
+  });
+
+  it("derives the box height from the cells, so the band never holds a void", () => {
+    expect(calendarChartHeight(calendarGeometryOf(1126))).toBe(183);
+    expect(calendarChartHeight(calendarGeometryOf(324))).toBe(85);
+    // The legend sits just under the last row of the same geometry.
+    expect(calendarLegendTop(calendarGeometryOf(1126))).toBe(163);
   });
 });
 

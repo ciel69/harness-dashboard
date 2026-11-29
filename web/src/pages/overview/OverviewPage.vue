@@ -132,7 +132,9 @@
       </EmptyState>
     </div>
 
-    <!-- 5. Spend and activity. -->
+    <!-- 5. Spend, then the year. Both take the full twelve columns: a year is
+         fifty-three week columns, and a five-column slot squeezed them to 7 px,
+         which read as a strip rather than a calendar. -->
     <div class="overview__split">
       <div class="overview__chart" data-overview-panel="spend">
         <SpendChart />
@@ -1171,12 +1173,12 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
 .overview__pair .overview__chart {
   --chart-height: 200px;
 }
-.overview__split > .overview__chart:first-child {
-  grid-column: span 7;
-}
 
-.overview__split > .overview__chart:last-child {
-  grid-column: span 5;
+/* Both bands take the whole row: the spend chart first, the year under it. The
+ * activity panel computes its own box height from its cells (see the widget), so
+ * it overrides the 220 px above on its own root. */
+.overview__split > .overview__chart {
+  grid-column: span 12;
 }
 
 .overview__pair > .overview__chart {
