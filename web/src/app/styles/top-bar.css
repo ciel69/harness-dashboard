@@ -4,9 +4,10 @@
  * in one grid row, and an indicator that is a dot, a word and a moment - the
  * word is what carries the meaning, the dot only reinforces it.
  *
- * The dot's colour is the state's own token (`--pos`, `--warn`, `--neg`,
- * `--dim`) and nothing else here is coloured: the header must not compete with
- * the page below it.
+ * The bar sits at elevation 0,5: `--bg-rail`, a 1 px bottom hairline and no
+ * shadow at all, because the field's light comes from above and a floating
+ * header would block it. The dot's colour is the state's own token (`--pos`,
+ * `--warn`, `--neg`, `--dim`) and nothing else here is coloured.
  */
 
 .top-bar {
@@ -19,8 +20,9 @@
   align-items: center;
   height: var(--top-bar-h);
   padding: 0 var(--space-6);
-  background: var(--bg);
+  background: var(--bg-rail);
   border-bottom: 1px solid var(--line);
+  box-shadow: none;
 }
 
 .top-bar__title { min-width: 0; }
@@ -86,12 +88,12 @@
 .freshness[data-freshness="live"] .freshness__text { color: var(--muted); }
 
 /* cache: the warning colour, and the age is the thing to read */
-.freshness[data-freshness="cache"] { border-color: rgba(245, 165, 36, .34); }
+.freshness[data-freshness="cache"] { border-color: color-mix(in srgb, var(--warn) 34%, transparent); }
 .freshness[data-freshness="cache"] .freshness__dot { background: var(--warn); }
 .freshness[data-freshness="cache"] .freshness__text { color: var(--ink); }
 
 /* offline: the failure colour, said in words as well */
-.freshness[data-freshness="offline"] { border-color: rgba(255, 123, 123, .38); }
+.freshness[data-freshness="offline"] { border-color: color-mix(in srgb, var(--neg) 38%, transparent); }
 .freshness[data-freshness="offline"] .freshness__dot { background: var(--neg); }
 .freshness[data-freshness="offline"] .freshness__text { color: var(--ink); }
 

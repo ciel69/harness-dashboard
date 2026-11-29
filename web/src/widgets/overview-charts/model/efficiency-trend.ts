@@ -1,36 +1,39 @@
-// Option builder and stats for the efficiency trend (frontend-vue item 19).
+// Option builder, stats and the direction measure for the efficiency panel
+// (frontend-vue item 19, redesign-overview "Секция 4").
 //
-// The reading is the server's own (`summary.efficiency.trend`): segments the
-// server already split by rubric version, a break date it names itself, and
-// nothing the client joins across - two rubrics are not one curve, so the
-// client draws each segment as its own series and never computes a difference
-// over the break (the legacy `efficiencyTrend()` rules, kept).
+// **Two sources, one panel.** The rubric reading (`summary.efficiency.trend`,
+// segments the server already split by rubric version) is the source the panel
+// prefers, and nothing produces it yet. Until something does, the panel reads
+// the daily series the payload actually carries - `summary.days[].eff`, five
+// measured days of a fourteen-day window on the golden board - so the curve,
+// the median line and the direction chip have something to say today. When
+// `summary.efficiency` starts arriving the panel switches to it on its own; the
+// daily series then stays as the fallback for a payload without the block. One
+// switch, not a redesign: `trendViewOf` is the only place that decides.
 //
-// A block that is absent - or present without a `trend` - is the empty chart
-// state, never a fallback series (Requirement 9.7: the trend reads the block,
-// and an older server without it shows the sentence, not a curve of a rubric
-// the payload never named).
+// **The axis is the drawn days.** A day with no value is not a category: a gap
+// must break the line, never stretch it, and `connectNulls: false` keeps that
+// rule from the foundation. On the day series that means five dated categories
+// rather than fourteen calendar ones, so the labels say which days the curve is
+// made of. The rubric path keeps every date its segments name, nulls included,
+// because there a gap inside a segment is a real absence.
 //
-// The stats row under the chart is the legacy `renderEfficiency` block: median
-// and last over the day-level `eff` series, the rework share, the per-merge
-// bill and the price coverage. They do not depend on the trend block, so a
-// payload without `summary.efficiency` keeps them alive next to an empty
-// chart.
+// **Median and direction read the same points.** Both are computed from the
+// drawn points of the visible window of the current series (`windowPointsOf`),
+// so the dashed line, its label and the chip cannot disagree with each other.
+// The median is the middle of that window, not of the whole history: change the
+// range and the reference moves with it.
+//
+// The five statistics under the chart are the legacy `renderEfficiency` block:
+// median and last over the day-level `eff` series, the rework share, the
+// per-merge bill and the price coverage. They do not depend on either series
+// source, so a panel without a curve still answers.
 
 import { compactNum, int, money, num } from "@/shared/lib";
 import { esc } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 
-import { chartMotion, spendDaysOf } from "./spend";
-
-/** The chart's drawing colors, as hex from the page tokens. */
-const LINE_COLOR = "#4db3ff"; // var(--accent)
-const POS_COLOR = "#5fd38d"; // var(--pos)
-const NEG_COLOR = "#ff7b7b"; // var(--neg)
-const BREAK_COLOR = "#f5a524"; // var(--warn)
-const AXIS_COLOR = "#93a4b8"; // var(--muted)
-const GRID_COLOR = "#223142"; // var(--line)
-const MEDIAN_COLOR = "#e8eef4"; // var(--text)
+import { chartMotion, INK, spendDaysOf, TOOLTIP_CSS } from "./spend";
 
 const DASH = "\u2014";
 
@@ -67,8 +70,7 @@ export interface TrendFact {
 /**
  * The day-level efficiency series, ported from `efficiencyDays()`: the spend
  * chart's own dates as the axis, each carrying the day's `eff` when the
- * summary has one, and `null` for a gap. The two charts therefore share one
- * day axis - and one cursor group.
+ * summary has one, and `null` for a gap.
  */
 export interface EffDay {
   start: string;
@@ -132,7 +134,7 @@ export function efficiencyDaysOf(spend: unknown, summaryDays: unknown): EffDay[]
   return spendDates.map((date) => ({ start: date, eff: effByDate.get(date) ?? null }));
 }
 
-/** The trend the server split, as the chart reads it. */
+/** The trend the server split by rubric version, as the chart reads it. */
 export interface TrendReading {
   /** The rubric the last segment was scored by - the badge at the value. */
   version: string;
@@ -151,8 +153,8 @@ export interface TrendReading {
  * Reads `summary.efficiency` into the chart's reading.
  *
  * Returns `null` for an absent block, a block without a `trend`, or a `trend`
- * without segments: all three are "the payload named no curve", which is the
- * empty chart state (never an exception, Requirement 9.7).
+ * without segments: all three are "the payload named no curve" (Requirement
+ * 9.7), and the panel falls through to the daily series.
  */
 export function efficiencyReadingOf(efficiency: unknown): TrendReading | null {
   if (efficiency === null || typeof efficiency !== "object") return null;
@@ -193,19 +195,177 @@ export function efficiencyReadingOf(efficiency: unknown): TrendReading | null {
   };
 }
 
-/** The median over every segment point the reading carries, drawable ones only. */
-export function trendMedianOf(reading: TrendReading): number | null {
-  const values = reading.segments
-    .flatMap((segment) => segment.points)
-    .map((point) => point.value)
-    .filter((value): value is number => value !== null);
-  return medianOf(values);
+/** One drawn line of the panel: a rubric segment, or the whole day series. */
+export interface TrendSeries {
+  /** The legend caption; empty for the day series, which needs no legend. */
+  name: string;
+  /** The rubric version the points were scored by; null on the day series. */
+  version: string | null;
+  points: Array<{ date: string; value: number | null }>;
+}
+
+/** What the panel draws, whichever source it came from. */
+export interface TrendView {
+  series: TrendSeries[];
+  /** The visible window, in order: one category per date the series names. */
+  axis: string[];
+  /** Where the series came from - the panel's own badge reads it. */
+  source: "rubric" | "days";
+  /** The `v1 -> v2` switch the payload named, and where its seam is drawn. */
+  break: string | null;
+  boundary: string | null;
+}
+
+/**
+ * The view the panel draws: the rubric reading when the payload carries one,
+ * the daily series otherwise (see the header). Returns `null` when neither
+ * source names a single drawable day - that is the empty panel, never a curve
+ * invented from nothing.
+ */
+export function trendViewOf(efficiency: unknown, spend: unknown, summaryDays: unknown): TrendView | null {
+  const reading = efficiencyReadingOf(efficiency);
+  if (reading !== null) {
+    const axis: string[] = [];
+    for (const segment of reading.segments) {
+      for (const point of segment.points) {
+        if (!axis.includes(point.date)) axis.push(point.date);
+      }
+    }
+    const series = reading.segments.map((segment) => ({
+      name: segment.version,
+      version: segment.version,
+      points: segment.points.map((point) => ({ date: point.date, value: point.value })),
+    }));
+    return { series, axis, source: "rubric", break: reading.break, boundary: reading.boundary };
+  }
+
+  const days = efficiencyDaysOf(spend, summaryDays).filter((day) => day.eff !== null);
+  if (days.length === 0) return null;
+  return {
+    series: [
+      {
+        name: "",
+        version: null,
+        points: days.map((day) => ({ date: day.start, value: day.eff })),
+      },
+    ],
+    axis: days.map((day) => day.start),
+    source: "days",
+    break: null,
+    boundary: null,
+  };
+}
+
+/** One value of the current series, with its place in the window and in time. */
+export interface WindowPoint {
+  /** The day's ordinal among the axis categories - the order the chart draws. */
+  position: number;
+  /** Days since the window's first drawn day - what the slope is measured per. */
+  day: number;
+  date: string;
+  value: number;
+}
+
+/** "2026-11-07" as milliseconds, or null when the date does not read. */
+function dayStamp(date: string): number | null {
+  const stamp = Date.parse(`${date}T00:00:00Z`);
+  return Number.isFinite(stamp) ? stamp : null;
+}
+
+/**
+ * The drawn points of the current series, in the window's own order.
+ *
+ * "Current" is the last segment: two rubrics are not one curve, so a median or
+ * a slope gathered across a `v1 -> v2` seam would measure the ruler's change
+ * rather than the work. On the day series there is one segment and this is all
+ * of it.
+ *
+ * `day` is the distance in calendar days from the first drawn point, not the
+ * position among the drawn points: five measured days spread over thirteen
+ * calendar days are thirteen days apart, and reading them as five adjacent
+ * categories would inflate a slope roughly threefold. `position` keeps the
+ * drawing order, which is all the chart needs.
+ */
+export function windowPointsOf(view: TrendView): WindowPoint[] {
+  const series = view.series[view.series.length - 1];
+  if (series === undefined) return [];
+  const order = new Map(view.axis.map((date, index) => [date, index] as const));
+  const drawn: Array<{ position: number; date: string; value: number }> = [];
+  for (const point of series.points) {
+    const position = order.get(point.date);
+    if (position === undefined || point.value === null) continue;
+    drawn.push({ position, date: point.date, value: point.value });
+  }
+  drawn.sort((left, right) => left.position - right.position);
+
+  const first = drawn.length > 0 ? dayStamp(drawn[0].date) : null;
+  return drawn.map((point, index) => {
+    const stamp = dayStamp(point.date);
+    const day = first === null || stamp === null ? index : Math.round((stamp - first) / 86_400_000);
+    return { ...point, day };
+  });
+}
+
+/** The median of the window's drawn points, or null with nothing to measure. */
+export function windowMedianOf(view: TrendView): number | null {
+  return medianOf(windowPointsOf(view).map((point) => point.value));
+}
+
+/**
+ * The slope a direction is read from: index points per calendar day, by least
+ * squares over the window's drawn points.
+ *
+ * The last point alone is a bad measure of direction - it jumps - while a fit
+ * over the whole window survives an outlier at its edge.
+ */
+export function slopeOf(points: readonly WindowPoint[]): number | null {
+  if (points.length < 2) return null;
+  const meanDay = points.reduce((sum, point) => sum + point.day, 0) / points.length;
+  const meanValue = points.reduce((sum, point) => sum + point.value, 0) / points.length;
+  let covariance = 0;
+  let variance = 0;
+  for (const point of points) {
+    covariance += (point.day - meanDay) * (point.value - meanValue);
+    variance += (point.day - meanDay) ** 2;
+  }
+  return variance === 0 ? null : covariance / variance;
+}
+
+/** The smallest slope that reads as a change rather than a flat line. */
+export const FLAT_THRESHOLD = 0.6;
+
+/** The fewest points a slope can be called a trend from. */
+export const MIN_DIRECTION_POINTS = 3;
+
+/** Which way the window is going, and by how much per day. */
+export interface TrendDirection {
+  dir: "up" | "down" | "flat";
+  /** The signed slope, in index points per day. */
+  slope: number;
+  /** How many days carried a value - the window the chip describes. */
+  days: number;
+}
+
+/**
+ * The window's direction, or `null` when it cannot be called one: two points
+ * are not a trend, and drawing an arrow from them would state a fact the data
+ * does not hold. `abs(slope) < FLAT_THRESHOLD` is "flat" - the band a reader
+ * cannot tell from a horizontal line.
+ */
+export function directionOf(points: readonly WindowPoint[]): TrendDirection | null {
+  if (points.length < MIN_DIRECTION_POINTS) return null;
+  const slope = slopeOf(points);
+  if (slope === null) return null;
+  const dir = Math.abs(slope) < FLAT_THRESHOLD ? "flat" : slope > 0 ? "up" : "down";
+  return { dir, slope, days: points.length };
 }
 
 /** The sentences and the labeler the tooltip prints, resolved by the component. */
 export interface TrendTexts {
   breakLabel: string;
   verTip: (version: string) => string;
+  /** The dashed reference line's own caption, e.g. `median 71%`. */
+  medianLine: (value: string) => string;
   detailMerged: string;
   detailRework: string;
   detailUnder30: string;
@@ -229,28 +389,32 @@ function orDash(value: string): string {
 }
 
 /**
- * The trend option: one line series per server segment (never joined across
- * the break or a gap), the median as a dashed line, and the break seam drawn
- * only when the payload names one (`break !== null`).
+ * The trend option: one line per series (never joined across the break or a
+ * gap), the window's median as a dashed reference, and the break seam drawn
+ * only when the payload names a break inside the axis.
  *
- * `axis` is the shared day axis (`efficiencyDaysOf`), so the cursor group the
- * page hands to `BaseChart` moves the spend chart and this one together.
+ * Every line is smoothed with `smoothMonotone: 'x'` - a monotone cubic fit
+ * cannot rise above the larger of two neighbouring points or fall below the
+ * smaller, so the curve never claims a month that did not happen (foundation,
+ * "Сглаживание линий"). `smooth: true` is banned for exactly that reason: it
+ * means 0.5 and overshoots.
  *
  * Returns `null` when fewer than two drawable points exist - the caller shows
  * the "not enough days" sentence rather than a single floating point.
  */
 export function toTrendOption(
-  reading: TrendReading,
-  axis: readonly string[],
+  view: TrendView,
   facts: ReadonlyMap<string, TrendFact>,
   texts: TrendTexts,
   reducedMotion = false,
 ): EChartsOption | null {
-  const points = reading.segments.flatMap((segment) => segment.points);
-  const drawable = points.filter((point) => point.value !== null);
+  const drawable = view.series
+    .flatMap((series) => series.points)
+    .filter((point) => point.value !== null);
   if (drawable.length < 2) return null;
 
-  const median = trendMedianOf(reading);
+  const window = windowPointsOf(view);
+  const median = medianOf(window.map((point) => point.value));
   const values = drawable.map((point) => point.value as number);
 
   /* The 45-75 band on a 0-100 axis is a straight line; the window is padded
@@ -264,42 +428,66 @@ export function toTrendOption(
     hi = Math.min(100, lo + 30);
   }
 
-  const byDate = new Map(reading.segments.flatMap((segment) => segment.points.map((point) => [point.date, point] as const)));
+  const byDate = new Map(
+    view.series.flatMap((series) =>
+      series.points.map((point) => [point.date, { value: point.value, version: series.version }] as const),
+    ),
+  );
+  const lastDate = drawable[drawable.length - 1].date;
 
   /** The point at an axis date, or null: a gap breaks the line, never joins it. */
-  const pointAt = (segment: TrendReading["segments"][number], date: string) =>
-    segment.points.find((point) => point.date === date && point.value !== null) ?? null;
+  const pointAt = (series: TrendSeries, date: string) =>
+    series.points.find((point) => point.date === date && point.value !== null) ?? null;
 
-  const series = reading.segments.map((segment) => ({
-    name: segment.version,
+  const series = view.series.map((entry) => ({
+    name: entry.name,
     type: "line" as const,
     connectNulls: false,
+    // A marker on every day turns a 40-day line into a dotted one; above that
+    // the markers are only shown under the cursor.
+    showSymbol: entry.points.length <= 40,
     symbol: "circle",
     symbolSize: 5,
-    lineStyle: { color: LINE_COLOR, width: 2, opacity: 0.75 },
-    itemStyle: { color: LINE_COLOR },
-    data: axis.map((date) => {
-      const point = pointAt(segment, date);
+    smooth: 0.35,
+    smoothMonotone: "x" as const,
+    emphasis: { scale: false },
+    lineStyle: {
+      color: INK.accent,
+      width: 2,
+      shadowBlur: 14,
+      shadowColor: INK.glow,
+    },
+    itemStyle: { color: INK.accent, borderColor: INK.panel, borderWidth: 1 },
+    data: view.axis.map((date) => {
+      const point = pointAt(entry, date);
       if (point === null || point.value === null) return null;
       const fact = facts.get(date);
+      // The value owns the status ink, the series owns the line (foundation,
+      // "Чернила графиков", пункт 2): a day above the median is green, a day
+      // under it is red, and the line between them stays the chart's own colour.
       const good = median !== null && point.value >= median;
       const data: Record<string, unknown> = {
         value: point.value,
-        version: point.version,
+        version: entry.version,
         date,
-        itemStyle: { color: good ? POS_COLOR : NEG_COLOR },
+        itemStyle: { color: good ? INK.pos : INK.neg },
         fact: fact === undefined ? null : fact,
       };
-      // The last drawable point of all: a ring and its percentage, so the
-      // eye lands on where the series stands today.
-      const isLast = point.date === drawable[drawable.length - 1].date;
-      if (isLast) {
+      // The last drawable day of all: a ring and its plate, so the eye lands on
+      // where the series stands today. The plate is the one filled accent mark
+      // this chart owns.
+      if (date === lastDate) {
         data["symbolSize"] = 7;
         data["label"] = {
           show: true,
           position: "top",
-          color: LINE_COLOR,
+          distance: 6,
+          color: INK.panel,
+          backgroundColor: INK.accent,
+          borderRadius: 4,
+          padding: [2, 5],
           fontSize: 10,
+          fontWeight: 600,
           formatter: `${num(point.value, 0)}%`,
         };
       }
@@ -313,18 +501,31 @@ export function toTrendOption(
       yAxis: median,
       silent: true,
       symbol: "none",
-      lineStyle: { color: MEDIAN_COLOR, opacity: 0.45, type: "dashed", width: 1 },
-      label: { show: false },
+      lineStyle: { color: INK.gray, opacity: 1, type: [5, 4], width: 1 },
+      label: {
+        show: true,
+        position: "insideEndTop",
+        color: INK.gray,
+        fontSize: 10,
+        // A plate in the panel's own fill, so the dashes never run through the
+        // word: at a phone width the curve swings across the reference's right
+        // end, and a label printed straight over it reads as part of the line.
+        backgroundColor: INK.panel,
+        padding: [2, 4],
+        borderRadius: 3,
+        formatter: texts.medianLine(num(median, 0)),
+      },
     });
   }
-  const crossed = reading.break !== null && reading.boundary !== null && axis.includes(reading.boundary);
+  const crossed =
+    view.break !== null && view.boundary !== null && view.axis.includes(view.boundary);
   if (crossed) {
     markLines.push({
-      xAxis: reading.boundary,
+      xAxis: view.boundary,
       silent: true,
       symbol: "none",
-      lineStyle: { color: BREAK_COLOR, opacity: 0.9, type: "dashed", width: 1.2 },
-      label: { show: true, position: "end", color: BREAK_COLOR, fontSize: 10, formatter: texts.breakLabel },
+      lineStyle: { color: INK.gray, opacity: 1, type: [5, 4], width: 1 },
+      label: { show: true, position: "end", color: INK.gray, fontSize: 10, formatter: texts.breakLabel },
     });
   }
   if (markLines.length > 0) {
@@ -337,9 +538,9 @@ export function toTrendOption(
 
   /** One day's tip: the head with the score and its rubric badge, the delta
    * against the median, and the facts the day carried. */
-  const tipOf = (date: string, point: { value: number | null; version: string } | null, fact: TrendFact | null): string => {
+  const tipOf = (date: string, point: { value: number | null; version: string | null } | null, fact: TrendFact | null): string => {
     const hasPoint = point !== null && point.value !== null;
-    const badge = hasPoint ? badgeOf(point!.version, texts) : "";
+    const badge = hasPoint && point!.version !== null ? badgeOf(point!.version, texts) : "";
     const head = hasPoint ? `${num(point!.value, 1)}%${badge}` : DASH;
     const cells: Array<[string, string]> = [];
     if (!hasPoint) {
@@ -373,48 +574,63 @@ export function toTrendOption(
     return `<div style="display:flex;justify-content:space-between;gap:14px;font-weight:600">${esc(date)}<span>${head}</span></div>${delta}<div style="display:grid;grid-template-columns:auto auto;gap:2px 10px;font-size:11px">${rows}</div>`;
   };
 
+  const named = view.series.filter((entry) => entry.name !== "");
+
   return {
     ...chartMotion(reducedMotion),
     tooltip: {
       trigger: "axis",
-      backgroundColor: "rgba(18, 28, 40, 0.96)",
-      borderColor: GRID_COLOR,
-      textStyle: { color: "#e8eef4", fontSize: 11 },
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
+      extraCssText: TOOLTIP_CSS,
+      axisPointer: {
+        type: "line",
+        lineStyle: { color: INK.pointer, width: 1 },
+      },
       formatter: (params: unknown): string => {
         const list = Array.isArray(params) ? params : [params];
         const first = list[0] as { dataIndex?: number; data?: Record<string, unknown> } | undefined;
         if (first === undefined) return "";
-        const date = axis[first.dataIndex ?? 0] ?? "";
+        const date = view.axis[first.dataIndex ?? 0] ?? "";
         const point = byDate.get(date) ?? null;
         const fact = (first.data?.["fact"] as TrendFact | null | undefined) ?? facts.get(date) ?? null;
         return tipOf(date, point, fact);
       },
     },
-    // Legend in its own band above the plot (see `merged-fix.ts`): the default
-    // vertical centring drops the version labels onto the x-axis row.
-    legend: {
-      data: reading.segments.map((segment) => segment.version),
-      top: 0,
-      left: 0,
-      itemGap: 14,
-      textStyle: { color: AXIS_COLOR, fontSize: 11 },
-      itemWidth: 14,
-      itemHeight: 2,
-    },
-    grid: { left: 42, right: 16, top: 44, bottom: 24 },
+    // The legend appears only when the panel really has two named lines (the
+    // rubric seams). The day series is one unnamed line: a legend for it would
+    // label the only thing on the canvas with its own colour.
+    ...(named.length > 1
+      ? {
+          legend: {
+            // Its own band above the plot (see `merged-fix.ts`): the default
+            // vertical centring drops the version labels onto the x-axis row.
+            data: named.map((entry) => entry.name),
+            top: 0,
+            left: 0,
+            itemGap: 14,
+            textStyle: { color: INK.axisLabel, fontSize: 11 },
+            itemWidth: 14,
+            itemHeight: 2,
+          },
+        }
+      : {}),
+    grid: { left: 42, right: 16, top: named.length > 1 ? 44 : 16, bottom: 24 },
     xAxis: {
       type: "category",
-      data: [...axis],
+      data: [...view.axis],
       boundaryGap: false,
-      axisLine: { lineStyle: { color: GRID_COLOR } },
-      axisLabel: { color: AXIS_COLOR, fontSize: 10.5, formatter: (value: string) => orDash(value.slice(5)) },
+      axisLine: { lineStyle: { color: INK.axisLine } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: string) => orDash(value.slice(5)) },
     },
     yAxis: {
       type: "value",
       min: lo,
       max: hi,
-      splitLine: { lineStyle: { color: GRID_COLOR, type: "dashed" } },
-      axisLabel: { color: AXIS_COLOR, fontSize: 10.5, formatter: (value: number) => `${Math.round(value)}%` },
+      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => `${Math.round(value)}%` },
     },
     series,
   };

@@ -1,33 +1,42 @@
 <!--
-  The efficiency panel (frontend-vue item 19): the trend the server split by
-  rubric version - one line per segment, the median, and the v1 -> v2 seam
-  only when the payload names a break - with the rubric version as a badge at
-  the median value above the chart and in every point's tooltip (Requirement
-  9.2, the one behaviour this port keeps from the removed effmatrix view).
+  The efficiency panel (redesign-overview "Секция 4"): the curve of the window,
+  the window's median as a dashed reference, and a chip that says which way the
+  window is going - three answers on one canvas, because a lime line alone does
+  not say "up" or "down".
 
-  A payload without `summary.efficiency` is the empty chart with its own
-  sentence, never an exception, while the stat row under the chart stays
-  alive: the stats read the day-level series, not the block. Each figure is
-  read through the block whose `carries` names it (`overview.trend` for the
-  days and spend, `overview.kpi` for the rework share, `overview.money` for
-  the per-merge bill), so a block that never arrived dashes its own cells and
-  never blanks a sibling's.
+  **Where the numbers come from.** `summary.efficiency` (the server's
+  rubric-split trend) is preferred and nothing produces it yet, so today the
+  panel reads the daily series the payload carries (`summary.days[].eff`, five
+  measured days of fourteen on the golden board). The switch lives in
+  `model/efficiency-trend.ts`'s `trendViewOf`, so the day it starts arriving the
+  panel moves over without a second edit here.
+
+  **What is read from which block.** Each figure goes through the block whose
+  `carries` names it (`overview.trend` for the days, spend and the trend,
+  `overview.kpi` for the rework share, `overview.money` for the per-merge bill),
+  so a block that never arrived dashes its own cells and never blanks a
+  sibling's.
+
+  **The chip states its window.** "растёт · 4,4 п./день за 5 дн." - the measure,
+  the slope and how many days carried a value, so the reader knows the arrow is
+  a fit over five points and not a claim about the fortnight.
 -->
+
 <template>
   <section class="panel efficiency" data-widget="efficiency">
-    <header class="panel-head">
-      <h2>{{ t("eff.title") }}</h2>
-      <span class="muted mono" data-eff-median>
-        {{ medianText }}
-        <span v-if="reading !== null" class="ver" :title="versionTip">{{ reading.version }}</span>
-      </span>
+    <header class="panel-head efficiency__head">
+      <h2 class="efficiency__title">{{ t("eff.title") }}</h2>
+      <div class="efficiency__ink">
+        <span v-if="direction !== null" class="eff-dir" :data-dir="direction.dir">
+          <span class="eff-dir__arrow" aria-hidden="true">{{ direction.arrow }}</span>
+          <span class="eff-dir__text">{{ direction.text }}</span>
+        </span>
+        <span class="efficiency__ver" data-eff-median>
+          <span v-if="version !== null" class="ver" :title="versionTip">{{ version }}</span>
+        </span>
+      </div>
     </header>
-    <BaseChart
-      :option="chartOption"
-      :empty-text="emptyText"
-      :size="size"
-      :group="DAY_CURSOR_GROUP"
-    />
+    <BaseChart :option="chartOption" :empty-text="emptyText" :size="size" />
     <p class="caption efficiency__caption" :title="t('eff.scaleWeights')">{{ t("eff.scale") }}</p>
     <div class="eff-stats">
       <div v-for="stat in statBoxes" :key="stat.label" class="eff-stat">
@@ -49,14 +58,14 @@ import { t } from "@/shared/i18n";
 import { BaseChart, type ChartSize } from "@/shared/ui/chart";
 
 import {
-  efficiencyDaysOf,
-  efficiencyReadingOf,
+  directionOf,
   efficiencyStatsOf,
   toTrendOption,
   trendFactsOf,
+  trendViewOf,
+  windowPointsOf,
   type TrendTexts,
 } from "./model/efficiency-trend";
-import { DAY_CURSOR_GROUP } from "./model/spend";
 
 /** Fixed chart dimensions for jsdom tests; production follows the layout. */
 export interface EfficiencyTrendProps {
@@ -67,7 +76,7 @@ const props = defineProps<EfficiencyTrendProps>();
 
 const store = useAppState();
 
-/** The block that carries the day axis and the spend days. */
+/** The block that carries the day axis, the spend days and the trend block. */
 const TREND_BLOCK = "overview.trend";
 /** The block that carries `summary.fixShare` (the rework-share stat). */
 const KPI_BLOCK = "overview.kpi";
@@ -84,12 +93,9 @@ function summaryOf(): Record<string, unknown> | null {
 
 /**
  * A `summary` path only when the block whose `carries` names it has arrived
- * (requirement 5.9). The panel draws three blocks' figures: the day axis and
- * spend days (`overview.trend`), the rework share (`overview.kpi`) and the
- * per-merge bill (`overview.money`). Each read goes through its own block, so a
- * missing trend block leaves the spend-derived cells at the dash while the two
- * money cells still answer from the blocks that did arrive - and a missing
- * money block never borrows the trend's number.
+ * (requirement 5.9). The panel draws three blocks' figures: the trend and its
+ * day series (`overview.trend`), the rework share (`overview.kpi`) and the
+ * per-merge bill (`overview.money`).
  */
 function carriedBy(blockId: string, path: string): unknown {
   return store.has([blockId]) ? summaryOf()?.[path] : undefined;
@@ -100,7 +106,15 @@ function reducedMotion(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-const reading = computed(() => efficiencyReadingOf(summaryOf()?.["efficiency"]));
+/** What the panel draws: the rubric reading when it exists, the days otherwise. */
+const view = computed(() =>
+  trendViewOf(
+    carriedBy(TREND_BLOCK, "efficiency"),
+    carriedBy(TREND_BLOCK, "spend"),
+    carriedBy(TREND_BLOCK, "days"),
+  ),
+);
+
 const stats = computed(() =>
   efficiencyStatsOf({
     spend: carriedBy(TREND_BLOCK, "spend"),
@@ -113,13 +127,21 @@ const stats = computed(() =>
 /** The full price of the specs over the merges; the old task-bill figure is not read. */
 const specBudget = computed(() => specBudgetView(carriedBy(BUDGET_BLOCK, "specBudget")));
 
-/** The day axis the trend shares with the spend chart, and the day facts. */
-const axis = computed(() => efficiencyDaysOf(carriedBy(TREND_BLOCK, "spend"), carriedBy(TREND_BLOCK, "days")));
+/** The day facts the tooltip prints. */
 const facts = computed(() => trendFactsOf(carriedBy(TREND_BLOCK, "days")));
+
+/** The rubric version of the current segment - only the rubric source has one. */
+const version = computed(() => {
+  const current = view.value;
+  if (current === null || current.source !== "rubric") return null;
+  return current.series[current.series.length - 1]?.version ?? null;
+});
+const versionTip = computed(() => t("effm.verTip", { version: version.value ?? "" }));
 
 const texts = computed<TrendTexts>(() => ({
   breakLabel: t("eff.breakLabel"),
-  verTip: (version: string) => t("effm.verTip", { version }),
+  verTip: (value: string) => t("effm.verTip", { version: value }),
+  medianLine: (value: string) => t("eff.medianLine", { value }),
   detailMerged: t("eff.detailMerged"),
   detailRework: t("eff.detailRework"),
   detailUnder30: t("eff.detailUnder30"),
@@ -133,66 +155,75 @@ const texts = computed<TrendTexts>(() => ({
 }));
 
 const chartOption = computed(() =>
-  reading.value === null
-    ? null
-    : toTrendOption(
-        reading.value,
-        axis.value.map((day) => day.start),
-        facts.value,
-        texts.value,
-        reducedMotion(),
-      ),
+  view.value === null ? null : toTrendOption(view.value, facts.value, texts.value, reducedMotion()),
 );
 
-/** The median above the chart, with the rubric badge at its side. */
-const medianText = computed(() => t("eff.medianShort", { value: num(stats.value.median, 0) }));
-const versionTip = computed(() => t("effm.verTip", { version: reading.value?.version ?? "" }));
+/**
+ * The direction chip, or nothing.
+ *
+ * Three pieces of evidence, one sentence: the fitted slope over the drawn days
+ * of the window (never the last day's jump), the band that reads as flat, and
+ * the count of days the fit rests on. Fewer than three days is not a trend, so
+ * the chip does not exist - an empty space is more honest than an arrow drawn
+ * from two points.
+ */
+const direction = computed<{ dir: "up" | "down" | "flat"; arrow: string; text: string } | null>(() => {
+  const current = view.value;
+  if (current === null) return null;
+  const found = directionOf(windowPointsOf(current));
+  if (found === null) return null;
+  const key = `eff.dir.${found.dir}` as "eff.dir.up" | "eff.dir.down" | "eff.dir.flat";
+  return {
+    dir: found.dir,
+    arrow: found.dir === "up" ? "\u25b2" : found.dir === "down" ? "\u25bc" : "\u2014",
+    text: t(key, { value: num(Math.abs(found.slope), 1), days: int(found.days) }),
+  };
+});
 
 /**
- * Two different absences, two different sentences: the payload without the
- * block says so, the block whose days are too thin to read says the legacy
- * "fewer than two days" line. Both are the `empty` state - never an axis with
- * a lone point floating on it.
+ * Two different absences, two different sentences: a payload with no series at
+ * all says so, a series too thin to read says the legacy "fewer than two days"
+ * line. Both are the `empty` state - never an axis with a lone point on it.
  */
-const emptyText = computed(() => (reading.value === null ? t("ovw.trend.empty") : t("eff.notEnough")));
+const emptyText = computed(() => (view.value === null ? t("ovw.trend.empty") : t("eff.notEnough")));
 
 /** "tasks 4.00 ₽ (ledger) · credits ... · conductor ..." for the per-merge stat. */
 const perMergeTitle = computed(() => {
-  const view = specBudget.value;
+  const budget = specBudget.value;
   const source = (label: string | null): string => label ?? DASH;
   const parts = t("overview.specBudgetParts", {
-    tasks: money(view.tasksRub),
-    tasksSource: source(view.tasksSource),
-    credits: money(view.creditsRub),
-    creditsSource: source(view.creditsSource),
-    conductor: money(view.conductorRub),
-    conductorSource: source(view.conductorSource),
+    tasks: money(budget.tasksRub),
+    tasksSource: source(budget.tasksSource),
+    credits: money(budget.creditsRub),
+    creditsSource: source(budget.creditsSource),
+    conductor: money(budget.conductorRub),
+    conductorSource: source(budget.conductorSource),
   });
-  return view.perMergeRub === null ? `${t("overview.perMergeSpecUnknown")}\n${parts}` : parts;
+  return budget.perMergeRub === null ? `${t("overview.perMergeSpecUnknown")}\n${parts}` : parts;
 });
 
 /** The five stat boxes under the chart, the legacy rows with their notes. */
 const statBoxes = computed<Array<{ label: string; value: string; note: string; title?: string }>>(() => {
-  const view = stats.value;
-  const deltaSign = view.delta === null || view.delta >= 0 ? "+" : "\u2212";
+  const current = stats.value;
+  const deltaSign = current.delta === null || current.delta >= 0 ? "+" : "\u2212";
   return [
     {
       label: t("eff.statMedian"),
-      value: view.median === null ? DASH : `${num(view.median, 0)}%`,
-      note: t("eff.statMedianNote", { n: view.medianDays }),
+      value: current.median === null ? DASH : `${num(current.median, 0)}%`,
+      note: t("eff.statMedianNote", { n: current.medianDays }),
     },
     {
       label: t("eff.statLast"),
-      value: view.last === null ? DASH : `${num(view.last.eff, 1)}%`,
+      value: current.last === null ? DASH : `${num(current.last.eff, 1)}%`,
       note:
-        view.delta === null
+        current.delta === null
           ? DASH
-          : t("eff.statLastNote", { sign: deltaSign, value: num(Math.abs(view.delta), 1) }),
+          : t("eff.statLastNote", { sign: deltaSign, value: num(Math.abs(current.delta), 1) }),
     },
     {
       label: t("overview.fixShare"),
-      value: view.fixShareValue === null ? DASH : `${num(view.fixShareValue, 0)}%`,
-      note: t("eff.statReworkNote", { limit: num(view.fixShareLimit, 0) }),
+      value: current.fixShareValue === null ? DASH : `${num(current.fixShareValue, 0)}%`,
+      note: t("eff.statReworkNote", { limit: num(current.fixShareLimit, 0) }),
     },
     {
       label: t("eff.statCostPerMerge"),
@@ -202,8 +233,8 @@ const statBoxes = computed<Array<{ label: string; value: string; note: string; t
     },
     {
       label: t("eff.statPriced"),
-      value: view.coveragePct === null ? DASH : `${num(view.coveragePct, 0)}%`,
-      note: t("eff.coverageNote", { priced: int(view.pricedTasks), rows: int(view.tasksWithCostField) }),
+      value: current.coveragePct === null ? DASH : `${num(current.coveragePct, 0)}%`,
+      note: t("eff.coverageNote", { priced: int(current.pricedTasks), rows: int(current.tasksWithCostField) }),
     },
   ];
 });
@@ -215,6 +246,50 @@ const statBoxes = computed<Array<{ label: string; value: string; note: string; t
   flex-direction: column;
   gap: 8px;
 }
+
+.efficiency__head {
+  align-items: baseline;
+}
+
+/* The panel's title is the small uppercase label the rest of the page uses, so
+ * the eye lands on the chip and the figure rather than on the word
+ * "Эффективность" (hierarchy by de-emphasising). */
+.efficiency__title {
+  margin: 0;
+}
+
+.efficiency__ink {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+/* The direction chip: a word, an arrow and the slope. Colour repeats the word
+ * and never replaces it - the arrow is there for a reader who cannot see it. */
+.eff-dir {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--gray);
+  font-size: var(--type-small-size);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.eff-dir[data-dir="up"] { color: var(--pos); }
+.eff-dir[data-dir="down"] { color: var(--neg); }
+
+.eff-dir__arrow { font-size: 10px; }
+
+.eff-dir__text {
+  font-variant-numeric: tabular-nums;
+  /* The word is read as body text, so it stays at the ink colour's contrast:
+   * the tone is on the arrow and on a faint wash, not on 12 px prose. */
+  color: var(--ink);
+}
+
+.efficiency__ver { min-height: 16px; }
 
 .efficiency__caption {
   margin: 0;
@@ -229,6 +304,8 @@ const statBoxes = computed<Array<{ label: string; value: string; note: string; t
   margin-top: 6px;
 }
 
+/* A stat is a recessed box, not a third panel: the hairline is its only
+ * outline and it casts no shadow (design.md, правило 1). */
 .eff-stat {
   background: var(--panel-2);
   border: 1px solid var(--line);
@@ -250,6 +327,7 @@ const statBoxes = computed<Array<{ label: string; value: string; note: string; t
   font-size: 19px;
   margin-top: 2px;
   letter-spacing: -0.01em;
+  color: var(--ink);
 }
 
 .eff-stat .n {

@@ -123,7 +123,7 @@ describe("toSpendOption", () => {
     // A frame, not a column: transparent fill, a border, and the parts' series
     // carry nothing for this day.
     expect(outline.itemStyle?.color).toBe("rgba(0, 0, 0, 0)");
-    expect(outline.itemStyle?.borderColor).toBe("#31445a");
+    expect(outline.itemStyle?.borderColor).toBe("#9ba1a8");
     // Day 2 (unmeasured, total known): the outline stands at the total.
     expect(outline.data[1]).toBeCloseTo(61.6667, 3);
     // Day 1 (measured): the outline series carries nothing.

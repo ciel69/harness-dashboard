@@ -7,6 +7,12 @@
  *
  * The numbers are the design's and are named as tokens where they repeat:
  * rail 224 / 56 / 0, header 64, content 1240, breakpoints 1080 and 640.
+ *
+ * The field is one fixed gradient layer under the whole application
+ * (design.md "Фон приложения - градиент поля"): the shell sits above it at
+ * `z-index: 1`, and every surface that carries text is opaque, so the gradient
+ * is visible only in the gaps - the 16 px between panels, the 24 px of content
+ * padding, the space under the last panel.
  */
 
 * {
@@ -23,17 +29,32 @@
   border-radius: var(--radius-pill);
 }
 @media (hover: hover) and (pointer: fine) {
-  ::-webkit-scrollbar-thumb:hover { background: #3d5570; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--dim); }
 }
 
 [hidden] { display: none !important; }
 
+/* The fallback under the layer: what shows if `body::before` never paints. */
 html, body {
   margin: 0;
   padding: 0;
-  background: var(--bg);
+  background-color: var(--bg);
   color: var(--ink);
   font: 400 var(--type-body-size) / var(--type-body-line) var(--sans);
+}
+
+/* The field. `position: fixed` on a pseudo-element is composited once: a
+ * scroll moves an already-rasterised layer and repaints nothing, which is why
+ * `background-attachment: fixed` is not used here - that one redraws the
+ * background on every frame of a scroll. The layer has no transition and no
+ * animation, so `prefers-reduced-motion` has nothing to quiet. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: var(--field-gradient);
 }
 
 /* The mount point is the shell: `#app` holds the grid, not a box inside it. */
@@ -44,7 +65,23 @@ h2 { font-size: var(--type-panel-size); letter-spacing: .04em; text-transform: u
 h3 { font-size: var(--type-small-size); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin-bottom: var(--space-2); }
 
 p { margin: 0 0 var(--space-2); }
-a { color: var(--accent); }
+
+/* A link is text that can be clicked. Nothing else: the affordance is the 1 px
+ * underline in `--line-2`, not a colour - thirty lime links on a page would
+ * make the one lamp ordinary, and the direction spends its accent on data
+ * (design.md "Одна лампа на экран"). A page that wants its own link style still
+ * overrides it locally. */
+a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  a:hover { text-decoration-color: var(--muted); }
+}
+
 
 .mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
@@ -56,6 +93,10 @@ a { color: var(--accent); }
 /* ---------- app shell ---------- */
 
 .shell {
+  position: relative;
+  /* Above the field layer (`body::before`), and the context every sticky
+   * child is positioned in. */
+  z-index: 1;
   display: grid;
   grid-template-columns: var(--rail-wide) minmax(0, 1fr);
   min-height: 100vh;
@@ -116,12 +157,23 @@ a { color: var(--accent); }
 
 /* ---------- panels ---------- */
 
+/* Level 1 of the elevation scale (tokens.css): a two-stop fill, a 1 px light
+ * top edge inside the shadow, and no border at all - "a surface is raised, not
+ * outlined". The fill is opaque, so the field's gradient never shows through
+ * the panel; the gradient stays visible in the 16 px gaps between panels. */
 .panel {
   background: var(--panel);
-  border: 1px solid var(--line);
+  background-image: var(--panel-gradient);
   border-radius: var(--radius);
   padding: var(--space-4);
   margin-bottom: var(--space-4);
+  box-shadow: var(--elevation-1);
+}
+
+/* In forced-colors the system drops every shadow, and a panel without one
+ * would melt into the field: the border comes back only here. */
+@media (forced-colors: active) {
+  .panel { border: 1px solid CanvasText; }
 }
 
 .panel-head {
@@ -167,7 +219,7 @@ code, .code {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   padding: 1px 5px;
-  color: #cfe0f0;
+  color: var(--ink);
 }
 .code-block {
   display: flex;
@@ -204,7 +256,9 @@ code, .code {
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .seg button + button { border-left: 1px solid var(--line); }
-.seg button.on, .seg button[aria-pressed="true"] { background: rgba(77, 179, 255, .16); color: var(--text); }
+/* The pressed cell is a raised surface, not a tint: a lime wash here would be
+ * a fourth accent spot that means nothing (design.md "Одна лампа на экран"). */
+.seg button.on, .seg button[aria-pressed="true"] { background: var(--raised); color: var(--ink); }
 .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (hover: hover) and (pointer: fine) {
   .seg button:hover { color: var(--text); }
@@ -234,4 +288,13 @@ code, .code {
   .view[data-enter] { animation: none; }
   .btn, .seg button, .copy-btn { transition: none; }
   .btn:active { transform: none; }
+  /* The field layer needs nothing here: it has no transition, no animation and
+   * no parallax, so the gradient is already still. */
 }
+
+/* Forced colours drop images and shadows, and the field would become one flat
+ * Canvas: the layer steps aside and the panels take back their border. */
+@media (forced-colors: active) {
+  body::before { background-image: none; background-color: Canvas; }
+}
+

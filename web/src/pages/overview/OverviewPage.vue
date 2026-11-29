@@ -1102,10 +1102,15 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
   color: var(--warn);
 }
 
-/* The pointer off the page: a link, not a figure beside the hero's figure. */
+/* The pointer off the page: a link, not a figure beside the hero's figure.
+ * No accent: readability of "this is clickable" is the 1 px underline, and the
+ * page's lime belongs to the trend line (design.md, "Чернила: лайм у данных"). */
 .overview__meta-link {
-  color: var(--accent);
-  text-decoration: none;
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
   white-space: nowrap;
 }
 

@@ -5,25 +5,58 @@
 // The port keeps the legacy reading rules (`src/charts/spend.js`): only a
 // measured day gets solid parts, a part counts when it is finite and above
 // zero, and an unmeasured day is an outline at its total height when the
-// server carried one - a marker, not a claim. The colors are the app tokens,
-// spelled as hex because an ECharts series is drawn by the chart, not styled
-// by the page's CSS variables.
+// server carried one - a marker, not a claim.
 //
-// The sentences are the caller's (`SpendTexts`), so the model stays pure data
-// shaping and the i18n keys live in the component - same split as task 13's
-// `to-option.ts`.
+// The colours are the foundation's chart ink system ("Чернила графиков"): the
+// four parts are one total, so they take the grey ladder and no chromatic at
+// all, adjacent parts are separated by a 1 px gap in the panel's own colour,
+// and the unmeasured day is a frame in the axis hairline. This file is also
+// where the whole slice's ink lives, because all five builders need the same
+// fourteen values and a second copy would drift.
 
 import { moneyCell } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 
-/** The page tokens the four parts and the outline draw with, as hex. */
-const RUB_COLOR = "#4db3ff"; // var(--accent)
-const USD_COLOR = "#3cc4b5"; // var(--teal)
-const CREDITS_COLOR = "#5fd38d"; // var(--pos)
-const SUBS_COLOR = "#f5a524"; // var(--warn)
-const OUTLINE_COLOR = "#31445a"; // var(--line-2)
-const AXIS_COLOR = "#93a4b8"; // var(--muted)
-const GRID_COLOR = "#223142"; // var(--line)
+/**
+ * The ink system, as hex and rgba - an ECharts series is drawn by the chart,
+ * not styled by the page's custom properties.
+ *
+ * Roles, not colours: `accent` is a chart's primary series, `series2` its
+ * second, `gray` any reference line (median, target, limit - always dashed,
+ * always neutral), and `pos`/`warn`/`neg` are reserved for a value's status.
+ * The three chrome values come from the same table: labels `--muted`, the grid
+ * `rgba(255,255,255,.07)`, the axis line `rgba(255,255,255,.14)`.
+ */
+export const INK = {
+  accent: "#cdf564", // var(--accent) at full strength
+  series2: "rgba(124, 196, 255, 0.75)", // var(--series-2): #7CC4FF at 75 %
+  gray: "#9ba1a8", // var(--gray): the reference line and the ladder's top
+  pos: "#5be49b", // var(--pos)
+  warn: "#ff9f45", // var(--warn)
+  neg: "#ff6b6b", // var(--neg)
+  axisLabel: "#9aa1a6", // var(--muted)
+  splitLine: "rgba(255, 255, 255, 0.07)",
+  axisLine: "rgba(255, 255, 255, 0.14)",
+  /** The cross-hair the cursor draws: the accent at 45 %, never a fill. */
+  pointer: "rgba(205, 245, 100, 0.45)",
+  /** The glow a primary line carries: `shadowBlur` plus this colour. */
+  glow: "rgba(205, 245, 100, 0.45)",
+  tooltipBg: "#1c1e23", // var(--raised), level 2
+  tooltipBorder: "rgba(255, 255, 255, 0.14)",
+  tooltipInk: "#f2f3ee", // var(--ink)
+  /** The panel's own fill, for the 1 px gap a stack draws between its parts. */
+  panel: "#131418", // var(--panel)
+} as const;
+
+/** The tooltip's level-2 box: the shadow and the radius its CSS cannot take. */
+export const TOOLTIP_CSS = "box-shadow: 0 24px 48px -20px #000; border-radius: 10px;";
+
+/**
+ * The parts-of-a-total ladder: 100 / 72 / 48 / 28 % of `--gray` over the panel.
+ * A stack's parts share one total, so they share one hue and differ by depth;
+ * a second chromatic colour would read as a different measure.
+ */
+export const LADDER = ["#9ba1a8", "#757a80", "#54585d", "#393b40"] as const;
 
 /** One day of `summary.spend.days`, every figure optional on a wire payload. */
 export interface SpendDay {
@@ -156,38 +189,23 @@ export function toSpendOption(
     day.measured && value !== null && value > 0 ? value : null;
 
   const stacked = [
-    { name: texts.rub, color: RUB_COLOR, values: days.map((d) => part(d, d.rub)) },
-    { name: texts.usd, color: USD_COLOR, values: days.map((d) => part(d, d.usdRub)) },
-    { name: texts.credits, color: CREDITS_COLOR, values: days.map((d) => part(d, d.creditsRub)) },
-    {
-      name: texts.subs,
-      color: SUBS_COLOR,
-      values: days.map((d) => part(d, d.subscriptionsRub)),
-      // The subscriptions share prints hatched, as the legacy swatch did: a
-      // flat color would read as one more measured part instead of the
-      // monthly slice the tooltip names.
-      decal: {
-        symbol: "line",
-        rotation: Math.PI / 4,
-        dashArrayX: [2, 4],
-        dashArrayY: [2, 4],
-        color: "rgba(11, 18, 26, 0.5)",
-      },
-    },
+    { name: texts.rub, color: LADDER[0], values: days.map((d) => part(d, d.rub)) },
+    { name: texts.usd, color: LADDER[1], values: days.map((d) => part(d, d.usdRub)) },
+    { name: texts.credits, color: LADDER[2], values: days.map((d) => part(d, d.creditsRub)) },
+    { name: texts.subs, color: LADDER[3], values: days.map((d) => part(d, d.subscriptionsRub)) },
   ];
 
-  const series: Array<Record<string, unknown>> = stacked.map((entry) => {
-    const itemStyle: Record<string, unknown> = { color: entry.color };
-    if (entry.decal !== undefined) itemStyle["decal"] = entry.decal;
-    return {
-      name: entry.name,
-      type: "bar",
-      stack: "spend",
-      barWidth: "55%",
-      itemStyle,
-      data: entry.values,
-    };
-  });
+  const series: Array<Record<string, unknown>> = stacked.map((entry) => ({
+    name: entry.name,
+    type: "bar",
+    stack: "spend",
+    barWidth: "55%",
+    // The 1 px gap between neighbouring parts is the panel showing through, not
+    // a hatch or a tint: a part of one total may not borrow a hue, and a texture
+    // on one of four equal parts read as a fifth kind of money.
+    itemStyle: { color: entry.color, borderColor: INK.panel, borderWidth: 1 },
+    data: entry.values,
+  }));
 
   // The unmeasured day: an outline at its true height when the total is
   // known, a 2 px marker when it is not - `barMinHeight` draws the marker, the
@@ -200,7 +218,7 @@ export function toSpendOption(
     silent: false,
     itemStyle: {
       color: "rgba(0, 0, 0, 0)",
-      borderColor: OUTLINE_COLOR,
+      borderColor: INK.gray,
       borderWidth: 1,
     },
     data: days.map((day) =>
@@ -240,9 +258,11 @@ export function toSpendOption(
     ...chartMotion(reducedMotion),
     tooltip: {
       trigger: "axis",
-      backgroundColor: "rgba(18, 28, 40, 0.96)",
-      borderColor: OUTLINE_COLOR,
-      textStyle: { color: "#e8eef4", fontSize: 11 },
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
+      extraCssText: TOOLTIP_CSS,
       formatter: (params: unknown): string => {
         const list = Array.isArray(params) ? params : [params];
         const first = list[0] as { dataIndex?: number } | undefined;
@@ -260,7 +280,7 @@ export function toSpendOption(
       top: 0,
       left: 0,
       itemGap: 12,
-      textStyle: { color: AXIS_COLOR, fontSize: 11 },
+      textStyle: { color: INK.axisLabel, fontSize: 11 },
       itemWidth: 9,
       itemHeight: 9,
     },
@@ -268,13 +288,13 @@ export function toSpendOption(
     xAxis: {
       type: "category",
       data: dates,
-      axisLine: { lineStyle: { color: OUTLINE_COLOR } },
-      axisLabel: { color: AXIS_COLOR, fontSize: 10.5, formatter: (value: string) => axisDate(value) },
+      axisLine: { lineStyle: { color: INK.axisLine } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: string) => axisDate(value) },
     },
     yAxis: {
       type: "value",
-      splitLine: { lineStyle: { color: GRID_COLOR, type: "dashed" } },
-      axisLabel: { color: AXIS_COLOR, fontSize: 10.5, formatter: (value: number) => axisRubles(value) },
+      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => axisRubles(value) },
     },
     series: series as EChartsOption["series"],
   };

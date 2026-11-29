@@ -95,17 +95,17 @@ describe("toViolationsOption", () => {
     // The axis reads top-down: the heaviest kind is the last bar in the array.
     const uncomputable = bars[0];
     expect(uncomputable.value).toBeNull();
-    expect(uncomputable.itemStyle.color).toBe("#f5a524");
+    expect(uncomputable.itemStyle.color).toBe("#ff9f45");
 
     const registered = bars[bars.length - 1];
     expect(registered.value).toBe(1);
-    expect(registered.itemStyle.color).toBe("#ff7b7b");
+    expect(registered.itemStyle.color).toBe("#ff6b6b");
 
     // An unregistered but computable kind draws amber, and a zero count still
     // draws its (empty) red-amber shape rather than disappearing: zero breaks
     // are a fact, not an absence.
     const unregistered = bars[1];
-    expect(unregistered.itemStyle.color).toBe("#f5a524");
+    expect(unregistered.itemStyle.color).toBe("#ff9f45");
     expect(unregistered.value).toBe(0);
   });
 

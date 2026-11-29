@@ -5,17 +5,16 @@
 // (registered red, unregistered amber) and not computable at all (no bar, the
 // n/a word in the tooltip, never a zero standing in for a rule the ledger
 // cannot measure).
+//
+// Ink: this chart's subject *is* severity, so its values take the semantic
+// inks (`--neg` for a breach of a registered rule, `--warn` for one the ledger
+// cannot attribute) while the series declares the accent underneath. A count of
+// violations is a value, and a value may carry a status - the same precedence
+// rule the KPI dots follow (foundation, "Чернила графиков", пункт 3).
 
 import type { EChartsOption } from "@/shared/ui/chart";
 
-import { chartMotion } from "./spend";
-
-/** The chart's drawing colors, as hex from the page tokens. */
-const REGISTERED_COLOR = "#ff7b7b"; // var(--red)
-const UNREGISTERED_COLOR = "#f5a524"; // var(--warn)
-const AXIS_COLOR = "#93a4b8"; // var(--muted)
-const GRID_COLOR = "#223142"; // var(--line)
-const LINE_COLOR = "#31445a"; // var(--line-2)
+import { chartMotion, INK, TOOLTIP_CSS } from "./spend";
 
 /**
  * The rule-name column, in px.
@@ -43,7 +42,7 @@ const LINE_COLOR = "#31445a"; // var(--line-2)
 const LABEL_COLUMN_PX = 132;
 
 const yAxisLabel = {
-  color: AXIS_COLOR,
+  color: INK.axisLabel,
   fontSize: 10.5,
   width: LABEL_COLUMN_PX,
   overflow: "break" as const,
@@ -137,16 +136,18 @@ export function toViolationsOption(
     // n/a word in the tooltip is the whole truth about it.
     value: entry.computable ? (entry.count ?? 0) : null,
     kind: entry.kind,
-    itemStyle: { color: entry.registered ? REGISTERED_COLOR : UNREGISTERED_COLOR },
+    itemStyle: { color: entry.registered ? INK.neg : INK.warn },
   }));
 
   return {
     ...chartMotion(reducedMotion),
     tooltip: {
       trigger: "item",
-      backgroundColor: "rgba(18, 28, 40, 0.96)",
-      borderColor: LINE_COLOR,
-      textStyle: { color: "#e8eef4", fontSize: 11 },
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
+      extraCssText: TOOLTIP_CSS,
       formatter: (params: unknown): string => {
         const bar = (params as { dataIndex?: number }).dataIndex ?? 0;
         const entry = reversed[bar];
@@ -168,19 +169,23 @@ export function toViolationsOption(
       type: "value",
       max: maxCount,
       minInterval: 1,
-      splitLine: { lineStyle: { color: GRID_COLOR, type: "dashed" } },
-      axisLabel: { color: AXIS_COLOR, fontSize: 10.5 },
+      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
     },
     yAxis: {
       type: "category",
       data: reversed.map((entry) => texts.kindLabel(entry.kind)),
-      axisLine: { lineStyle: { color: LINE_COLOR } },
+      axisLine: { lineStyle: { color: INK.axisLine } },
       axisLabel: yAxisLabel,
     },
     series: [
       {
         type: "bar",
         barMaxWidth: 12,
+        // The series ink is the accent; every value repaints itself with the
+        // status it carries (see the header). Declared so a payload that names
+        // no status at all still draws in the chart's own colour.
+        itemStyle: { color: INK.accent },
         data: bars,
       },
     ],

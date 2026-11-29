@@ -5,10 +5,11 @@
 //
 // ECharts' own `calendar` coordinate draws the grid, so the cells, month and
 // weekday labels are the library's - the port keeps the legacy's quantile
-// boundaries and its exact five greens, and its merge of the spend parts into
-// each day for the tooltip. The weekday words and the month names come from
-// the component: the months from `Intl` exactly as the legacy rendered them,
-// the three weekday labels from the catalogue.
+// boundaries and its merge of the spend parts into each day for the tooltip.
+//
+// The ramp is the chart's primary ink at five depths (foundation, "Р§РµСЂРЅРёР»Р°
+// РіСЂР°С„РёРєРѕРІ"): one metric, one hue, depth is the value. It used to be five
+// greens, which read as "in norm" on a calendar that merely counts work.
 //
 // A payload without `activity.year` and without `activity.days` is the empty
 // chart state, never an exception (Requirement 9.7).
@@ -16,20 +17,19 @@
 import { int, moneyCell, num } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 
-import { chartMotion, spendDaysOf, type SpendDay } from "./spend";
+import { chartMotion, INK, spendDaysOf, TOOLTIP_CSS, type SpendDay } from "./spend";
 
-/** The five quantile greens, as rgba of var(--pos) at 20..100 percent. */
+/** The five depths of the accent: 20, 40, 60, 80 and 100 % of `--accent`. */
 const STEP_COLORS = [
-  "rgba(95, 211, 141, 0.20)",
-  "rgba(95, 211, 141, 0.40)",
-  "rgba(95, 211, 141, 0.60)",
-  "rgba(95, 211, 141, 0.80)",
-  "rgba(95, 211, 141, 1.00)",
+  "rgba(205, 245, 100, 0.20)",
+  "rgba(205, 245, 100, 0.40)",
+  "rgba(205, 245, 100, 0.60)",
+  "rgba(205, 245, 100, 0.80)",
+  "rgba(205, 245, 100, 1.00)",
 ];
 
-const CELL_BORDER = "#0b121a"; // var(--bg): the border is the gap between cells
-const LABEL_COLOR = "#93a4b8"; // var(--muted)
-const GRID_COLOR = "#223142"; // var(--line)
+/** The gap between cells: the panel's own fill, so a year reads as a grid. */
+const CELL_BORDER = INK.panel;
 
 const DASH = "\u2014";
 
@@ -316,9 +316,11 @@ export function toActivityOption(
     ...chartMotion(reducedMotion),
     tooltip: {
       trigger: "item",
-      backgroundColor: "rgba(18, 28, 40, 0.96)",
-      borderColor: GRID_COLOR,
-      textStyle: { color: "#e8eef4", fontSize: 11 },
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
+      extraCssText: TOOLTIP_CSS,
       formatter: (params: unknown): string => {
         const day = (params as { data?: { day?: ActivityDay } }).data?.day;
         return day === undefined ? "" : tipOf(day);
@@ -328,8 +330,8 @@ export function toActivityOption(
       range: [from, to],
       // The grid is laid out from the panel's left edge, one 12 px cell per
       // week: a year is 53 cells, so the box has to end inside the panel or
-      // the last months paint past the right edge (measured at 1440: "июль"
-      // ran into "ию…" at the boundary, five month labels outside the host).
+      // the last months paint past the right edge (measured at 1440: "РёСЋР»СЊ"
+      // ran into "РёСЋвЂ¦" at the boundary, five month labels outside the host).
       // `left: 34` clears the weekday column; `right: 8` keeps the final month
       // label inside the panel. `top: 26` clears the month row.
       left: 34,
@@ -344,18 +346,18 @@ export function toActivityOption(
       dayLabel: {
         firstDay: 1,
         nameMap: ["", texts.weekdayMon, "", texts.weekdayWed, "", texts.weekdayFri, ""],
-        color: LABEL_COLOR,
+        color: INK.axisLabel,
         fontSize: 9,
       },
       // A month label is drawn from its first column and is wider than the gap
       // between two months, so at a phone width every label ran into its
-      // neighbour and the row read as one word, "нояб.янв.февр.март…". The
+      // neighbour and the row read as one word, "РЅРѕСЏР±.СЏРЅРІ.С„РµРІСЂ.РјР°СЂС‚вЂ¦". The
       // calendar has no `interval`, and with `left`/`right` pinned the cell
       // size cannot change the column spacing either - so the label is sized to
       // the space it actually gets, by the component (`monthFontSize`).
       monthLabel: {
         nameMap: monthNames(locale),
-        color: LABEL_COLOR,
+        color: INK.axisLabel,
         fontSize: monthLabelSize,
         margin: 3,
       },

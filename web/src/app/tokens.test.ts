@@ -7,9 +7,22 @@
 // aliases, and re-computes WCAG 2.1 contrast for every sampling rectangle the
 // design lists, with the design's own tolerance.
 //
+// Direction B added a gradient field, so two of the five surfaces are no longer
+// tokens: the field's dark edge is `--bg` (the fade's own darkest stop), and its
+// light edge is *derived* - the lamp's first stop composited over the fade's
+// first stop, which is the design's upper bound for any window height. The
+// panel's worst case, its top stop, is derived the same way from
+// `--panel-gradient`. Move a stop or an alpha and the fifty pairs move with it;
+// that is the point of deriving rather than typing `#1A1F1A` into the test.
+//
+// The chip's wash follows the same rule: the tone, its alpha and the surface it
+// sits on are all read out of `status.css`, and the four "tone on its own wash"
+// pairs are computed from them, so `--chip-*-ink` is gone rather than tuned.
+//
 // It also pins the shape of the palette: the new tokens exist, the aliases
 // still resolve to their semantic colour, and `--lift` is gone (the rule is
-// "a border or a shadow, never both", and `--lift` was both).
+// "a surface is raised, never outlined", and `--lift` was a hairline plus a
+// shadow at once).
 
 import fs from "node:fs";
 import path from "node:path";
@@ -77,17 +90,6 @@ function hex(red: number, green: number, blue: number): string {
     .join("")}`;
 }
 
-/** The tint's own `#rrggbb` and its alpha, from the stylesheet's `rgba(...)`. */
-function tintOf(tone: string): { colour: string; alpha: number } {
-  const rule = STATUS_CSS.match(
-    new RegExp(`\\.chip\\[data-tone="${tone}"\\]\\s*\\{[^}]*background:\\s*rgba\\(([^)]+)\\)`),
-  );
-  expect(rule, `.chip[data-tone="${tone}"] paints an rgba background`).not.toBeNull();
-  const parts = (rule as RegExpMatchArray)[1].split(",").map((part) => Number(part.trim()));
-  expect(parts, `the ${tone} tint is r, g, b, a`).toHaveLength(4);
-  return { colour: hex(parts[0], parts[1], parts[2]), alpha: parts[3] };
-}
-
 /** A translucent tint over an opaque surface - what the eye actually gets. */
 function composite(tint: { colour: string; alpha: number }, surface: string): string {
   const top = channels(tint.colour);
@@ -99,103 +101,183 @@ function composite(tint: { colour: string; alpha: number }, surface: string): st
   );
 }
 
-/** The surfaces from the design's table, by token name. */
-const BG = "bg";
-const PANEL = "panel";
-const PANEL_2 = "panel-2";
+/**
+ * The field's two edges, read from `--field-gradient`.
+ *
+ * The dark edge is the fade's darkest stop (`--bg`, which is the same colour as
+ * the 62 % stop). The light edge is the fade's *first* stop under the lamp at
+ * the lamp's own first-stop alpha - the design's upper bound: the lower the
+ * window, the closer the lamp's centre sits to the edge, and at zero height the
+ * alpha reaches its full 0.07. A real window is darker than this, so a pair that
+ * passes here passes on screen.
+ */
+function fieldEdges(): { dark: string; light: string } {
+  const field = TOKENS.get("field-gradient");
+  expect(field, "--field-gradient is declared").toBeDefined();
 
-/** The chip sits in a table body cell, not on a named surface. */
-const CHIP_SURFACE = PANEL;
+  const fade = /linear-gradient\(\s*180deg\s*,\s*(#[0-9a-f]{6})/i.exec(field as string);
+  expect(fade, "the field's fade begins with the 0 % hex stop").not.toBeNull();
 
-/** The design's own numbers: [ink, surface, ratio]. */
-const PAIRS: Array<[string, string, number]> = [
-  ["ink", BG, 16.1],
-  ["ink", PANEL, 14.7],
-  ["ink", PANEL_2, 13.61],
-  ["muted", BG, 7.39],
-  ["muted", PANEL, 6.74],
-  ["muted", PANEL_2, 6.24],
-  ["dim", BG, 5.82],
-  ["dim", PANEL, 5.31],
-  ["dim", PANEL_2, 4.92],
-  ["accent", BG, 8.25],
-  ["accent", PANEL, 7.53],
-  ["accent", PANEL_2, 6.97],
-  ["pos", BG, 10.03],
-  ["pos", PANEL, 9.15],
-  ["pos", PANEL_2, 8.47],
-  ["warn", BG, 9.22],
-  ["warn", PANEL, 8.42],
-  ["warn", PANEL_2, 7.79],
-  ["neg", BG, 7.5],
-  ["neg", PANEL, 6.85],
-  ["neg", PANEL_2, 6.34],
-  ["gray", BG, 9.12],
-  ["gray", PANEL, 8.32],
-  ["gray", PANEL_2, 7.7],
-  // The chip inks against their own tinted backgrounds: 11 px text needs the
-  // full 4.5, and the saturated status colour next to them would only reach
-  // 4.2 : 1 - which is why these inks are separate tokens.
-  ["chip-red-ink", "", 10.6],
-  ["chip-yellow-ink", "", 10.66],
-  ["chip-green-ink", "", 10.58],
-  ["chip-gray-ink", "", 10.58],
+  const lamp = /radial-gradient\(\s*1200px 700px at 88% -8%\s*,\s*rgba\(([^)]+)\)/i.exec(
+    field as string,
+  );
+  expect(lamp, "the lamp's first stop is an rgba").not.toBeNull();
+  const [red, green, blue, alpha] = (lamp as RegExpExecArray)[1].split(",").map((part) => Number(part.trim()));
+  expect(alpha, "the lamp's first stop carries an alpha").toBeGreaterThan(0);
+
+  return {
+    dark: value("bg") as string,
+    light: composite({ colour: hex(red, green, blue), alpha }, (fade as RegExpExecArray)[1]),
+  };
+}
+
+/** The panel's top stop - the lightest of the two stops, the worst case. */
+function panelTopStop(): string {
+  const gradient = TOKENS.get("panel-gradient");
+  expect(gradient, "--panel-gradient is declared").toBeDefined();
+  const stops = [...(gradient as string).matchAll(/#([0-9a-f]{6})/gi)].map((match) => `#${match[1]}`);
+  expect(stops.length, "the panel fill has two stops").toBe(2);
+  return luminance(stops[0]) >= luminance(stops[1]) ? stops[0] : stops[1];
+}
+
+const EDGES = fieldEdges();
+
+/** The five surfaces from the design's table, in its own column order. */
+const SURFACES: Array<{ name: string; hex: string }> = [
+  { name: "the dark edge of the field", hex: EDGES.dark },
+  { name: "the light edge of the field", hex: EDGES.light },
+  { name: "the panel's top stop", hex: panelTopStop() },
+  { name: "the panel", hex: value("panel") as string },
+  { name: "the raised surface", hex: value("raised") as string },
 ];
 
-/** The chip backgrounds as the design derives them: `status.css`'s tint, not a
- * copy of it. `toneOf` maps `chip-red-ink` to the `red` the stylesheet paints,
- * and `composite` blends that tint over the surface the chip actually sits on,
- * so a changed alpha or surface fails the number below instead of passing on a
- * stale constant. */
-const CHIP_TONES = ["chip-red-ink", "chip-yellow-ink", "chip-green-ink", "chip-gray-ink"];
-const CHIP_BACKGROUNDS: Record<string, string> = Object.fromEntries(
-  CHIP_TONES.map((ink) => [
-    ink,
-    composite(tintOf(ink.replace(/^chip-/, "").replace(/-ink$/, "")), value(CHIP_SURFACE) as string),
-  ]),
-);
+/**
+ * The design's own numbers: one row per tone, one ratio per surface in
+ * `SURFACES` order. Fifty pairs (R16.2), tolerance 0.05.
+ */
+const TONES: Array<[token: string, ratios: [number, number, number, number, number]]> = [
+  ["ink", [17.94, 15.01, 15.88, 16.5, 14.95]],
+  ["muted", [7.64, 6.39, 6.77, 7.03, 6.37]],
+  ["dim", [5.57, 4.66, 4.93, 5.13, 4.64]],
+  ["accent", [16.05, 13.42, 14.2, 14.76, 13.37]],
+  ["pos", [12.4, 10.37, 10.98, 11.41, 10.34]],
+  ["info", [10.67, 8.92, 9.44, 9.81, 8.89]],
+  ["gray", [7.68, 6.42, 6.79, 7.06, 6.4]],
+  ["caution", [13.88, 11.61, 12.28, 12.76, 11.56]],
+  ["warn", [9.81, 8.21, 8.68, 9.03, 8.18]],
+  ["neg", [7.21, 6.03, 6.38, 6.63, 6.01]],
+];
+
+/** The four chip tones and the contrast the design gives their own wash. */
+const CHIP_TONES: Array<[tone: string, ratio: number]> = [
+  ["red", 5.41],
+  ["yellow", 9.07],
+  ["green", 8.32],
+  ["gray", 5.58],
+];
+
+/** The chip sits in a table body cell or inside a panel - both reach `--panel`. */
+const CHIP_SURFACE = "panel";
+
+/**
+ * What a chip of one tone actually paints, read out of `status.css`:
+ *
+ *   * the tone itself, from `--c:` in the `[data-tone]` rule;
+ *   * the wash's alpha, from the `color-mix(… N%, …)` the `.chip` rule paints;
+ *   * the surface, from the second argument of that same `color-mix`.
+ *
+ * A tone added to the sheet without a `--c`, or a wash that stopped being a
+ * mix over the panel, fails here instead of silently passing on a stale hex.
+ */
+function chipOf(tone: string): { ink: string; wash: string } {
+  const toneRule = new RegExp(`\\.chip\\[data-tone="${tone}"\\]\\s*\\{\\s*--c:\\s*var\\(--([\\w-]+)\\)`).exec(
+    STATUS_CSS,
+  );
+  expect(toneRule, `.chip[data-tone="${tone}"] names its tone in --c`).not.toBeNull();
+  const ink = value((toneRule as RegExpExecArray)[1]);
+  expect(ink, `the ${tone} tone resolves to a hex`).toMatch(/^#[0-9a-f]{6}$/i);
+
+  const wash = /\.chip\s*\{[^}]*background:\s*color-mix\(\s*in srgb,\s*var\(--c(?:,\s*var\(--[\w-]+\))?\)\s*(\d+)%\s*,\s*var\(--([\w-]+)\)\s*\)/.exec(
+    STATUS_CSS,
+  );
+  expect(wash, "`.chip` paints a color-mix of the tone over a named surface").not.toBeNull();
+  const [alphaPercent, surfaceToken] = [(wash as RegExpExecArray)[1], (wash as RegExpExecArray)[2]];
+  expect(surfaceToken, "the chip's wash sits on the named surface").toBe(CHIP_SURFACE);
+
+  return {
+    ink: ink as string,
+    wash: composite(
+      { colour: ink as string, alpha: Number(alphaPercent) / 100 },
+      value(surfaceToken) as string,
+    ),
+  };
+}
 
 describe("tokens: the palette's contrast", () => {
-  it("holds every sampled pair at the design's number, within 0.05", () => {
-    for (const [foreground, surface, expected] of PAIRS) {
-      const ink = value(foreground);
-      expect(ink, `--${foreground} exists`).toBeDefined();
-      const background = surface === "" ? CHIP_BACKGROUNDS[foreground] : value(surface);
-      expect(background, `--${surface || foreground}'s background exists`).toBeDefined();
-      const measured = contrast(ink as string, background as string);
-      expect(
-        Math.abs(measured - expected),
-        `${foreground} on ${surface || "its chip background"}: ${measured.toFixed(2)} vs ${expected}`,
-      ).toBeLessThanOrEqual(0.05);
+  it("holds all fifty tone-on-surface pairs at the design's number, within 0.05", () => {
+    let checked = 0;
+    for (const [token, ratios] of TONES) {
+      const ink = value(token);
+      expect(ink, `--${token} exists`).toBeDefined();
+      SURFACES.forEach((surface, index) => {
+        const measured = contrast(ink as string, surface.hex);
+        expect(
+          Math.abs(measured - ratios[index]),
+          `${token} on ${surface.name}: ${measured.toFixed(2)} vs ${ratios[index]}`,
+        ).toBeLessThanOrEqual(0.05);
+        checked += 1;
+      });
     }
+    expect(checked, "ten tones on five surfaces").toBe(50);
   });
 
   it("keeps every text pair at or above 4.5 : 1", () => {
-    for (const [foreground, surface] of PAIRS) {
-      const background = surface === "" ? CHIP_BACKGROUNDS[foreground] : value(surface);
-      const measured = contrast(value(foreground) as string, background as string);
-      expect(measured, `${foreground} on ${surface || "its chip background"}`).toBeGreaterThanOrEqual(4.5);
+    for (const [token] of TONES) {
+      for (const surface of SURFACES) {
+        const measured = contrast(value(token) as string, surface.hex);
+        expect(measured, `${token} on ${surface.name}`).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 
-  it("composites the tint over the surface the chip really sits on", () => {
+  it("reads the four chip tones at the design's number on their own wash", () => {
+    for (const [tone, expected] of CHIP_TONES) {
+      const chip = chipOf(tone);
+      const measured = contrast(chip.ink, chip.wash);
+      expect(
+        Math.abs(measured - expected),
+        `${tone} on its 15 % wash (${chip.wash}): ${measured.toFixed(2)} vs ${expected}`,
+      ).toBeLessThanOrEqual(0.05);
+      expect(measured, `${tone} chip text`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("composites the wash over the surface the chip really sits on", () => {
     // `CHIP_SURFACE` is the one input to the derivation a stylesheet could move
     // under the test's feet. The chip appears inside `.panel` tiles and inside
     // table cells, and neither paints anything of its own: a cell's only
     // backgrounds are the selection and zebra overlays of `tables.css`. So both
     // paths reach `--panel` - through `.panel`, or through `--line-soft`, which
     // is why the zebra sits on `--panel` and not on `--bg`, where 11 px text
-    // would drop under the 4.5 the chip inks are chosen for.
-    expect(CHIP_SURFACE).toBe(PANEL);
+    // would drop under the 4.5 the chip tones are chosen for.
+    expect(CHIP_SURFACE).toBe("panel");
     expect(BASE_CSS).toMatch(/\.panel\s*\{[^}]*background:\s*var\(--panel\)/);
-    expect(TABLES_CSS).not.toMatch(/tbody\s*td\s*\{[^}]*background/);
+    expect(TABLES_CSS).not.toMatch(/tbody\s+td\s*\{[^}]*background/);
     expect(TABLES_CSS).toMatch(/tr:nth-child\(even\)\s+td\s*\{\s*background:\s*rgba\(255,\s*255,\s*255,\s*\.0\d+\)/);
     expect(CSS).toMatch(/--line-soft:/);
+  });
+
+  it("derives the field's light edge from the lamp, not from a copy of it", () => {
+    // The design's stated bound: `#1A1F1A`, i.e. the 0 % stop under the lamp at
+    // its full 0.07. Computing it from the sheet is what makes a changed stop
+    // or alpha fail here rather than pass on a stale constant.
+    expect(EDGES.light.toLowerCase()).toBe("#1a1f1a");
+    expect(panelTopStop().toLowerCase()).toBe("#17181e");
   });
 });
 
 describe("tokens: the palette's shape", () => {
-  it("declares every surface, ink and status token the design names", () => {
+  it("declares every surface, ink, status and elevation token the design names", () => {
     const required = [
       "bg",
       "bg-rail",
@@ -207,16 +289,17 @@ describe("tokens: the palette's shape", () => {
       "dim",
       "accent",
       "pos",
+      "info",
+      "caution",
       "warn",
       "neg",
       "gray",
+      "series-2",
       "line",
       "line-soft",
       "line-2",
-      "chip-red-ink",
-      "chip-yellow-ink",
-      "chip-green-ink",
-      "chip-gray-ink",
+      "field-gradient",
+      "panel-gradient",
       "space-1",
       "space-2",
       "space-3",
@@ -237,6 +320,7 @@ describe("tokens: the palette's shape", () => {
       "type-micro-size",
       "elevation-0",
       "elevation-1",
+      "elevation-2",
       "ease-out",
       "ease-in-out",
       "dur-fast",
@@ -252,19 +336,32 @@ describe("tokens: the palette's shape", () => {
   it("keeps the old names as aliases of the semantic colour", () => {
     expect(value("text")).toBe(value("ink"));
     expect(value("red")).toBe(value("neg"));
-    expect(value("yellow")).toBe(value("warn"));
+    expect(value("yellow")).toBe(value("caution"));
     expect(value("green")).toBe(value("pos"));
     expect(value("blue")).toBe(value("accent"));
-    expect(value("amber")).toBe(value("warn"));
+    expect(value("amber")).toBe(value("caution"));
+    expect(value("panel-2")).toBe(value("raised"));
+    expect(value("series-2")).toBe(value("info"));
   });
 
-  it("retires --lift: an element has a border or a shadow, never both", () => {
+  it("retires the chip inks: a tone reads on its own wash", () => {
+    for (const name of ["chip-red-ink", "chip-yellow-ink", "chip-green-ink", "chip-gray-ink"]) {
+      expect(TOKENS.has(name), `--${name} is gone`).toBe(false);
+    }
+    // And nothing paints with a token that no longer exists.
+    for (const css of [STATUS_CSS, TABLES_CSS, BASE_CSS]) expect(css).not.toMatch(/--chip-[\w-]+-ink/);
+  });
+
+  it("retires --lift: a surface is raised, never outlined", () => {
     expect(CSS).not.toMatch(/--lift\s*:/);
     expect(value("elevation-0")).toBe("none");
+    // The panel's own shadow: a 1 px light top edge and a wide, soft drop -
+    // a border would be the second outline the rule forbids.
+    expect(CSS).toMatch(/--elevation-1:\s*inset 0 1px 0 rgba\(255,\s*255,\s*255,\s*0?\.06\)/);
   });
 
   it("stays a dark theme on the new --dim", () => {
     expect(CSS).toMatch(/color-scheme:\s*dark/);
-    expect(value("dim")).toBe("#7f91a5");
+    expect(value("dim")).toBe("#82888c");
   });
 });

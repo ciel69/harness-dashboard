@@ -5,8 +5,9 @@
  * item is `--raised` with a 2 px `--accent` bar, and the 56 px rail
  * (1080-1279 px) hides the caption and keeps the glyph.
  *
- * Only `--accent` and `--raised` appear as state: nothing else in the rail
- * carries colour, so "where am I" reads before "what is broken".
+ * Only `--accent` and `--raised` appear as state, and the accent is the 2 px
+ * bar alone - one mark per screen, because the active route is singular. The
+ * glyph box behind an active item is a plain light wash, not a second lime.
  */
 
 /* ---------- the rail ---------- */
@@ -96,7 +97,7 @@
   border-radius: 0 2px 2px 0;
   background: var(--accent);
 }
-.nav-item[aria-selected="true"] .nav-item__icon { background: rgba(77, 179, 255, .16); color: var(--accent); }
+.nav-item[aria-selected="true"] .nav-item__icon { background: rgba(255, 255, 255, .07); color: var(--ink); }
 
 /* ---------- the narrow rail: glyphs only ---------- */
 

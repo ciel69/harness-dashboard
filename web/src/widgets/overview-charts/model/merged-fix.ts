@@ -7,17 +7,14 @@
 // The trim and the caption's window note are the legacy `visibleBuckets()`
 // rules, kept digit for digit; the chart itself is ECharts, so the buckets
 // are categories and the two measures are side-by-side columns.
+//
+// Two series, two inks (foundation, "Чернила графиков"): merged is the chart's
+// primary and takes the accent, rework is its comparison and takes
+// `--series-2`. Nothing here is a status, so nothing here is green or red.
 
 import type { EChartsOption } from "@/shared/ui/chart";
 
-import { chartMotion } from "./spend";
-
-/** The chart's drawing colors, as hex from the page tokens. */
-const MERGED_COLOR = "#4db3ff"; // var(--accent)
-const FIX_COLOR = "#f5a524"; // var(--warn)
-const AXIS_COLOR = "#93a4b8"; // var(--muted)
-const GRID_COLOR = "#223142"; // var(--line)
-const LINE_COLOR = "#31445a"; // var(--line-2)
+import { chartMotion, INK, TOOLTIP_CSS } from "./spend";
 
 /** One bucket of `summary.weeks` / `summary.days`. */
 export interface FixBucket {
@@ -97,9 +94,11 @@ export function toMergedFixOption(
     ...chartMotion(reducedMotion),
     tooltip: {
       trigger: "axis",
-      backgroundColor: "rgba(18, 28, 40, 0.96)",
-      borderColor: LINE_COLOR,
-      textStyle: { color: "#e8eef4", fontSize: 11 },
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
+      extraCssText: TOOLTIP_CSS,
       formatter: (params: unknown): string => {
         const list = Array.isArray(params) ? params : [params];
         const first = list[0] as { dataIndex?: number } | undefined;
@@ -124,7 +123,7 @@ export function toMergedFixOption(
       top: 0,
       left: 0,
       itemGap: 14,
-      textStyle: { color: AXIS_COLOR, fontSize: 11 },
+      textStyle: { color: INK.axisLabel, fontSize: 11 },
       itemWidth: 9,
       itemHeight: 9,
     },
@@ -132,26 +131,26 @@ export function toMergedFixOption(
     xAxis: {
       type: "category",
       data: shown.map((bucket) => bucket.key),
-      axisLine: { lineStyle: { color: LINE_COLOR } },
-      axisLabel: { color: AXIS_COLOR, fontSize: 10.5 },
+      axisLine: { lineStyle: { color: INK.axisLine } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
     },
     yAxis: {
       type: "value",
       minInterval: 1,
-      splitLine: { lineStyle: { color: GRID_COLOR, type: "dashed" } },
-      axisLabel: { color: AXIS_COLOR, fontSize: 10.5 },
+      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
     },
     series: [
       {
         name: texts.mergedLegend,
         type: "bar",
-        itemStyle: { color: MERGED_COLOR },
+        itemStyle: { color: INK.accent },
         data: shown.map((bucket) => numberOrZero(bucket.merged)),
       },
       {
         name: texts.fixLegend,
         type: "bar",
-        itemStyle: { color: FIX_COLOR },
+        itemStyle: { color: INK.series2 },
         data: shown.map((bucket) => numberOrZero(bucket.fix)),
       },
     ],
