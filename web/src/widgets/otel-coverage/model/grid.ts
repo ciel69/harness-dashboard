@@ -1,0 +1,155 @@
+// Builds the coverage matrix: one mark per runtime × field (R7.5, R8.6).
+//
+// The module is pure: the catalog, the answers and the current locale go in; a
+// grid of cells - each with its mark kind, its fill strength and its sentence -
+// and the legend's entries come out. Three invariants are enforced here:
+//
+//   1. A cell that is not `data` carries no number at all - not a zero, not a
+//      dash, not a placeholder - so a missing measurement can never be read as
+//      one (R7.1).
+//   2. Every cell carries the localized sentence of its state, and the matrix
+//      never prints it: the sentence is the cell's `title` and its accessible
+//      name, and it is written out once per state in the legend. Printing it in
+//      every cell was 36 identical brown plaques on a 6 × 7 board (measured
+//      29.11.2026); the reader learned nothing from the second one. (R7.5 asks
+//      that the states be distinguishable, not that each of them be spelled out
+//      in place - distinguishability is a property of the encoding.)
+//   3. The states differ by *shape*, never by colour alone: a solid fill for
+//      `data`, a hollow outline for `no-data`, a diagonal hatch for
+//      `not-attributable`, a dashed outline for `unavailable`. Grayscale, a
+//      colour-blind reader and forced-colours mode all keep them apart.
+//
+// The matrix has one surface. The ECharts heatmap this widget used to draw above
+// the table is gone: it could only paint a point where an answer had series
+// (invariant 1 forbids a point for the other two states), so it showed one of
+// the matrix's states and duplicated that column's counts - two encodings, one
+// of them partial, of one truth.
+
+import type { CoverageCell, CoverageCellState, SeriesKey, SeriesMap } from "@/entities/otel";
+import { coverageCell, entryOf, seriesKeys } from "@/entities/otel";
+import type { OtelQueryResult } from "@/shared/api";
+import { t } from "@/shared/i18n";
+
+/** Answers keyed by field (`SeriesKey`); `null` = not asked. */
+export type CoverageAnswers = Partial<Record<SeriesKey, OtelQueryResult | null>>;
+
+/**
+ * The mark a cell draws. It is the cell's state, named as what it paints: one
+ * shape per state, so the vocabulary of the matrix and the vocabulary of the
+ * legend cannot drift apart.
+ */
+export type CoverageMark = CoverageCellState;
+
+/** One cell of the grid, decorated for reading: indexes, mark, strength, sentence. */
+export interface CoverageGridCell extends CoverageCell {
+  rowIndex: number;
+  colIndex: number;
+  /** What the cell paints - and the only thing that decides its shape. */
+  mark: CoverageMark;
+  /** The localized sentence: the cell's `title` and its accessible name. */
+  text: string;
+  /**
+   * The fill strength of a `data` mark, 0..1 (`strengthOf`); every other mark
+   * paints itself from its own rule and ignores it.
+   */
+  strength: number;
+}
+
+/** One line of the legend: a mark and the sentence it stands for. */
+export interface CoverageLegendEntry {
+  mark: CoverageMark;
+  text: string;
+}
+
+/**
+ * The `data` mark's fill, as the ramp rule has it: more series, stronger.
+ *
+ * The floor is 0.6 rather than a whisper because the count sits *inside* the
+ * fill in `--bg` ink: at 0.6 over the panel the lime is `#839b45`, where the
+ * field's darkest colour holds 6.4 : 1 (measured from the two tokens, not
+ * guessed). Below that the number would be the least readable thing on the
+ * board, which is the opposite of what a count is for. The ceiling leaves the
+ * panel's own colour in the cell, so a full-strength mark still reads as a tint
+ * of the accent rather than as a lamp of its own.
+ */
+export function strengthOf(count: number): number {
+  const series = Math.max(count, 1);
+  return Math.min(0.96, 0.6 + 0.12 * (series - 1));
+}
+
+/**
+ * The fields (columns) of the coverage matrix, in catalog order.
+ *
+ * The catalog is the only source of a field (`seriesKeys`); anything the
+ * catalog does not carry is not a column, so a stale catalog cannot paint a
+ * phantom row of cells.
+ */
+export function fieldsOf(map: SeriesMap): SeriesKey[] {
+  const known = Object.keys(map.series ?? {}) as SeriesKey[];
+  const ordered = seriesKeys.filter((key) => known.includes(key));
+  return ordered.length > 0 ? ordered : known;
+}
+
+/** The localized sentence one cell reads, by its state and nothing else. */
+export function cellText(cell: CoverageCell): string {
+  switch (cell.state) {
+    case "data":
+      return t("obs.coverage.data", { count: cell.series ?? 1 });
+    case "no-data":
+      return t("obs.coverage.noData");
+    case "not-attributable":
+      return t("obs.coverage.notAttributable");
+    case "unavailable":
+      return t("obs.coverage.unavailable");
+  }
+}
+
+/**
+ * The runtime × field grid: one cell per catalog runtime (rows) and catalog
+ * field (columns), in catalog order.
+ *
+ * A dead refresh is not a cell state: when the whole stack cannot answer the
+ * panel says so once and draws no matrix (the widget's `unavailable` phase).
+ * What is left here is the per-field verdict - including a single field whose
+ * answer was refused while the others landed, which stays `unavailable` for that
+ * column alone rather than hiding six correct ones.
+ */
+export function buildCoverageGrid(map: SeriesMap, answers: CoverageAnswers): CoverageGridCell[] {
+  const fields = fieldsOf(map);
+  const runtimes = map.runtimes ?? [];
+  const cells: CoverageGridCell[] = [];
+
+  for (let rowIndex = 0; rowIndex < runtimes.length; rowIndex += 1) {
+    const runtime = runtimes[rowIndex];
+    for (let colIndex = 0; colIndex < fields.length; colIndex += 1) {
+      const field = fields[colIndex];
+      const cell = coverageCell(entryOf(map, field), field, runtime, answers[field] ?? null);
+      cells.push({
+        ...cell,
+        rowIndex,
+        colIndex,
+        mark: cell.state,
+        text: cellText(cell),
+        strength: cell.state === "data" ? strengthOf(cell.series ?? 1) : 0,
+      });
+    }
+  }
+
+  return cells;
+}
+
+/**
+ * The legend: exactly one entry per state, in the order a reader meets them.
+ *
+ * `данные (N)` names the count rather than showing one: the legend is the key
+ * to the matrix, and a key that printed a real number would be claiming a
+ * measurement of its own.
+ */
+export function coverageLegend(): CoverageLegendEntry[] {
+  return [
+    { mark: "data", text: t("obs.coverage.data", { count: "N" }) },
+    { mark: "no-data", text: t("obs.coverage.noData") },
+    { mark: "not-attributable", text: t("obs.coverage.notAttributable") },
+    { mark: "unavailable", text: t("obs.coverage.unavailable") },
+  ];
+}

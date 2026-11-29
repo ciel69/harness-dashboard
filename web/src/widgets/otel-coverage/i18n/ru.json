@@ -5,6 +5,7 @@
   "obs.coverage.noData": "нет данных",
   "obs.coverage.notAttributable": "не определяется по рантайму",
   "obs.coverage.unavailable": "метрики недоступны",
+  "obs.coverage.legend": "Состояние ячейки",
   "obs.coverage.loading": "загрузка…",
   "obs.coverage.field.cost": "стоимость",
   "obs.coverage.field.tokens": "токены",

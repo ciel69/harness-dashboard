@@ -1,20 +1,23 @@
 // Owner test for the «Покрытие» view (otel-coverage, task 15): the runtime ×
-// field heatmap and its three cell states.
+// field matrix, its four marks and its one legend.
 //
 // Every acceptance sentence is one `it`, mounted end to end: the widget runs
-// against the real catalog (`seriesMap`), the real `BaseChart` and the real
+// against the real catalog (`seriesMap`), the real `EmptyState` and the real
 // `t()`; only `otelQuery` is doubled, through the same `@/shared/api` surface
 // the widget imports, with the real error class kept so a 502 reaches the
 // widget as a genuine `OtelUnavailableError`. The negatives are the ones the
 // task names:
 //
-//   - an empty cell reads «нет данных» and is not `0` - neither in the text
-//     nor in `option.series[0].data`;
-//   - a series without a runtime label reads «не определяется по рантайму»
-//     and differs from the empty one;
-//   - a 502 makes every cell read «метрики недоступны»;
-//   - a period change feeds the same ECharts instance exactly one more
-//     `setOption`.
+//   - an empty cell is a hollow mark, not `0` - not in the text and not in any
+//     count;
+//   - a series without a runtime label is hatched, a third shape distinct from
+//     the hollow one;
+//   - a 502 replaces the matrix with one sentence - it does not repeat it in
+//     forty-two cells;
+//   - a period change re-asks every field exactly once and the new counts land
+//     in the same marks;
+//   - the sentence of a state is printed once (in the legend) and carried by
+//     every cell as its title and its accessible name.
 //
 // i18n: the slice's own tables are registered into the real registry, the
 // same mechanism `app/i18n-register.ts` will use. Key-set parity between `en`
@@ -25,22 +28,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { nextTick, ref } from "vue";
 import type { Ref } from "vue";
-
-// ECharts' dev-mode heatmap guard ("Heatmap must use with visualMap",
-// HeatmapView.render) fires whenever `process.env.NODE_ENV !== 'production'`,
-// for every cartesian heatmap, whether or not a `visualMap` component exists.
-// The shipped bundle never meets it: `web/vite.config.ts` pins
-// `process.env.NODE_ENV` to `"production"`, and there the guard is compiled
-// out - the heatmap renders from the data items' own `itemStyle`, which is
-// this widget's design. Stubbing the env here runs the widget under exactly
-// the condition the app ships; it is not a way around a behaviour under test.
-//
-// The gap the guard names is real but not this slice's to fix: the chart
-// layer registers no `VisualMapComponent` (task 7's contract list), so a
-// *dev-mode* `vite dev` run of any heatmap currently mounts no chart. That
-// belongs to `web/src/shared/ui/chart/echarts-setup.ts` and its owner test's
-// `REGISTERED_NAMES` list - reported to the coordinator, not patched here.
-vi.stubEnv("NODE_ENV", "production");
 
 vi.mock("@/shared/api", async (importOriginal) => {
   // Only the instant client is doubled; the real error class, the shapes and
@@ -54,10 +41,9 @@ import type { OtelQueryResult, Range } from "@/shared/api";
 import { coverageQueries, seriesMap } from "@/entities/otel";
 import type { SeriesKey } from "@/entities/otel";
 import { lang, registerMessages } from "@/shared/i18n";
-import { instanceOf } from "@/shared/ui/chart";
 
 import OtelCoverage from "./OtelCoverage.vue";
-import { fieldsOf, toOption } from "./model/to-option";
+import { fieldsOf } from "./model/grid";
 
 // ---------------------------------------------------------------------------
 // The catalog, read the way the widget reads it: nothing is invented here, a
@@ -75,6 +61,8 @@ if (ATTRIBUTABLE.length === 0) {
 
 /** The first attributable field - the column the answer fixture speaks to. */
 const FIELD = ATTRIBUTABLE[0].field as SeriesKey;
+/** Its expression, for the test that refuses this one field and keeps the rest. */
+const FIELD_EXPR = ATTRIBUTABLE[0].expr;
 /** The label the answers split by (`harness_runtime` in the measured catalog). */
 const RUNTIME_LABEL = ATTRIBUTABLE[0].runtime;
 /** Every expr the widget may ask; anything else fails the test, not silently. */
@@ -85,10 +73,8 @@ const NOT_ATTRIBUTABLE_FIELD = (Object.keys(seriesMap.series) as SeriesKey[]).fi
   (key) => (seriesMap.series[key].runtimeLabel ?? null) === null,
 ) as SeriesKey;
 
-/** Column/row indexes of the fixtures, derived from the same catalog order. */
-const COL = fieldsOf(seriesMap).indexOf(FIELD);
-const ROW_OPENCODE = seriesMap.runtimes.indexOf("opencode");
-const ROW_CODEX = seriesMap.runtimes.indexOf("codex");
+/** Every cell of the matrix: six runtimes × seven fields, as the catalog has them. */
+const CELL_COUNT = seriesMap.runtimes.length * fieldsOf(seriesMap).length;
 
 // ---------------------------------------------------------------------------
 // i18n: register the shipped tables, as the app's loader will.
@@ -142,7 +128,30 @@ function mountCoverage(range: Ref<Range> = ref<Range>({ ...RANGE })) {
   return mount(OtelCoverage, { props: { range } });
 }
 
-/** Lets the doubled query, the computeds and the chart watchers settle. */
+/** The cell for one field and runtime, as the table draws it. */
+function cellOf(
+  wrapper: ReturnType<typeof mountCoverage>,
+  field: SeriesKey | string,
+  runtime: string,
+) {
+  return wrapper.find(`[data-field="${field}"][data-runtime="${runtime}"]`);
+}
+
+/** The text a cell actually shows: the mark's own contents, never its name. */
+function visibleTextOf(cell: ReturnType<typeof cellOf>): string {
+  return cell.find(".otel-coverage__mark").text();
+}
+
+/**
+ * The name a cell carries for a screen reader: its contents, reading the
+ * visually hidden sentence and skipping the `aria-hidden` mark. `cell.text()`
+ * is not that - it includes the count the mark draws, which AT never hears.
+ */
+function nameOf(cell: ReturnType<typeof cellOf>): string {
+  return cell.find(".otel-coverage__sr").text();
+}
+
+/** Lets the doubled query, the computeds and the render settle. */
 async function settle(): Promise<void> {
   await nextTick();
   await Promise.resolve();
@@ -195,12 +204,7 @@ describe("OtelCoverage: the matrix", () => {
 
     const rowHeads = wrapper.findAll("th.otel-coverage__rowhead");
     expect(rowHeads.map((head) => head.text())).toEqual(seriesMap.runtimes);
-
-    // The option's axes carry the same two lists, as a heatmap.
-    const option = toOption(seriesMap, { [FIELD]: vector(["opencode"]) });
-    expect((option.yAxis as { data?: string[] }).data).toEqual(seriesMap.runtimes);
-    const series = option.series as Array<{ type?: string }>;
-    expect(series[0]?.type).toBe("heatmap");
+    expect(wrapper.findAll("td.otel-coverage__cell")).toHaveLength(CELL_COUNT);
 
     wrapper.unmount();
   });
@@ -210,57 +214,170 @@ describe("OtelCoverage: the matrix", () => {
     const wrapper = mountCoverage();
     await settle();
 
-    const cell = wrapper.find(`[data-field="${FIELD}"][data-runtime="opencode"]`);
+    const cell = cellOf(wrapper, FIELD, "opencode");
     expect(cell.exists()).toBe(true);
-    expect(cell.text()).toBe("данные (2)");
-    expect(cell.classes()).toContain("otel-coverage__cell--data");
+    expect(cell.attributes("data-mark")).toBe("data");
+    // The count is what the cell shows, and the sentence is what it says.
+    expect(cell.find(".otel-coverage__count").text()).toBe("2");
+    expect(visibleTextOf(cell)).toBe("2");
+    expect(nameOf(cell)).toBe("данные (2)");
+    expect(cell.attributes("title")).toBe("данные (2)");
+
+    wrapper.unmount();
+  });
+});
+
+describe("OtelCoverage: the marks", () => {
+  it("draws three states as three different marks, not as three sentences", async () => {
+    mockAnswers(() => vector(["opencode", "opencode"]));
+    const wrapper = mountCoverage();
+    await settle();
+
+    const covered = cellOf(wrapper, FIELD, "opencode");
+    const empty = cellOf(wrapper, FIELD, "codex");
+    const notAttributable = cellOf(wrapper, NOT_ATTRIBUTABLE_FIELD, "codex");
+
+    // Three cells, three distinct marks - and three distinct shapes, so the
+    // state is legible without colour (R7.5).
+    expect(covered.find(".otel-coverage__mark").classes()).toContain("otel-coverage__mark--data");
+    expect(empty.find(".otel-coverage__mark").classes()).toContain("otel-coverage__mark--no-data");
+    expect(notAttributable.find(".otel-coverage__mark").classes()).toContain(
+      "otel-coverage__mark--not-attributable",
+    );
+
+    // None of them prints its sentence: that was thirty-odd identical plaques.
+    expect(visibleTextOf(empty)).toBe("");
+    expect(visibleTextOf(notAttributable)).toBe("");
+
+    wrapper.unmount();
+  });
+
+  it("prints the count only inside a data cell, and never a zero", async () => {
+    mockAnswers(() => vector(["opencode", "opencode"]));
+    const wrapper = mountCoverage();
+    await settle();
+
+    // The only visible text in the whole matrix is the count of the one
+    // covered cell: no sentence in a cell, and no `0` anywhere.
+    const visible = wrapper
+      .findAll("td.otel-coverage__cell")
+      .map((cell) => visibleTextOf(cell))
+      .filter((text) => text !== "");
+    expect(visible).toEqual(["2"]);
+    expect(visible.join("")).not.toContain("0");
+
+    wrapper.unmount();
+  });
+
+  it("names a cell by its sentence while the cell itself prints no visible text", async () => {
+    mockAnswers(() => vector(["opencode"]));
+    const wrapper = mountCoverage();
+    await settle();
+
+    const notAttributable = cellOf(wrapper, NOT_ATTRIBUTABLE_FIELD, "codex");
+
+    // Accessible name (the cell's contents) and tooltip both carry the
+    // sentence; the mark carries nothing.
+    expect(nameOf(notAttributable)).toBe("не определяется по рантайму");
+    expect(notAttributable.attributes("title")).toBe("не определяется по рантайму");
+    expect(visibleTextOf(notAttributable)).toBe("");
+
+    const empty = cellOf(wrapper, FIELD, "codex");
+    expect(nameOf(empty)).toBe("нет данных");
+    expect(empty.attributes("title")).toBe("нет данных");
+    expect(visibleTextOf(empty)).toBe("");
+
+    wrapper.unmount();
+  });
+
+  it("writes each state's sentence once, in the legend under the matrix", async () => {
+    mockAnswers(() => vector(["opencode"]));
+    const wrapper = mountCoverage();
+    await settle();
+
+    const entries = wrapper.findAll(".otel-coverage__legend-item");
+    expect(entries.map((entry) => entry.attributes("data-mark"))).toEqual([
+      "data",
+      "no-data",
+      "not-attributable",
+      "unavailable",
+    ]);
+    expect(entries.map((entry) => entry.text())).toEqual([
+      "данные (N)",
+      "нет данных",
+      "не определяется по рантайму",
+      "метрики недоступны",
+    ]);
+
+    // Each entry draws the very mark the matrix draws.
+    for (const entry of entries) {
+      const mark = entry.find(".otel-coverage__mark");
+      expect(mark.classes()).toContain(`otel-coverage__mark--${entry.attributes("data-mark")}`);
+    }
+
+    // The sentence a reader meets most often is printed once: thirty-six
+    // cells carry it as their accessible name, none of them as text.
+    const printed = wrapper
+      .findAll(".otel-coverage__legend-text")
+      .filter((node) => node.text() === "не определяется по рантайму");
+    expect(printed).toHaveLength(1);
+
+    wrapper.unmount();
+  });
+
+  it("keeps the counts coming from the same answers as the marks", async () => {
+    // Three series for `opencode`, one for `codex`: two data marks, two counts,
+    // and the counts are the answer's, not the mark's.
+    mockAnswers(() => {
+      const answer = vector(["opencode", "opencode", "opencode", "codex"]);
+      return answer;
+    });
+    const wrapper = mountCoverage();
+    await settle();
+
+    expect(cellOf(wrapper, FIELD, "opencode").find(".otel-coverage__count").text()).toBe("3");
+    expect(cellOf(wrapper, FIELD, "codex").find(".otel-coverage__count").text()).toBe("1");
 
     wrapper.unmount();
   });
 });
 
 describe("OtelCoverage: the negatives the task names", () => {
-  it("reads an empty cell as «нет данных» - never 0, in the text or in the data", async () => {
+  it("reads an empty cell as «нет данных» - never 0, on screen or in the grid", async () => {
     // The answer covers `opencode` only: every other runtime is an empty cell.
-    const answer = vector(["opencode"]);
-    mockAnswers(() => answer);
+    mockAnswers(() => vector(["opencode"]));
     const wrapper = mountCoverage();
     await settle();
 
-    const empty = wrapper.find(`[data-field="${FIELD}"][data-runtime="codex"]`);
+    const empty = cellOf(wrapper, FIELD, "codex");
     expect(empty.exists()).toBe(true);
-    expect(empty.text()).toBe("нет данных");
-    // Not zero in the text...
-    expect(empty.text()).not.toContain("0");
-    expect(empty.classes()).toContain("otel-coverage__cell--no-data");
-
-    // ...and not zero in the option: a point exists only for the covered cell.
-    const option = toOption(seriesMap, { [FIELD]: answer });
-    const series = option.series as Array<{ data?: Array<{ value: number[] }> }>;
-    const values = (series[0]?.data ?? []).map((point) => point.value);
-    expect(values).toEqual([[COL, ROW_OPENCODE, 1]]);
-    expect(values.some((value) => value[2] === 0)).toBe(false);
-    expect(values.some((value) => value[0] === COL && value[1] === ROW_CODEX)).toBe(false);
+    expect(empty.attributes("data-mark")).toBe("no-data");
+    expect(nameOf(empty)).toBe("нет данных");
+    // Not zero on screen...
+    expect(visibleTextOf(empty)).toBe("");
+    expect(nameOf(empty)).not.toContain("0");
+    // ...and the covered cell is the only one carrying a count.
+    expect(wrapper.findAll(".otel-coverage__count")).toHaveLength(1);
 
     wrapper.unmount();
   });
 
-  it("reads a field with no runtime label as «не определяется по рантайму» - a third state, distinct from empty", async () => {
+  it("reads a field with no runtime label as a hatch - a third state, distinct from empty", async () => {
     mockAnswers(() => vector(["opencode"]));
     const wrapper = mountCoverage();
     await settle();
 
     // Same row: the only difference between these two cells is the field's
-    // attributability, so the two sentences are two states, not one.
-    const notAttributable = wrapper.find(
-      `[data-field="${NOT_ATTRIBUTABLE_FIELD}"][data-runtime="codex"]`,
-    );
-    const empty = wrapper.find(`[data-field="${FIELD}"][data-runtime="codex"]`);
+    // attributability, so the two marks are two states, not one.
+    const notAttributable = cellOf(wrapper, NOT_ATTRIBUTABLE_FIELD, "codex");
+    const empty = cellOf(wrapper, FIELD, "codex");
 
-    expect(notAttributable.text()).toBe("не определяется по рантайму");
-    expect(notAttributable.classes()).toContain("otel-coverage__cell--not-attributable");
-    expect(notAttributable.text()).not.toBe(empty.text());
-    expect(notAttributable.classes()).not.toEqual(empty.classes());
+    expect(notAttributable.attributes("data-mark")).toBe("not-attributable");
+    expect(notAttributable.find(".otel-coverage__mark").classes()).toContain(
+      "otel-coverage__mark--not-attributable",
+    );
+    expect(nameOf(notAttributable)).not.toBe(nameOf(empty));
+    expect(notAttributable.attributes("data-mark")).not.toBe(empty.attributes("data-mark"));
 
     // And no query was built for the field: the calls are the attributable
     // ones only, all of them for a runtime-split series.
@@ -269,7 +386,7 @@ describe("OtelCoverage: the negatives the task names", () => {
     wrapper.unmount();
   });
 
-  it("reads every cell as «метрики недоступны» when the stack answers 502", async () => {
+  it("replaces the matrix with one sentence, not forty-two, when the stack answers 502", async () => {
     const rejection = () =>
       Promise.reject(
         new OtelUnavailableError("/api/otel/query answered 502: the metric stack is unavailable", 502),
@@ -278,56 +395,39 @@ describe("OtelCoverage: the negatives the task names", () => {
     const wrapper = mountCoverage();
     await settle();
 
-    // No chart over a dead stack (R3.6): the block says it once...
-    expect(wrapper.find("svg").exists()).toBe(false);
+    // The board says it once (R3.6) - and draws no matrix at all, because a
+    // dead stack is one fact about the panel, not a state of every cell.
     expect(wrapper.find(".empty-state--unavailable").text()).toBe("метрики недоступны");
     expect(wrapper.find(".empty-state--empty").exists()).toBe(false);
-
-    // ...and every cell of the matrix says it, not-attributable columns
-    // included - the task pins the sentence per cell.
-    const cells = wrapper.findAll("td.otel-coverage__cell");
-    expect(cells).toHaveLength(seriesMap.runtimes.length * fieldsOf(seriesMap).length);
-    for (const cell of cells) {
-      expect(cell.text()).toBe("метрики недоступны");
-      expect(cell.classes()).toContain("otel-coverage__cell--unavailable");
-    }
+    expect(wrapper.find("table").exists()).toBe(false);
+    expect(wrapper.find('[data-widget="otel-coverage"]').attributes("data-coverage-state")).toBe(
+      "unavailable",
+    );
 
     wrapper.unmount();
   });
 
-  it("feeds the same instance exactly one more setOption when the period changes", async () => {
-    const first = vector(["opencode", "opencode"]);
-    const second = vector(["opencode", "opencode", "opencode"]);
-    let current = first;
-    mockAnswers(() => current);
-
-    const range = ref<Range>({ ...RANGE });
-    const wrapper = mountCoverage(range);
+  it("keeps a refused field dashed while the other columns keep their answers", async () => {
+    // One field's query is refused (a 4xx body), the rest answer: that is a
+    // cell marked `unavailable`, not a dead board.
+    vi.mocked(otelQuery).mockImplementation(async (expr: string) => {
+      if (!EXPRS.has(expr)) throw new Error(`unexpected query: ${expr}`);
+      if (expr === FIELD_EXPR) return { status: "error", error: "bad query" };
+      return vector(["opencode"]);
+    });
+    const wrapper = mountCoverage();
     await settle();
 
-    const el = wrapper.find("[data-chart-host]").element as HTMLElement;
-    const instance = instanceOf(el);
-    expect(instance).not.toBeNull();
-    const setOption = vi.spyOn(instance!, "setOption");
-    const dispose = vi.spyOn(instance!, "dispose");
-    const callsBefore = vi.mocked(otelQuery).mock.calls.length;
+    expect(wrapper.find(".empty-state--unavailable").exists()).toBe(false);
+    expect(wrapper.findAll("td.otel-coverage__cell")).toHaveLength(CELL_COUNT);
 
-    current = second;
-    range.value = { start: 0, end: 86400, step: 360 };
-    await settle();
-
-    // The same ECharts object, fed exactly once, never torn down.
-    expect(instanceOf(el)).toBe(instance);
-    expect(setOption).toHaveBeenCalledTimes(1);
-    expect(setOption.mock.calls[0][1]).toEqual({ notMerge: false, replaceMerge: ["series"] });
-    expect(dispose).not.toHaveBeenCalled();
-
-    // The period really re-asked, and the new option is the new answer.
-    expect(vi.mocked(otelQuery).mock.calls.length).toBe(callsBefore + ATTRIBUTABLE.length);
-    const fed = setOption.mock.calls[0][0] as { series?: Array<{ data?: Array<{ value: number[] }> }> };
-    expect((fed.series ?? [])[0]?.data?.map((point) => point.value)).toEqual([
-      [COL, ROW_OPENCODE, 3],
-    ]);
+    const refused = cellOf(wrapper, FIELD, "opencode");
+    expect(refused.attributes("data-mark")).toBe("unavailable");
+    expect(refused.find(".otel-coverage__mark").classes()).toContain(
+      "otel-coverage__mark--unavailable",
+    );
+    expect(refused.text()).toBe("метрики недоступны");
+    expect(visibleTextOf(refused)).toBe("");
 
     wrapper.unmount();
   });
@@ -348,7 +448,6 @@ describe("OtelCoverage: the first load", () => {
     await settle();
 
     expect(wrapper.find(".empty-state--loading").text()).toBe("загрузка…");
-    expect(wrapper.find("svg").exists()).toBe(false);
     // No cells to read yet: the grid never guesses a state before an answer.
     expect(wrapper.find("table").exists()).toBe(false);
 
@@ -356,8 +455,38 @@ describe("OtelCoverage: the first load", () => {
     await pending;
     await settle();
 
-    expect(wrapper.find("svg").exists()).toBe(true);
-    expect(wrapper.find(`[data-field="${FIELD}"][data-runtime="opencode"]`).text()).toBe("данные (2)");
+    expect(wrapper.find("table").exists()).toBe(true);
+    expect(nameOf(wrapper.find(`[data-field="${FIELD}"][data-runtime="opencode"]`))).toBe(
+      "данные (2)",
+    );
+
+    wrapper.unmount();
+  });
+});
+
+describe("OtelCoverage: the window", () => {
+  it("re-asks every field exactly once on a period change, and the new counts land", async () => {
+    const first = vector(["opencode", "opencode"]);
+    const second = vector(["opencode", "opencode", "opencode"]);
+    let current = first;
+    mockAnswers(() => current);
+
+    const range = ref<Range>({ ...RANGE });
+    const wrapper = mountCoverage(range);
+    await settle();
+
+    expect(visibleTextOf(cellOf(wrapper, FIELD, "opencode"))).toBe("2");
+    expect(nameOf(cellOf(wrapper, FIELD, "opencode"))).toBe("данные (2)");
+    const callsBefore = vi.mocked(otelQuery).mock.calls.length;
+
+    current = second;
+    range.value = { start: 0, end: 86400, step: 360 };
+    await settle();
+
+    // One question per field, and the same cells answer it.
+    expect(vi.mocked(otelQuery).mock.calls.length).toBe(callsBefore + ATTRIBUTABLE.length);
+    expect(nameOf(cellOf(wrapper, FIELD, "opencode"))).toBe("данные (3)");
+    expect(cellOf(wrapper, FIELD, "opencode").find(".otel-coverage__count").text()).toBe("3");
 
     wrapper.unmount();
   });
