@@ -166,6 +166,61 @@ function projectChartOf(wrapper: VueWrapper): EChartsType | null {
   return (chart.vm as unknown as { getInstance: () => EChartsType | null }).getInstance();
 }
 
+/** One record of `summary.projects`, with the fields a card reads. */
+function projectOf(repo: string, totalRub: number | null, extra: Board = {}): Board {
+  return {
+    repo,
+    totalRub,
+    costRub: null,
+    creditsRub: null,
+    perMergedRub: null,
+    overheadRub: null,
+    overheadCredits: null,
+    merged: 0,
+    priced: 0,
+    pricedMerged: 0,
+    specs: 0,
+    tasks: 0,
+    tasksWithTokens: 0,
+    tokens: 0,
+    unpriced: 0,
+    ...extra,
+  };
+}
+
+/** The golden board with its projects replaced, for the index cases. */
+function boardWithProjects(records: Board[]): Board {
+  return {
+    ...(golden as object),
+    summary: { ...summaryOf(golden as Board), projects: records },
+  } as Board;
+}
+
+/** The one `budget.summary` row the fixture prices: `demo-green` of the demo repo. */
+const BUDGET_ITEM = {
+  repo: "demo-showcase",
+  spec: "demo-green",
+  tasksRub: 4,
+  tasksCreditsRub: null,
+  conductorRub: null,
+  totalRub: 4,
+  totalComplete: false,
+  merged: 1,
+  perMergeRub: null,
+  conductorStatus: "unmarked",
+  runningSince: null,
+  gates: 5,
+  provenance: { tasks: "ledger", credits: "estimate", conductor: "unmarked" },
+};
+
+/** The golden board with that row in place. */
+function boardWithBudget(): Board {
+  return {
+    ...(golden as object),
+    summary: { ...summaryOf(golden as Board), specBudget: { items: [BUDGET_ITEM] } },
+  } as Board;
+}
+
 beforeEach(() => {
   window.location.hash = "";
 });
@@ -299,13 +354,17 @@ describe("the detail route", () => {
     };
     const board = { ...(golden as object), summary: { ...summaryOf(golden as Board), specBudget: { items: [item] } } } as Board;
     const wrapper = await mountProjects(board, "/projects/demo-showcase");
-    const row = wrapper.find("[data-project-specs]").find("tbody tr");
+    const table = wrapper.find("[data-project-specs]");
+    const row = table.find("tbody tr");
+    // The three budget cells live in the row's disclosure now (R10.4), which is
+    // a second `<tr>` beside the row, not cells inside it.
+    await row.trigger("click");
 
-    expect(row.find("[data-budget-total]").text()).toBe("\u2265 4,00 ₽");
-    expect(row.find("[data-budget-total]").attributes("title")).toContain("tasks 4,00 ₽ (ledger)");
-    expect(row.find("[data-budget-conductor]").text()).toContain("conductor not marked");
-    expect(row.find("[data-budget-loop]").attributes("title")).toContain("5");
-    expect(row.find("[data-budget-credits]").text()).toBe("\u2014");
+    expect(table.find("[data-budget-total]").text()).toBe("\u2265 4,00 ₽");
+    expect(table.find("[data-budget-total]").attributes("title")).toContain("tasks 4,00 ₽ (ledger)");
+    expect(table.find("[data-budget-conductor]").text()).toContain("conductor not marked");
+    expect(table.find("[data-budget-loop]").attributes("title")).toContain("5");
+    expect(table.find("[data-budget-credits]").text()).toBe("\u2014");
 
     const none = { ...(golden as object), summary: { ...summaryOf(golden as Board), specBudget: { items: [] } } } as Board;
     const bare = await mountProjects(none, "/projects/demo-showcase");
@@ -405,5 +464,269 @@ describe("the quiet state", () => {
     await nextTick();
     expect(wrapper.find("[data-projects-pending]").exists()).toBe(true);
     expect(wrapper.find("[data-projects-grid]").exists()).toBe(false);
+  });
+});
+
+describe("the index order", () => {
+  it("orders the cards by the figure they print, and states the order", async () => {
+    const board = boardWithProjects([
+      projectOf("small", 5),
+      projectOf("unpriced", null),
+      projectOf("big", 500),
+      projectOf("mid", 50),
+    ]);
+    const wrapper = await mountProjects(board, "/projects");
+
+    const repos = wrapper.findAll("[data-project-card]").map((card) => card.find(".pc-name").text());
+    // Descending by `totalRub`, and the unmeasured repo last: the number the
+    // card leads with is the number the order is built on (R10.1).
+    expect(repos).toEqual(["big", "mid", "small", "unpriced"]);
+
+    // The order is stated, not offered: a `p`, with no button to press.
+    const sort = wrapper.find("[data-projects-sort]");
+    expect(sort.element.tagName).toBe("P");
+    expect(sort.text()).toBe("Descending by project spend");
+    expect(wrapper.find("[data-projects-sort] button").exists()).toBe(false);
+  });
+
+  it("breaks a tie by the repo name in the reader's locale", async () => {
+    const board = boardWithProjects([
+      projectOf("zeta", 10),
+      projectOf("alpha", 10),
+      projectOf("mu", 10),
+    ]);
+    const wrapper = await mountProjects(board, "/projects");
+
+    const repos = wrapper.findAll("[data-project-card]").map((card) => card.find(".pc-name").text());
+    expect(repos).toEqual(["alpha", "mu", "zeta"]);
+  });
+
+  it("hides the order line when there is no grid to order", async () => {
+    const board = boardWithProjects([]);
+    const wrapper = await mountProjects(board, "/projects");
+
+    expect(wrapper.find("[data-projects-sort]").exists()).toBe(false);
+    expect(wrapper.find(".empty-cell").text()).toBe("No project in the ledger yet.");
+  });
+
+  it("leads each card with one figure, prints tokens as a word, and keeps six quiet rows", async () => {
+    const board = boardWithProjects([
+      projectOf("big-tokens", 5296.3, {
+        tasks: 12,
+        merged: 4,
+        priced: 3,
+        specs: 2,
+        tokens: 5_296_300_000,
+      }),
+    ]);
+    const wrapper = await mountProjects(board, "/projects");
+    const card = wrapper.find("[data-project-card]");
+
+    // One hero number - the same `totalRub` the order reads (R10.2).
+    expect(card.findAll(".pc-spend")).toHaveLength(1);
+    expect(card.find(".pc-spend").text().startsWith("\u2248")).toBe(true);
+    // Six secondary rows: tasks, per merge, priced, overhead, specs, tokens.
+    expect(card.findAll(".pc-row")).toHaveLength(6);
+    // The word, not the suffix (R10.3): "млрд", never "M" or "k".
+    expect(card.text()).toContain("\u043c\u043b\u0440\u0434");
+    expect(card.text()).not.toMatch(/\d\s?[kM]\b/);
+  });
+});
+
+describe("the ledger table", () => {
+  it("has seven columns, and keeps the three budget cells behind the row", async () => {
+    const wrapper = await mountProjects(boardWithBudget(), "/projects/demo-showcase");
+    const table = wrapper.find("[data-project-specs]");
+
+    expect(table.findAll("thead th")).toHaveLength(7);
+    const row = table.find("tbody tr");
+    // Closed: nothing of the disclosure is in the DOM.
+    expect(row.find("[data-budget-total]").exists()).toBe(false);
+    expect(row.attributes("aria-expanded")).toBe("false");
+    expect(table.find(".spec-row__detail").exists()).toBe(false);
+
+    await row.trigger("click");
+    expect(row.attributes("aria-expanded")).toBe("true");
+    const detail = table.find(".spec-row__detail");
+    expect(detail.exists()).toBe(true);
+    expect(detail.find("[data-budget-total]").text()).toBe("\u2265 4,00 ₽");
+    expect(detail.find("[data-budget-credits]").text()).toBe("\u2014");
+  });
+
+  it("opens the row with the keyboard as well, and closes it again", async () => {
+    const wrapper = await mountProjects(boardWithBudget(), "/projects/demo-showcase");
+    const table = wrapper.find("[data-project-specs]");
+    const row = table.find("tbody tr");
+
+    await row.trigger("keydown", { key: "Enter" });
+    expect(row.attributes("aria-expanded")).toBe("true");
+
+    await row.trigger("keydown", { key: " " });
+    expect(row.attributes("aria-expanded")).toBe("false");
+    expect(table.find(".spec-row__detail").exists()).toBe(false);
+  });
+
+  it("is not a disclosure at all when no budget row arrived", async () => {
+    const noBudget = {
+      ...(golden as object),
+      summary: { ...summaryOf(golden as Board), specBudget: { items: [] } },
+    } as Board;
+    const wrapper = await mountProjects(noBudget, "/projects/demo-showcase");
+    const row = wrapper.find("[data-project-specs]").find("tbody tr");
+
+    expect(row.attributes("tabindex")).toBeUndefined();
+    expect(row.attributes("aria-expanded")).toBeUndefined();
+    expect(wrapper.find("[data-budget-total]").exists()).toBe(false);
+  });
+
+  it("keeps the specs on disk under the ledger table", async () => {
+    const wrapper = await mountProjects(golden as Board, "/projects/demo-showcase");
+    const ledger = wrapper.find("[data-project-specs]").element;
+    const disk = wrapper.find("[data-project-specs-disk]").element;
+
+    expect(
+      ledger.compareDocumentPosition(disk) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+});
+
+describe("the spec card's three cells", () => {
+  it("shows without a click what the row's disclosure holds", async () => {
+    const wrapper = await mountProjects(boardWithBudget(), "/projects/demo-showcase/spec/demo-green");
+    const items = wrapper.findAll("[data-spec-card] [data-spec-budget]");
+    expect(items).toHaveLength(3);
+    expect(items.map((item) => item.attributes("data-spec-budget"))).toEqual([
+      "total",
+      "conductor",
+      "credits",
+    ]);
+
+    await wrapper.find("[data-project-specs] tbody tr").trigger("click");
+    expect(items[0].text()).toBe(wrapper.find("[data-budget-total]").text());
+    expect(wrapper.find("[data-budget-conductor]").text()).toContain(items[1].text().trim());
+    expect(items[2].text()).toBe(wrapper.find("[data-budget-credits]").text());
+  });
+
+  it("draws none of them without `budget.summary`", async () => {
+    const noBudget = {
+      ...(golden as object),
+      summary: { ...summaryOf(golden as Board), specBudget: { items: [] } },
+    } as Board;
+    const wrapper = await mountProjects(noBudget, "/projects/demo-showcase/spec/demo-green");
+    expect(wrapper.find("[data-spec-card] [data-spec-budget]").exists()).toBe(false);
+    // The facts and the ledger's own row are not the budget block: they stay.
+    expect(wrapper.find(".spec-card__money").text()).toContain("25,9\u00a0\u0442\u044b\u0441.");
+  });
+});
+
+describe("the project chart widget", () => {
+  it("says the source did not answer when the page hands it an unavailable block", async () => {
+    const wrapper = mount(ProjectChart, {
+      props: { rows: [], repo: "demo-showcase", merged: null, tasks: null, unavailable: true },
+    });
+    mounted.push(wrapper);
+    await nextTick();
+
+    expect(wrapper.find(".empty-state--unavailable").text()).toBe(
+      "Data unavailable: the source did not answer.",
+    );
+    // The caption and the day count describe a drawn chart; with no chart they
+    // would explain nothing (task 2).
+    expect(wrapper.find("[data-project-caption]").exists()).toBe(false);
+    expect(wrapper.find("[data-project-note]").exists()).toBe(false);
+  });
+
+  it("keeps its empty sentence when the repo simply has no dated row", async () => {
+    const wrapper = mount(ProjectChart, {
+      props: { rows: [], repo: "demo-showcase", merged: null, tasks: null },
+    });
+    mounted.push(wrapper);
+    await nextTick();
+
+    expect(wrapper.find(".empty-state--empty").text()).toBe("No dated task in this project.");
+  });
+});
+
+describe("the sections' failure states", () => {
+  it("stops saying it is reading when the list fails, and names the code", async () => {
+    const wrapper = await mountProjects(golden as Board, "/projects", ["projects.list"]);
+    useAppState().applyError({
+      type: "error",
+      block: "projects.list",
+      code: "list_failed",
+      message: "boom",
+    });
+    await nextTick();
+
+    expect(wrapper.find("[data-projects-pending]").exists()).toBe(false);
+    expect(wrapper.find(".empty-cell").text()).toBe("No project in the ledger yet.");
+    expect(wrapper.find('[data-block-error="list_failed"]').exists()).toBe(true);
+  });
+
+  it("draws the project's four cards as unknown when the list has not arrived", async () => {
+    const wrapper = await mountProjects(golden as Board, "/projects/demo-showcase", ["projects.list"]);
+
+    expect(wrapper.find("[data-project-detail]").exists()).toBe(true);
+    expect(wrapper.find("[data-project-title]").text()).toBe("demo-showcase");
+    const cards = wrapper.find("[data-project-kpis]").findAll(".kpi");
+    expect(cards).toHaveLength(4);
+    expect(cards.map((card) => card.attributes("data-status"))).toEqual([
+      "unknown",
+      "unknown",
+      "unknown",
+      "unknown",
+    ]);
+    expect(cards[0].find(".kpi-value").text()).toBe("\u2014");
+  });
+
+  it("draws the chart's unavailable state when its own block fails", async () => {
+    const wrapper = await mountProjects(golden as Board, "/projects/demo-showcase");
+    useAppState().applyError({
+      type: "error",
+      block: "tasks.rows",
+      code: "rows_failed",
+      message: "boom",
+    });
+    await nextTick();
+
+    const panel = wrapper.find('[data-widget="money-project"]');
+    expect(panel.find(".empty-state--unavailable").text()).toBe(
+      "Data unavailable: the source did not answer.",
+    );
+    expect(panel.find("[data-project-caption]").exists()).toBe(false);
+    expect(panel.find("[data-project-note]").exists()).toBe(false);
+    // The rest of the page keeps drawing.
+    expect(wrapper.find("[data-project-specs-disk]").exists()).toBe(true);
+  });
+
+  it("names a failed budget block inside the spec card", async () => {
+    const wrapper = await mountProjects(
+      golden as Board,
+      "/projects/demo-showcase/spec/demo-green",
+      ["budget.summary"],
+    );
+    useAppState().applyError({
+      type: "error",
+      block: "budget.summary",
+      code: "budget_failed",
+      message: "boom",
+    });
+    await nextTick();
+
+    expect(wrapper.find('[data-spec-card] [data-block-error="budget_failed"]').exists()).toBe(true);
+  });
+
+  it("names the failed list beside the unknown repo's cards", async () => {
+    const wrapper = await mountProjects(golden as Board, "/projects/nope", ["projects.list"]);
+    useAppState().applyError({
+      type: "error",
+      block: "projects.list",
+      code: "list_failed",
+      message: "boom",
+    });
+    await nextTick();
+
+    expect(wrapper.find("[data-projects-missing]").exists()).toBe(true);
+    expect(wrapper.find('[data-block-error="list_failed"]').exists()).toBe(true);
   });
 });

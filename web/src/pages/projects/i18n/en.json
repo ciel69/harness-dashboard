@@ -1,5 +1,6 @@
 {
   "page.projects.pending": "Reading the board…",
+  "projects.sortSpend": "Descending by project spend",
   "projects.specCardHead": "Spec",
   "projects.colFullPrice": "full price ≈",
   "projects.colConductor": "conductor",

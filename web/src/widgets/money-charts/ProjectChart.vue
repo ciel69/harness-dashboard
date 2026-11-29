@@ -24,6 +24,7 @@
       :option="chartOption"
       :state="chartState"
       :empty-text="emptyText"
+      :unavailable-text="unavailableText"
       :size="size"
     />
     <p v-if="captionText" class="caption money-project__caption" data-project-caption>
@@ -50,11 +51,17 @@ export interface ProjectChartProps {
   merged: number | null;
   /** The project's task count, for the caption. */
   tasks: number | null;
+  /**
+   * The block behind the rows failed. The widget cannot tell "this repo has no
+   * dated row" from "the rows never arrived" - both are an empty list - so the
+   * page that holds the store says which of the two it is.
+   */
+  unavailable?: boolean;
   /** Fixed chart dimensions for jsdom tests; production follows the layout. */
   size?: ChartSize;
 }
 
-const props = defineProps<ProjectChartProps>();
+const props = withDefaults(defineProps<ProjectChartProps>(), { unavailable: false });
 
 const seriesNames = computed(() => ({ merged: t("projects.chartHead") }));
 
@@ -102,19 +109,31 @@ const chartOption = computed(() => {
   return { ...base, tooltip: { ...(base.tooltip as object), formatter: tipFormatter } };
 });
 
-const chartState = computed<ChartState>(() => (chartOption.value === null ? "empty" : "ok"));
+/**
+ * Which of the chart's three states the panel is in. `unavailable` outranks the
+ * option: a failed block can leave the previous rows on screen, and drawing
+ * them would claim the figure is current. The page hands the flag down because
+ * the widget never reads the store.
+ */
+const chartState = computed<ChartState>(() => {
+  if (props.unavailable) return "unavailable";
+  return chartOption.value === null ? "empty" : "ok";
+});
 
 const titleText = computed(() => t("projects.chartHead"));
 const emptyText = computed(() => t("projects.chartEmpty"));
+const unavailableText = computed(() => t("chart.unavailable"));
 const ariaText = computed(() => t("projects.chartAria", { repo: props.repo }));
 
 /** The legacy `#project-chart-note`: how many days the window shows. */
 const noteText = computed(() =>
-  view.value.facts.days > 0 ? t("projects.chartNote", { n: view.value.facts.days }) : null,
+  props.unavailable || view.value.facts.days === 0
+    ? null
+    : t("projects.chartNote", { n: view.value.facts.days }),
 );
 
 const captionText = computed(() => {
-  if (chartOption.value === null) return "";
+  if (props.unavailable || chartOption.value === null) return "";
   return t("projects.chartCaption", { merged: int(props.merged), tasks: int(props.tasks) });
 });
 

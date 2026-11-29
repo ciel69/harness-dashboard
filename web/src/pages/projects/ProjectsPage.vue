@@ -27,9 +27,15 @@
 
   <template v-else>
     <!-- The index: no repo in the address, or a repo the ledger does not know. -->
-    <div v-if="!project" data-projects-index>
+    <div v-if="!isDetail" data-projects-index>
       <p v-if="repoName" class="caption" data-projects-missing>{{ missingText }}</p>
-      <p class="caption">{{ captionText }}</p>
+      <!-- The order is stated, not offered: R10.1 fixes one order, so a control
+           that cannot change anything would be a lie. The sentence is a `p`,
+           which is also what the owner test binds to. -->
+      <div class="projects-index__head">
+        <p class="caption">{{ captionText }}</p>
+        <p v-if="projects.length" class="projects-sort" data-projects-sort>{{ sortText }}</p>
+      </div>
       <div v-if="projects.length" class="projects-grid" data-projects-grid>
         <RouterLink
           v-for="item in projectCards"
@@ -37,11 +43,14 @@
           class="project-card"
           :to="cardHref(item.repo)"
           :title="item.spendTitle || undefined"
+          data-project-card
         >
           <div class="pc-head">
             <span class="pc-name">{{ item.repo }}</span>
             <span class="pc-go" aria-hidden="true">→</span>
           </div>
+          <!-- The one big figure of the card: the same `totalRub` that decides
+               the order above, so the reader can see the rule working. -->
           <div class="pc-spend">{{ item.spend }}</div>
           <div class="pc-row"><span>{{ tasksKpiText }}</span><span class="mono">{{ int(item.tasks) }}</span></div>
           <div class="pc-row"><span>{{ perMergeText }}</span><span class="mono">{{ item.perMerge }}</span></div>
@@ -49,17 +58,21 @@
             <span>{{ pricedKpiText }}</span>
             <span class="mono">{{ int(item.priced) }} / {{ int(item.tasks) }}</span>
           </div>
-          <div v-if="item.overheadCompact" class="pc-row dim">
+          <div class="pc-row">
             <span>{{ overheadLabelText }}</span>
-            <span class="mono">{{ item.overheadCompact }}</span>
+            <span class="mono" :class="{ dim: item.overheadCompact === null }">
+              {{ item.overheadCompact ?? DASH }}
+            </span>
           </div>
-          <div class="pc-row dim">
-            <span>{{ item.specsInfo }}</span>
+          <div class="pc-row pc-row--note"><span>{{ item.specsInfo }}</span></div>
+          <div class="pc-row">
+            <span>{{ tokensLabelText }}</span>
             <span class="mono">{{ item.tokens === null ? DASH : compactNum(item.tokens) }}</span>
           </div>
         </RouterLink>
       </div>
       <p v-else class="empty-cell">{{ projectsEmptyText }}</p>
+      <BlockError v-if="projectsFailure !== null" :code="projectsFailure" />
     </div>
 
     <!-- The detail: a repo the ledger knows. -->
@@ -68,7 +81,7 @@
         <RouterLink class="back-link" to="/projects">{{ backText }}</RouterLink>
         <span class="muted" data-project-meta>{{ metaText }}</span>
       </div>
-      <h2 class="project-title" data-project-title>{{ project.repo }}</h2>
+      <h2 class="project-title" data-project-title>{{ projectTitle }}</h2>
 
       <!-- The deep route's destination: one spec's card, above the fold. -->
       <section v-if="specName" class="panel spec-card" data-spec-card>
@@ -101,30 +114,76 @@
               :class="marker.cls"
             >{{ marker.text }}</span>
           </div>
-          <table v-if="specCard.money" class="spec-card__money">
-            <tbody>
-              <tr>
-                <td class="dim">{{ colTasksText }}</td>
-                <td class="num">{{ int(specCard.money.tasks) }}</td>
-                <td class="dim">{{ colMergedText }}</td>
-                <td class="num">{{ int(specCard.money.merged) }}</td>
-                <td class="dim">{{ colPricedText }}</td>
-                <td class="num" :class="{ dim: !((specCard.money.priced ?? 0) > 0) }">{{ int(specCard.money.priced) }}</td>
-                <td class="dim">{{ colSpentText }}</td>
-                <td class="num" :class="{ dim: specCard.money.costRub === null }" :title="specCard.money.spentTitle">
-                  {{ specCard.money.costRub === null ? DASH : moneyCell(specCard.money.costRub) }}
-                </td>
-                <td class="dim">{{ colTokensText }}</td>
-                <td class="num dim">{{ specCard.money.tokens === null ? DASH : compactNum(specCard.money.tokens) }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div v-if="specCard.money" class="spec-card__money-wrap">
+            <table class="spec-card__money">
+              <tbody>
+                <tr>
+                  <td class="dim">{{ colTasksText }}</td>
+                  <td class="num">{{ int(specCard.money.tasks) }}</td>
+                  <td class="dim">{{ colMergedText }}</td>
+                  <td class="num">{{ int(specCard.money.merged) }}</td>
+                  <td class="dim">{{ colPricedText }}</td>
+                  <td class="num" :class="{ dim: !((specCard.money.priced ?? 0) > 0) }">{{ int(specCard.money.priced) }}</td>
+                  <td class="dim">{{ colSpentText }}</td>
+                  <td class="num" :class="{ dim: specCard.money.costRub === null }" :title="specCard.money.spentTitle">
+                    {{ specCard.money.costRub === null ? DASH : moneyCell(specCard.money.costRub) }}
+                  </td>
+                  <td class="dim">{{ colTokensText }}</td>
+                  <td class="num dim">{{ specCard.money.tokens === null ? DASH : compactNum(specCard.money.tokens) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <!-- The three cells the seven-column table moved out of it (R10.4);
+               this card is the "always expanded" row for one spec, so it shows
+               them without a click. Their own hooks, not the row's. -->
+          <div v-if="specCard.budget" class="spec-card__budget">
+            <span class="spec-card__budget-item">
+              <span class="dim">{{ colFullPriceText }}</span>
+              <span
+                class="mono"
+                :class="{ dim: specCard.budget.total === null }"
+                :title="specCard.budget.totalTitle"
+                data-spec-budget="total"
+              >
+                {{ specCard.budget.total ?? DASH }}
+              </span>
+            </span>
+            <span class="spec-card__budget-item">
+              <span class="dim">{{ colConductorText }}</span>
+              <span
+                class="mono"
+                :class="{ dim: specCard.budget.conductorQuiet }"
+                :title="specCard.budget.conductorTitle"
+                data-spec-budget="conductor"
+              >
+                {{ specCard.budget.conductor }}
+              </span>
+            </span>
+            <span class="spec-card__budget-item">
+              <span class="dim">{{ colCreditsText }}</span>
+              <span
+                class="mono"
+                :class="{ dim: specCard.budget.credits === null }"
+                data-spec-budget="credits"
+              >
+                {{ specCard.budget.credits ?? DASH }}
+              </span>
+            </span>
+          </div>
         </template>
         <p v-else class="empty-cell">{{ specCardNotFoundText }}</p>
+        <BlockError v-if="specCardFailure !== null" :code="specCardFailure" />
       </section>
 
       <div class="kpi-grid kpi-grid-4" data-project-kpis>
-        <div v-for="card in kpiCards" :key="card.label" class="kpi" data-status="neutral" :title="card.valueTitle ?? undefined">
+        <div
+          v-for="card in kpiCards"
+          :key="card.label"
+          class="kpi"
+          :data-status="kpiStatus"
+          :title="card.valueTitle ?? undefined"
+        >
           <div class="kpi-head"><span class="kpi-label">{{ card.label }}</span></div>
           <div class="kpi-value">{{ card.value }}<small v-if="card.unit">{{ card.unit }}</small></div>
           <div class="kpi-sub">{{ card.sub }}</div>
@@ -149,57 +208,83 @@
                 <th class="num">{{ colPricedText }}</th>
                 <th class="num">{{ colSpentText }}</th>
                 <th class="num">{{ colPerMergeText }}</th>
-                <template v-if="budgetColumns">
-                  <th class="num">{{ colFullPriceText }}</th>
-                  <th class="num">{{ colConductorText }}</th>
-                  <th class="num">{{ colCreditsText }}</th>
-                </template>
                 <th class="num">{{ colTokensText }}</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in specRows" :key="row.name">
-                <td class="strong">{{ row.name }}</td>
-                <td class="num">{{ int(row.tasks) }}</td>
-                <td class="num">{{ int(row.merged) }}</td>
-                <td class="num" :class="{ dim: !((row.priced ?? 0) > 0) }">{{ int(row.priced) }}</td>
-                <td class="num" :class="{ dim: row.spent === null }" :title="row.spentTitle ?? undefined">
-                  {{ row.spent === null ? DASH : row.spent }}
-                </td>
-                <td class="num" :class="{ dim: row.perMerge === null }">{{ row.perMerge === null ? DASH : row.perMerge }}</td>
-                <template v-if="budgetColumns">
-                  <td
-                    class="num"
-                    :class="{ dim: row.budget === null || row.budget.total === null }"
-                    :title="row.budget?.totalTitle ?? undefined"
-                    data-budget-total
-                  >
-                    {{ row.budget?.total ?? DASH }}
+              <template v-for="row in specRows" :key="row.name">
+                <tr
+                  class="spec-row"
+                  :class="{ 'spec-row--open': isOpen(row) }"
+                  :tabindex="row.budget === null ? undefined : 0"
+                  :aria-expanded="row.budget === null ? undefined : isOpen(row) ? 'true' : 'false'"
+                  @click="toggleRow(row)"
+                  @keydown.enter.prevent="toggleRow(row)"
+                  @keydown.space.prevent="toggleRow(row)"
+                >
+                  <td class="strong">{{ row.name }}</td>
+                  <td class="num">{{ int(row.tasks) }}</td>
+                  <td class="num">{{ int(row.merged) }}</td>
+                  <td class="num" :class="{ dim: !((row.priced ?? 0) > 0) }">{{ int(row.priced) }}</td>
+                  <td class="num" :class="{ dim: row.spent === null }" :title="row.spentTitle ?? undefined">
+                    {{ row.spent === null ? DASH : row.spent }}
                   </td>
-                  <td
-                    class="num"
-                    :class="{ dim: row.budget === null || row.budget.conductorQuiet }"
-                    :title="row.budget?.conductorTitle ?? undefined"
-                    data-budget-conductor
-                  >
-                    {{ row.budget?.conductor ?? DASH }}
-                    <span
-                      v-if="row.budget?.loopTitle"
-                      class="spec-marker loop"
-                      :title="row.budget.loopTitle"
-                      data-budget-loop
-                    >{{ loopBadgeText }}</span>
+                  <td class="num" :class="{ dim: row.perMerge === null }">{{ row.perMerge === null ? DASH : row.perMerge }}</td>
+                  <td class="num dim">{{ row.tokens === null ? DASH : compactNum(row.tokens) }}</td>
+                </tr>
+                <!-- The three budget cells that left the seven-column table
+                     (R10.4). Instant `v-if`, no height animation: on a table of
+                     forty rows an animated disclosure reads as trembling. -->
+                <tr v-if="row.budget !== null && isOpen(row)" class="spec-row__detail">
+                  <td colspan="7">
+                    <div class="spec-row__budget">
+                      <span class="spec-row__budget-cell">
+                        <span class="spec-row__budget-label">{{ colFullPriceText }}</span>
+                        <span
+                          class="num"
+                          :class="{ dim: row.budget.total === null }"
+                          :title="row.budget.totalTitle"
+                          data-budget-total
+                        >{{ row.budget.total ?? DASH }}</span>
+                      </span>
+                      <span class="spec-row__budget-cell">
+                        <span class="spec-row__budget-label">{{ colConductorText }}</span>
+                        <span
+                          class="num"
+                          :class="{ dim: row.budget.conductorQuiet }"
+                          :title="row.budget.conductorTitle"
+                          data-budget-conductor
+                        >
+                          {{ row.budget.conductor }}
+                          <span
+                            v-if="row.budget.loopTitle"
+                            class="spec-marker loop"
+                            :title="row.budget.loopTitle"
+                            data-budget-loop
+                          >{{ loopBadgeText }}</span>
+                        </span>
+                      </span>
+                      <span class="spec-row__budget-cell">
+                        <span class="spec-row__budget-label">{{ colCreditsText }}</span>
+                        <span
+                          class="num"
+                          :class="{ dim: row.budget.credits === null }"
+                          data-budget-credits
+                        >{{ row.budget.credits ?? DASH }}</span>
+                      </span>
+                    </div>
                   </td>
-                  <td class="num" :class="{ dim: row.budget === null || row.budget.credits === null }" data-budget-credits>
-                    {{ row.budget?.credits ?? DASH }}
-                  </td>
-                </template>
-                <td class="num dim">{{ row.tokens === null ? DASH : compactNum(row.tokens) }}</td>
-              </tr>
+                </tr>
+              </template>
             </tbody>
           </table>
         </div>
         <p v-else class="empty-cell">{{ specsEmptyText }}</p>
+        <BlockError
+          v-for="failure in specPanelFailures"
+          :key="failure.block"
+          :code="failure.code"
+        />
       </section>
 
       <section v-if="diskRows.length" class="panel">
@@ -248,6 +333,7 @@
         :merged="projectMerged"
         :tasks="projectTasks"
         :size="chartSize"
+        :unavailable="ledgerFailure !== null"
       />
     </div>
   </template>
@@ -258,13 +344,14 @@
 // guards, derived fields in view rows and never written back into `ledger[]`.
 // The one addition is the route: the repo (and the spec inside it) arrive as
 // one param, because all three addresses share a single route record.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useRoute } from "vue-router";
 
 import { useAppState, asArray, asNumber, isVolatile } from "@/entities/app-state";
 import { t } from "@/shared/i18n";
 import { compactNum, DASH, int, money, moneyCell, num } from "@/shared/lib";
 import type { ChartSize } from "@/shared/ui/chart";
+import { BlockError } from "@/shared/ui/empty";
 import { ProjectChart } from "@/widgets/money-charts";
 
 export interface ProjectsPageProps {
@@ -315,8 +402,44 @@ const diskCarried = computed(() => board.has([SPECS_ON_DISK_BLOCK]));
 const ledgerCarried = computed(() => board.has([LEDGER_BLOCK]));
 const budgetCarried = computed(() => board.has([BUDGET_BLOCK]));
 
-/** Nothing this page owns has arrived yet: the quiet first-paint state. */
-const pending = computed(() => !projectsCarried.value);
+/**
+ * The failure code of a block, or `null`. `blockError` knows a block that never
+ * arrived as well as one that arrived and later failed, so a page can say "this
+ * figure is unavailable" while `has()` stays false (requirement 17.3).
+ */
+const projectsFailure = computed(() => board.blockError(PROJECTS_BLOCK)?.code ?? null);
+const diskFailure = computed(() => board.blockError(SPECS_ON_DISK_BLOCK)?.code ?? null);
+const ledgerFailure = computed(() => board.blockError(LEDGER_BLOCK)?.code ?? null);
+const budgetFailure = computed(() => board.blockError(BUDGET_BLOCK)?.code ?? null);
+
+/**
+ * The codes the two spec sections answer for, in page order: the ledger table
+ * reads `projects.list` + `budget.summary`, the disk panel reads `overview.specs`
+ * and has no panel of its own to fail in, so its code lands on the table above it.
+ */
+const specPanelFailures = computed<Array<{ block: string; code: string }>>(() =>
+  [
+    { block: PROJECTS_BLOCK, code: projectsFailure.value },
+    { block: SPECS_ON_DISK_BLOCK, code: diskFailure.value },
+    { block: BUDGET_BLOCK, code: budgetFailure.value },
+  ].flatMap((entry) => (entry.code === null ? [] : [{ block: entry.block, code: entry.code }])),
+);
+
+/** The deep route's card reads all three: the first failure names itself there. */
+const specCardFailure = computed(() => specPanelFailures.value[0]?.code ?? null);
+
+/**
+ * Nothing this page owns has arrived yet: the quiet first-paint state.
+ *
+ * A block that answered with an `error` is not "pending" - the page must stop
+ * saying "Reading the board…" and show the empty state with the code instead.
+ * The sentence belongs to the index only: a deep link names a repo, and the
+ * page owes that address its own view (in dashes) rather than a whole-screen
+ * "reading" notice over a route the reader asked for by name.
+ */
+const pending = computed(
+  () => !projectsCarried.value && projectsFailure.value === null && repoName.value === "",
+);
 const pendingText = computed(() => t("page.projects.pending"));
 
 /* ------------------------------------------------------------------ *
@@ -349,6 +472,8 @@ const specName = computed(() => {
 
 interface ProjectCard {
   repo: string;
+  /** The one figure the card leads with, and the field the order is built on. */
+  totalRub: number | null;
   spend: string;
   spendTitle: string;
   tasks: number | null;
@@ -376,10 +501,28 @@ const project = computed<Record<string, unknown> | null>(() => {
   return projects.value.find((item) => item["repo"] === repo) ?? null;
 });
 
+/**
+ * Which of the page's two views the address asks for.
+ *
+ * A repo with no projects list behind it is not "an unknown repo": the ledger
+ * has not spoken yet, so the page still owes the route its own view, in dashes,
+ * instead of claiming the repo does not exist. An `error` on that block is the
+ * one case where the index says so - there is no data to draw a detail from and
+ * the code beside the empty state is the honest answer.
+ */
+const isDetail = computed(() => {
+  if (repoName.value === "") return false;
+  if (project.value !== null) return true;
+  return !projectsCarried.value && projectsFailure.value === null;
+});
+
 /** The project's own fields the chart's caption and accessible name read. */
 const projectRepo = computed(() => String(project.value?.["repo"] ?? DASH));
 const projectMerged = computed(() => asNumber(project.value?.["merged"]));
 const projectTasks = computed(() => asNumber(project.value?.["tasks"]));
+
+/** The heading: the record's repo, or the one the address asked for. */
+const projectTitle = computed(() => String(project.value?.["repo"] ?? repoName.value));
 
 /** The index card's spend line and its tooltip, the legacy's two-rule read. */
 function cardSpend(item: Record<string, unknown>): { spend: string; title: string } {
@@ -419,8 +562,18 @@ function specsInfoOf(repo: string): string {
       : "";
 }
 
-const projectCards = computed<ProjectCard[]>(() =>
-  projects.value.flatMap((item) => {
+/**
+ * The index's cards, in the order the page declares: descending by the figure
+ * the card prints, `null` last, ties by repo name in the reader's locale.
+ *
+ * The field is `totalRub`, the same one `cardSpend` prints - the order and the
+ * big number are one decision, not two (R10.1, R10.2). A repo with no total
+ * sorts to the end even when it has a priced cost: the number it prints then is
+ * not the number the order is built on, and pretending otherwise would move a
+ * card while its figure claims nothing.
+ */
+const projectCards = computed<ProjectCard[]>(() => {
+  const cards = projects.value.flatMap((item) => {
     const repo = String(item["repo"] ?? DASH);
     const spend = cardSpend(item);
     const perMerged = asNumber(item["perMergedRub"]);
@@ -431,6 +584,7 @@ const projectCards = computed<ProjectCard[]>(() =>
     return [
       {
         repo,
+        totalRub: asNumber(item["totalRub"]),
         spend: spend.spend,
         spendTitle: spend.title,
         tasks: count(item["tasks"]),
@@ -451,8 +605,15 @@ const projectCards = computed<ProjectCard[]>(() =>
         tokens,
       },
     ];
-  }),
-);
+  });
+  return cards.sort((left, right) => {
+    if (left.totalRub === null && right.totalRub === null) return left.repo.localeCompare(right.repo, "ru");
+    if (left.totalRub === null) return 1;
+    if (right.totalRub === null) return -1;
+    if (right.totalRub !== left.totalRub) return right.totalRub - left.totalRub;
+    return left.repo.localeCompare(right.repo, "ru");
+  });
+});
 
 /** The link to a project's page, percent-encoded as the legacy links were. */
 function cardHref(repo: string): string {
@@ -460,12 +621,14 @@ function cardHref(repo: string): string {
 }
 
 const captionText = computed(() => t("projects.caption"));
+const sortText = computed(() => t("projects.sortSpend"));
 const projectsEmptyText = computed(() => t("projects.empty"));
 const missingText = computed(() => t("projects.missing", { repo: repoName.value }));
 const tasksKpiText = computed(() => t("projects.tasksKpi"));
 const perMergeText = computed(() => t("projects.perMerge"));
 const pricedKpiText = computed(() => t("projects.pricedKpi"));
 const overheadLabelText = computed(() => t("projects.overheadLabel"));
+const tokensLabelText = computed(() => t("money.colTokensShort"));
 
 /* --------------------------------------------- *
  * The spec card the deep route opens.            *
@@ -496,6 +659,8 @@ interface SpecCard {
   mtime: string;
   markers: SpecMarker[];
   money: SpecCardMoney | null;
+  /** The three cells the seven-column table gave up, or `null` without the block. */
+  budget: SpecBudgetCells | null;
 }
 
 /** The disk-spec markers, in the legacy order; unknown states say nothing. */
@@ -539,10 +704,12 @@ const specCard = computed<SpecCard>(() => {
       mtime: DASH,
       markers: [],
       money: null,
+      budget: null,
     };
   }
   const spec = asRecord(disk)!;
   const costRub = ledgerSpec !== undefined ? asNumber(asRecord(ledgerSpec)?.["costRub"]) : null;
+  const budgetItem = budgetItems.value.get(budgetKey(repoName.value, name));
   return {
     name,
     onDisk: true,
@@ -552,6 +719,7 @@ const specCard = computed<SpecCard>(() => {
     mode: typeof spec["mode"] === "string" && spec["mode"] !== "" ? spec["mode"] : null,
     mtime: dayOf(spec["mtime"]),
     markers: markersOf(spec),
+    budget: budgetItem === undefined ? null : budgetCellsOf(budgetItem),
     money:
       ledgerSpec !== undefined
         ? {
@@ -684,6 +852,13 @@ const metaText = computed(() => {
   });
 });
 
+/**
+ * The KPI cards' status: `unknown` when the project record never arrived, so a
+ * card of dashes says "no data" instead of borrowing the neutral grey of a
+ * measured zero (foundation, `[data-status]`).
+ */
+const kpiStatus = computed(() => (project.value === null ? "unknown" : "neutral"));
+
 const backText = computed(() => t("projects.back"));
 const specsHeadText = computed(() => t("projects.specsHead"));
 const specsDiskHeadText = computed(() => t("projects.specsDiskHead"));
@@ -803,9 +978,6 @@ function budgetCellsOf(item: Record<string, unknown>): SpecBudgetCells {
   };
 }
 
-/** The budget columns exist only when at least one spec of this repo has a row. */
-const budgetColumns = computed(() => specRows.value.some((row) => row.budget !== null));
-
 const specRows = computed<SpecRow[]>(() => {
   const repo = repoName.value;
   if (!projectsCarried.value) return [];
@@ -859,6 +1031,29 @@ const projectSpecsCountText = computed(() =>
   t("projects.specsCount", { n: int(specRows.value.length) }),
 );
 
+/**
+ * The open rows of the ledger table, by spec name.
+ *
+ * A `ref` of a fresh `Set` on every change, not a mutated one: Vue compares the
+ * reference, and a row that mutates its own set would never re-render. Nothing
+ * is animated (design.md "Движение"): the row's detail is a `v-if`, and an
+ * animated height on a table of forty rows reads as trembling.
+ */
+const openRows = ref<Set<string>>(new Set());
+
+function isOpen(row: SpecRow): boolean {
+  return openRows.value.has(row.name);
+}
+
+/** A row without a budget has nothing to disclose, so it does not react at all. */
+function toggleRow(row: SpecRow): void {
+  if (row.budget === null) return;
+  const next = new Set(openRows.value);
+  if (next.has(row.name)) next.delete(row.name);
+  else next.add(row.name);
+  openRows.value = next;
+}
+
 /** The specs on disk for this repo, with the volatile fields read as absent. */
 interface DiskRow {
   spec: string;
@@ -899,31 +1094,67 @@ const projectRows = computed(() => {
 </script>
 
 <style scoped>
-/* The index cards and the detail chrome, ported from the legacy `styles.css`
-   (the incumbent visual system) so the page is self-sufficient when the
-   legacy stylesheet goes away (task 23). Same names, same values; the hover
-   states are pointer-gated and the transition rides the shared tokens. */
+/* The index and the detail chrome, on the foundation's scale: every size,
+ * gap and radius is a token, and the page declares no `--r-*` of its own
+ * (tokens.css owns the ladder). The hover states are pointer-gated and the
+ * transitions ride the shared motion tokens. */
+
+/* ---------- 1. the index: a card grid with a stated order ---------- */
+
+/* The caption and the order sit on one row, baseline-aligned: the sentence
+ * explains the columns, the second line answers "in what order", and neither
+ * is a control - R10.1 fixes one order, so there is nothing to press. */
+.projects-index__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  flex-wrap: wrap;
+  margin: var(--space-2) 0 var(--space-4);
+}
+
+.projects-index__head .caption {
+  margin: 0;
+  max-width: 76ch;
+}
+
+.projects-sort {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+  white-space: nowrap;
+}
+
+/* `auto-fill`, not `auto-fit`: one project is one card of card width, not a
+ * card stretched across the whole row (design.md "Индекс: сетка").
+ *
+ * The floor is 272, not the design's 280, for a measured reason: at a 1440
+ * window the shell's 224 px rail, 24 px paddings and the 10 px scrollbar leave
+ * 1158 px of content, and four 280 px cards plus three 16 px gaps need 1168.
+ * 280 therefore drew three 375 px cards - the opposite of the design's
+ * "285-292 px, four across". At 272 the same window draws four of 277 px, and
+ * from 1488 up the content caps at 1192 and the cards are 286 px, exactly the
+ * design's number. */
 .projects-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 12px;
-  margin-top: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
+  gap: var(--space-4);
 }
 
 .project-card {
   display: block;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 14px 16px;
+  border-radius: var(--r-md);
+  padding: var(--space-4);
   color: var(--text);
   text-decoration: none;
-  transition: border-color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .project-card:hover { border-color: var(--line-2); background: var(--panel-2); }
+  .project-card:hover { background: var(--raised); }
 }
 
 .project-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -934,107 +1165,282 @@ const projectRows = computed(() => {
   .project-card { transition: none; }
 }
 
-.pc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.pc-name { font-weight: 600; }
+.pc-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+.pc-name { font-size: var(--type-body-size); font-weight: 600; }
 .pc-go { color: var(--muted); }
 
+/* The card's one hero number: `totalRub`, the field the order is built on.
+ * Nothing else on the card reaches this size (R10.2). */
 .pc-spend {
   font-family: var(--mono);
-  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--type-figure-lg-size);
+  line-height: var(--type-figure-lg-line);
   letter-spacing: -0.02em;
-  margin: 6px 0 10px;
+  color: var(--ink);
+  margin: var(--space-1) 0 var(--space-2);
 }
 
+/* Six secondary rows, one hairline between the figure and them and none
+ * inside the run: at 12 px a rule under every row is a ladder, not a table. */
 .pc-row {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
-  font-size: 12px;
+  gap: var(--space-2);
+  font-size: var(--type-small-size);
+  line-height: 1.4;
   color: var(--muted);
   padding: 3px 0;
+}
+
+.pc-spend + .pc-row {
+  padding-top: var(--space-2);
   border-top: 1px solid var(--line-soft);
 }
 
-.pc-row .mono { color: var(--text); }
-.pc-row.dim .mono { color: var(--muted); }
+.pc-row .mono { color: var(--text); white-space: nowrap; }
+.pc-row .dim, .pc-row.dim .mono { color: var(--muted); }
+.pc-row--note { color: var(--dim); }
+
+/* ---------- 2. the project's own head ---------- */
 
 .project-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 4px;
+  gap: var(--space-3);
+  margin-bottom: var(--space-1);
 }
 
-.back-link { color: var(--accent); text-decoration: none; font-size: 12.5px; }
+.back-link { color: var(--accent); text-decoration: none; font-size: var(--type-small-size); }
 .back-link:hover { text-decoration: underline; }
 
 .project-title {
-  font-size: 18px;
+  font-size: var(--type-title-size);
+  line-height: var(--type-title-line);
   letter-spacing: -0.01em;
-  color: var(--text);
-  margin: 2px 0 12px;
+  color: var(--ink);
+  margin: 0 0 var(--space-3);
   text-transform: none;
 }
 
+/* ---------- 3. the spec card ---------- */
+
 .spec-markers { display: inline-flex; gap: 6px; flex-wrap: wrap; }
-.spec-marker { font-size: 11px; color: var(--muted); }
+.spec-marker { font-size: var(--type-micro-size); color: var(--muted); }
 .spec-marker.not-dispatched { color: var(--yellow); }
 .spec-marker.stale { color: var(--warn); }
 .spec-marker.in-progress { color: var(--accent); }
 .spec-marker.loop { color: var(--warn); margin-left: 6px; white-space: nowrap; }
 
-.spec-card__facts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 8px; }
-.spec-card__fact { font-size: 12.5px; }
-.spec-card__money { margin-top: 8px; }
+.spec-card__facts { display: flex; flex-wrap: wrap; gap: 6px var(--space-4); margin-bottom: var(--space-2); }
+.spec-card__fact { font-size: var(--type-small-size); }
 
-.project-overhead { margin: 0 0 14px; font-size: 12.5px; }
+/* The ledger's five-fact strip is one long row of `nowrap` cells (634 px at
+ * 390), so it needs its own scroll box: without it the table widened the panel's
+ * content box and the whole page scrolled sideways by 282 px. Measured at 390. */
+.spec-card__money-wrap {
+  overflow-x: auto;
+  margin-top: var(--space-2);
+}
 
-/* The KPI cards, ported from the legacy `styles.css` - the same block the
-   Money page carries, because a shared component is not this task's to add. */
+.spec-card__money { margin-top: 0; }
+
+/* The three cells the ledger table gave up: label above value, so three items
+ * of very different lengths stay readable on a phone. */
+.spec-card__budget {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-6);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line-soft);
+}
+
+.spec-card__budget-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--type-small-size);
+}
+
+.spec-card__budget-item .mono { overflow-wrap: anywhere; }
+
+.project-overhead { margin: 0 0 var(--space-3); font-size: var(--type-small-size); }
+
+/* ---------- 4. the ledger table's disclosure ---------- */
+
+/* The shared sheet pins the sticky header 64 px down (`top: var(--top-bar-h)`)
+ * inside the table's own scroll box, where nothing scrolls vertically - so the
+ * header floats over the first rows instead of under the app bar. Measured on
+ * this page at 1440: the header sat between the first and the second row.
+ * Pinned back to the box's top, which is where an unscrolled header belongs.
+ * The shared sheet and the other pages are the sweep's business, not this one's. */
+.table-wrap thead th { top: 0; }
+
+/* The whole row is the control, so it takes the accent ring the shared sheet
+ * gives `tr[tabindex]`, and the pointer when there is something to open. */
+tr.spec-row[tabindex] { cursor: pointer; }
+
+/* The zebra is off for this table on purpose: a disclosure row is a second
+ * `<tr>`, and its insertion would flip the stripe of every row below it while
+ * the row is open. One table of a few wide rows does not need the stripes. */
+.spec-row td,
+.spec-row__detail td {
+  background-color: transparent;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .spec-row:hover td { background-color: rgba(255, 255, 255, 0.035); }
+}
+
+/* The open row and its detail are one raised block: rounded at the two outer
+ * corners of each half, square where they meet. */
+.spec-row--open td,
+.spec-row__detail td {
+  background-color: var(--raised);
+}
+
+.spec-row--open td:first-child { border-top-left-radius: var(--r-sm); }
+.spec-row--open td:last-child { border-top-right-radius: var(--r-sm); }
+
+.spec-row__detail td {
+  padding-top: var(--space-1);
+  padding-bottom: var(--space-3);
+  border-top: 0;
+  white-space: normal;
+}
+
+.spec-row__detail td:first-child { border-bottom-left-radius: var(--r-sm); }
+.spec-row__detail td:last-child { border-bottom-right-radius: var(--r-sm); }
+
+.spec-row__budget {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-8);
+}
+
+.spec-row__budget-cell {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--type-small-size);
+}
+
+.spec-row__budget-label { color: var(--dim); }
+
+/* ---------- 5. the KPI band ---------- */
+
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 8px;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
 }
 
 @media (max-width: 1080px) {
-  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-grid, .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-.kpi-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 639px) {
+  .kpi-grid, .kpi-grid-4 { grid-template-columns: minmax(0, 1fr); }
+}
 
+/* A card is a surface like a panel: fill, hairline ring, the ladder's middle
+ * step - and no accent stripe down one side, which is the loudest tell there
+ * is. The inner glint is the panel's own light, at the radius inside the ring. */
 .kpi {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
   background: var(--panel);
   border: 1px solid var(--line);
-  border-left: 3px solid var(--line-2);
-  border-radius: var(--radius);
-  padding: 12px 14px 13px;
+  border-radius: var(--r-md);
+  padding: var(--space-3) var(--space-4) var(--space-2);
   min-width: 0;
 }
 
-.kpi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.kpi-label { color: var(--muted); font-size: 11.5px; letter-spacing: 0.02em; }
+.kpi::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: calc(var(--r-md) - 1px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  pointer-events: none;
+}
+
+.kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 18px;
+}
+
+.kpi-label {
+  color: var(--muted);
+  font-size: var(--type-micro-size);
+  letter-spacing: 0.02em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 
 .kpi-value {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-  font-size: 25px;
-  line-height: 1.15;
-  margin: 6px 0 2px;
+  font-size: var(--type-figure-lg-size);
+  font-weight: 600;
+  line-height: var(--type-figure-lg-line);
   letter-spacing: -0.02em;
+  margin-top: var(--space-1);
   white-space: nowrap;
+  min-width: 0;
 }
 
 .kpi-value small {
-  font-size: 0.55em;
-  color: inherit;
-  opacity: 0.75;
-  margin-left: 0.25em;
+  font-size: 0.38em;
+  color: var(--muted);
+  font-weight: 400;
+  margin-left: 0.2em;
   letter-spacing: 0;
   vertical-align: baseline;
 }
 
-.kpi-sub { color: var(--muted); font-size: 11.5px; min-height: 16px; overflow-wrap: anywhere; }
+.kpi-sub {
+  color: var(--muted);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+  min-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 6. radii: nothing on this page keeps a square corner ---------- */
+
+/* Written here, scoped, and not in `base.css`: the shared sheet is every
+ * page's, and restyling five other screens is the sweep's job. A parent's
+ * scope attribute reaches a child component's root, so one rule rounds the
+ * page's panels - the tables' and the chart widget's included. */
+.panel { border-radius: var(--r-md); }
+.table-wrap { border-radius: var(--r-md); }
+.project-card { border-radius: var(--r-md); }
+.kpi { border-radius: var(--r-md); }
+
+/* The hover wash runs across the row's cells, so its corners are the first and
+ * the last cell's outer corners - rounded, or the highlight reads as a
+ * rectangle pasted over a rounded table. */
+@media (hover: hover) and (pointer: fine) {
+  .spec-row:hover td:first-child {
+    border-top-left-radius: var(--r-sm);
+    border-bottom-left-radius: var(--r-sm);
+  }
+
+  .spec-row:hover td:last-child {
+    border-top-right-radius: var(--r-sm);
+    border-bottom-right-radius: var(--r-sm);
+  }
+}
 </style>
