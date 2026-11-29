@@ -5,7 +5,7 @@
 // instead of a bare `0 ₽`, and every sentence is a catalogue string, never a
 // number formatted by hand.
 
-import { DASH, exactNum, int, moneyCell, num } from "../../../shared/lib";
+import { DASH, int, moneyCell, num } from "../../../shared/lib";
 import { t } from "../../../shared/i18n";
 
 /** The ruble and dollar signs, as the legacy file spells them. */
@@ -201,7 +201,7 @@ function estimateView(spend: ProviderSpend): EstimateView | null {
       model:
         String(entry.model === null || entry.model === undefined ? "" : entry.model).trim() || DASH,
       rub: moneyCell(figure(entry.rub)),
-      tokens: exactNum(figure(entry.tokens)),
+      tokens: int(figure(entry.tokens)),
       sessions: int(figure(entry.sessions)),
     }),
   );

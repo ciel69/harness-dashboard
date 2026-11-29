@@ -56,9 +56,13 @@
       :option="chartOption"
       :state="chartState"
       :empty-text="emptyText"
+      :unavailable-text="unavailableText"
       :size="size"
     />
-    <p v-if="captionText" class="caption money-cost__caption" data-cost-caption>{{ captionText }}</p>
+    <BlockError v-if="chartFailure !== null" :code="chartFailure" data-cost-error>
+      {{ t("chart.unavailable") }} {{ chartFailure }}
+    </BlockError>
+    <p v-if="captionText && chartState === 'ok'" class="caption money-cost__caption" data-cost-caption>{{ captionText }}</p>
     <p
       v-if="providerLines.length"
       class="caption money-cost__provider"
@@ -67,6 +71,7 @@
     >
       <span v-for="(line, index) in providerLines" :key="index">{{ line }}<br v-if="index < providerLines.length - 1" /></span>
     </p>
+    <BlockError v-if="providerFailure !== null" :code="providerFailure" data-provider-error />
   </section>
 </template>
 
@@ -77,6 +82,7 @@ import { useAppState, asNumber } from "@/entities/app-state";
 import { providerBlockView, type ProviderBlock } from "@/entities/money";
 import { t } from "@/shared/i18n";
 import { int, money } from "@/shared/lib";
+import { BlockError } from "@/shared/ui/empty";
 import { BaseChart, type ChartSize, type ChartState, type EChartsType } from "@/shared/ui/chart";
 
 import { buildCostChart, MIN_COST_SAMPLE } from "./model/cost";
@@ -184,7 +190,20 @@ const chartOption = computed(() => {
   return { ...base, tooltip: { ...(base.tooltip as object), formatter: tipFormatter } };
 });
 
-const chartState = computed<ChartState>(() => (chartOption.value === null ? "empty" : "ok"));
+const chartState = computed<ChartState>(() => {
+  // A block that answered with an error frame has no chart to draw: the panel
+  // says the source is down (R17.3) instead of plotting the last good board as
+  // if it were current.
+  if (chartFailure.value !== null) return "unavailable";
+  return chartOption.value === null ? "empty" : "ok";
+});
+
+/** The error frames behind the chart: the trend block plots it, the money block prices it. */
+const trendFailure = computed(() => board.blockError(TREND_BLOCK)?.code ?? null);
+const moneyFailure = computed(() => board.blockError(MONEY_BLOCK)?.code ?? null);
+const chartFailure = computed(() => trendFailure.value ?? moneyFailure.value);
+/** The provider caption's own failure: it reads the same trend block. */
+const providerFailure = computed(() => trendFailure.value);
 
 /** The per-merge stat, the legacy `#money-permerge`; absent when unknown. */
 const perMergeText = computed(() => {
@@ -231,7 +250,9 @@ const titleText = computed(() => t("money.chartTitle"));
 const weeklyText = computed(() => t("chart.weekly"));
 const dailyText = computed(() => t("chart.daily"));
 const grainAriaText = computed(() => t("chart.grain"));
-const emptyText = computed(() => t("eff.noCost"));
+/** The empty sentence: no priced task is the reason, so it says so (R8.3). */
+const emptyText = computed(() => t("money.costEmpty"));
+const unavailableText = computed(() => t("chart.unavailable"));
 
 const chartRef = ref<InstanceType<typeof BaseChart> | null>(null);
 

@@ -259,8 +259,23 @@ export function buildCostChart(inputs: CostChartInputs): CostChartView {
   return {
     option: {
       tooltip: { trigger: "axis" },
-      legend: { data: legendNames, textStyle: { color: LABEL_COLOR } },
-      grid: { left: 48, right: showLine ? 54 : 16, top: 32, bottom: 28 },
+      // The legend sits under the plot, not over it. Above, the legend is laid
+      // over the plot area and lands on the x-axis labels of a short window -
+      // measured at 1440 (the day numbers 16-29 ran through "work / gates /
+      // overhead / ₽ per merged task"), and at 390 it wraps to a second row
+      // that a fixed grid `top` cannot make room for. Below the plot it has a
+      // band of its own at every width.
+      legend: {
+        data: legendNames,
+        textStyle: { color: LABEL_COLOR },
+        bottom: 0,
+        left: 0,
+        itemGap: 16,
+        itemWidth: 14,
+        itemHeight: 8,
+      },
+      // Room for the axis labels under the plot and the legend under them.
+      grid: { left: 48, right: showLine ? 54 : 16, top: 24, bottom: 64 },
       xAxis: {
         type: "category",
         data: priced.map(({ bucket }) => bucketLabel(bucket)),

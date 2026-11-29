@@ -328,7 +328,7 @@
   "money.colTotal": "Total ₽",
   "money.colWork": "Work ₽",
   "money.coveredByResidual": "in residual",
-  "money.creditsNote": "Kiro credits: {value} — a separate unit, never added to rubles.",
+  "money.creditsNote": "Kiro credits: a separate unit, never added to rubles.",
   "money.deepSub": "{pct} of the bill",
   "money.detailRate": "Rate {usd} USD/credit (from {tierDate}) × FX {fx} RUB/USD (from {fxDate}) · {credits} cr → {rub}",
   "money.detailSummary": "Details",
