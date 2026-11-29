@@ -12,7 +12,9 @@
 // ten-thousand, a fraction, a negative NaN-ish string and `undefined`. Every
 // one of the twelve goes through every formatter - one row per formatter - so a
 // formatter that quietly disagrees on one input is red on that cell. `\u2014`
-// is `DASH`, `\u20bd` the ruble label, `\u2009` the thin group separator.
+// is `DASH`, `\u20bd` the ruble label. There are two group separators, not one:
+// the six mutable formatters group with U+00A0, and the frozen `exactNum`
+// keeps U+2009 (the thin space).
 
 import { describe, expect, it } from "vitest";
 

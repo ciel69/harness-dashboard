@@ -48,6 +48,10 @@ export function esc(value: unknown): string {
 /** The em dash every "no value" cell prints. */
 export const DASH = "\u2014";
 
+// Two separators coexist: the six mutable formatters (`num`, `int`, `money`,
+// `moneyCell`, `moneyExact`, `compactNum`) group with `GROUP` (U+00A0), while
+// the frozen `exactNum` keeps `SEPARATOR` (U+2009), because R15.2/R15.4 freeze
+// its byte output.
 const SEPARATOR = "\u2009";
 
 /* redesign-format R15.1: the symbols are pinned in the source, never derived
