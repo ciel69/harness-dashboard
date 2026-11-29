@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- Волна: three ascending steps, the top one in the accent. The wave is the
+       product's own unit of work (waves in the task graph), and the top step is
+       the one still running.
+
+       The geometry is the style board's, not a redraw: two subpaths on a
+       32-unit grid, stroke 3 (3/32 of the box, 1.5 px at 16), round caps and
+       joins, and nothing thinner anywhere. The stroke's own bbox - the
+       endpoints grown by half the stroke - is x 4..28, y 5.5..26.5, whose
+       centre is exactly (16, 16): the mark is centred on its ink, not on the
+       box it is drawn in.
+
+       The two strokes are the product's ink and its accent, written out as
+       literals because a file in a tab strip cannot read the page's custom
+       properties. The background stays transparent: the tab strip is the
+       browser's own surface, not ours. -->
+  <title>Дашборд харнесса</title>
+  <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5.5 25H12.5V16H19.5" stroke="#F2F3EE"/>
+    <path d="M19.5 16V7h7" stroke="#CDF564"/>
+  </g>
+</svg>

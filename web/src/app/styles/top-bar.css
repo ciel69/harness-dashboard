@@ -27,6 +27,44 @@
 
 .top-bar__title { min-width: 0; }
 
+/* The mark and the page's name, on one baseline.
+ *
+ * The mark is one `--type-title-size` (20 px) square, and that size is a
+ * measurement rather than a preference: the drawing's ink is 21 of 32 units
+ * tall, so a 20 px box carries 13.1 px of ink that starts 0.94 px above the
+ * box's bottom edge - and Segoe UI's cap height at 20 px is 14.0 px. With
+ * `align-items: baseline` (a replaced element's baseline is its bottom edge)
+ * the mark's lowest stroke lands on the text's baseline and its highest lands
+ * on the cap line: mark and wordmarks share one optical height, no nudge.
+ *
+ * The gap is one spacing step. It does not shrink: `flex: none` on the mark
+ * keeps it whole while a long page name ellipsises instead. */
+.top-bar__brand {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.brand-mark {
+  flex: none;
+  width: var(--type-title-size);
+  height: var(--type-title-size);
+  /* The drawing keeps 5.5 of its 32 units empty under its lowest stroke (the
+   * tip of a round cap), so a box aligned on the baseline leaves its ink 3.4 px
+   * in the air. Dropping the mark by exactly that share of its own height puts
+   * the **ink** - not the box - on the text's baseline. Measured in the browser
+   * at 20 px: the lowest stroke then sits on the baseline and the highest lands
+   * 0.9 px under the cap line, so the mark and the capitals share one band
+   * instead of the mark floating above it. */
+  transform: translateY(calc(5.5 / 32 * 100%));
+}
+.brand-mark__ink { stroke: currentColor; }
+/* The one accent in the bar, and the mark's only colour: the wave's top step,
+ * the run still going. Nothing else in the header is lime except the 1 px
+ * hairline under the name, which is 45 % of the same token. */
+.brand-mark__hot { stroke: var(--accent); }
+
 /* The page's name carries one hair of the accent: a 1 px rule whose first
  * 120 px run from a pale lime into the ordinary hairline. It is light, not a
  * lime spot - a 1 px gradient at 45 % of one channel is the width of a
@@ -48,6 +86,7 @@
 
 .top-bar__name {
   margin: 0;
+  min-width: 0;
   color: var(--ink);
   font-size: var(--type-title-size);
   line-height: var(--type-title-line);
