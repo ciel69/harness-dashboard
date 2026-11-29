@@ -97,7 +97,7 @@
         </header>
         <div class="kpi-card__value mono" :title="card.valueTitle">
           <span class="kpi-card__number">{{ card.value }}</span><span
-            v-if="card.unit !== null"
+            v-if="card.unit !== null && card.measured"
             class="unit"
           >{{ card.unit }}</span>
         </div>
@@ -513,6 +513,15 @@ interface KpiCard {
   label: string;
   value: string;
   unit: string | null;
+  /**
+   * Whether `value` is a figure this card actually measured.
+   *
+   * A card whose block never arrived prints the dash, and a unit glued to a
+   * dash reads as a measurement that did not happen ("— мин" claims a time).
+   * The unit is therefore drawn only when the value is real - the same rule
+   * the hero applies through `heroMeasured`.
+   */
+  measured: boolean;
   status: StatusKey;
   /** The word beside the figure; `null` for a card that carries no limit. */
   statusLabel: string | null;
@@ -601,6 +610,8 @@ const cards = computed<KpiCard[]>(() => {
       label: t("overview.merged"),
       value: int(merged),
       unit: null,
+      // A count is measured when the block sent it; a dash is not a zero.
+      measured: merged !== null,
       status: "neutral",
       statusLabel: null,
       sub: t("overview.mergedSub", {
@@ -618,6 +629,7 @@ const cards = computed<KpiCard[]>(() => {
       label: t("overview.workP90"),
       value: num(workValue, 1),
       unit: t("unit.min"),
+      measured: workValue !== null,
       status: workStatus,
       statusLabel: statusWord(workStatus),
       // R4.4: the coverage is signed at the figure, not in a paragraph below.
@@ -635,6 +647,7 @@ const cards = computed<KpiCard[]>(() => {
       label: t("overview.fixShare"),
       value: num(fixValue, 1),
       unit: "%",
+      measured: fixValue !== null,
       status: fixStatus,
       statusLabel: statusWord(fixStatus),
       sub: t("overview.fixSub", {
@@ -651,6 +664,8 @@ const cards = computed<KpiCard[]>(() => {
       label: t("overview.violations"),
       value: int(violTotal),
       unit: null,
+      // A zero here is a real count, so it is measured; a dash is not.
+      measured: violTotal !== null,
       status: violStatus,
       statusLabel: violTotal === 0 ? t("status.none") : statusWord(violStatus),
       // The breakdown, heaviest first; a real zero says nothing was recorded.

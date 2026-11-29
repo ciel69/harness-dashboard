@@ -12,6 +12,19 @@
 //
 // A key outside the six reads as `unknown`, so a board that one day sends a
 // seventh word degrades to a readable chip instead of an empty one.
+//
+// **The default slot replaces the caption, it does not join it.** The chip
+// prints exactly one word, chosen in this order:
+//
+//   1. the slot, when the caller passed one - the caller's own word, for a chip
+//      that says something other than its status ("none" for a zero count);
+//   2. otherwise the catalogue's `status.<key>`, unless `label: false` asks for
+//      a chip with no word at all (a figure inside a pill).
+//
+// The slot wins over `label`, so `label` never has to be switched off by a
+// caller that supplies its own text. The reason the two never print together:
+// the natural mistake is passing the caption back into the slot, and that
+// rendered "few samplesfew samples".
 
 import { computed, useSlots } from "vue";
 

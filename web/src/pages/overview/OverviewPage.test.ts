@@ -299,16 +299,48 @@ describe("the golden page, from block frames", () => {
 
     expect(wrapper.find("[data-hero]").find(".money-hero__figure").text()).toBe("\u2014");
     expect(wrapper.find("[data-hero]").find(".money-hero__cohout").text()).toContain("No data");
-    expect(wrapper.find('[data-kpi="merged"]').find(".kpi-card__value").text()).toBe("\u2014");
+
+    // The dash stands alone: a unit glued to it ("\u2014 \u043c\u0438\u043d",
+    // "\u2014 %") would claim a measurement that never happened. The three
+    // cards whose blocks were dropped, not one - the two that carry a unit are
+    // the ones that regressed.
+    for (const name of ["merged", "work", "fix"]) {
+      const cell = wrapper.find(`[data-kpi="${name}"] .kpi-card__value`);
+      expect(cell.text(), `${name} value`).toBe("\u2014");
+      expect(cell.find(".unit").exists(), `${name} unit`).toBe(false);
+    }
+
     const work = wrapper.find('[data-kpi="work"]');
-    expect(work.find(".kpi-card__value").text()).toContain("\u2014");
     expect(work.attributes("data-status")).toBe("unknown");
     // The verdict keeps the one limit that was measured and names it.
     expect(wrapper.find("[data-verdict]").find(".chip").attributes("data-status")).toBe("red");
     expect(wrapper.find("[data-verdict-detail]").text()).toContain("Rule breaks");
     // The window line needs `overview.kpi`; its own block still counts.
     expect(wrapper.find("[data-period]").text()).toContain("No data yet");
+    // `overview.violations` did arrive: its own card keeps its figure.
     expect(wrapper.find('[data-kpi="violations"]').find(".kpi-card__value").text()).toBe("2");
+  });
+
+  it("draws no unit on any card when the board carries no blocks at all", async () => {
+    // The blank board is the case that must hold for all four cards at once:
+    // every value is a dash, so no card may print a unit beside it.
+    wrapper = await mountPage(null);
+
+    for (const name of ["merged", "work", "fix", "violations"]) {
+      const cell = wrapper.find(`[data-kpi="${name}"] .kpi-card__value`);
+      expect(cell.text(), `${name} value`).toBe("\u2014");
+      expect(cell.find(".unit").exists(), `${name} unit`).toBe(false);
+    }
+  });
+
+  it("keeps the unit on a card that did measure its figure", async () => {    // The counterpart of the case above: with the blocks in, the unit is drawn
+    // again - the guard is about the value, not about hiding units.
+    wrapper = await mountPage(golden as unknown as Board);
+
+    expect(wrapper.find('[data-kpi="work"] .kpi-card__value').text()).toBe("28,6min");
+    expect(wrapper.find('[data-kpi="work"] .kpi-card__value .unit').exists()).toBe(true);
+    expect(wrapper.find('[data-kpi="fix"] .kpi-card__value').text()).toBe("0,0%");
+    expect(wrapper.find('[data-kpi="fix"] .kpi-card__value .unit').exists()).toBe(true);
   });
 
   it("answers the efficiency stat row from the blocks that carry each figure", async () => {
