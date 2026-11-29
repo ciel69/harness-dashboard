@@ -7,6 +7,7 @@
   "obs.coverage.unavailable": "метрики недоступны",
   "obs.coverage.loading": "загрузка…",
   "obs.coverage.field.cost": "стоимость",
+  "obs.coverage.field.tokens": "токены",
   "obs.coverage.field.toolDuration": "задержка инструментов",
   "obs.coverage.field.sessionCount": "сессии",
   "obs.coverage.field.retryCount": "ретраи",

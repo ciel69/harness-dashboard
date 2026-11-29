@@ -26,6 +26,33 @@ export interface OtelConfig {
   grafanaBase: string;
 }
 
+/**
+ * A refused query: the answer carried an error instead of a series.
+ *
+ * Two different producers refuse, and both are normal where a human types the
+ * expression: the proxy validates before it calls upstream and answers `400
+ * {"error": …, "kind": "otel"}`, and Prometheus refuses a bad PromQL with `400
+ * {"status": "error", "errorType": "bad_data", "error": …}`. The `message` is
+ * that producer's own sentence, never a rewrite - a parser's
+ * `parse error at char 5` is the one text that tells the reader where the
+ * mistake is.
+ */
+export interface OtelRefusal {
+  /** The HTTP status: `400` from either producer, `422` from neither today. */
+  status: number;
+  /** The producer's own words, or `""` when the body carried none. */
+  message: string;
+}
+
+/**
+ * What one console query produced: something to draw, or the reason there is
+ * nothing. Everything else - 502/504 and a dead transport - is
+ * `OtelUnavailableError`, because "the stack is not there" is not a refusal.
+ */
+export type OtelQueryOutcome =
+  | { readonly kind: "answer"; readonly result: OtelQueryResult }
+  | { readonly kind: "refused"; readonly refusal: OtelRefusal };
+
 /** A window of time and a resolution, in seconds (the range views' `Range`). */
 export interface Range {
   start: number;

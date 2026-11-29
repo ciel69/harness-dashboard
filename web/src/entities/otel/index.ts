@@ -16,11 +16,13 @@ export type { SeriesEntry, SeriesKey, SeriesMap } from "./model/series-map";
 
 // PromQL builders.
 export {
+  consoleExampleQuery,
   costQuery,
   coverageQueries,
   retriesQuery,
   sessionListQuery,
   sessionsQuery,
+  tokensByTypeQuery,
   toolLatencyByToolQuery,
   toolLatencyQuery,
   ttftQuery,

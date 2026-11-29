@@ -15,7 +15,9 @@ export type {
   Boot,
   LiveFrame,
   OtelConfig,
+  OtelQueryOutcome,
   OtelQueryResult,
+  OtelRefusal,
   PromSeries,
   Range,
 } from "./contracts";
@@ -38,6 +40,7 @@ export {
   OtelUnavailableError,
   otelConfig,
   otelQuery,
+  otelQueryOutcome,
   otelQueryRange,
   UNAVAILABLE_STATUSES,
 } from "./otel-client";

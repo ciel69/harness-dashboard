@@ -6,11 +6,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  consoleExampleQuery,
   costQuery,
   coverageQueries,
   retriesQuery,
   sessionListQuery,
   sessionsQuery,
+  tokensByTypeQuery,
   toolLatencyByToolQuery,
   toolLatencyQuery,
   ttftQuery,
@@ -26,6 +28,13 @@ const fixture: SeriesMap = {
       name: "fixture_cost_total",
       type: "counter",
       labels: ["currency"],
+      runtimeLabel: null,
+      state: "present",
+    },
+    tokens: {
+      name: "fixture_tokens_total",
+      type: "counter",
+      labels: ["type"],
       runtimeLabel: null,
       state: "present",
     },
@@ -131,6 +140,39 @@ describe("toolLatencyByToolQuery", () => {
 describe("retriesQuery", () => {
   it("builds the plain increase even for absent-until-event", () => {
     expect(retriesQuery(fixture, 60)).toBe("sum(increase(fixture_retries_total[60s]))");
+  });
+});
+
+describe("tokensByTypeQuery", () => {
+  it("reads the counter itself, split by type - never increase or rate", () => {
+    // Measured 2026-11-29: `increase` over this counter counted the value before
+    // every producer reset again and answered ~5·10⁸ tokens per 90 s against a
+    // 7·10⁸ total. The bare counter is the only honest reading.
+    expect(tokensByTypeQuery(fixture)).toBe("sum by (type) (fixture_tokens_total)");
+    expect(tokensByTypeQuery(fixture)).not.toContain("increase");
+    expect(tokensByTypeQuery(fixture)).not.toContain("rate");
+  });
+
+  it("takes the name from the catalog, so a rename follows", () => {
+    const renamedTokens: SeriesMap = {
+      ...fixture,
+      series: { ...fixture.series, tokens: { ...fixture.series.tokens, name: "renamed_tokens_total" } },
+    };
+    expect(tokensByTypeQuery(renamedTokens)).toBe("sum by (type) (renamed_tokens_total)");
+  });
+});
+
+describe("consoleExampleQuery", () => {
+  it("opens on tokens per agent - short, real, and readable in both modes", () => {
+    expect(consoleExampleQuery(fixture)).toBe("sum by (agent) (fixture_tokens_total)");
+  });
+
+  it("takes the name from the catalog too", () => {
+    const renamedTokens: SeriesMap = {
+      ...fixture,
+      series: { ...fixture.series, tokens: { ...fixture.series.tokens, name: "renamed_tokens_total" } },
+    };
+    expect(consoleExampleQuery(renamedTokens)).toContain("renamed_tokens_total");
   });
 });
 

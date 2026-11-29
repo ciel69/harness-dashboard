@@ -17,7 +17,7 @@
 // stack answering, so it is *not* unavailable: it comes back as the parsed
 // `status: "error"` body, which the caller may or may not branch on.
 
-import type { OtelConfig, OtelQueryResult } from "./contracts";
+import type { OtelConfig, OtelQueryOutcome, OtelQueryResult } from "./contracts";
 
 import { apiUrl, query, readJson, request } from "./http";
 
@@ -97,6 +97,47 @@ export async function otelQueryRange(
     withParams(RANGE_PATH, { query: expr, start: range.start, end: range.end, step: range.step }),
   );
   return body;
+}
+
+/**
+ * One console query: an instant answer by default, a range one when a window is
+ * given.
+ *
+ * The two functions above return the body alone, which is right for a view that
+ * draws curated queries: their `empty` and their `unavailable` are the only two
+ * readings, and a refused query is a bug in a builder, not a state. The console
+ * is the opposite case - a human types the expression, so a refusal is a normal
+ * outcome and its *sentence* is the most valuable thing on the screen. This
+ * keeps it: the proxy's validation message or Prometheus's own parse error comes
+ * back as a value instead of disappearing into a body nobody reads.
+ *
+ * 502/504 and a dead transport stay `OtelUnavailableError`: "the stack is not
+ * there" is a different sentence from "your query is wrong", and only the first
+ * one is about the stack.
+ */
+export async function otelQueryOutcome(
+  expr: string,
+  range?: { start: number; end: number; step: number },
+): Promise<OtelQueryOutcome> {
+  const path =
+    range === undefined
+      ? withParams(QUERY_PATH, { query: expr })
+      : withParams(RANGE_PATH, {
+          query: expr,
+          start: range.start,
+          end: range.end,
+          step: range.step,
+        });
+  const { status, body } = await ask(path);
+  // A non-2xx status and a `status: "error"` body are the same statement - the
+  // query was refused - and `error` is the producer's own words in both shapes.
+  if (status >= 200 && status <= 299 && body.status !== "error") {
+    return { kind: "answer", result: body };
+  }
+  return {
+    kind: "refused",
+    refusal: { status, message: typeof body.error === "string" ? body.error.trim() : "" },
+  };
 }
 
 /**

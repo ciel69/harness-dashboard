@@ -2,18 +2,18 @@
 //
 // Every acceptance sentence is one `it`, mounted end to end: the page runs
 // the real widgets, the real `BaseChart`, the real `useMetricRange` and the
-// real i18n; only the three `@/shared/api` clients are doubled, through the
-// same module seam the widgets import. The negatives the task names:
+// real i18n; only the four `@/shared/api` clients are doubled, through the same
+// module seam the widgets import. The negatives the task names:
 //
-//   * a period change makes each of the six views re-ask exactly once - one
-//     round of its own queries - and feed the SAME ECharts instance exactly
+//   * a period change makes each of the six window views re-ask exactly once -
+//     one round of its own queries - and feed the SAME ECharts instance exactly
 //     one more `setOption`. «TTFT» is `absent-by-design` in the measured
 //     catalog and asks nothing, which is its own honest behaviour; the
 //     literal "six views" case needs the one synthetic catalog entry the
 //     page's `catalog` prop exists for (a present TTFT), so every view is
 //     alive and counting;
-//   * a failing `otelConfig` hides the cards, says «Grafana недоступна», and
-//     leaves all six views rendered and asking;
+//   * a failing `otelConfig` hides the one remaining card, says «Grafana
+//     недоступна», and leaves every view rendered and asking;
 //   * a hidden tab stops the auto-refresh - the assertion is on the pending
 //     timers, not on a flag, and on the counts not moving.
 //
@@ -43,22 +43,30 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   otelConfig: vi.fn(),
   otelQuery: vi.fn(),
+  otelQueryOutcome: vi.fn(),
   otelQueryRange: vi.fn(),
 }));
 
-import { OtelUnavailableError, otelConfig, otelQuery, otelQueryRange } from "@/shared/api";
+import {
+  OtelUnavailableError,
+  otelConfig,
+  otelQuery,
+  otelQueryOutcome,
+  otelQueryRange,
+} from "@/shared/api";
 import type { OtelQueryResult, PromSeries } from "@/shared/api";
 import { parseExploreUrl, resetGrafanaBase } from "@/entities/grafana-link";
-import { costQuery, seriesMap } from "@/entities/otel";
+import { consoleExampleQuery, seriesMap } from "@/entities/otel";
 import type { SeriesMap } from "@/entities/otel";
 import { registerMessages, setLanguage } from "@/shared/i18n";
 import { instanceOf, type EChartsType } from "@/shared/ui/chart";
-import { stepOf } from "@/features/metric-range";
+import { OtelConsole } from "@/widgets/otel-console";
 import { OtelCost } from "@/widgets/otel-cost";
 import { OtelCoverage } from "@/widgets/otel-coverage";
 import { OtelRetries } from "@/widgets/otel-retries";
 import { OtelSessionList } from "@/widgets/otel-session-list";
 import { OtelSessions } from "@/widgets/otel-sessions";
+import { OtelTokens } from "@/widgets/otel-tokens";
 import { OtelToolLatency } from "@/widgets/otel-tool-latency";
 import { OtelTtft } from "@/widgets/otel-ttft";
 
@@ -110,7 +118,7 @@ const T0_SEC = T0_MS / 1000;
 /** The Grafana address the doubled config hands the page. */
 const GRAFANA_BASE = "http://grafana.test:3000";
 
-/** The seven views in spec order; the page mounts exactly these. */
+/** The seven window views in spec order; the page mounts exactly these. */
 const VIEWS: ReadonlyArray<Component> = [
   OtelCost,
   OtelToolLatency,
@@ -120,6 +128,14 @@ const VIEWS: ReadonlyArray<Component> = [
   OtelSessionList,
   OtelCoverage,
 ];
+
+/**
+ * The two panels the page took back from Grafana: the console and the token
+ * table. They are not part of the seven - the console asks only what the
+ * reader tells it to, and the token counter ignores the window - so they are
+ * asserted where they differ rather than folded into the round counts.
+ */
+const TOOLS: ReadonlyArray<Component> = [OtelConsole, OtelTokens];
 
 /**
  * The six of them that draw a chart. «Список сессий» is a table - it owns a
@@ -171,6 +187,14 @@ function series(metric: Record<string, string>, values: Array<[number, string]>)
   return { metric, values };
 }
 
+/**
+ * One point of an instant answer: a vector series carries `value`, not
+ * `values`, and the console's table reads exactly that shape.
+ */
+function point(metric: Record<string, string>, value: string): PromSeries {
+  return { metric, value: [T0_SEC, value] };
+}
+
 /** A successful matrix answer. */
 function matrix(...result: PromSeries[]): OtelQueryResult {
   return { status: "success", data: { resultType: "matrix", result } };
@@ -218,6 +242,38 @@ function coverageAnswer(): OtelQueryResult {
     data: {
       resultType: "vector",
       result: [series({ harness_runtime: "opencode" }, [[T0_SEC, "7"]])],
+    },
+  };
+}
+
+/**
+ * The tokens answer: a vector of the running counter, one point per type. The
+ * values are the live stack's own shape (measured 2026-11-29), compressed to
+ * three orders of magnitude so the share column has something to say.
+ */
+function tokensAnswer(): OtelQueryResult {
+  return {
+    status: "success",
+    data: {
+      resultType: "vector",
+      result: [
+        point({ type: "input" }, "10679861"),
+        point({ type: "output" }, "955264"),
+        point({ type: "cacheRead" }, "705288842"),
+        point({ type: "reasoning" }, "1348238"),
+        point({ type: "cacheCreation" }, "0"),
+      ],
+    },
+  };
+}
+
+/** The console's first answer: the prefilled example, one row per agent. */
+function consoleAnswer(): OtelQueryResult {
+  return {
+    status: "success",
+    data: {
+      resultType: "vector",
+      result: [point({ agent: "conductor" }, "405818991"), point({ agent: "build" }, "124504414")],
     },
   };
 }
@@ -303,7 +359,15 @@ beforeEach(() => {
   vi.setSystemTime(T0_MS);
   resetGrafanaBase();
   vi.mocked(otelQueryRange).mockImplementation(async (expr: string) => rangeAnswer(expr));
-  vi.mocked(otelQuery).mockResolvedValue(coverageAnswer());
+  // Two instant asks leave the page: «Покрытие»'s one attributable field, and
+  // the token counter (which the window does not apply to).
+  vi.mocked(otelQuery).mockImplementation(async (expr: string) =>
+    expr.includes("token_usage") ? tokensAnswer() : coverageAnswer(),
+  );
+  vi.mocked(otelQueryOutcome).mockImplementation(async () => ({
+    kind: "answer" as const,
+    result: consoleAnswer(),
+  }));
   vi.mocked(otelConfig).mockResolvedValue({ grafanaBase: GRAFANA_BASE });
 });
 
@@ -314,6 +378,7 @@ afterEach(() => {
   setLanguage("en");
   vi.mocked(otelQueryRange).mockReset();
   vi.mocked(otelQuery).mockReset();
+  vi.mocked(otelQueryOutcome).mockReset();
   vi.mocked(otelConfig).mockReset();
 });
 
@@ -333,11 +398,12 @@ describe("the page slice's declaration", () => {
 });
 
 describe("ObservabilityPage: one window, seven views", () => {
-  it("mounts the seven views on the default 6h window and carries no query field", async () => {
+  it("mounts the seven views and the two panels taken back from Grafana", async () => {
     const wrapper = mountPage();
     await settle();
 
     for (const view of VIEWS) expect(wrapper.findComponent(view).exists()).toBe(true);
+    for (const tool of TOOLS) expect(wrapper.findComponent(tool).exists()).toBe(true);
     // Six panels say their own name; «Покрытие» sits inside its frame.
     for (const name of [
       "otel-cost",
@@ -346,6 +412,7 @@ describe("ObservabilityPage: one window, seven views", () => {
       "otel-ttft",
       "otel-sessions",
       "otel-session-list",
+      "otel-tokens",
     ]) {
       expect(wrapper.find(`[data-widget="${name}"]`).exists()).toBe(true);
     }
@@ -358,13 +425,19 @@ describe("ObservabilityPage: one window, seven views", () => {
     for (const [, rangeArg] of vi.mocked(otelQueryRange).mock.calls) {
       expect(rangeArg).toEqual({ start: T0_SEC - 21600, end: T0_SEC, step: 90 });
     }
-    // «Покрытие» asked its one attributable field; «TTFT» is absent by design
+    // Two instant asks: «Покрытие»'s one attributable field, and the token
+    // counter (which the window does not apply to). «TTFT» is absent by design
     // in the measured catalog, so it asked nothing - the honest zero.
-    expect(vi.mocked(otelQuery).mock.calls.length).toBe(1);
+    expect(vi.mocked(otelQuery).mock.calls.length).toBe(2);
     expect(asksOf("synth_ttft")).toBe(0);
 
-    // R11.4: the app repeats no Explore - no free-form field exists anywhere.
-    expect(wrapper.find("input, textarea").exists()).toBe(false);
+    // R11.4 used to read "the app repeats no Explore, no free-form field exists
+    // anywhere". The owner replaced that rule: the console *is* the Explore, so
+    // the page now has exactly one free-form field and it belongs to the
+    // console - the panels keep asking their own curated queries.
+    const fields = wrapper.findAll("input, textarea");
+    expect(fields).toHaveLength(1);
+    expect(wrapper.find('[data-widget="otel-console"]').find("input").exists()).toBe(true);
   });
 
   it("puts the window in one band above every panel, and «Сессии» on the page once", async () => {
@@ -386,6 +459,7 @@ describe("ObservabilityPage: one window, seven views", () => {
       '[data-widget="otel-sessions"]',
       '[data-widget="otel-session-list"]',
       "[data-coverage]",
+      '[data-widget="otel-console"]',
       "[data-grafana]",
     ]) {
       const node = wrapper.find(selector).element;
@@ -394,16 +468,20 @@ describe("ObservabilityPage: one window, seven views", () => {
 
     // R12.4, R12.5: the reading order the spec fixes - the sessions view, then
     // the list that leads into one session, then the coverage matrix, then the
-    // Grafana doors.
+    // two panels taken back from Grafana, then the one door that is left.
     const order = (selector: string) => wrapper.find(selector).element;
     const sessions = order('[data-widget="otel-sessions"]');
     const list = order('[data-widget="otel-session-list"]');
     const coverage = order("[data-coverage]");
+    const consolePanel = order('[data-widget="otel-console"]');
     const grafana = order("[data-grafana]");
     expect(sessions.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(list.compareDocumentPosition(coverage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(
-      coverage.compareDocumentPosition(grafana) & Node.DOCUMENT_POSITION_FOLLOWING,
+      coverage.compareDocumentPosition(consolePanel) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      consolePanel.compareDocumentPosition(grafana) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 
@@ -420,29 +498,39 @@ describe("ObservabilityPage: one window, seven views", () => {
     expect(coverage.classes()).toContain("obs-page__coverage");
   });
 
-  it("builds the three Grafana cards and the note from the one base", async () => {
+  it("keeps one Grafana door, and says what it opens and why it is not here", async () => {
     const wrapper = mountPage();
     await settle();
 
-    // The tokens card: the dashboard, no session bound.
-    const tokens = wrapper.find('[data-grafana-link="tokens"]');
-    expect(tokens.attributes("href")).toBe(`${GRAFANA_BASE}/d/otel-tokens`);
+    // The two cards that became panels are gone, and so is the sentence that
+    // claimed this page carries no ad-hoc queries. It stopped being true the
+    // moment the console existed.
+    expect(wrapper.find('[data-grafana-link="tokens"]').exists()).toBe(false);
+    expect(wrapper.find('[data-grafana-link="prom"]').exists()).toBe(false);
+    expect(wrapper.find("[data-grafana-note]").exists()).toBe(false);
 
-    // The Prometheus card opens on the ground the page draws: the cost query
-    // at the active step, the active window in Grafana's relative spelling.
-    const prom = parseExploreUrl(wrapper.find('[data-grafana-link="prom"]').attributes("href")!);
-    expect(prom.datasource).toBe("prom");
-    expect(prom.expr).toBe(costQuery(seriesMap, stepOf("6h")));
-    expect(prom.from).toBe("now-6h");
+    // The tokens are a panel now, fed by the same counter the dashboard read.
+    const tokens = wrapper.find('[data-widget="otel-tokens"]');
+    expect(tokens.exists()).toBe(true);
+    expect(tokens.text()).toContain("Tokens by type");
+    expect(tokens.text()).toContain("cacheRead");
 
-    // The Tempo card opens every trace; no span attribute is invented here.
+    // The console replaced Explore: Prometheus, prefilled from the catalog and
+    // already run: the page does not open on an empty box.
+    const consolePanel = wrapper.find('[data-widget="otel-console"]');
+    expect(consolePanel.find("input").element.value).toBe(consoleExampleQuery(seriesMap));
+    expect(vi.mocked(otelQueryOutcome)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(otelQueryOutcome).mock.calls[0]![0]).toBe(consoleExampleQuery(seriesMap));
+    expect(consolePanel.find("[data-console-table]").text()).toContain('agent="conductor"');
+
+    // The one door left opens every trace; no span attribute is invented here.
     const tempo = parseExploreUrl(wrapper.find('[data-grafana-link="tempo"]').attributes("href")!);
     expect(tempo.datasource).toBe("tempo");
     expect(tempo.expr).toBe("{}");
-
-    // The fourth card is the note, and it is a sentence, not a door.
-    expect(wrapper.find("[data-grafana-note]").exists()).toBe(true);
-    expect(wrapper.find("[data-grafana-note] a").exists()).toBe(false);
+    // And it says, in one sentence, what it opens and why the page has no trace
+    // view yet - no apology, no pretence.
+    expect(wrapper.find('[data-grafana-link="tempo"]').text()).toContain("tree of spans");
+    expect(wrapper.findAll("[data-grafana-link]")).toHaveLength(1);
   });
 });
 
@@ -505,15 +593,18 @@ describe("ObservabilityPage: the negatives the task names", () => {
     const wrapper = mountPage();
     await settle();
 
-    // R11.1: the links are hidden and the block carries its one sentence.
+    // R11.1: the card is hidden and the block carries its one sentence.
     expect(wrapper.find("[data-grafana-down]").text()).toBe("Grafana недоступна");
     expect(wrapper.find("[data-grafana-link]").exists()).toBe(false);
 
-    // All six views rendered, and they answered the metric stack regardless:
-    // the Grafana config is one link block, never a dependency of the page.
+    // Every view rendered, and they answered the metric stack regardless: the
+    // Grafana config is one door, never a dependency of the page. The console
+    // and the token panel do not touch it either - they read the proxy.
     for (const view of VIEWS) expect(wrapper.findComponent(view).exists()).toBe(true);
+    for (const tool of TOOLS) expect(wrapper.findComponent(tool).exists()).toBe(true);
     expect(asksOf("cost_usage_USD_total")).toBe(1);
-    expect(vi.mocked(otelQuery).mock.calls.length).toBe(1);
+    expect(vi.mocked(otelQueryOutcome)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(otelQuery).mock.calls.length).toBe(2);
   });
 
   it("stops the auto-refresh on a hidden tab", async () => {

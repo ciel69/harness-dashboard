@@ -7,6 +7,7 @@
   "obs.coverage.unavailable": "metrics unavailable",
   "obs.coverage.loading": "loading…",
   "obs.coverage.field.cost": "cost",
+  "obs.coverage.field.tokens": "tokens",
   "obs.coverage.field.toolDuration": "tool duration",
   "obs.coverage.field.sessionCount": "sessions",
   "obs.coverage.field.retryCount": "retries",

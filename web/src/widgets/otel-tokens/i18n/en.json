@@ -1,0 +1,11 @@
+{
+  "obs.tokens.title": "Tokens by type",
+  "obs.tokens.colType": "type",
+  "obs.tokens.colTokens": "tokens",
+  "obs.tokens.colShare": "share",
+  "obs.tokens.noType": "(no type)",
+  "obs.tokens.loading": "loading…",
+  "obs.tokens.empty": "the stack has counted no token at all",
+  "obs.tokens.unavailable": "metrics unavailable",
+  "obs.tokens.caption": "a running counter by type; the window does not apply to it"
+}

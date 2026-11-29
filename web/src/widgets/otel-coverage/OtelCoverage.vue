@@ -274,9 +274,13 @@ function cellStyle(kind: CoverageCellState): Record<string, string> {
   position: static;
 }
 
+/* `min-width` is per column, not one number: 480 px held six columns at ~65 px
+   each, the width a head like «стоимость» and a cell like «не определяется по
+   рантайму» were measured at. The token counter added a seventh column, so the
+   same per-column width is 560 - below that the heads break mid-word. */
 .otel-coverage__grid {
   width: 100%;
-  min-width: 480px;
+  min-width: 560px;
   border-collapse: separate;
   border-spacing: 3px;
   /* Even columns, like the heatmap's: one field reads the same width on both

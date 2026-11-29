@@ -1,12 +1,7 @@
 {
   "obs.tab": "Observability",
   "obs.grafana.title": "Grafana",
-  "obs.grafana.tokens": "tokens by type — Grafana",
-  "obs.grafana.tokensNote": "the token dashboard the stack provisions",
-  "obs.grafana.prom": "Explore: Prometheus",
-  "obs.grafana.promNote": "the metrics console: any PromQL query",
   "obs.grafana.tempo": "Explore: Tempo",
-  "obs.grafana.tempoNote": "the trace console: TraceQL over Tempo",
-  "obs.grafana.adhoc": "ad-hoc queries live in Grafana, not in this page",
+  "obs.grafana.tempoNote": "opens trace search in Tempo: a trace is a tree of spans, not a time series, and this page does not draw that view yet",
   "obs.grafana.down": "Grafana unavailable"
 }

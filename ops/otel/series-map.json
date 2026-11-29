@@ -47,6 +47,20 @@
       "runtimeLabel": null,
       "state": "present"
     },
+    "tokens": {
+      "name": "claude_code_token_usage_tokens_total",
+      "type": "counter",
+      "labels": [
+        "agent",
+        "currency",
+        "model",
+        "project_id",
+        "session_id",
+        "type"
+      ],
+      "runtimeLabel": null,
+      "state": "present"
+    },
     "toolDuration": {
       "name": "claude_code_tool_duration_milliseconds",
       "type": "histogram",
