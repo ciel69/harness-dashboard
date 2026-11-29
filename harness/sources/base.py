@@ -94,16 +94,47 @@ def directory_fingerprint(path: str) -> Fingerprint:
     platform, so the entry list is the fingerprint. The walk goes all the way
     down, because the interesting files (a spec's `tasks.md`) sit one level below
     the directory a caller names.
+
+    The relative name is carried down the recursion instead of being derived per
+    file with `os.path.relpath`, which runs `abspath` + `normcase` on every entry
+    and cost about as much as the `stat` itself. The value is unchanged: the same
+    entries in `os.walk`'s order (names sorted inside a directory, files before
+    the subdirectories, depth-first), and a symlinked directory is never entered,
+    which is what `followlinks=False` did.
     """
     try:
         os.listdir(path)
     except OSError:
         return None
     parts = []
-    for base, dirnames, filenames in os.walk(path):
-        dirnames.sort()
-        for name in sorted(filenames):
-            full = os.path.join(base, name)
-            relative = os.path.relpath(full, path).replace(os.sep, "/")
-            parts.append((relative, file_fingerprint(full)))
+    _scan_directory(path, "", parts)
     return tuple(parts)
+
+
+def _scan_directory(directory: str, prefix: str, parts: list) -> None:
+    """One level of `directory_fingerprint`, appending in `os.walk`'s order."""
+    try:
+        with os.scandir(directory) as stream:
+            entries = sorted(stream, key=lambda one: one.name)
+    except OSError:
+        return                      # an unreadable subdirectory contributes nothing
+    subdirectories = []
+    for entry in entries:
+        try:
+            is_directory = entry.is_dir(follow_symlinks=True)
+        except OSError:
+            is_directory = False
+        if is_directory:
+            subdirectories.append(entry)
+            continue
+        relative = prefix + entry.name
+        try:
+            stat = entry.stat(follow_symlinks=True)
+        except OSError:
+            parts.append((relative, None))
+            continue
+        parts.append((relative, (stat.st_mtime_ns, stat.st_size)))
+    for entry in subdirectories:
+        if entry.is_symlink():
+            continue                # `os.walk(followlinks=False)`: listed, not entered
+        _scan_directory(entry.path, prefix + entry.name + "/", parts)

@@ -95,6 +95,9 @@ class Scheduler:
         self._lock = threading.Lock()
         self._state = {}
         self._inflight = {}
+        # `label -> (fingerprint, at_monotonic)`, read and written by `tick()`
+        # only - that is the one `block-scheduler` thread - so it needs no lock.
+        self._fingerprinted = {}
         self._stop = threading.Event()
         self._thread = None
         self._pools = None
@@ -174,12 +177,27 @@ class Scheduler:
         return [one for one in self.registry.ids() if one in ids]
 
     def _fingerprint(self, descriptor, seen):
-        """The block's fingerprint: one value per `needs` label, cached for the pass."""
+        """The block's fingerprint: one value per `needs` label, reused for a while.
+
+        `seen` dedupes within one pass; `_fingerprinted` dedupes across passes
+        for the labels the read set says are expensive (`Reads.interval_of`),
+        so a directory walk happens once per its own interval however often the
+        loop spins. `probes` counts real computations only, never a reuse. A
+        read set without `interval_of` (a fake) keeps the pass-only behaviour.
+        """
         parts = []
+        interval_of = getattr(self.reads, "interval_of", None)
         for label in getattr(descriptor, "needs", ()):
             if label not in seen:
-                seen[label] = self.reads.fingerprint(label)
-                self.probes += 1
+                interval = float(interval_of(label)) if interval_of is not None else 0.0
+                cached = self._fingerprinted.get(label)
+                at = self._now()
+                if interval > 0.0 and cached is not None and at - cached[1] < interval:
+                    seen[label] = cached[0]
+                else:
+                    seen[label] = self.reads.fingerprint(label)
+                    self._fingerprinted[label] = (seen[label], at)
+                    self.probes += 1
             parts.append(seen[label])
         return tuple(parts)
 

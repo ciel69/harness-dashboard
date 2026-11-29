@@ -14,7 +14,7 @@ import re
 import sqlite3
 from urllib.parse import quote
 
-from harness.sources.base import Problem, SourceResult
+from harness.sources.base import Problem, SourceResult, file_fingerprint
 from harness.sources.journal_rows import (  # noqa: F401  (re-exported)
     build_claims,
     build_db_rows,
@@ -66,15 +66,39 @@ def db_problem(code, detail, path=""):
     return Problem(code=code, source=path, detail=detail)
 
 
+# path -> ((db stamp, wal stamp), MAX(id)). The id can only move when the file moves,
+# and an append always moves it, so one stat per call replaces one sqlite open per call.
+_WATERMARK = {}
+
+
+def _stamp(path):
+    """`(stamp of the database, stamp of its `-wal`)` - both `None` when absent."""
+    return (file_fingerprint(path), file_fingerprint(path + "-wal"))
+
+
 def fingerprint(path):
     """`MAX(events.id)` of the journal, or None when there is no journal to read.
 
     The event id is a monotone counter the writer bumps on every hook, so it is
     the journal's mtime: a task row rewritten without an event still carries its
     own `updated_at`, but every lifecycle change writes an event first.
+
+    The open is gated by the file's own stamp, because the scheduler asks for
+    this value twenty times a second and a `SELECT MAX(id)` is one sqlite open
+    each time: every lifecycle change writes an event first, and an append always
+    changes the size and mtime of the database or of its WAL file (sqlite in WAL
+    mode appends there and leaves the main file alone), so an unchanged stamp
+    means an unchanged id. `None` ("no journal to read") and `0` ("a journal with
+    no event") keep their meaning exactly.
     """
+    stamp = _stamp(path)
+    cached = _WATERMARK.get(path)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
     conn = open_db(path)
     if conn is None:
+        # Never cached: "there is no journal" is retried on the next call, so a
+        # transient lock or a file that has just appeared is not frozen at None.
         return None
     try:
         row = conn.execute("SELECT MAX(id) FROM events").fetchone()
@@ -82,7 +106,9 @@ def fingerprint(path):
         return None
     finally:
         conn.close()
-    return int(row[0]) if row is not None and row[0] is not None else 0
+    value = int(row[0]) if row is not None and row[0] is not None else 0
+    _WATERMARK[path] = (stamp, value)
+    return value
 
 
 def db_uri(path):

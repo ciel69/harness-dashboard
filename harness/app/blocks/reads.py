@@ -70,6 +70,14 @@ PRESENCE = ("state_dir", "ledger", "rules", "reviews_dir", "evals", "overhead",
 # `dist/` is what `summary.build` describes; a build writes these names.
 DIST_FILES = ("app.js", "app.css", "build.json")
 
+# A fingerprint that walks a directory tree costs milliseconds per call, and the loop
+# asks again every POLL_SECONDS: twenty walks a second is a burnt core. These three are
+# the labels whose `fingerprint` branch calls `directory_fingerprint` (specs_on_disk,
+# reviews, profiles). Everything else is a handful of stats and stays on every pass,
+# which is what keeps the frame budget of requirement 9.2 intact.
+WALK_LABELS = frozenset({"specs", "reviews", "profiles"})
+WALK_SECONDS = 2.0
+
 # The empty journal a snapshot carries when no block read one.
 EMPTY_JOURNAL = {"rows": [], "claims": {}, "specItems": [], "info": {}, "warning": None}
 # The empty state of the two `metrics-sections` reads (an unread label), and where
@@ -200,6 +208,10 @@ class Reads:
         if source is None:
             raise KeyError("unknown read label: %s" % label)
         return source[0](paths[label])
+
+    def interval_of(self, label):
+        """Seconds a fingerprint of `label` may be reused; 0.0 = re-read on every pass."""
+        return WALK_SECONDS if label in WALK_LABELS else 0.0
 
     # -- reads -------------------------------------------------------------- #
 
