@@ -35,6 +35,14 @@ MAX_CLASSES = 3
 
 # Closed list: package-relative path -> reason and the wave that splits it.
 ALLOWED: dict[str, str] = {
+    "app/blocks/reads.py": (
+        "412 lines: the module sat at exactly its 400-line budget when the cpu-idle "
+        "scheduler work needed `WALK_LABELS` + `WALK_SECONDS` and `Reads.interval_of` "
+        "here - `Reads` is the layer that knows which label's fingerprint walks a "
+        "directory tree, and the scheduler must not carry that list. The split - a "
+        "module owning the label fingerprint protocol - is a wave of its own and is "
+        "not opened by the cpu-idle task"
+    ),
     "app/jobs.py": (
         "461 lines: the terminal job frame (output_tail) added by the otel work and the "
         "realtime task-7 job events both land here; the split belongs to the realtime wave "

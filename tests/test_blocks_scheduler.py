@@ -19,8 +19,8 @@ and no test sleeps for a poll interval.
    15/30/60/120 s, or at once on a fingerprint change (requirement 3.8);
 5. **a clock bucket is not a frame** - a minute moving over unchanged files is a
    rebuild and zero frames (requirements 3.4, 9.4);
-6. **a fingerprint is cached** - a label is read once per `fingerprint_every`
-   seconds, not once per pass (the CPU half of requirement 9.4).
+6. **a walk fingerprint is cached** - a label whose `Reads.interval_of` is non-zero
+   is read once per that interval, while a cheap label is read every pass.
 
 The doubles are the design's: the registry is a stub with `get/ids/warm_ids`,
 the reads answer `fingerprint(label)`, the hub counts sessions and records every
@@ -101,6 +101,29 @@ class Reads:
         return self.fingerprints.get(label)
 
 
+class TimedReads(Reads):
+    """A read set that declares what the real one does: `specs` walks a tree.
+
+    `interval_of` is the scheduler's one seam into the read set - the real
+    `Reads` answers `WALK_SECONDS` for `specs`/`reviews`/`profiles` and 0.0 for
+    everything else - so the fake answers the same way and records per-label
+    calls, which is what "read once per interval" is asserted on.
+    """
+
+    WALK = {"specs": 2.0}
+
+    def __init__(self, **labels):
+        super().__init__(**labels)
+        self.seen = {}
+
+    def fingerprint(self, label):
+        self.seen[label] = self.seen.get(label, 0) + 1
+        return super().fingerprint(label)
+
+    def interval_of(self, label):
+        return self.WALK.get(label, 0.0)
+
+
 class HubStub:
     def __init__(self):
         self.published = []
@@ -134,7 +157,7 @@ def scheduler_for(descriptors, reads, hub=None, at=NOW, now=None, warm=()):
     store = BlockStore()
     clock = lambda: at  # noqa: E731 - one fixed instant, a test moves it by hand
     sched = Scheduler(Registry(descriptors, warm=warm), reads, store, hub,
-                      clock=clock, now=now or (lambda: 0.0), fingerprint_every=0.0)
+                      clock=clock, now=now or (lambda: 0.0))
     sched._pools = (ThreadPoolExecutor(1), ThreadPoolExecutor(1))
     sched._owned = sched._pools
     return sched, store, hub
@@ -335,15 +358,15 @@ class BucketTests(unittest.TestCase):
 
 
 class FingerprintCacheTests(unittest.TestCase):
-    """6. A label's fingerprint is read once per `fingerprint_every`, not per pass."""
+    """6. A walk label is read once per its interval; a cheap label every pass."""
 
-    def test_a_fingerprint_is_reused_until_the_interval_passes(self):
-        """N passes inside the interval read each label once; past it, once more.
+    def test_a_walk_fingerprint_is_reused_until_its_interval_passes(self):
+        """`interval_of` is the seam: 2.0 for the walk label, 0.0 for the cheap one.
 
         Deterministic and free of sleeping: `now` is a cell the test moves, and
         `tick()` is driven by hand, so "one second later" costs nothing.
         """
-        reads = Reads(ledger=(1, 1), rules=(1, 1))
+        reads = TimedReads(specs=("a", 1), journal=1)
         now = {"at": 100.0}
         calls = []
 
@@ -351,37 +374,37 @@ class FingerprintCacheTests(unittest.TestCase):
             calls.append(now["at"])
             return Result({"n": len(calls)})
 
-        descriptor = Descriptor("b.a", collector, needs=("ledger", "rules"))
+        descriptor = Descriptor("b.a", collector, needs=("specs", "journal"))
         hub = HubStub()
         sched = Scheduler(Registry([descriptor]), reads, BlockStore(), hub,
-                          clock=lambda: NOW, now=lambda: now["at"],
-                          fingerprint_every=2.0)
+                          clock=lambda: NOW, now=lambda: now["at"])
         sched._pools = (ThreadPoolExecutor(1), ThreadPoolExecutor(1))
 
         sched.tick()
         self.assertTrue(settle(lambda: len(calls) == 1), "the first build never ran")
-        now["at"] += 0.5
-        sched.tick()
-        sched.tick()
-        self.assertEqual(reads.probes, 2, "a label was read again inside the interval")
-        self.assertEqual(sched.probes, 2)
+        for _ in range(3):                      # three more passes, all inside 2 s
+            now["at"] += 0.5
+            sched.tick()
+        self.assertEqual(reads.seen, {"specs": 1, "journal": 4},
+                         "a walk label was read per pass, or a cheap one was reused")
+        self.assertEqual(sched.probes, 5)
         self.assertEqual(len(calls), 1, "an unchanged fingerprint rebuilt the block")
 
-        now["at"] += 2.0                        # past the interval: read once more
+        now["at"] += 2.0                        # the walk interval passes
         sched.tick()
-        self.assertEqual(reads.probes, 4, "the interval did not re-read the labels")
+        self.assertEqual(reads.seen["specs"], 2, "the interval did not re-read the walk label")
         self.assertEqual(len(calls), 1, "the same value rebuilt the block")
 
-        reads.fingerprints["ledger"] = (2, 20)
+        reads.fingerprints["specs"] = ("b", 2)
         now["at"] += 0.5
         sched.tick()                            # inside the interval: still cached
-        self.assertEqual(reads.probes, 4, "a change was seen before the interval")
-        self.assertEqual(len(calls), 1, "a cached fingerprint rebuilt the block")
+        self.assertEqual(reads.seen["specs"], 2, "a walk label was read before its interval")
+        self.assertEqual(len(calls), 1, "a cached walk fingerprint rebuilt the block")
         now["at"] += 2.0
         sched.tick()
-        self.assertEqual(reads.probes, 6)
+        self.assertEqual(reads.seen["specs"], 3)
         self.assertTrue(settle(lambda: len(calls) == 2),
-                        "a moved fingerprint did not rebuild the block")
+                        "a moved walk fingerprint did not rebuild the block")
         self.assertEqual(sched.built, ["b.a", "b.a"])
 
 

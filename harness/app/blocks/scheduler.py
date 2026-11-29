@@ -46,11 +46,6 @@ from harness.app.realtime import live_protocol
 # The design's poll periods, deadlines and pool sizes.
 POLL_SECONDS = 0.05
 IDLE_POLL_SECONDS = 1.0
-
-# How long a fingerprint may be reused before the label is read again. The loop
-# runs at POLL_SECONDS; a disk fingerprint is a directory walk, and walking it
-# 20 times a second is the core this constant exists to stop burning.
-FINGERPRINT_SECONDS = 2.0
 FAST_WORKERS = 3
 SLOW_WORKERS = 1
 FAST_DEADLINE = 30.0
@@ -84,9 +79,8 @@ class Scheduler:
     """
 
     def __init__(self, registry, reads, store, hub, *, clock, poll=POLL_SECONDS,
-                 idle_poll=IDLE_POLL_SECONDS, fingerprint_every=FINGERPRINT_SECONDS,
-                 fast_workers=FAST_WORKERS, slow_workers=SLOW_WORKERS, now=None,
-                 context_of=None):
+                 idle_poll=IDLE_POLL_SECONDS, fast_workers=FAST_WORKERS,
+                 slow_workers=SLOW_WORKERS, now=None, context_of=None):
         self.registry = registry
         self.reads = reads
         self.store = store
@@ -94,10 +88,6 @@ class Scheduler:
         self.clock = clock
         self.poll = poll
         self.idle_poll = idle_poll
-        # A label's fingerprint is a disk walk; one is reused for this long.
-        # The price of that reuse is the freshness bound: a changed file is
-        # picked up within `fingerprint_every`, not within one poll.
-        self.fingerprint_every = fingerprint_every
         self.fast_workers = fast_workers
         self.slow_workers = slow_workers
         self._now = now or time.monotonic
@@ -189,17 +179,20 @@ class Scheduler:
     def _fingerprint(self, descriptor, seen):
         """The block's fingerprint: one value per `needs` label, reused for a while.
 
-        `seen` dedupes within one pass; `_fingerprinted` dedupes across passes,
-        so a label is computed once per `fingerprint_every` seconds however many
-        blocks want it and however often the loop spins. `probes` counts real
-        computations only, never a reuse.
+        `seen` dedupes within one pass; `_fingerprinted` dedupes across passes
+        for the labels the read set says are expensive (`Reads.interval_of`),
+        so a directory walk happens once per its own interval however often the
+        loop spins. `probes` counts real computations only, never a reuse. A
+        read set without `interval_of` (a fake) keeps the pass-only behaviour.
         """
         parts = []
-        at = self._now()
+        interval_of = getattr(self.reads, "interval_of", None)
         for label in getattr(descriptor, "needs", ()):
             if label not in seen:
+                interval = float(interval_of(label)) if interval_of is not None else 0.0
                 cached = self._fingerprinted.get(label)
-                if cached is not None and at - cached[1] < self.fingerprint_every:
+                at = self._now()
+                if interval > 0.0 and cached is not None and at - cached[1] < interval:
                     seen[label] = cached[0]
                 else:
                     seen[label] = self.reads.fingerprint(label)
