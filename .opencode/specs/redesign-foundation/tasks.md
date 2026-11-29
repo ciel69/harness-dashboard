@@ -35,7 +35,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
 
 ## Tasks
 
-- [ ] 1. Контракт роутера: `group`, `nav`, `redirect`, `NAV_GROUPS`, `Tab.group`
+- [x] 1. Контракт роутера: `group`, `nav`, `redirect`, `NAV_GROUPS`, `Tab.group`
   - Файлы: `web/src/app/router.ts`; `web/src/app/app.test.ts:214-217`.
   - Что сделать: добавить в `PageRoute` три необязательных поля — `group?: "overview" | "work" | "harness" | "telemetry"`, `nav?: boolean` (по умолчанию `true`), `redirect?: string`. Добавить экспортируемую константу `NAV_GROUPS` — четыре элемента в порядке «Обзор / Работа / Харнесс / Телеметрия» с `labelKey: "nav.group.*"`. `Tab` получает `group?`. `collectTabs` пропускает страницы с `nav === false` и с `redirect`. `collectRoutes` для страницы с `redirect` выпускает `{ path, name, redirect }` без проверки компонента и игнорирует `component`, если он есть.
   - Контракт: страница без `group` остаётся допустимой (её вкладка рисуется отдельным пунктом после групп); `fallbackPath` и catch-all не меняются; `legacy-hash.ts` не трогается.
@@ -45,7 +45,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 1.2, 1.6, 11.6_
   - _Tests: mvp_
 
-- [ ] 2. Токены: палитра, типографика, отступы, радиусы, elevation
+- [x] 2. Токены: палитра, типографика, отступы, радиусы, elevation
   - Файлы: `web/src/app/styles/tokens.css`.
   - Что сделать: добавить поверхности `--bg-rail`, `--panel-2`, `--raised`; смысловые `--ink`, `--muted`, `--gray`; сохранить алиасы `--text`, `--red`, `--yellow`, `--green`, `--blue`, `--amber`, `--overhead`, `--radius`, `--radius-sm`, `--ease-out`, `--ease-in-out`, `--dur-fast`, `--dur-enter`. Сменить значение `--dim` с `#7D8FA3` на `#7F91A5`. Удалить `--lift`. Добавить шкалу отступов (`--space-*`), радиус `--radius-pill: 999px`, типы (`--type-display`, `--type-figure-lg`, `--type-figure`, `--type-title`, `--type-panel`, `--type-body`, `--type-small`, `--type-micro`) и два уровня elevation (`--elevation-0` — граница без тени, `--elevation-1: 0 16px 40px rgba(0,0,0,.45)`).
   - Контракт: значения — из таблиц `design.md` («Токены», «Типографика», «Повышение») дословно; `color-scheme: dark` остаётся; ни один существующий токен, кроме `--dim`, не меняет значения.
@@ -56,7 +56,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 16.1, 16.2_
   - _Tests: mvp_
 
-- [ ] 3. Каркас `App.vue`: сетка, шапка, навигация, полоса
+- [x] 3. Каркас `App.vue`: сетка, шапка, навигация, полоса
   - Файлы: `web/src/app/App.vue`, `web/src/app/styles/base.css`.
   - Что сделать: заменить сегодняшнюю разметку (`header.topbar` + `nav.tabs` + `main`) на `AppShell` с четырьмя слотами: `nav`, `header`, `status`, `default`. Завести области `aside.nav-rail` (224 / 56 / 0 px по ширинам из `design.md`), `header.top-bar` (sticky, 64 px), `main.content` (`max-width: 1240px`, `padding: 24px 24px 64px`), `nav.nav-strip` (< 1080 px). `h1` «Дашборд харнесса» убрать из разметки и перенести в `document.title` и `aria-label` шапки; на его месте — слот `title` под `h2[data-view-title]`.
   - Контракт: разрывы 1280 / 1080 / 640 px; `padding` контента — по таблице «Разрыв контента по ширине»; `z-index` шапки 20; навигация подставляется через слот, а не рисуется в `App.vue`.
@@ -67,7 +67,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 1.3_
   - _Tests: mvp_
 
-- [ ] 4. Навигация: `NavRail`, `NavGroup`, `NavItem`, `NavStrip`
+- [x] 4. Навигация: `NavRail`, `NavGroup`, `NavItem`, `NavStrip`
   - Файлы: `web/src/shared/ui/nav/` (новый слайс: `NavRail.vue`, `NavGroup.vue`, `NavItem.vue`, `NavStrip.vue`, `index.ts`); `web/src/app/styles/nav.css` (новый, подключается из `base.css`).
   - Что сделать: `NavRail` — `aside.nav-rail` с четырьмя `NavGroup` в порядке `NAV_GROUPS`. `NavGroup` — `section.nav-group`, слоты `label` и `default`. `NavItem` — `a.nav-item`, props `path`, `labelKey`, `active`; слот `icon`; при ширине 1080–1279 px подпись скрыта, `title` её повторяет. `NavStrip` — `nav.nav-strip` для < 1080 px, тот же состав, горизонтальная прокрутка, разделители `span.nav-strip__sep`.
   - Контракт: размеры из таблицы `design.md` («Навигация») — высота пункта 32 px, `padding: 0 12px`, радиус 8 px, активный пункт `--raised` + полоска 2 px `--accent`. Поведение не зависит от `PageRoute`: компонент получает уже отфильтрованный список из `collectTabs`.
@@ -77,7 +77,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 1.1, 1.2, 1.6, 1.8_
   - _Tests: mvp_
 
-- [ ] 5. `TopBar` и индикатор свежести с правилом 0,5 с
+- [x] 5. `TopBar` и индикатор свежести с правилом 0,5 с
   - Файлы: `web/src/shared/ui/top-bar/` (новый слайс: `TopBar.vue`, `FreshnessBadge.vue`, `useFreshness.ts`, `index.ts`).
   - Что сделать: `TopBar` — `header.top-bar`, слоты `title`, `state`, `actions`. `FreshnessBadge` — `div.freshness[data-freshness]` с точкой 8 px, текстом 12 px и моментом 11 px mono; хук `[data-boot-stale]` ставится, пока значение boot-производное, в любом из трёх состояний. `useFreshness` — состояние транспорта по таблице `design.md` («Свежесть данных»): таймер 500 мс ставится один раз при монтировании и очищается в `onBeforeUnmount`, тик раз в секунду замечает закрытие сокета; момент данных — по цепочке «`boot.builtAt` → максимум `at` блоков → ничего» с проверкой `Date.parse(builtAt)`, печатается локальной парой `localClock`/`localDateTime`.
   - Контракт: три состояния `connecting` / `live` / `offline`; открытый сокет — `live` при любом `bootStale`; при `boot === null` в окне 500 мс — `connecting`, момента нет; закрытый дольше 500 мс — `offline` с фразой «снимок от»; время — в зоне браузера, `shortTime`/`shortDateTime` остаются замороженными и в подписях не используются.
@@ -87,7 +87,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5_
   - _Tests: mvp_
 
-- [ ] 6. `StatusBanner` и полоса `warn`/`error`
+- [x] 6. `StatusBanner` и полоса `warn`/`error`
   - Файлы: `web/src/shared/ui/status/` (новый слайс: `StatusBanner.vue`, `StatusStrip.vue`, `index.ts`).
   - Что сделать: `StatusBanner` — `div.status-banner[data-level]`, классы `.banner-warn` для `warn` и `.banner-error` для `error` сохраняются; слоты `default` и `action`. `StatusStrip` — `div.status-strip`, рендерит от нуля до трёх баннеров; при отсутствии сообщений элемента нет.
   - Контракт: `App.vue` подаёт в полосу только `warn` и `error`; `summary.build.status !== 'ok'` → `error` с текстами `build.missing` / `build.stale` без изменений; предупреждения источников → `warn`, до 4 строк + `app.more`.
@@ -97,7 +97,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 2.1, 2.2, 2.3_
   - _Tests: mvp_
 
-- [ ] 7. Шесть значений `data-status`: стили и тексты
+- [x] 7. Шесть значений `data-status`: стили и тексты
   - Файлы: `web/src/app/styles/status.css` (новый, подключается из `base.css`); `web/src/shared/i18n/legacy.ru.json`, `legacy.en.json`; `web/src/shared/ui/status/Chip.vue` (слайс из задачи 6).
   - Что сделать: перенести правила шести `[data-status="…"]` из scoped-стилей `OverviewPage.vue` в общий слой; завести токены текстов чипов (`--chip-red-ink` и т.д.) и `Chip` с `data-tone` (`red`, `yellow`, `green`, `gray`). В каталогах: `status.yellow` ru «на грани» → «близко к лимиту», en «watch» → «near limit»; добавить `status.sparse` (ru «мало данных», en «few samples»).
   - Контракт: таблица `design.md` («Серьёзность») дословно — фоны, границы, тексты; левая цветная граница карточки не рисуется ни одним правилом этого файла.
@@ -107,7 +107,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 16.1, 16.4_
   - _Tests: mvp_
 
-- [ ] 8. `EmptyState`, `BlockError`, сигнальная функция блока
+- [x] 8. `EmptyState`, `BlockError`, сигнальная функция блока
   - Файлы: `web/src/shared/ui/empty/` (новый слайс: `EmptyState.vue`, `BlockError.vue`, `blockState.ts`, `index.ts`).
   - Что сделать: `EmptyState` — `div.empty-state.empty-state--{empty|unavailable|loading}[data-empty-for]`, слоты `title`, `body`, `action`; `min-height: 96px`, `padding: 32px 16px`. `BlockError` — `p.block-error[data-block-error="<code>"]`. `blockState(has, blockError)` — три состояния: `loading` (`has === false`, ошибки нет), `failed` (`has === false`, ошибка есть), `loaded` (`has === true`).
   - Контракт: алгоритм из четырёх шагов `design.md` («Пустая секция и ошибка блока»); «0 из N» — настоящий счётчик, `DASH` — когда блок не пришёл; `data-empty-for` — id блока или имя секции.
@@ -117,7 +117,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 17.1, 17.3, 17.4, 17.6_
   - _Tests: mvp_
 
-- [ ] 9. Миграция страниц на общий слой стилей
+- [x] 9. Миграция страниц на общий слой стилей
   - Файлы: `web/src/pages/*/[A-Z]*Page.vue` — только блоки `<style scoped>`, где продублированы правила панели, карточки, чипа или пустого состояния; `web/src/app/styles/base.css`, `tables.css`.
   - Что сделать: убрать из scoped-стилей страниц правила, которые теперь общие: `.panel`, `.kpi`, `.chip-*`, `.empty-state`, границы и радиусы. Убрать у `.panel` и карточек `box-shadow: var(--lift)`. Таблицам задать `border: 1px solid var(--line-soft)` вместо `--line`.
   - Контракт: ни одно правило не дублируется между общим слоем и страницей (проверяется поиском класса в двух местах); `--lift` не упоминается; стили страницы описывают только её собственные классы (`money-*`, `project-*`, `tasks__*`, `obs-*`, `rules-*`, `review-*`, `evals-*`).
@@ -127,7 +127,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 16.2_
   - _Tests: mvp_
 
-- [ ] 10. Десять `pages/*/index.ts` объявляют `group`, `nav`, `redirect`
+- [x] 10. Десять `pages/*/index.ts` объявляют `group`, `nav`, `redirect`
   - Файлы: `web/src/pages/overview/index.ts`, `tasks/index.ts`, `projects/index.ts`, `money/index.ts`, `rules/index.ts`, `review/index.ts`, `evals/index.ts`, `observability/index.ts`, `agents/index.ts`, `session/index.ts`.
   - Что сделать: проставить значения из таблицы `design.md` («Состав и порядок страниц»): `order` 10/20/30/40/50/60/70/80/90/100 и `group` overview/work/work/work/harness/harness/harness/telemetry/—/—; `agents` получает `redirect: "/observability"` и **не** получает `group`; `session` получает `nav: false` и **не** получает `group`. Существующие `blocks` не меняются.
   - Контракт: `order` Обзора — 10 и он первый; «Работа» = Задачи, Проекты, Деньги; «Харнесс» = Правила, Отчёт, Прогоны; «Телеметрия» = Наблюдаемость.
@@ -137,7 +137,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 1.1, 1.2, 1.4, 1.6, 11.6_
   - _Tests: mvp_
 
-- [ ] 11. Овнер-тесты оболочки под новый каркас
+- [x] 11. Овнер-тесты оболочки под новый каркас
   - Файлы: `web/src/app/app.test.ts`.
   - Что сделать: обновить ожидания, которые зависели от старой разметки: наличие `nav.tabs` → `nav.rail`/`nav-strip` в зависимости от ширины (jsdom не считает медиазапросы — проверяется наличие обоих компонентов и то, что CSS прячет один); `h1` убран (задача 3); `[data-boot-stale]` на индикаторе (задача 5); `.banner-warn` и `.banner-error` (задача 6). Существующие кейсы `:266, :294` (навигация как разность подписок) сохраняются.
   - Контракт: ни один кейс не удаляется без замены; каждый новый кейс — один сценарий на поведение.
@@ -147,7 +147,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 1.3, 2.1, 3.5_
   - _Tests: mvp_
 
-- [ ] 12. Приёмка оболочки: сплошной прогон и проверка правил
+- [x] 12. Приёмка оболочки: сплошной прогон и проверка правил
   - Файлы: отчёт задачи; правки — только найденные расхождения.
   - Что сделать: прогнать `npx vitest run` в `web/`; проверить вручную по чек-листу: шесть значений `data-status` объявлены в общем слое и ни в одном scoped-стиле; `--lift` отсутствует; `h1` в разметке отсутствует; `[data-boot-stale]` только на индикаторе; `nav: false` и `redirect` дают ноль вкладок; четыре группы навигации в порядке `NAV_GROUPS`; `EmptyState` и `BlockError` доступны из `shared/ui`.
   - Контракт: приёмка страниц этой спеки не касается — их секции проверяют их собственные спеки (Requirement 17.6).
