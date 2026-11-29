@@ -39,6 +39,10 @@ export const HEAT_STEPS = [
  */
 export const EMPTY_FILL = "rgba(255, 255, 255, 0.06)";
 
+/** The weekday column the grid leaves on its left, and its right gutter. */
+export const CALENDAR_LEFT = 26;
+export const CALENDAR_RIGHT = 6;
+
 /** The gap between cells: the panel's own fill, so a year reads as a grid. */
 const CELL_BORDER = INK.panel;
 
@@ -399,8 +403,11 @@ export function toActivityOption(
       // ran into "РёСЋвЂ¦" at the boundary, five month labels outside the host).
       // `left: 34` clears the weekday column; `right: 8` keeps the final month
       // label inside the panel. `top: 26` clears the month row.
-      left: 34,
-      right: 8,
+      // `CALENDAR_LEFT` clears the weekday column, `CALENDAR_RIGHT` keeps the
+      // final month label inside the panel; `top` comes from the component,
+      // which centres the grid in the box after the month row.
+      left: CALENDAR_LEFT,
+      right: CALENDAR_RIGHT,
       top: geometry.top,
       cellSize: geometry.cellSize,
       splitLine: { show: false },

@@ -49,7 +49,7 @@
       <p
         v-if="chartOption !== null"
         class="heat-legend"
-        :style="{ top: `${legendTop}px` }"
+        :style="{ top: `${legendTop}px`, left: `${CALENDAR_LEFT}px` }"
         data-heat-legend
       >
         <span class="heat-legend-label">{{ t("heat.legendLess") }}</span>
@@ -72,6 +72,8 @@ import { BaseChart, type ChartSize } from "@/shared/ui/chart";
 
 import {
   activityTitleOf,
+  CALENDAR_LEFT,
+  CALENDAR_RIGHT,
   DEFAULT_GEOMETRY,
   DEFAULT_MONTH_LABEL_PX,
   HEAT_STEPS,
@@ -175,7 +177,7 @@ const chartHost = ref<HTMLElement | null>(null);
 const geometry = ref<ActivityGeometry>(DEFAULT_GEOMETRY);
 
 /** The weekday column plus the right gutter the option itself reserves. */
-const CALENDAR_CHROME_PX = 34 + 8;
+const CALENDAR_CHROME_PX = CALENDAR_LEFT + CALENDAR_RIGHT;
 /** A year is fifty-three week columns, whatever the block's window. */
 const CALENDAR_WEEKS = 53;
 /** The grid is seven weekday rows. */
@@ -286,7 +288,6 @@ const metricText = computed(() => (metric.value === "spend" ? t("heat.metricSpen
    cell. Wrapping keeps it inside the panel at 390. */
 .heat-legend {
   position: absolute;
-  left: 34px;
   right: 4px;
   display: flex;
   flex-wrap: wrap;
