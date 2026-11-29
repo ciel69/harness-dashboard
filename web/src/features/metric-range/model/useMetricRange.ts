@@ -26,7 +26,7 @@ import type { Ref } from "vue";
 
 import type { Range } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { num } from "@/shared/lib";
+import { int, num } from "@/shared/lib";
 
 /** The four windows the design names, in strip order. */
 export type MetricPeriod = "1h" | "6h" | "24h" | "7d";
@@ -67,17 +67,22 @@ function periodOf(range: Range): MetricPeriod | null {
 
 /**
  * The reader's name for a window: «6 ч» for a length the control offers, and
- * the same catalogue's hours spelling for any other length.
+ * the same catalogue's hours spelling for any other length («3 ч», «1,5 ч»).
  *
  * This is what a view prints in a sentence that must name the window instead of
  * a figure - «За окно 6 ч данных нет» - so a chart's empty state and the
  * control above it cannot spell the same window two ways.
+ *
+ * The fallback exists for a window the control does not offer - a saved link, a
+ * period added later - and it is pinned by its own test rather than left as an
+ * unreachable branch. Whole hours drop the decimal (`3 ч`, never `3,0 ч`);
+ * anything else keeps the board's one-figure spelling.
  */
 export function windowNameOf(range: Range): string {
   const period = periodOf(range);
   if (period !== null) return t(`obs.range.period.${period}`);
-  const seconds = Math.max(0, range.end - range.start);
-  return t("obs.range.hours", { n: num(seconds / 3600, 1) });
+  const hours = Math.max(0, range.end - range.start) / 3600;
+  return t("obs.range.hours", { n: Number.isInteger(hours) ? int(hours) : num(hours, 1) });
 }
 
 /** The window for one period ending at `nowSec`. A fresh object every call. */

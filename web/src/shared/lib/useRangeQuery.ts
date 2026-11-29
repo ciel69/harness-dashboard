@@ -71,6 +71,20 @@ export interface UseRangeQueryReturn {
  * A missing point (`""`, `null`, a hole) is not a zero and neither is a `NaN`
  * from `histogram_quantile`: both are skipped, so a matrix made of them has no
  * signal either.
+ *
+ * **The zero rule is a counter rule, and it is stated here rather than hidden
+ * in a call site.** Every builder in `entities/otel` asks for a *rate over the
+ * window* - `increase(counter[...])`, `rate(histogram_bucket[...])`,
+ * `histogram_quantile` over that rate - so a zero is "this window saw no
+ * event", the same statement as an empty `result`, and a matrix of zeros is
+ * nothing to draw. It is **not** a general claim that `0` is not a measurement:
+ * a gauge (queue depth, open sessions, memory) at `0` is a measurement, and a
+ * gauge landing on this helper would be silently reported as "no data". Such a
+ * view must not come through `isRangeEmpty`: it needs its own predicate that
+ * keeps zeros (an empty `result` only), or a catalogue field saying the series
+ * is a gauge, which `series-map.json` does not carry today - every entry there
+ * is a `counter` or a `histogram`. `queries.test.ts` pins the counter shape of
+ * every builder, so a future gauge query fails there first.
  */
 function hasSignal(series: readonly PromSeries[]): boolean {
   for (const item of series) {
@@ -91,6 +105,12 @@ function hasSignal(series: readonly PromSeries[]): boolean {
  * "the stack is up and nothing happened here": an empty `result`, and a matrix
  * whose every series is a row of zeros. Anything that is not a success is not
  * empty; it is `unavailable`, which is a different sentence.
+ *
+ * The second shape is honest only for the queries this product actually asks -
+ * rates and quantiles over counters, where a zero means "no event in this
+ * window". `hasSignal` above carries that assumption and says what a gauge
+ * would have to do instead; the rule is a range-view rule, not a law about
+ * zeros.
  */
 export function isRangeEmpty(answer: OtelQueryResult): boolean {
   if (answer.status !== "success") return false;

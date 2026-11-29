@@ -96,6 +96,8 @@ import type { DerivedTaskRow } from "@/entities/task";
 import { DASH, int, moneyExact, num, shortTime } from "@/shared/lib";
 import { t } from "@/shared/i18n";
 
+import { acquireScrollLock, releaseScrollLock } from "./model/scroll-lock";
+
 export interface TaskPanelProps {
   /** The selected row, derived fields included; `null` renders nothing. */
   row: DerivedTaskRow | null;
@@ -111,33 +113,35 @@ const emit = defineEmits<{ close: [] }>();
 /* ------------------------------------------------------------------ */
 
 /**
- * The page's scroll is stopped while the drawer is open, and the width the
+ * The page's scroll is stopped while a drawer is open, and the width the
  * scrollbar held is given back as padding, so the table does not jump sideways
  * the moment the panel opens or closes.
  *
- * `window.innerWidth - documentElement.clientWidth` is the scrollbar the page is
- * actually showing (10 px here, `base.css`); with `0` there is no bar to
- * compensate for - a phone, or a test's bare DOM - and only the lock is applied.
- *
- * Measured at 1440 x 900 with the lock and no padding: the table band went from
- * 1158 to 1168 px the moment the panel opened, every row shifting 10 px right,
- * and back again on close. With the padding it is 1158 open, 1158 closed.
+ * The lock itself is `./model/scroll-lock`: one lock for the product, counted
+ * and restoring what `html` already said. It cannot live in this file - a
+ * `<script setup>` binding is created per instance, so a counter declared here
+ * would be one counter per drawer and two panels would each believe they held
+ * the page alone. What is per instance is the flag below: this panel pairs
+ * exactly one acquire with exactly one release, whatever the prop does.
  */
-function lockPage(): void {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  if (root.style.overflow === "hidden") return;
-  const gutter = window.innerWidth - root.clientWidth;
-  const padding = gutter > 0 && gutter < 40 ? `${gutter}px` : "";
-  root.style.overflow = "hidden";
-  if (padding !== "") root.style.paddingRight = padding;
+
+/**
+ * Whether **this** panel holds a share. The pair is per instance so a panel
+ * mounted closed never releases a lock a different panel took, and one that
+ * opens twice in a row cannot leave half a hold behind.
+ */
+let holdsLock = false;
+
+function holdScrollLock(): void {
+  if (holdsLock) return;
+  holdsLock = true;
+  acquireScrollLock();
 }
 
-function unlockPage(): void {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  root.style.overflow = "";
-  root.style.paddingRight = "";
+function dropScrollLock(): void {
+  if (!holdsLock) return;
+  holdsLock = false;
+  releaseScrollLock();
 }
 
 // The row is the drawer: `null` means closed, and the page scrolls again. The
@@ -146,15 +150,15 @@ function unlockPage(): void {
 watch(
   () => props.row !== null,
   (open) => {
-    if (open) lockPage();
-    else unlockPage();
+    if (open) holdScrollLock();
+    else dropScrollLock();
   },
   { immediate: true },
 );
 
 // A page that navigates away with the drawer open must not leave the shell
-// unscrollable.
-onBeforeUnmount(unlockPage);
+// unscrollable - its own hold is given back, and only its own.
+onBeforeUnmount(dropScrollLock);
 
 /** A field's row in the `kv` grid: the label's value, and how to read it. */
 interface PanelValue {

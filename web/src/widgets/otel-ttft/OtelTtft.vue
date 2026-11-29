@@ -150,7 +150,10 @@ export function toTtftOption(
       left: 0,
       textStyle: { color: INK.axisLabel, fontSize: 11 },
     },
-    grid: { left: 48, right: 16, top: 44, bottom: 28 },
+    // `right` holds half of the last axis label, which ECharts centres on the
+    // plot's right edge: at 16 px the caption ran into the panel's border
+    // (measured at 1440 on «Стоимость»; this axis has the same rule).
+    grid: { left: 48, right: 52, top: 44, bottom: 28 },
     xAxis: {
       type: "category",
       data: categories,

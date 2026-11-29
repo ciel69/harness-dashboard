@@ -283,4 +283,50 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     expect(typeof lower).toBe("number");
     expect(upper).toMatchObject({ value: 2, itemStyle: { borderRadius: BAR_TOP_RADIUS } });
   });
+
+  it("keys an unlabelled part by a stable name and translates only the legend word", () => {
+    // The producer leaves `harness_runtime` off some spans. The legend says
+    // «без метки»; the key must not, or a language switch would rename the
+    // series and split one part into two.
+    const seriesList: PromSeries[] = [
+      { metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] },
+      { metric: {}, values: [[1000, "1"]] },
+    ];
+    type Bar = { id: string; name: string };
+    const barsOf = () => (toSessionsOption(seriesList, "harness_runtime")!.series as unknown as Bar[]);
+
+    setLanguage("ru");
+    const russian = barsOf();
+    const missing = russian.find((bar) => bar.id === "missing-label");
+    expect(missing).toBeDefined();
+    expect(missing!.name).toBe("без метки");
+    // Sorted by key, so the order is the same in both languages.
+    expect(russian.map((bar) => bar.id)).toEqual(["missing-label", "opencode"]);
+
+    setLanguage("en");
+    const english = barsOf();
+    expect(english.map((bar) => bar.id)).toEqual(["missing-label", "opencode"]);
+    expect(english.find((bar) => bar.id === "missing-label")!.name).toBe("unlabeled");
+  });
+
+  it("draws no separator border on a single-part stack, and one when there are parts to separate", () => {
+    // A 240-bucket window is ~1.5 px a column; a 1 px panel-coloured border on
+    // each side paints the column invisible (measured on the cost chart
+    // 2026-11-29). One runtime needs no separator.
+    type Bar = { itemStyle: { borderWidth: number } };
+    const single = toSessionsOption(
+      [{ metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] }],
+      "harness_runtime",
+    )!.series as unknown as Bar[];
+    expect(single[0].itemStyle.borderWidth).toBe(0);
+
+    const two = toSessionsOption(
+      [
+        { metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] },
+        { metric: { harness_runtime: "kiro-cli" }, values: [[1000, "1"]] },
+      ],
+      "harness_runtime",
+    )!.series as unknown as Bar[];
+    for (const bar of two) expect(bar.itemStyle.borderWidth).toBe(1);
+  });
 });

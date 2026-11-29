@@ -29,6 +29,7 @@ import {
   BAR_TOP_RADIUS,
   chartMotion,
   INK,
+  inkAlpha,
   RAMP,
   TOOLTIP_CSS,
 } from "@/shared/ui/chart";
@@ -67,14 +68,20 @@ function parsePoint(raw: unknown): number | null {
 }
 
 /**
- * A tool name a reader can use, or the caller's words for one that says
- * nothing: a missing label and the producer's `unknown` placeholder are the
- * same absence, and neither belongs in a legend (`otel-cost` carries the same
- * rule for currency).
+ * The stable identity of a tool the producer left unnamed.
+ *
+ * A tool is identified by this key in every language; the legend's word
+ * («инструмент не указан» / "tool not stated") is a label drawn on top of it.
+ * The translated sentence must never *be* the key: a reader switching language
+ * would rename the series, restart its entry and add a second legend entry for
+ * the same column (`otel-cost` carries the same split for currency).
  */
-function toolOr(raw: string | undefined, fallback: string): string {
+const MISSING_TOOL = "missing-tool";
+
+/** The key a tool column is identified by; a missing label is one absence. */
+function toolKeyOf(raw: string | undefined): string {
   const value = (raw ?? "").trim();
-  if (value === "" || value.toLowerCase() === "unknown") return fallback;
+  if (value === "" || value.toLowerCase() === "unknown") return MISSING_TOOL;
   return value;
 }
 
@@ -114,9 +121,19 @@ function collectSeriesPoints(
  * A tool whose every point in the window is zero draws no column and earns no
  * legend entry: the panel is a reading of latency, not a list of names.
  *
+ * The columns are **context under the lines** and are drawn as tints
+ * (`inkAlpha`, 0.3) for that reason. Measured at 1440 on the live stack
+ * 2026-11-29: ten tools over a 6h window are ten series inside a ~1.5 px band,
+ * so at full strength they overlap into one opaque wall - the two inks read as
+ * a stack that is not there, and the p50/p95/p99 lines the panel is about
+ * disappear into it. At a third of the strength the same columns say where the
+ * slow tools were and leave the lines on top, which is the `z: 3` the lines
+ * already carry.
+ *
  * A tool the producer left unnamed is not called `unknown` in the legend -
  * `unknown` is Prometheus's spelling of an absent label value, not a word a
- * reader can use - it reads `toolMissing` («инструмент не указан»).
+ * reader can use - it is keyed `MISSING_TOOL` and labelled `toolMissing`
+ * («инструмент не указан»).
  *
  * Returns `null` when every input series is empty or carries no finite points.
  * `reducedMotion` turns the entry growth off; the caller reads the media query.
@@ -138,7 +155,7 @@ export function toToolLatencyOption(
 
   if (toolLabel !== null && Array.isArray(input.byTool)) {
     for (const item of input.byTool) {
-      const toolName = toolOr(item.metric?.[toolLabel], toolMissing);
+      const toolName = toolKeyOf(item.metric?.[toolLabel]);
       const rawPoints = item.values ?? (item.value ? [item.value] : []);
       let bucket = byToolMaps.get(toolName);
       for (const [ts, raw] of rawPoints) {
@@ -209,16 +226,28 @@ export function toToolLatencyOption(
     .slice(0, MAX_TOOL_SERIES);
 
   const barSeries = rankedTools.map(({ tool, map }, index) => ({
-    name: t("obs.toolLatency.toolSeries", { tool }),
+    // `id` is the tool's stable key; the legend reads the translated template,
+    // so a language switch renames the entry without creating a new series.
+    id: tool,
+    name: t("obs.toolLatency.toolSeries", {
+      tool: tool === MISSING_TOOL ? toolMissing : tool,
+    }),
     type: "bar" as const,
     connectNulls: false,
     barMaxWidth: 14,
     // Under the quantile lines - see the `z: 3` on `lineSeries`.
     z: 1,
+    // No panel-coloured border, for the reason the cost chart's rule states: a
+    // 240-bucket band is ~1.5 px per column and eleven tool series side by side
+    // give each one a fraction of that, so a 1 px border in the panel's own
+    // colour is the whole column - invisible bars over a real measurement
+    // (measured on the cost chart 2026-11-29). These columns are not a stack,
+    // so there is no part boundary for a separator to mark.
+    //
+    // The ink is a tint, not the solid step: at full strength ten overlapping
+    // columns read as one opaque wall over the lines (measured 2026-11-29).
     itemStyle: {
-      color: TOOL_INKS[index % TOOL_INKS.length],
-      borderColor: INK.panel,
-      borderWidth: 1,
+      color: inkAlpha(TOOL_INKS[index % TOOL_INKS.length], 0.3),      borderWidth: 0,
       borderRadius: BAR_TOP_RADIUS,
     },
     data: sortedTs.map((ts) => (map.has(ts) ? map.get(ts)! : null)),

@@ -230,6 +230,30 @@ describe("otel-cost", () => {
     expect(typeof point === "number" ? point : point!.value).toBe(3.5);
   });
 
+  it("keeps the series key stable across a language switch, and translates only the label", async () => {
+    // The translated sentence is a *label*, not an identity: if it were the key,
+    // switching to English would rename the series, restart its growth and, on a
+    // merge, leave two entries for one sum of money.
+    vi.mocked(otelQueryRange).mockResolvedValue(matrix(series("unknown", [[STEPS[0], "1.5"]])));
+    setLanguage("ru");
+
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    const before = seriesOf(wrapper)[0];
+    expect(before.id).toBe("missing-currency");
+    expect(before.name).toBe("валюта не указана");
+
+    setLanguage("en");
+    await nextTick();
+
+    const after = seriesOf(wrapper)[0];
+    expect(after.id).toBe("missing-currency");
+    expect(after.name).toBe("currency not stated");
+    // One series either way: the same instance, the same single column.
+    expect(seriesOf(wrapper)).toHaveLength(1);
+  });
+
   it("leaves a currency that moved nothing out of the stack and the legend", async () => {
     vi.mocked(otelQueryRange).mockResolvedValue(
       matrix(

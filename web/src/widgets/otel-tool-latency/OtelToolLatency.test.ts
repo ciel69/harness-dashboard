@@ -161,6 +161,34 @@ describe("otel-tool-latency", () => {
     expect(bars[0].name).toBe("tool-11 (p95)");
   });
 
+  it("keeps a tool's key stable and translates only its legend name", async () => {
+    // A tool the producer left unnamed (or spelled `unknown`) is keyed
+    // `missing-tool`; the legend reads the translated words. The translated
+    // sentence is never the identity, or a language switch would rename the
+    // column and restart its growth.
+    setLanguage("ru");
+    vi.mocked(otelQueryRange).mockImplementation(
+      answerWith([tool("unknown", [[STEPS[0], "810"]]), tool("grep", [[STEPS[0], "500"]])]),
+    );
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await settle();
+
+    const bars = seriesOf(wrapper).filter((s) => s.type === "bar");
+    const missing = bars.find((s) => s.id === "missing-tool");
+    expect(missing).toBeDefined();
+    expect(missing!.name).toBe("инструмент не указан (p95)");
+    // The named tool keeps its own key, so the two columns stay two columns.
+    expect(bars.find((s) => s.id === "grep")!.name).toBe("grep (p95)");
+
+    setLanguage("en");
+    await nextTick();
+
+    const after = seriesOf(wrapper).filter((s) => s.type === "bar");
+    expect(after.find((s) => s.id === "missing-tool")!.name).toBe("tool not stated (p95)");
+    expect(after).toHaveLength(bars.length);
+  });
+
   it("asks no per-tool query and draws no columns when the catalog knows no tool label", async () => {
     setLanguage("en");
     vi.mocked(otelQueryRange).mockImplementation(answerWith([]));
