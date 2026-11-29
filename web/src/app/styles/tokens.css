@@ -126,10 +126,24 @@
   --space-8: 32px;
   --space-12: 48px;
 
-  /* radii */
-  --radius: 10px;
-  --radius-sm: 6px;
-  --radius-pill: 999px;
+  /* radii: one ladder for the whole product (design.md "Radii: not a single
+   * sharp corner"). A component names a step, never a number - `var(--r-*)` or
+   * `calc(var(--r-md) - 1px)`; a page that declares its own `--r-*` is a second
+   * scale, so `tokens.test.ts` fails on it. `--r-lg` is declared and unoccupied
+   * on purpose: the next large surface must not invent a sixth number. */
+  --r-xs: 4px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-pill: 999px;
+
+  /* Legacy names stay declared as aliases, so the existing selectors did not
+   * have to be rewritten in this commit; nothing new may use them. Two numbers
+   * move on purpose - a panel 10 -> 12 px, `code` and the small plaque
+   * 6 -> 8 px. */
+  --radius: var(--r-md);
+  --radius-sm: var(--r-sm);
+  --radius-pill: var(--r-pill);
 
   /* elevation: field, rail, panel, overlay - never a border and a shadow */
   --elevation-0: none;

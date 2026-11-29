@@ -476,3 +476,58 @@ describe("tokens: the palette's shape", () => {
     expect(value("dim")).toBe("#82888c");
   });
 });
+
+describe("tokens: the radius ladder", () => {
+  // One ladder for the whole product (design.md "Radii: not a single sharp
+  // corner"), owned here and nowhere else. The five steps are pinned by value,
+  // and the three legacy names are pinned as *aliases* - `var(--r-md)`
+  // textually, not merely an equal number - because an alias that kept its own
+  // value is how the panel ends at 12 px in one branch and 10 px in another.
+  const LADDER: Array<[step: string, px: string]> = [
+    ["r-xs", "4px"],
+    ["r-sm", "8px"],
+    ["r-md", "12px"],
+    ["r-lg", "16px"],
+    ["r-pill", "999px"],
+  ];
+
+  const ALIASES: Array<[legacy: string, step: string]> = [
+    ["radius", "r-md"],
+    ["radius-sm", "r-sm"],
+    ["radius-pill", "r-pill"],
+  ];
+
+  it("pins the five steps the design names", () => {
+    for (const [step, px] of LADDER) {
+      expect(TOKENS.get(step), `the ladder declares ${step}`).toBe(px);
+    }
+    // Five steps, five numbers: a duplicated value would make one step
+    // decorative and invite a sixth.
+    expect(new Set(LADDER.map(([, px]) => px)).size).toBe(LADDER.length);
+  });
+
+  it("keeps the legacy names pointing at the ladder, not carrying a value", () => {
+    for (const [legacy, step] of ALIASES) {
+      expect(TOKENS.get(legacy), `${legacy} aliases ${step}`).toBe(`var(--${step})`);
+      expect(value(legacy), `${legacy} resolves through ${step}`).toBe(TOKENS.get(step));
+    }
+  });
+
+  it("lets no page above the foundation declare a step of its own", () => {
+    // The gate rejected two page branches that each declared their own `--r-*`
+    // with different numbers, so the guard is mechanical: only `tokens.css`
+    // may introduce a step. A component that declares `--r-md` locally is a
+    // second scale wearing the ladder's names.
+    const root = path.join(import.meta.dirname, "..");
+    const foundation = path.join("app", "styles", "tokens.css");
+    const redeclared: string[] = [];
+    for (const entry of fs.readdirSync(root, { recursive: true, encoding: "utf8" })) {
+      if (entry === foundation || !/\.(css|vue|ts|js)$/.test(entry)) continue;
+      const body = fs.readFileSync(path.join(root, entry), "utf8");
+      for (const match of body.matchAll(/--(r-(?:xs|sm|md|lg|pill))\s*:/g)) {
+        redeclared.push(`${entry}: --${match[1]}`);
+      }
+    }
+    expect(redeclared, "the radius ladder is declared only in tokens.css").toEqual([]);
+  });
+});
