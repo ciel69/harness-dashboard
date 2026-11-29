@@ -76,10 +76,12 @@ header.obs__head
 
 | Панель | Заголовок | Метрика | Подпись | Пусто | Ошибка | Реализует |
 |---|---|---|---|---|---|---|
-| Стоимость | `obs.cost.title` | денежный ряд по окну | `obs.cost.caption` («по данным продьюсера, не счёт») | `obs.cost.empty` («нет данных») | `obs.cost.unavailable` | R12.2 |
-| Задержка инструментов | `obs.toolLatency.title` | p50 / p95 / p99 через `Segmented` 24 px | серия по инструменту `obs.toolLatency.toolSeries` | `obs.toolLatency.empty` | `obs.toolLatency.unavailable` | — |
-| Ретраи | `obs.retries.title` | один ряд `obs.retries.series` | — | `obs.retries.noData` («нет данных — серии пока нет») | `obs.retries.unavailable` | — |
-| TTFT | `obs.ttft.title` | ряд TTFT | — | `obs.ttft.noData`; при `abs` в каталоге — `obs.ttft.absent` («продьюсер не отдаёт TTFT») | `obs.ttft.unavailable` | — |
+| Стоимость | `obs.cost.title` | денежный ряд по окну | `obs.cost.caption` («по данным продьюсера, не счёт») | `obs.cost.empty` («За окно {window} данных нет») | `obs.cost.unavailable` | R12.2 |
+| Задержка инструментов | `obs.toolLatency.title` | p50 / p95 / p99 через `Segmented` 24 px | серия по инструменту `obs.toolLatency.toolSeries` | `obs.toolLatency.empty` («За окно {window} данных нет») | `obs.toolLatency.unavailable` | — |
+| Ретраи | `obs.retries.title` | один ряд `obs.retries.series` | — | `obs.retries.noData` («За окно {window} данных нет») | `obs.retries.unavailable` | — |
+| TTFT | `obs.ttft.title` | ряд TTFT | — | `obs.ttft.noData` («За окно {window} данных нет»); при `abs` в каталоге — `obs.ttft.absent` («Провайдер не отдаёт TTFT») | `obs.ttft.unavailable` | — |
+
+Пустое состояние четырёх панелей называет **окно**, а не печатает «нет данных»: имя окна собирает `windowNameOf` в `features/metric-range` и страница отдаёт его панели как `window-label` — тот же контракт, который уже читал `otel-session-list`. Одна фраза на все четыре виджета, подстановка — `{window}`. Короткое `obs.ttft.absent` печатается без причины: техническая причина (`note` в `series-map.json`) остаётся в данных и на панель не выводится.
 
 ### «Сессии»
 
