@@ -11,7 +11,7 @@
 // tooltip) sits on the panel's own scale.
 
 import type { PromSeries } from "@/shared/api";
-import { shortTime } from "@/shared/lib";
+import { localClock } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 import { BAR_TOP_RADIUS, chartMotion, INK, rampStep, TOOLTIP_CSS } from "@/shared/ui/chart";
 
@@ -52,13 +52,13 @@ function currencyLabelOf(key: string, currencyMissing: string): string {
 }
 
 /**
- * One spelling of a moment on this page: `shortTime` of the UTC ISO string
- * ("2026-11-29 04:26"). The same conversion the sessions view makes on its own
- * input - `shortTime` reads ISO and escapes everything else, so a number here
- * would print as a number.
+ * One spelling of a moment on this page: `localClock`, the time of day in the
+ * reader's own zone ("15:26"). The bucket's epoch seconds are the instant; the
+ * frozen `shortTime` would print the same moment in UTC, three hours behind on
+ * a Moscow machine.
  */
 function axisLabelOf(sec: number): string {
-  return shortTime(new Date(sec * 1000).toISOString());
+  return localClock(new Date(sec * 1000).toISOString());
 }
 
 /**
@@ -205,10 +205,12 @@ export function toCostOption(
       textStyle: { color: INK.axisLabel, fontSize: 11 },
     },
     // `right` is the room the last axis label needs, not a taste: the last
-    // bucket's tick sits on the plot's right edge and its label («2026-11-29
-    // 11:11», ~100 px at 10.5 px) is centred on it, so 16 px cut the caption in
-    // half at the panel's edge (measured at 1440). Half a label plus air.
-    grid: { left: 48, right: 52, top: 44, bottom: 28 },
+    // bucket's tick sits on the plot's right edge and its label is centred on
+    // it. The label is a clock time («15:26», ~30 px at 10.5 px), so half of it
+    // plus air is 24 px; the 52 px this chart used to take belonged to the
+    // "2026-11-29 11:11" caption that `shortTime` printed, and at 16 px that
+    // one was cut in half at the panel's edge (measured at 1440).
+    grid: { left: 48, right: 24, top: 44, bottom: 28 },
     xAxis: {
       type: "category",
       data: categories,

@@ -134,23 +134,19 @@
 }
 
 .freshness__moment {
-  margin-left: var(--space-1);
   color: var(--dim);
   font-size: var(--type-micro-size);
   line-height: var(--type-micro-line);
   font-variant-numeric: tabular-nums;
 }
 
-/* live: a filled dot in the "ok" colour */
+/* live: a filled dot in the "ok" colour, whatever the data's own age - the
+   clock beside it carries the age, and the transport is healthy. */
 .freshness[data-freshness="live"] .freshness__dot { background: var(--pos); }
 .freshness[data-freshness="live"] .freshness__text { color: var(--muted); }
 
-/* cache: the warning colour, and the age is the thing to read */
-.freshness[data-freshness="cache"] { border-color: color-mix(in srgb, var(--warn) 34%, transparent); }
-.freshness[data-freshness="cache"] .freshness__dot { background: var(--warn); }
-.freshness[data-freshness="cache"] .freshness__text { color: var(--ink); }
-
-/* offline: the failure colour, said in words as well */
+/* offline: the failure colour, said in words as well; the moment becomes a
+   named snapshot ("снимок от 15:24") rather than a cache. */
 .freshness[data-freshness="offline"] { border-color: color-mix(in srgb, var(--neg) 38%, transparent); }
 .freshness[data-freshness="offline"] .freshness__dot { background: var(--neg); }
 .freshness[data-freshness="offline"] .freshness__text { color: var(--ink); }

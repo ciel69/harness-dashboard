@@ -29,7 +29,7 @@
 <script lang="ts">
 import type { PromSeries, Range } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { shortTime } from "@/shared/lib";
+import { localClock } from "@/shared/lib";
 import type { ChartSize, EChartsOption } from "@/shared/ui/chart";
 import { chartMotion, INK, TOOLTIP_CSS } from "@/shared/ui/chart";
 import type { SeriesMap } from "@/entities/otel";
@@ -81,7 +81,8 @@ export function toRetriesOption(
   if (timestamps.size === 0) return null;
 
   const sortedTs = [...timestamps].sort((a, b) => a - b);
-  const categories = sortedTs.map((ts) => shortTime(new Date(ts * 1000).toISOString()));
+  // The reader's own clock ("15:26"), not the UTC prefix of the ISO string.
+  const categories = sortedTs.map((ts) => localClock(new Date(ts * 1000).toISOString()));
   const values: (number | null)[] = sortedTs.map((ts) => {
     const val = byTs.get(ts);
     return val === undefined ? null : val;
@@ -99,8 +100,9 @@ export function toRetriesOption(
     },
     // `right` holds half of the last axis label, which ECharts centres on the
     // plot's right edge: at 16 px the caption ran into the panel's border
-    // (measured at 1440 on «Стоимость»; this axis has the same rule).
-    grid: { left: 44, right: 52, top: 20, bottom: 28 },
+    // (measured at 1440 on «Стоимость»; this axis has the same rule). The label
+    // is a clock time now («15:26», ~30 px), so 24 px is the room it needs.
+    grid: { left: 44, right: 24, top: 20, bottom: 28 },
     xAxis: {
       type: "category",
       data: categories,

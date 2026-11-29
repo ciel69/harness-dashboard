@@ -266,7 +266,7 @@ import { useAppState } from "@/entities/app-state";
 import { useGrafanaBase } from "@/entities/grafana-link";
 import { useTaskRows, type DerivedTaskRow } from "@/entities/task";
 import { t } from "@/shared/i18n";
-import { DASH, cellClass, compactNum, int, moneyCell, num, shortTime } from "@/shared/lib";
+import { DASH, cellClass, compactNum, int, localDateTime, moneyCell, num } from "@/shared/lib";
 import { BlockError, EmptyState, blockState } from "@/shared/ui/empty";
 import { Chip } from "@/shared/ui/status";
 import { TaskPanel } from "@/widgets/task-panel";
@@ -777,7 +777,9 @@ function cellOf(row: DerivedTaskRow, column: TaskColumn): CellView {
     case "minutesTotal":
       return minutesCell(row["minutesTotal"], "tasks.totalTitle", null);
     case "createdAtParsed":
-      return { text: shortTime(row["createdAtParsed"]), cls: "mono dim", title: "" };
+      /* A reader compares the row with their own clock: local, not the UTC
+         prefix `shortTime` prints. */
+      return { text: localDateTime(row["createdAtParsed"]), cls: "mono dim", title: "" };
     default:
       return { text: "", cls: "", title: "" };
   }

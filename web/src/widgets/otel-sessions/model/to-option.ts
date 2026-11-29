@@ -6,12 +6,13 @@
 // Missing points stay `null` — never `0` — and an empty series list returns
 // `null` so `BaseChart` renders `EmptyState` instead of an empty axis.
 //
-// The axis is the redemption of W-24. `shortTime` accepts an ISO string and
-// escapes everything else verbatim, so handing it `ts * 1000` (a number) printed
-// thirteen-digit epoch milliseconds across the axis. The conversion therefore
-// belongs *here*, on the builder's input: `new Date(ts * 1000).toISOString()` is
-// UTC by definition, so the label is the same string on a machine in Tokyo as on
-// one in UTC, and `shortTime` itself stays frozen by `redesign-format`.
+// The axis is the redemption of W-24. The formatter accepts an ISO string, so
+// handing it `ts * 1000` (a number) printed thirteen-digit epoch milliseconds
+// across the axis. The conversion therefore belongs *here*, on the builder's
+// input: `new Date(ts * 1000).toISOString()` is the instant, and `localClock`
+// prints its time of day in the reader's own zone («15:26») - the frozen
+// `shortTime`, still byte-stable for anyone who needs it, would print the same
+// moment in UTC and sit three hours behind a Moscow wall clock.
 //
 // The ink comes from `shared/ui/chart/ink.ts`, never from a literal in this
 // file: one lime per chart, the parts of the stack on the ordered ramp, a
@@ -22,7 +23,7 @@
 import type { SeriesMap } from "@/entities/otel";
 import type { PromSeries } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { shortTime } from "@/shared/lib";
+import { localClock } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 import { BAR_TOP_RADIUS, chartMotion, INK, rampStep, TOOLTIP_CSS } from "@/shared/ui/chart";
 
@@ -134,9 +135,10 @@ export function toSessionsOption(
   if (timestamps.size === 0 || groups.size === 0) return null;
 
   const sortedTs = [...timestamps].sort((a, b) => a - b);
-  // UTC, on the builder's input: `shortTime` reads an ISO string and is frozen;
-  // the number it used to receive is what the axis printed verbatim.
-  const categories = sortedTs.map((ts) => shortTime(new Date(ts * 1000).toISOString()));
+  // The reader's own clock: `localClock` parses the bucket's instant and prints
+  // its time of day in the browser's zone. The frozen `shortTime` would print
+  // the same moment in UTC ("04:26" against a 07:26 wall clock).
+  const categories = sortedTs.map((ts) => localClock(new Date(ts * 1000).toISOString()));
   // Sorted by key, so the stack's order does not move when the language does.
   const keys = [...groups.keys()].sort();
   const labels = keys.map((key) => (key === MISSING_LABEL ? t("obs.sessions.unlabeled") : key));
@@ -197,8 +199,9 @@ export function toSessionsOption(
     },
     // `right` holds half of the last axis label, which ECharts centres on the
     // plot's right edge: at 16 px the caption ran into the panel's border
-    // (measured at 1440 on «Стоимость»; this axis has the same rule).
-    grid: { left: 44, right: 52, top: 44, bottom: 28 },
+    // (measured at 1440 on «Стоимость»; this axis has the same rule). The label
+    // is a clock time now («15:26», ~30 px), so 24 px is the room it needs.
+    grid: { left: 44, right: 24, top: 44, bottom: 28 },
     xAxis: {
       type: "category",
       data: categories,

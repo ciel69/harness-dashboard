@@ -10,8 +10,8 @@
 //
 // **What the shell knows about the board** is exactly what its own chrome needs:
 //
-//   * the data's freshness - four states, one word each, in the header
-//     indicator (requirement 3; the rule is `entities/app-state`'s
+//   * the data's freshness - three states of the transport, one word each, in
+//     the header indicator (requirement 3; the rule is `entities/app-state`'s
 //     `freshnessState`, the sampling is `useFreshness`);
 //   * the source warnings - the union of the subscribed blocks' own, level
 //     `warn` (requirement 2.2), first four spelled out and a count for the
@@ -20,8 +20,8 @@
 //     it, at level `error` (requirement 2.2).
 //
 // An informational message never enters the strip: the boot-stale case moved
-// into the indicator (requirement 2.1), and the strip is absent, not empty,
-// when it has nothing to say (requirement 2.3).
+// into the indicator's own hook (requirement 2.1), and the strip is absent, not
+// empty, when it has nothing to say (requirement 2.3).
 //
 // **Every page's data comes from `/api/live`.** A page slice declares the block
 // ids it draws from in `route.blocks`; this shell subscribes `meta.shell` plus
@@ -35,7 +35,13 @@
 import { computed, onMounted, toRef, watch } from "vue";
 import { useRoute } from "vue-router";
 
-import { freshAgeSeconds, freshnessState, momentStamp, useAppState } from "@/entities/app-state";import { LangSwitch } from "@/features/lang-switch";
+import {
+  bootStale,
+  freshnessState,
+  momentStamp,
+  useAppState,
+} from "@/entities/app-state";
+import { LangSwitch } from "@/features/lang-switch";
 import { liveIdsFor, useLiveBlocks } from "@/features/live";
 import { t } from "@/shared/i18n";
 import { NavRail, NavStrip } from "@/shared/ui/nav";
@@ -90,23 +96,19 @@ const live = useLiveBlocks(() => ids.value, { immediate: false });
 
 /**
  * The header's indicator. The rule is the entity's; this module supplies the
- * four questions `useFreshness` asks - the socket's answer, the state, the
- * moment's stamp and the boot's age - each read at the moment of asking, so a
- * frame that just landed is already visible.
+ * three questions `useFreshness` asks - the socket's answer, the state, the
+ * moment's stamp - plus the boot-stale flag the hook carries, each read at the
+ * moment of asking, so a frame that just landed is already visible.
+ *
+ * The state is the transport's and nothing else: an open socket is `live` even
+ * while the values on screen are still the boot document's, and `bootStale`
+ * marks those values without renaming the connection.
  */
 const freshness = useFreshness({
   isOpen: () => live.isOpen(),
-  resolve: (socketOpen, elapsedMs) =>
-    freshnessState(
-      board.boot,
-      board.blockStates,
-      ids.value,
-      socketOpen,
-      elapsedMs,
-      Date.now(),
-    ),
+  resolve: (socketOpen, elapsedMs) => freshnessState(socketOpen, elapsedMs),
   moment: () => momentStamp(board.boot, board.blockStates, ids.value),
-  ageSeconds: () => freshAgeSeconds(board.boot, Date.now()),
+  stale: () => bootStale(board.boot, board.blockStates, ids.value, Date.now()),
 });
 
 /** The page's name for the header: the open route's own caption. */

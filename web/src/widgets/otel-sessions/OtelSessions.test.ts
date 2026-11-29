@@ -12,7 +12,7 @@
 //   - the bars stack by label value, and a missing point stays `null`, never
 //     a fabricated `0` (R7.2).
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick, ref } from "vue";
 
@@ -27,6 +27,19 @@ import { toSessionsOption } from "./model/to-option";
 
 const RANGE_A: Range = { start: 1000, end: 4600, step: 60 };
 const RANGE_B: Range = { start: 1000, end: 8200, step: 120 };
+
+// The axis prints the reader's own clock now, so this file pins the zone in the
+// test instead of trusting the machine: `localClock` is the host zone's, and a
+// suite that changes meaning with the runner is not a test.
+const ORIGINAL_TZ = process.env.TZ;
+
+beforeAll(() => {
+  process.env.TZ = "Europe/Moscow";
+});
+
+afterAll(() => {
+  process.env.TZ = ORIGINAL_TZ;
+});
 
 /** The window's own name, handed down by the page that owns the control. */
 const WINDOW = "1 ч";
@@ -210,14 +223,14 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     const opencode = bars.find((bar) => bar.name === "opencode")!;
     expect(composition(opencode)).toEqual([2, null, 5]);
 
-    // R11.1: the axis prints a UTC date and time, not thirteen-digit epoch
-    // milliseconds. The literals are UTC, so the assertion holds on a machine
-    // in any zone - `toISOString` and `shortTime` are both zone-free.
+    // R11.1: the axis prints a local clock time, not thirteen-digit epoch
+    // milliseconds. The literals are 00:16-00:18 UTC read in Europe/Moscow
+    // (UTC+3), the zone this file pins in `process.env.TZ`.
     const xAxis = option!.xAxis as unknown as { data: string[] };
     expect(xAxis.data).toEqual([
-      "1970-01-01 00:16",
-      "1970-01-01 00:17",
-      "1970-01-01 00:18",
+      "03:16",
+      "03:17",
+      "03:18",
     ]);
 
     // R11.3: the legend has its own band above the plot, so its labels never
