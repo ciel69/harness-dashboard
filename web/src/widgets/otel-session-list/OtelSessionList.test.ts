@@ -1,15 +1,21 @@
 // Owner test for `widgets/otel-session-list` (redesign-observability R12.5).
 //
 // One `it` per state the section must distinguish, because they are the
-// acceptance: a list that renders the same sentence for "no sessions in this
-// window", "the stack is down" and "the catalogue never measured a session_id"
-// tells the reader nothing about which of the three happened.
+// acceptance: a list that renders the same sentence for "no session started in
+// this window", "the stack is down" and "the catalogue never measured a
+// session_id" tells the reader nothing about which of the three happened.
 //
 // The rows are checked as a link contract: every row with an id is an
 // `<a href="#/session/<id>">`, a row without one is text - `#/session/` is not a
 // route, so a link there would be a door painted on a wall.
+//
+// The row rule is the correction of 2026-11-29: a row is a session that
+// **started inside the window** - its series' first sample comes after the
+// window's first step. `increase` over the session counter answered zero for
+// every session (each series is created at `1` and never increments), so the
+// old list said "no sessions" over 56 that had started.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick, ref } from "vue";
 
@@ -18,7 +24,8 @@ import type { OtelQueryResult, PromSeries, Range } from "@/shared/api";
 import * as api from "@/shared/api";
 import { registerMessages, setLanguage } from "@/shared/i18n";
 
-import OtelSessionList, { SESSION_LIST_LIMIT, sessionRowsOf } from "./OtelSessionList.vue";
+import OtelSessionList, { SESSION_LIST_LIMIT } from "./OtelSessionList.vue";
+import { sessionRowsOf, startedCountOf } from "./model/rows";
 
 /**
  * Three sentences this widget reads from the sessions view's catalogue by key
@@ -39,13 +46,26 @@ registerMessages("en", {
   "obs.sessions.unlabeled": "unlabeled",
 });
 
-const RANGE: Range = { start: 1000, end: 4600, step: 60 };
-const WINDOW = "6 ч";
+/** The window's end: 12:55 UTC, 15:55 in Moscow. */
+const END = 1_795_956_900;
+const START = END - 3600;
+const RANGE: Range = { start: START, end: END, step: 90 };
+const WINDOW = "1 ч";
+
+const ORIGINAL_TZ = process.env.TZ;
+
+beforeAll(() => {
+  process.env.TZ = "Europe/Moscow";
+});
+
+afterAll(() => {
+  process.env.TZ = ORIGINAL_TZ;
+});
 
 /** The measured catalog with `session_id` on the session counter, as it is. */
 const LISTABLE: SeriesMap = seriesMap;
 
-/** The same catalog with the counter stripped of the label and of its state. */
+/** The same catalog with the counter stripped of the label. */
 const LABELLESS: SeriesMap = {
   ...seriesMap,
   series: {
@@ -96,35 +116,30 @@ describe("OtelSessionList: the five states", () => {
     expect(wrapper.find("table").exists()).toBe(false);
   });
 
-  it("empty: names the window instead of printing a zero", async () => {
+  it("empty: names the window when no session started in it", async () => {
     vi.spyOn(api, "otelQueryRange").mockResolvedValue(matrix());
     const wrapper = mountList();
     await settle();
 
     expect(wrapper.attributes("data-session-state")).toBe("empty");
-    expect(wrapper.text()).toContain("Нет сессий за окно 6 ч");
+    expect(wrapper.text()).toContain("Нет сессий за окно 1 ч");
     // The sentence is about the window, not about the catalogue.
     expect(wrapper.text()).not.toContain("нет метки");
     expect(wrapper.find("table").exists()).toBe(false);
   });
 
-  it("empty: a list of sessions that all moved zero is not a table of zeros", async () => {
-    // Measured 2026-11-29 on the live stack: 67 sessions, every `increase()`
-    // over the window zero. The old table printed 67 rows with `0` in the
-    // events column, which reads as a measurement nobody made.
+  it("empty: sessions that were already running at the window's start are not rows", async () => {
+    // Measured 2026-11-29: the counter is one series per session, present from
+    // its start; a series sampled at the window's first step began before it.
     vi.spyOn(api, "otelQueryRange").mockResolvedValue(
-      matrix(
-        { metric: { session_id: "ses_a" }, values: [[1000, "0"], [1060, "0"]] },
-        { metric: { session_id: "ses_b" }, values: [[1000, "0"]] },
-      ),
+      matrix({ metric: { session_id: "ses_old" }, values: [[START, "1"], [END, "1"]] }),
     );
     const wrapper = mountList();
     await settle();
 
     expect(wrapper.attributes("data-session-state")).toBe("empty");
-    expect(wrapper.text()).toContain("Нет сессий за окно 6 ч");
     expect(wrapper.find("table").exists()).toBe(false);
-    expect(wrapper.text()).not.toContain("ses_a");
+    expect(wrapper.text()).not.toContain("ses_old");
   });
 
   it("unavailable: says the metrics are unavailable, and never «нет данных»", async () => {
@@ -142,8 +157,7 @@ describe("OtelSessionList: the five states", () => {
   it("noLabel: says the catalogue has no session_id, and asks nothing", async () => {
     // `mockRejectedValue`, not a bare spy: a bare `spyOn` calls through to the
     // real client, so a regression that started asking would reach the network
-    // and the negative would still "pass" on the guard. This way the call is
-    // counted and, if it ever happens, fails loudly instead of leaving the test.
+    // and the negative would still "pass" on the guard.
     const spy = vi
       .spyOn(api, "otelQueryRange")
       .mockRejectedValue(new api.OtelUnavailableError("no label should ever ask", 0));
@@ -155,31 +169,41 @@ describe("OtelSessionList: the five states", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it("ok: one row per session id, each a link to #/session/<id>", async () => {
-    vi.spyOn(api, "otelQueryRange").mockResolvedValue(
+  it("ok: one row per session that started in the window, each a link, newest first", async () => {
+    const spy = vi.spyOn(api, "otelQueryRange").mockResolvedValue(
       matrix(
-        { metric: { session_id: "ses_a" }, values: [[1000, "2"], [1060, "3"]] },
-        { metric: { session_id: "ses_b" }, values: [[1000, "1"]] },
+        // Started 20 minutes into the window.
+        { metric: { session_id: "ses_old" }, values: [[START, "1"], [END, "1"]] },
+        { metric: { session_id: "ses_a" }, values: [[START + 1200, "1"], [END, "1"]] },
+        { metric: { session_id: "ses_b" }, values: [[END, "1"]] },
       ),
     );
     const wrapper = mountList();
     await settle();
 
+    // The query is the counter itself, not `increase` over one step.
+    expect(spy.mock.calls[0]![0]).toBe("sum by (session_id) (claude_code_session_count_total)");
+
     expect(wrapper.attributes("data-session-state")).toBe("ok");
     const links = wrapper.findAll("a.session-row");
     expect(links).toHaveLength(2);
-    // Ordered by events over the window: ses_a carries 5, ses_b carries 1.
-    expect(links[0]!.text()).toBe("ses_a");
-    expect(links[0]!.attributes("href")).toBe("#/session/ses_a");
-    expect(links[1]!.attributes("href")).toBe("#/session/ses_b");
-    expect(wrapper.text()).toContain("Событий");
+    // Newest first: ses_b is sampled at the window's end, ses_a 20 minutes in.
+    expect(links[0]!.text()).toBe("ses_b");
+    expect(links[0]!.attributes("href")).toBe("#/session/ses_b");
+    expect(links[1]!.text()).toBe("ses_a");
+    // The start is the reader's own clock, in the zone this file pins.
+    const cells = wrapper.findAll("tbody tr td:last-child").map((cell) => cell.text());
+    expect(cells).toEqual(["15:55", "15:15"]);
+    expect(wrapper.find("[data-sessions-list-caption]").text()).toBe(
+      "начались за 1 ч · строк: 2 из 2",
+    );
   });
 
   it("an empty session_id is a line of text, never a link", async () => {
     vi.spyOn(api, "otelQueryRange").mockResolvedValue(
       matrix(
-        { metric: { session_id: "ses_a" }, values: [[1000, "4"]] },
-        { metric: { session_id: "" }, values: [[1000, "2"]] },
+        { metric: { session_id: "ses_a" }, values: [[END, "1"]] },
+        { metric: { session_id: "" }, values: [[END, "1"]] },
       ),
     );
     const wrapper = mountList();
@@ -196,28 +220,31 @@ describe("OtelSessionList: the five states", () => {
 
 describe("OtelSessionList: the row contract", () => {
   const unlabeled = "без метки";
+  const WINDOW_START = 1000;
 
-  it("leaves a session that moved zero out of the table", () => {
-    // A row is a measurement of events in the window; a total of zero is the
-    // window saying nothing happened, not a session with an empty column.
+  it("keeps only the sessions that started after the window's first step", () => {
     const rows = sessionRowsOf(
       [
-        { metric: { session_id: "quiet" }, values: [[1, "0"], [2, "0"]] },
-        { metric: { session_id: "loud" }, values: [[1, "3"]] },
+        { metric: { session_id: "before" }, values: [[WINDOW_START, "1"], [2000, "1"]] },
+        { metric: { session_id: "inside" }, values: [[1500, "1"], [2000, "1"]] },
       ],
+      WINDOW_START,
       unlabeled,
+      SESSION_LIST_LIMIT,
     );
-    expect(rows.map((row) => row.id)).toEqual(["loud"]);
+    expect(rows.map((row) => row.id)).toEqual(["inside"]);
   });
 
-  it("orders by events and then by id, so two reads of one window agree", () => {
+  it("orders by start, newest first, and then by id, so two reads of one window agree", () => {
     const rows = sessionRowsOf(
       [
-        { metric: { session_id: "b" }, values: [[1, "2"]] },
-        { metric: { session_id: "a" }, values: [[1, "2"]] },
-        { metric: { session_id: "c" }, values: [[1, "9"]] },
+        { metric: { session_id: "b" }, values: [[1500, "1"]] },
+        { metric: { session_id: "a" }, values: [[1500, "1"]] },
+        { metric: { session_id: "c" }, values: [[1900, "1"]] },
       ],
+      WINDOW_START,
       unlabeled,
+      SESSION_LIST_LIMIT,
     );
     expect(rows.map((row) => row.id)).toEqual(["c", "a", "b"]);
   });
@@ -225,24 +252,36 @@ describe("OtelSessionList: the row contract", () => {
   it("caps the list at SESSION_LIST_LIMIT rows", () => {
     const many = Array.from({ length: SESSION_LIST_LIMIT + 1 }, (_, index) => ({
       metric: { session_id: `ses_${String(index).padStart(3, "0")}` },
-      values: [[1, "1"]] as Array<[number, string]>,
+      values: [[1500 + index, "1"]] as Array<[number, string]>,
     }));
-    const rows = sessionRowsOf(many, unlabeled);
+    const rows = sessionRowsOf(many, WINDOW_START, unlabeled, SESSION_LIST_LIMIT);
     expect(rows).toHaveLength(SESSION_LIST_LIMIT);
+    // The cap keeps the newest, not the first alphabetically.
+    expect(rows[0]!.id).toBe(`ses_${String(SESSION_LIST_LIMIT).padStart(3, "0")}`);
+    // ...and the panel can still say how many started, which is what the
+    // caption prints after the cap.
+    expect(startedCountOf(many, WINDOW_START)).toBe(SESSION_LIST_LIMIT + 1);
   });
 
   it("encodes an id that carries a slash, so the route still receives one segment", () => {
-    const rows = sessionRowsOf([{ metric: { session_id: "a/b" }, values: [[1, "1"]] }], unlabeled);
+    const rows = sessionRowsOf(
+      [{ metric: { session_id: "a/b" }, values: [[1500, "1"]] }],
+      WINDOW_START,
+      unlabeled,
+      SESSION_LIST_LIMIT,
+    );
     expect(rows[0]!.href).toBe("#/session/a%2Fb");
   });
 
-  it("skips a series with no finite point rather than printing a zero", () => {
+  it("skips a series with no readable point rather than printing a start it does not have", () => {
     const rows = sessionRowsOf(
       [
-        { metric: { session_id: "ses_a" }, values: [[1, "abc"]] },
-        { metric: { session_id: "ses_b" }, values: [[1, "3"]] },
+        { metric: { session_id: "ses_a" }, values: [[1500, "abc"]] },
+        { metric: { session_id: "ses_b" }, values: [[1500, "1"]] },
       ],
+      WINDOW_START,
       unlabeled,
+      SESSION_LIST_LIMIT,
     );
     expect(rows.map((row) => row.id)).toEqual(["ses_b"]);
   });

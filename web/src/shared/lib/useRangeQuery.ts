@@ -53,6 +53,12 @@ export interface UseRangeQueryOptions {
   intervalMs?: number;
   /** Start the timer on creation; `false` runs only on `refresh()`. */
   immediate?: boolean;
+  /**
+   * Keep zeros: a view whose query counts events over the window rather than a
+   * rate (sessions, retries) answers `0` for "none", and `0` there is data.
+   * See `isRangeEmpty`.
+   */
+  zerosAreData?: boolean;
 }
 
 export interface UseRangeQueryReturn {
@@ -111,12 +117,18 @@ function hasSignal(series: readonly PromSeries[]): boolean {
  * window". `hasSignal` above carries that assumption and says what a gauge
  * would have to do instead; the rule is a range-view rule, not a law about
  * zeros.
+ *
+ * `zerosAreData` is that "instead": a view whose query *is* the count of events
+ * over the window (the sessions and retries panels, `sessionsInWindowQuery` and
+ * `retriesInWindowQuery` in `entities/otel`) answers `0` when no event
+ * happened, and `0` there is a measurement - "no retry in six hours" - not an
+ * absence. Such a view keeps its zero and only an empty `result` stays empty.
  */
-export function isRangeEmpty(answer: OtelQueryResult): boolean {
+export function isRangeEmpty(answer: OtelQueryResult, zerosAreData = false): boolean {
   if (answer.status !== "success") return false;
   const series = answer.data?.result;
   if (!Array.isArray(series) || series.length === 0) return true;
-  return !hasSignal(series);
+  return zerosAreData ? false : !hasSignal(series);
 }
 
 /** Turns a thrown value into the state the chart shows. */
@@ -126,11 +138,11 @@ function failureState(error: unknown): RangeOutcome {
 }
 
 /** Classifies one answer. `error` status is "the stack answered a fault". */
-export function classifyAnswer(answer: OtelQueryResult): RangeOutcome {
+export function classifyAnswer(answer: OtelQueryResult, zerosAreData = false): RangeOutcome {
   if (answer.status !== "success") {
     return { state: "unavailable", data: null, error: answer.error ?? "the query failed" };
   }
-  if (isRangeEmpty(answer)) return { state: "empty", data: [], error: null };
+  if (isRangeEmpty(answer, zerosAreData)) return { state: "empty", data: [], error: null };
   return { state: "ok", data: [...(answer.data?.result ?? [])], error: null };
 }
 
@@ -165,7 +177,7 @@ export function useRangeQuery(
       const result = await run(options.range.value);
       if (mine !== generation) return;
       answer.value = result;
-      apply(classifyAnswer(result));
+      apply(classifyAnswer(result, options.zerosAreData === true));
     } catch (thrown) {
       if (mine !== generation) return;
       // 502/504/no network and anything else that prevented an answer: the

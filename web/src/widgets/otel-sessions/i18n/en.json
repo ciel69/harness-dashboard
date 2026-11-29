@@ -1,11 +1,14 @@
 {
   "obs.sessions.title": "Sessions",
-  "obs.sessions.dim.agent": "agent",
-  "obs.sessions.dim.model": "model",
-  "obs.sessions.dim.runtime": "runtime",
-  "obs.sessions.dimDisabled": "{dim}: the producer does not record this split",
-  "obs.sessions.noData": "No data for {window}",
-  "obs.sessions.unavailable": "metrics unavailable",
+  "obs.sessions.caption": "new sessions over {window} · at {at}",
+  "obs.sessions.split.main": "main",
+  "obs.sessions.split.subagent": "subagent",
+  "obs.sessions.lineName": "live sessions",
+  "obs.sessions.lineCaption": "live sessions · over {window}",
+  "obs.sessions.lineEmpty": "no points for the line over {window}",
   "obs.sessions.loading": "loading…",
+  "obs.sessions.empty": "the stack returned no session counter for {window}",
+  "obs.sessions.noSeries": "the catalog has no session counter",
+  "obs.sessions.unavailable": "metrics unavailable",
   "obs.sessions.unlabeled": "unlabeled"
 }

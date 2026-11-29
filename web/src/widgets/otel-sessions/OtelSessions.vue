@@ -1,218 +1,229 @@
-<!--
-  Widget «Сессии» (R8.5, R7.1, R7.3):
-  Dimension switch `agent | model | runtime`, stacked by label value.
-  The `runtime` dimension queries `spanCalls` via `sessionsQuery`; any
-  dimension without a measured label in the catalog is `disabled` with the
-  reason shown. Renders via `BaseChart` only.
+﻿<!--
+  «Сессии» - how many sessions **started** in the page's window.
 
-  One decision this file owns: what the chart may draw while a switched
-  dimension is being fetched. The answer is "the previous grouping, untouched".
-  `option` reads the `rendered` snapshot, written only when an answer lands,
-  so a dimension click does not regroup the old series by the new label - the
-  switch hands the live instance exactly one new option when the new data
-  arrives, never two.
+  This panel used to draw `sum by (dimension) (increase(<session counter>[90s]))`
+  as a stacked chart, and on the live stack it drew nothing: measured
+  2026-11-29, the counter is one series per session, created at `1` and never
+  incremented, so `increase()` - which measures growth *between samples* -
+  answered zero in every point of the window. The panel said «За окно 6 ч данных
+  нет» while 56 sessions had started.
+
+  Two things follow, and both are the owner's reading of the page («за 6 часов
+  началось N сессий»):
+
+    * the measurement counts the series that **were not there at the window's
+      start** (`sessionsInWindowQuery`:
+      `count(count_over_time(c[6h]) unless c offset 6h)`), asked once, at the
+      window's own end - an instant answer, a number, no time axis. `increase`
+      cannot answer it: this counter is created at `1` and never grows, and the
+      producer drops the series when the session ends, so a difference of totals
+      nets finished sessions against new ones (measured 2026-11-29: 48 against
+      102). `unless` and not `-`: vector arithmetic drops a split group with no
+      series at the start and goes negative on a lookback edge (measured: 15
+      against 20, an empty vector against 70, and a printed `-1`);
+    * the split is the one the measured catalog actually carries on this
+      counter, `is_subagent` (main vs subagent sessions). The old switch
+      offered `agent`, `model` and `runtime`: the first two are not labels of
+      this counter at all, and `runtime` was answered off a *different* series
+      (`traces_span_metrics_calls_total`, agent invocations), so the panel was
+      titled «Сессии» and counted something else. A switch that can only be
+      pressed on a foreign measurement is not honesty, it is noise - it is
+      gone, and the split that exists is printed under the figure.
+
+  Zero is a legitimate answer and is printed as `0`: «за окно не началось ни
+  одной сессии» is a measurement. That is why the expression itself ends in a
+  zero fill (`or vector(0)` for the total, a labelled `* 0` for the split): an
+  aggregation over an empty set would otherwise hand the panel nothing to draw,
+  and the panel would print the «стек не отдал счётчик» sentence over a window
+  in which nothing merely started. `useRangeQuery`'s `zerosAreData` keeps that
+  zero; `obs.sessions.empty` is left for an answer that carried no series at
+  all, which now means the counter itself has nothing to say.
+
+  Motion: none of its own. The number is data the reader came for, and there is
+  no entrance to animate - a poll that re-renders a figure must not make it
+  move (`design.md`, «Данные не анимируются»).
 -->
 <template>
-  <section class="panel otel-sessions" data-widget="otel-sessions">
+  <section
+    class="panel otel-sessions"
+    data-widget="otel-sessions"
+    :data-sessions-state="shown"
+  >
     <header class="panel-head">
       <h2 class="otel-sessions__title">{{ t("obs.sessions.title") }}</h2>
-      <div class="head-right">
-        <div class="seg" role="group" :aria-label="t('obs.sessions.title')">
-          <button
-            v-for="item in dimensions"
-            :key="item.dim"
-            type="button"
-            :data-dim="item.dim"
-            :class="{ on: activeDim === item.dim }"
-            :aria-pressed="activeDim === item.dim ? 'true' : 'false'"
-            :disabled="!item.enabled"
-            :title="item.reason ?? undefined"
-            @click="selectDimension(item.dim)"
-          >
-            {{ item.label }}
-          </button>
-        </div>
-      </div>
     </header>
-    <p v-if="disabledReasons.length > 0" class="hint otel-sessions__reasons" data-disabled-reasons>
-      {{ disabledReasons.join(" · ") }}
-    </p>
-    <BaseChart
-      ref="chart"
-      :option="option"
-      :state="chartState"
-      :empty-text="emptyText"
-      :unavailable-text="t('obs.sessions.unavailable')"
-      :loading-text="t('obs.sessions.loading')"
-      :group="group"
-      :size="size"
-    />
+
+    <template v-if="shown === 'ok'">
+      <p class="otel-sessions__figure num" data-sessions-total>{{ totalText }}</p>
+
+      <ul v-if="split.length > 1" class="otel-sessions__split" data-sessions-split>
+        <li v-for="row in split" :key="row.key" class="otel-sessions__split-row">
+          <span class="otel-sessions__split-label">{{ labelOf(row.key) }}</span>
+          <span class="otel-sessions__split-count num">{{ int(row.count) }}</span>
+        </li>
+      </ul>
+
+      <p class="caption" data-sessions-caption>{{ caption }}</p>
+
+      <!-- The shape under the figure: how many sessions are alive at every
+           instant of the window (`count(counter)`, measured 51 → 84 over six
+           hours). The figure counts what started; this line is the quantity
+           that is alive, and the caption below it says so. -->
+      <div class="otel-sessions__shape">
+        <BaseChart
+          :option="lineOption"
+          :state="lineQuery.state.value"
+          :empty-text="t('obs.sessions.lineEmpty', { window: windowLabel })"
+          :unavailable-text="t('obs.sessions.unavailable')"
+          :loading-text="t('obs.sessions.loading')"
+          :size="size"
+          data-sessions-line
+        />
+        <p class="caption" data-sessions-line-caption>{{ lineCaption }}</p>
+      </div>
+    </template>
+
+    <EmptyState v-else-if="shown === 'loading'" kind="loading" for="otel-sessions">
+      <template #body>{{ t("obs.sessions.loading") }}</template>
+    </EmptyState>
+
+    <EmptyState
+      v-else-if="shown === 'noSeries'"
+      kind="empty"
+      for="otel-sessions"
+      data-sessions-noseries
+    >
+      <template #body>{{ t("obs.sessions.noSeries") }}</template>
+    </EmptyState>
+
+    <EmptyState v-else-if="shown === 'empty'" kind="empty" for="otel-sessions">
+      <template #body>{{ t("obs.sessions.empty", { window: windowLabel }) }}</template>
+    </EmptyState>
+
+    <EmptyState v-else kind="unavailable" for="otel-sessions">
+      <template #body>{{ t("obs.sessions.unavailable") }}</template>
+    </EmptyState>
   </section>
 </template>
 
 <script lang="ts">
 import type { SeriesMap } from "@/entities/otel";
 import type { Range } from "@/shared/api";
-import type { ChartSize } from "@/shared/ui/chart";
 import type { Ref } from "vue";
-import type { SessionDimension } from "./model/to-option";
 
 export interface OtelSessionsProps {
-  /** Time window for the range query (`Ref<Range>` or plain `Range`). */
+  /** The page's window: its length is the span the number is counted over. */
   range?: Range | Ref<Range>;
-  /** The window's own name («6 ч», `6h`), for the empty sentence. */
+  /** The window's own name («6 ч»), printed in the caption and the empty line. */
   windowLabel: string;
-  /** Initial dimension selection; defaults to the first enabled dimension. */
-  initialDimension?: SessionDimension;
-  /** Catalog override for deterministic testing. */
+  /** Catalog override for deterministic testing; the measured one by default. */
   catalog?: SeriesMap;
-  /** ECharts connection group. */
-  group?: string;
-  /** Fixed chart box for jsdom tests. */
+  /** Fixed chart box for jsdom tests; the layout decides in production. */
   size?: ChartSize;
 }
 </script>
 
 <script setup lang="ts">
-import { computed, ref, unref, watch } from "vue";
+import { computed, unref } from "vue";
 
-import { seriesMap, sessionsQuery } from "@/entities/otel";
-import { otelQueryRange, type OtelQueryResult, type PromSeries } from "@/shared/api";
+import {
+  SESSION_SPLIT_LABEL,
+  liveSessionsQuery,
+  seriesMap,
+  sessionsInWindowQuery,
+  type SeriesMap as Catalog,
+} from "@/entities/otel";
+import { otelQuery, otelQueryRange, type OtelQueryResult } from "@/shared/api";
 import { registerMessages, t } from "@/shared/i18n";
-import { useRangeQuery, type QueryState } from "@/shared/lib";
-import { BaseChart, type EChartsOption, type EChartsType } from "@/shared/ui/chart";
+import { int, localClock, useRangeQuery, type QueryState } from "@/shared/lib";
+import { BaseChart, toSingleLineOption, type ChartSize, type EChartsOption } from "@/shared/ui/chart";
+import { EmptyState } from "@/shared/ui/empty";
 
 import en from "./i18n/en.json";
 import ru from "./i18n/ru.json";
-import {
-  SESSION_DIMENSIONS,
-  dimensionLabel,
-  isDimensionEnabled,
-  toSessionsOption,
-} from "./model/to-option";
+import { momentOf, sessionRowsOf, sumOf, type SessionRow } from "./model/totals";
 
 registerMessages("en", en);
 registerMessages("ru", ru);
 
+/** The window the panel falls back to when the page hands none down. */
 const DEFAULT_RANGE: Range = { start: 0, end: 21600, step: 90 };
 
 const props = withDefaults(defineProps<OtelSessionsProps>(), {
   range: undefined,
-  initialDimension: undefined,
   catalog: undefined,
-  group: undefined,
   size: undefined,
 });
 
-// The window the query reads: the caller's `Ref<Range>` when given, a plain
-// `Range` prop when given, the six-hour default otherwise - one computed over
-// `unref`, so a parent that swaps either form re-runs the query through the
-// same ref (`useRangeQuery` watches it).
 const rangeRef: Ref<Range> = computed(() => unref(props.range) ?? DEFAULT_RANGE);
+const activeCatalog = computed<Catalog>(() => props.catalog ?? seriesMap);
 
-const activeCatalog = computed<SeriesMap>(() => props.catalog ?? seriesMap);
-
-function pickDefaultDimension(map: SeriesMap, preferred?: SessionDimension): SessionDimension {
-  if (preferred !== undefined && isDimensionEnabled(map, preferred)) {
-    return preferred;
-  }
-  for (const dim of SESSION_DIMENSIONS) {
-    if (isDimensionEnabled(map, dim)) return dim;
-  }
-  return preferred ?? "runtime";
-}
-
-const activeDim = ref<SessionDimension>(
-  pickDefaultDimension(activeCatalog.value, props.initialDimension),
+/** Whether the catalogue carries a session counter to ask about at all. */
+const hasCounter = computed<boolean>(
+  () => sessionsInWindowQuery(activeCatalog.value, 1) !== null,
 );
 
-const dimensions = computed(() =>
-  SESSION_DIMENSIONS.map((dim) => {
-    const enabled = isDimensionEnabled(activeCatalog.value, dim);
-    const label = t(`obs.sessions.dim.${dim}`);
-    const reason = enabled ? null : t("obs.sessions.dimDisabled", { dim: label });
-    return { dim, label, enabled, reason };
-  }),
+/** The label the split is printed under: `is_subagent`, when it is measured. */
+const splitLabel = computed<string | null>(() =>
+  activeCatalog.value.series?.sessionCount?.labels.includes(SESSION_SPLIT_LABEL)
+    ? SESSION_SPLIT_LABEL
+    : null,
 );
-
-const disabledReasons = computed<string[]>(() =>
-  dimensions.value.map((d) => d.reason).filter((r): r is string => r !== null),
-);
-
-/** The label the active dimension splits by, or `null` when it cannot be asked. */
-const currentLabelKey = computed<string | null>(() =>
-  dimensionLabel(activeCatalog.value, activeDim.value),
-);
-
-/**
- * What the chart is allowed to draw: the label a landed answer was grouped by
- * and the series it carried. Written only when an answer lands (inside `run`),
- * never on a dimension click.
- *
- * This is what keeps a switch to exactly one `setOption` on the same instance:
- * `option` reads this ref and nothing that changes on the click, so the live
- * chart holds the previous grouping until the new answer arrives - it never
- * regroups the old series by the new label, which would be a wrong chart for
- * the length of a request.
- */
-const rendered = ref<{ labelKey: string; data: PromSeries[] } | null>(null);
 
 const query = useRangeQuery(
   async (r: Range): Promise<OtelQueryResult> => {
-    // The dimension is read at run start, so an answer is always paired with
-    // the label it was actually fetched for - even if the user clicks again
-    // while this request is in flight.
-    const dim = activeDim.value;
-    const labelKey = dimensionLabel(activeCatalog.value, dim);
-    if (labelKey === null) {
-      return { status: "success", data: { resultType: "matrix", result: [] } };
-    }
-    const expr = sessionsQuery(activeCatalog.value, dim, r.step);
-    // The builder's own `string | null` contract is honoured at its boundary:
-    // it answers null exactly when the label above was null (both read the
-    // same catalog field), so the two guards reject the same dimension. This
-    // stays a guard rather than an assertion because a drifted builder must
-    // degrade to "no data", never reach the transport as `null`.
-    if (expr === null) {
-      return { status: "success", data: { resultType: "matrix", result: [] } };
-    }
-    const answer = await otelQueryRange(expr, r);
-    if (answer.status === "success") {
-      rendered.value = { labelKey, data: answer.data?.result ?? [] };
-    }
-    return answer;
+    // The window's length is the span the number is counted over; the answer is
+    // asked at the window's own end, not at the stack's `now`, so a poll 30 s
+    // later cannot silently move the moment the caption names.
+    const spanSec = Math.max(1, Math.round(r.end - r.start));
+    const expr = sessionsInWindowQuery(activeCatalog.value, spanSec, splitLabel.value);
+    if (expr === null) return { status: "success", data: { resultType: "vector", result: [] } };
+    return otelQuery(expr, r.end);
   },
-  { range: rangeRef, immediate: currentLabelKey.value !== null },
+  // A zero here is a count, not an absence: the panel prints it as a number.
+  { range: rangeRef, immediate: hasCounter.value, zerosAreData: true },
 );
 
-// A switch is a new question about the same window. `useRangeQuery` drops a
-// refresh while another is in flight (its documented rule: two overlapping
-// answers would let the older one overwrite the newer), so a click that lands
-// inside a poll waits for the next tick; until then the chart keeps showing
-// the previous dimension's grouping, correctly drawn, rather than a misgrouped
-// guess at the new one.
-watch(activeDim, () => {
-  if (currentLabelKey.value !== null) {
-    void query.refresh();
-  }
+const split = computed<SessionRow[]>(() => {
+  if (query.state.value !== "ok") return [];
+  const label = splitLabel.value;
+  return label === null ? [] : sessionRowsOf(query.data.value, label);
 });
 
-function selectDimension(dim: SessionDimension): void {
-  if (!isDimensionEnabled(activeCatalog.value, dim) || activeDim.value === dim) return;
-  activeDim.value = dim;
-}
+const totalText = computed<string>(() => {
+  const total = sumOf(query.state.value === "ok" ? query.data.value : null);
+  return total === null ? "0" : int(total);
+});
 
-const chartState = computed<QueryState>(() =>
-  currentLabelKey.value === null ? "empty" : query.state.value,
+/** The moment the number is about, in the reader's own zone («15:59»). */
+const at = computed<string>(() => {
+  const moment = momentOf(query.data.value);
+  return moment === null ? "" : localClock(new Date(moment * 1000).toISOString());
+});
+
+const caption = computed<string>(() =>
+  t("obs.sessions.caption", { window: props.windowLabel, at: at.value }),
 );
 
-const emptyText = computed<string>(() => {
-  if (currentLabelKey.value === null) {
-    const dimLabel = t(`obs.sessions.dim.${activeDim.value}`);
-    return t("obs.sessions.dimDisabled", { dim: dimLabel });
-  }
-  return t("obs.sessions.noData", { window: props.windowLabel });
-});
+/**
+ * The shape: how many sessions Prometheus holds at each instant of the window.
+ *
+ * A second question, on its own composable, because it is a different shape of
+ * answer - a matrix over the window, where the figure is one instant. A failure
+ * of this one must not take the figure down, so the chart carries its own
+ * state and the panel keeps its number.
+ *
+ * `zerosAreData` because a window in which nothing is alive is a measurement,
+ * not an absence: a flat zero line is drawn as a flat zero line.
+ */
+const lineQuery = useRangeQuery(
+  async (r: Range): Promise<OtelQueryResult> => {
+    const expr = liveSessionsQuery(activeCatalog.value);
+    if (expr === null) return { status: "success", data: { resultType: "matrix", result: [] } };
+    return otelQueryRange(expr, r);
+  },
+  { range: rangeRef, immediate: hasCounter.value, zerosAreData: true },
+);
 
 /** The reader's motion preference: a polling board chart never has to grow. */
 function reducedMotion(): boolean {
@@ -222,21 +233,32 @@ function reducedMotion(): boolean {
   );
 }
 
-const option = computed<EChartsOption | null>(() => {
-  const shot = rendered.value;
-  if (shot === null || query.state.value !== "ok") return null;
-  return toSessionsOption(shot.data, shot.labelKey, reducedMotion());
+const lineOption = computed<EChartsOption | null>(() => {
+  if (lineQuery.state.value !== "ok") return null;
+  return toSingleLineOption(lineQuery.data.value, {
+    reducedMotion: reducedMotion(),
+    name: t("obs.sessions.lineName"),
+  });
 });
 
-const chart = ref<InstanceType<typeof BaseChart> | null>(null);
+const lineCaption = computed<string>(() =>
+  t("obs.sessions.lineCaption", { window: props.windowLabel }),
+);
+
+/** A split value as the page spells it: the producer writes `true`/`false`. */
+function labelOf(key: string): string {
+  if (key === "true") return t("obs.sessions.split.subagent");
+  if (key === "false") return t("obs.sessions.split.main");
+  return key === "" ? t("obs.sessions.unlabeled") : key;
+}
+
+const shown = computed<QueryState | "noSeries">(() => {
+  if (!hasCounter.value) return "noSeries";
+  return query.state.value;
+});
 
 defineExpose({
-  getInstance(): EChartsType | null {
-    return chart.value?.getInstance() ?? null;
-  },
-  refresh(): Promise<void> {
-    return query.refresh();
-  },
+  refresh: () => query.refresh(),
 });
 </script>
 
@@ -245,12 +267,65 @@ defineExpose({
   margin: 0;
 }
 
-.otel-sessions__reasons {
-  margin: 0 0 8px;
+/* One figure per page, and this is not it: the page's own hero number lives on
+   «Обзор» и «Деньги». At `--type-figure-lg` the count reads as the panel's
+   subject without competing with a chart beside it, and the token is the same
+   one `money-hero` uses for its second-level figures. */
+.otel-sessions__figure {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--type-figure-lg-size);
+  font-weight: 600;
+  line-height: var(--type-figure-lg-line);
+  letter-spacing: 0.01em;
 }
 
-.seg button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+/* The split is a pair of lines under the figure, not a table: two rows, a label
+   on the left and a number hard right, on the panel's own gap scale. A row
+   wraps its label rather than pushing the count out of the panel at 390 px -
+   `min-width: 0` on the label is what lets it shrink, and the count keeps its
+   own width. */
+.otel-sessions__split {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.otel-sessions__split-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.otel-sessions__split-label {
+  color: var(--muted);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+  min-width: 0;
+}
+
+.otel-sessions__split-count {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+}
+
+/* The shape under the figure. `--chart-height` is what `BaseChart` reads for
+   its box: 120 px, not the 260 a panel's only chart gets, because here the
+   chart is the second reading - the number above it is the first. */
+.otel-sessions__shape {
+  --chart-height: 120px;
+  margin-top: var(--space-3);
+}
+
+/* The two captions of one panel: the figure's and the line's. They are the same
+   body and colour - the difference between them is the words, not the weight. */
+.otel-sessions__shape .caption {
+  margin-top: var(--space-1);
 }
 </style>

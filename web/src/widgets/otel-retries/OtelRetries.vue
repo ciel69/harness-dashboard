@@ -1,146 +1,101 @@
 <!--
-  Widget «Ретраи» (R8.3, R7.1, R7.3):
-  Builds `increase` over the catalog's `retryCount` series via `retriesQuery`.
-  When Prometheus returns nothing to draw - no points at all (the counter is
-  `absent-until-event`), or a matrix of zeros because no retry happened in the
-  window - the view names the window it asked about («За окно 6 ч данных нет»,
-  en: «No data for 6h») and never prints a zero line: an absent series does not
-  prove an absent retry, and a flat zero reads as a broken chart (measured
-  2026-11-29: 241 zero points over six hours).
+  «Ретраи» - how many retries happened in the page's window.
+
+  The panel used to draw `sum(increase(<retry counter>[90s]))` as a line, and on
+  the live stack it drew a flat nothing: measured 2026-11-29, the counter is
+  sparse (four series, `absent-until-event`) and `increase` over one 90 s step
+  answers zero whenever the step holds no retry - 241 zero points over six hours,
+  which reads as a broken chart. When the window really holds no retry the
+  answer is not "no data", it is **zero**, and the owner asked for exactly that
+  sentence: «за окно событий не было» is a fact the counter can state, a blank
+  panel is not.
+
+  So the measurement is `sum(increase(counter[<window>]))` (`retriesInWindowQuery`),
+  asked once, at the window's own end: the growth of the retry counter across
+  the whole window. The counter does increment (four series held 8 retries at
+  measurement time), so `increase` is the honest reading here - the defect was
+  the *step*, not the function: `increase(…[90s])` answered 241 zeros over six
+  hours because a 90-second step rarely holds a retry.
+
+  Three readings, and the difference between them is the point:
+
+    * a number, `0` included - the stack counted and the count is what it is;
+    * `empty` - the answer carried no series at all: the stack has no retry
+      counter to speak of (the catalogue calls it `absent-until-event`);
+    * `unavailable` - the stack did not answer. Never the same sentence as the
+      two above.
+
+  Motion: none. A poll re-renders the same figure, and a figure that grows on
+  every refresh is a page that moves while it is read.
 -->
 <template>
-  <section class="panel otel-retries" data-widget="otel-retries">
+  <section class="panel otel-retries" data-widget="otel-retries" :data-retries-state="state">
     <header class="panel-head">
       <h2 class="otel-retries__title">{{ t("obs.retries.title") }}</h2>
     </header>
-    <BaseChart
-      ref="chart"
-      :option="option"
-      :state="query.state.value"
-      :empty-text="emptyText"
-      :unavailable-text="t('obs.retries.unavailable')"
-      :loading-text="t('obs.retries.loading')"
-      :group="group"
-      :size="size"
-    />
+
+    <template v-if="state === 'ok'">
+      <p class="otel-retries__figure num" data-retries-total>{{ totalText }}</p>
+      <p class="caption" data-retries-caption>{{ caption }}</p>
+
+      <!-- The shape under the figure: the cumulative counter itself, flat at 8
+           over a window that held no retry. The two captions say which reading
+           is which - the figure counts the window's events, the line is the
+           running total. -->
+      <div class="otel-retries__shape">
+        <BaseChart
+          :option="lineOption"
+          :state="lineQuery.state.value"
+          :empty-text="t('obs.retries.lineEmpty', { window: windowLabel })"
+          :unavailable-text="t('obs.retries.unavailable')"
+          :loading-text="t('obs.retries.loading')"
+          :size="size"
+          data-retries-line
+        />
+        <p class="caption" data-retries-line-caption>{{ lineCaption }}</p>
+      </div>
+    </template>
+
+    <EmptyState v-else-if="state === 'loading'" kind="loading" for="otel-retries">
+      <template #body>{{ t("obs.retries.loading") }}</template>
+    </EmptyState>
+
+    <EmptyState v-else-if="state === 'empty'" kind="empty" for="otel-retries">
+      <template #body>{{ t("obs.retries.empty", { window: windowLabel }) }}</template>
+    </EmptyState>
+
+    <EmptyState v-else kind="unavailable" for="otel-retries">
+      <template #body>{{ t("obs.retries.unavailable") }}</template>
+    </EmptyState>
   </section>
 </template>
 
 <script lang="ts">
-import type { PromSeries, Range } from "@/shared/api";
-import { t } from "@/shared/i18n";
-import { localClock } from "@/shared/lib";
-import type { ChartSize, EChartsOption } from "@/shared/ui/chart";
-import { chartMotion, INK, TOOLTIP_CSS } from "@/shared/ui/chart";
 import type { SeriesMap } from "@/entities/otel";
+import type { Range } from "@/shared/api";
 import type { Ref } from "vue";
 
 export interface OtelRetriesProps {
-  /** Time window for the range query (`Ref<Range>` or plain `Range`). */
+  /** The page's window: its length is the span the number is counted over. */
   range?: Range | Ref<Range>;
-  /** The window's own name («6 ч», `6h`), for the empty sentence. */
+  /** The window's own name («6 ч»), printed in the caption and the empty line. */
   windowLabel: string;
-  /** Catalog override for deterministic testing. */
+  /** Catalog override for deterministic testing; the measured one by default. */
   catalog?: SeriesMap;
-  /** ECharts connection group. */
-  group?: string;
-  /** Fixed chart box for jsdom tests. */
+  /** Fixed chart box for jsdom tests; the layout decides in production. */
   size?: ChartSize;
-}
-
-/**
- * Turns a non-empty `PromSeries[]` matrix into an ECharts line option.
- * Returns `null` when there are no finite points, so `BaseChart` renders
- * `EmptyState` rather than an empty axis or a fabricated zero line (R7.1, R7.2).
- *
- * One series is the chart's whole subject, so it takes the one lime the canvas
- * is allowed; the chrome is the panel's own scale (`shared/ui/chart/ink.ts`).
- * Smoothing is monotone in x: the curve cannot rise above the larger of two
- * neighbouring samples, so a retry spike is a sampled spike or nothing.
- *
- * `reducedMotion` turns the entry growth off; the caller reads the media query.
- */
-export function toRetriesOption(
-  seriesList: PromSeries[] | null,
-  reducedMotion = false,
-): EChartsOption | null {
-  if (seriesList === null || seriesList.length === 0) return null;
-
-  const timestamps = new Set<number>();
-  const byTs = new Map<number, number>();
-
-  for (const s of seriesList) {
-    for (const [ts, raw] of s.values ?? []) {
-      const num = Number(raw);
-      if (!Number.isFinite(num)) continue;
-      timestamps.add(ts);
-      byTs.set(ts, (byTs.get(ts) ?? 0) + num);
-    }
-  }
-
-  if (timestamps.size === 0) return null;
-
-  const sortedTs = [...timestamps].sort((a, b) => a - b);
-  // The reader's own clock ("15:26"), not the UTC prefix of the ISO string.
-  const categories = sortedTs.map((ts) => localClock(new Date(ts * 1000).toISOString()));
-  const values: (number | null)[] = sortedTs.map((ts) => {
-    const val = byTs.get(ts);
-    return val === undefined ? null : val;
-  });
-
-  return {
-    ...chartMotion(reducedMotion),
-    tooltip: {
-      trigger: "axis",
-      backgroundColor: INK.tooltipBg,
-      borderColor: INK.tooltipBorder,
-      borderWidth: 1,
-      textStyle: { color: INK.tooltipInk, fontSize: 11 },
-      extraCssText: TOOLTIP_CSS,
-    },
-    // `right` holds half of the last axis label, which ECharts centres on the
-    // plot's right edge: at 16 px the caption ran into the panel's border
-    // (measured at 1440 on «Стоимость»; this axis has the same rule). The label
-    // is a clock time now («15:26», ~30 px), so 24 px is the room it needs.
-    grid: { left: 44, right: 24, top: 20, bottom: 28 },
-    xAxis: {
-      type: "category",
-      data: categories,
-      axisLine: { lineStyle: { color: INK.axisLine } },
-      axisTick: { show: false },
-      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
-    },
-    yAxis: {
-      type: "value",
-      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
-      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
-    },
-    series: [
-      {
-        name: t("obs.retries.series"),
-        type: "line",
-        connectNulls: false,
-        showSymbol: false,
-        symbol: "circle",
-        smooth: 0.35,
-        smoothMonotone: "x",
-        itemStyle: { color: INK.accent },
-        lineStyle: { color: INK.accent, width: 2, cap: "round", join: "round" },
-        data: values,
-      },
-    ],
-  };
 }
 </script>
 
 <script setup lang="ts">
-import { computed, ref, unref } from "vue";
+import { computed, unref } from "vue";
 
-import { retriesQuery, seriesMap } from "@/entities/otel";
-import { otelQueryRange } from "@/shared/api";
-import { registerMessages } from "@/shared/i18n";
-import { useRangeQuery } from "@/shared/lib";
-import { BaseChart, type EChartsType } from "@/shared/ui/chart";
+import { retriesInWindowQuery, retriesTotalQuery, seriesMap } from "@/entities/otel";
+import { otelQuery, otelQueryRange, type OtelQueryResult, type PromSeries } from "@/shared/api";
+import { registerMessages, t } from "@/shared/i18n";
+import { int, localClock, useRangeQuery, type QueryState } from "@/shared/lib";
+import { BaseChart, toSingleLineOption, type ChartSize, type EChartsOption } from "@/shared/ui/chart";
+import { EmptyState } from "@/shared/ui/empty";
 
 import en from "./i18n/en.json";
 import ru from "./i18n/ru.json";
@@ -148,36 +103,82 @@ import ru from "./i18n/ru.json";
 registerMessages("en", en);
 registerMessages("ru", ru);
 
+/** The window the panel falls back to when the page hands none down. */
 const DEFAULT_RANGE: Range = { start: 0, end: 21600, step: 90 };
 
 const props = withDefaults(defineProps<OtelRetriesProps>(), {
   range: undefined,
   catalog: undefined,
-  group: undefined,
   size: undefined,
 });
 
-// The window the query reads: the caller's `Ref<Range>` when given, a plain
-// `Range` prop when given, the six-hour default otherwise - one computed over
-// `unref`, so a parent that swaps either form re-runs the query through the
-// same ref (`useRangeQuery` watches it).
 const rangeRef: Ref<Range> = computed(() => unref(props.range) ?? DEFAULT_RANGE);
-
 const activeCatalog = computed<SeriesMap>(() => props.catalog ?? seriesMap);
 
+/** Whether the catalogue carries a retry counter to ask about at all. */
+const hasCounter = computed<boolean>(() => retriesInWindowQuery(activeCatalog.value, 1) !== null);
+
 const query = useRangeQuery(
-  (r: Range) => otelQueryRange(retriesQuery(activeCatalog.value, r.step), r),
-  { range: rangeRef },
+  async (r: Range): Promise<OtelQueryResult> => {
+    // The window's length is the span the number is counted over; the answer is
+    // asked at the window's own end, so the caption names the moment it is about.
+    const spanSec = Math.max(1, Math.round(r.end - r.start));
+    const expr = retriesInWindowQuery(activeCatalog.value, spanSec);
+    if (expr === null) return { status: "success", data: { resultType: "vector", result: [] } };
+    return otelQuery(expr, r.end);
+  },
+  // `0` retries in a window is a count, not an absence.
+  { range: rangeRef, immediate: hasCounter.value, zerosAreData: true },
 );
 
-const emptyText = computed<string>(() =>
-  t("obs.retries.noData", { window: props.windowLabel }),
-);
+/** The answer's single value: the sum of every series the query returned. */
+function totalOf(series: readonly PromSeries[] | null): number | null {
+  let total = 0;
+  let measured = false;
+  for (const item of series ?? []) {
+    const raw = item.value?.[1];
+    if (raw === undefined) continue;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) continue;
+    measured = true;
+    total += value;
+  }
+  return measured ? total : null;
+}
 
-const option = computed<EChartsOption | null>(() => {
-  if (query.state.value !== "ok") return null;
-  return toRetriesOption(query.data.value, reducedMotion());
+const totalText = computed<string>(() => {
+  const total = totalOf(query.data.value);
+  return total === null ? "0" : int(total);
 });
+
+/** The moment the number is about, in the reader's own zone («15:59»). */
+const at = computed<string>(() => {
+  const moment = query.data.value?.[0]?.value?.[0];
+  return typeof moment === "number" && Number.isFinite(moment)
+    ? localClock(new Date(moment * 1000).toISOString())
+    : "";
+});
+
+const caption = computed<string>(() =>
+  t("obs.retries.caption", { window: props.windowLabel, at: at.value }),
+);
+
+/**
+ * The shape: the cumulative retry counter over the window.
+ *
+ * Its own composable because it is a different answer shape - a matrix, where
+ * the figure is one instant - and because a failure of the line must not take
+ * the figure down with it. `zerosAreData`: a counter that stands at zero is a
+ * measurement, and a flat line is drawn as a flat line.
+ */
+const lineQuery = useRangeQuery(
+  async (r: Range): Promise<OtelQueryResult> => {
+    const expr = retriesTotalQuery(activeCatalog.value);
+    if (expr === null) return { status: "success", data: { resultType: "matrix", result: [] } };
+    return otelQueryRange(expr, r);
+  },
+  { range: rangeRef, immediate: hasCounter.value, zerosAreData: true },
+);
 
 /** The reader's motion preference: a polling board chart never has to grow. */
 function reducedMotion(): boolean {
@@ -187,20 +188,53 @@ function reducedMotion(): boolean {
   );
 }
 
-const chart = ref<InstanceType<typeof BaseChart> | null>(null);
+const lineOption = computed<EChartsOption | null>(() => {
+  if (lineQuery.state.value !== "ok") return null;
+  return toSingleLineOption(lineQuery.data.value, {
+    reducedMotion: reducedMotion(),
+    name: t("obs.retries.lineName"),
+  });
+});
+
+const lineCaption = computed<string>(() =>
+  t("obs.retries.lineCaption", { window: props.windowLabel }),
+);
+
+/** The composable's state, with the "no counter in the catalog" case folded in. */
+const state = computed<QueryState>(() =>
+  hasCounter.value ? query.state.value : "empty",
+);
 
 defineExpose({
-  getInstance(): EChartsType | null {
-    return chart.value?.getInstance() ?? null;
-  },
-  refresh(): Promise<void> {
-    return query.refresh();
-  },
+  refresh: () => query.refresh(),
 });
 </script>
 
 <style scoped>
 .otel-retries__title {
   margin: 0;
+}
+
+/* The panel's subject is one number. At `--type-figure-lg` it carries the panel
+   without becoming the page's hero: the hero figure belongs to «Обзор» and
+   «Деньги», and this board has no second of that size. */
+.otel-retries__figure {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--type-figure-lg-size);
+  font-weight: 600;
+  line-height: var(--type-figure-lg-line);
+  letter-spacing: 0.01em;
+}
+
+/* The shape under the figure: 120 px, not the 260 a panel's only chart gets -
+   here the number above it is the first reading and the line is the second. */
+.otel-retries__shape {
+  --chart-height: 120px;
+  margin-top: var(--space-3);
+}
+
+.otel-retries__shape .caption {
+  margin-top: var(--space-1);
 }
 </style>

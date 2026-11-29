@@ -1,18 +1,33 @@
 <!--
   «Наблюдаемость» (frontend-vue task 17, R8.6 + R11.4; redesign-observability
-  R11-R12): the six OTel views over one shared window, the session list that
-  leads into a single session, the coverage matrix, the PromQL console and the
-  one door that is still a door.
+  R11-R12): the OTel views over one shared window, the session list that leads
+  into a single session, the coverage matrix and the one door that is still a
+  door.
 
   The page absorbed «Агенты» (D-4): that page is now a redirect here, its
   sessions view is the one instance on the board (R11.5), and its developer
   notes are gone from the interface (`docs/frontend.md`, R12.1).
+
+  **Nothing on this page is typed and nothing is run by hand.** The owner's
+  verdict, twice: first «зачем нас куда-то перекидывать?» (the data the server
+  already proxies should be drawn here), then, on the PromQL console this page
+  briefly carried, «зачем мне самому что-то писать, если это уже готовый
+  дашборд?» - a field for an expression is Grafana Explore inside our page, and
+  it asks the reader to be a query author. So the console is gone (slice,
+  catalogue keys and tests with it) and every panel asks its own curated
+  question through `entities/otel`. The server's `/api/otel/*` proxy stays: it
+  is what makes the panels possible, and it is what the page reads.
 
   Composition, not drawing: the views own their own panels, states, requests
   and 30 s auto-refresh (`useRangeQuery`'s poller, paused on a hidden tab);
   this page owns exactly the things they cannot - the one window they all read
   (`useMetricRange`, fed to every view through the same ref), the order the
   panels appear in, and the sentence of the one remaining Grafana card.
+
+  The order is a reading order: the two charts first (latency, cost), then the
+  two counts of the window (sessions, retries), then what a run is made of
+  (TTFT, tokens), then the list that is a door into one session, then the
+  quality of the data itself, then the one thing this page cannot draw.
 
   **The window is a band, not a section.** `MetricRange` is a control built from
   local state: it has no request, so it has none of the four states a section
@@ -30,13 +45,13 @@
 
   **What used to be three Grafana cards, and is not any more.** The owner asked
   why the page sent him away to read data this server already proxies, and the
-  answer was that the interface was missing, not the data. So two of the three
+  answer was that the interface was missing, not the data. Two of the three
   cards became panels: the tokens dashboard is «Токены по типам» (the same
   `sum by (type)` over the same counter, which `ops/otel/series-map.json` has
-  carried all along), and Explore: Prometheus is «PromQL» - the console that
-  asks `/api/otel/query` and `/api/otel/query_range` directly. The caption that
+  carried all along), and the third card's one useful question - what the stack
+  holds at all - is now asked by the six panels themselves. The caption that
   said «произвольные запросы живут в Grafana, а не на этой странице» went with
-  them: it stopped being true the moment the console existed.
+  them: it stopped being true the moment the page could ask.
 
   What is left is Explore: Tempo, and it is a door for a real reason: a trace is
   a tree of spans, not a time series, and this page draws no trace. The card
@@ -75,12 +90,23 @@
       <OtelCost :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
     </div>
 
+    <!-- The two counts of the window. Both are one number about the whole
+         window, not a rate per step: their counters are sparse, and a rate over
+         a 90 s step answered zero for six hours while 56 sessions had started
+         (measured 2026-11-29). They stand together because they answer the same
+         shape of question - «сколько началось / случилось за окно». -->
     <div class="panel-grid">
+      <OtelSessions :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
       <OtelRetries :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
-      <OtelTtft :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
     </div>
 
-    <OtelSessions :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
+    <!-- What one run is made of: the TTFT the producer may not send, and the
+         token counter it certainly does. The token table is five rows and reads
+         at 440 px; the TTFT panel is a chart and takes the wide track. -->
+    <div class="panel-grid">
+      <OtelTtft :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
+      <OtelTokens :range="metricRange.range" :catalog="activeCatalog" />
+    </div>
 
     <OtelSessionList
       :range="metricRange.range"
@@ -94,20 +120,6 @@
     <section class="panel obs-page__coverage" data-coverage>
       <OtelCoverage :range="metricRange.range" />
     </section>
-
-    <!-- The two things this page took back from Grafana. The console takes the
-         wide track because a PromQL expression is long and its answer is a
-         table or a chart, never a number; the token panel is five rows and
-         reads at 440 px. They are a pair on purpose: one is arbitrary queries,
-         the other is the one query that used to be a door. -->
-    <div class="panel-grid">
-      <OtelConsole
-        :range="metricRange.range"
-        :catalog="activeCatalog"
-        :window-label="windowLabel"
-      />
-      <OtelTokens :range="metricRange.range" :catalog="activeCatalog" />
-    </div>
 
     <!-- One door is left, and it opens on the thing this page cannot draw. -->
     <section class="panel obs-grafana" data-grafana>
@@ -140,7 +152,6 @@ import { exploreUrl, useGrafanaBase } from "@/entities/grafana-link";
 import { seriesMap, type SeriesMap } from "@/entities/otel";
 import { MetricRange, useMetricRange, windowNameOf } from "@/features/metric-range";
 import { t } from "@/shared/i18n";
-import { OtelConsole } from "@/widgets/otel-console";
 import { OtelCost } from "@/widgets/otel-cost";
 import { OtelCoverage } from "@/widgets/otel-coverage";
 import { OtelRetries } from "@/widgets/otel-retries";

@@ -6,12 +6,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  consoleExampleQuery,
+  SESSION_SPLIT_LABEL,
   costQuery,
   coverageQueries,
-  retriesQuery,
+  retriesInWindowQuery,
   sessionListQuery,
-  sessionsQuery,
+  sessionsInWindowQuery,
   tokensByTypeQuery,
   toolLatencyByToolQuery,
   toolLatencyQuery,
@@ -91,6 +91,20 @@ const renamed: SeriesMap = {
   },
 };
 
+/** The fixture's session counter measured with `is_subagent`, as the live one is. */
+const splittable: SeriesMap = {
+  ...fixture,
+  series: {
+    ...fixture.series,
+    sessionCount: {
+      ...fixture.series.sessionCount,
+      labels: [...fixture.series.sessionCount.labels, SESSION_SPLIT_LABEL],
+    },
+  },
+};
+
+const WINDOW = 21_600;
+
 describe("costQuery", () => {
   it("builds the exact sum-by-currency increase", () => {
     expect(costQuery(fixture, 15)).toBe(
@@ -137,9 +151,112 @@ describe("toolLatencyByToolQuery", () => {
   });
 });
 
-describe("retriesQuery", () => {
-  it("builds the plain increase even for absent-until-event", () => {
-    expect(retriesQuery(fixture, 60)).toBe("sum(increase(fixture_retries_total[60s]))");
+describe("retriesInWindowQuery", () => {
+  it("measures the counter's growth over the whole window, at the window's end", () => {
+    // The retry counter increments; the defect was the *step*, not `increase`:
+    // `increase(…[90s])` answered 241 zeros over six hours (measured
+    // 2026-11-29) because a 90-second step rarely holds a retry.
+    expect(retriesInWindowQuery(fixture, WINDOW)).toBe(
+      "sum(increase(fixture_retries_total[21600s]))",
+    );
+  });
+
+  it("asks over the window, never over one step", () => {
+    expect(retriesInWindowQuery(fixture, WINDOW)).toContain("[21600s]");
+    expect(retriesInWindowQuery(fixture, WINDOW)).not.toContain("[90s]");
+  });
+
+  it("is null when the catalog carries no retry counter at all", () => {
+    const absent: SeriesMap = {
+      ...fixture,
+      series: {
+        ...fixture.series,
+        retryCount: { ...fixture.series.retryCount, state: "absent-by-design", name: null },
+      },
+    };
+    expect(retriesInWindowQuery(absent, WINDOW)).toBeNull();
+  });
+});
+
+describe("sessionsInWindowQuery", () => {
+  it("counts the series that were not there at the window's start, by set difference", () => {
+    // The session counter is one series per session, created at `1` and never
+    // incremented, and the producer drops the series when the session ends:
+    // `increase` answers 0 always, and a difference of totals nets the sessions
+    // that ended against the ones that began (measured: 48 against 102).
+    //
+    // `unless` and not `-`: vector arithmetic drops a label set with no partner
+    // on either side (a group with no series at the start vanished; measured
+    // 2026-11-29: 15 against 20) and goes negative on a lookback edge (`-1`,
+    // measured twice). A set operation cannot do either.
+    expect(sessionsInWindowQuery(fixture, WINDOW)).toBe(
+      "count(count_over_time(fixture_sessions_total[21600s]) unless fixture_sessions_total offset 21600s) or vector(0)",
+    );
+  });
+
+  it("splits by the measured label when the counter carries it", () => {
+    expect(sessionsInWindowQuery(splittable, WINDOW, SESSION_SPLIT_LABEL)).toBe(
+      "count by (is_subagent) (count_over_time(fixture_sessions_total[21600s]) unless fixture_sessions_total offset 21600s) or (count by (is_subagent) (count_over_time(fixture_sessions_total[21600s])) * 0)",
+    );
+  });
+
+  it("drops a split the counter does not carry instead of asking for nothing", () => {
+    // The fixture's counter knows `agent` and `model` only: an `is_subagent`
+    // split would select no series, and a panel of one empty row is not a
+    // reading.
+    expect(sessionsInWindowQuery(fixture, WINDOW, SESSION_SPLIT_LABEL)).toBe(
+      "count(count_over_time(fixture_sessions_total[21600s]) unless fixture_sessions_total offset 21600s) or vector(0)",
+    );
+  });
+
+  it("never leans on `increase`, which a non-growing counter answers with zero", () => {
+    expect(sessionsInWindowQuery(splittable, WINDOW, SESSION_SPLIT_LABEL)).not.toContain("increase");
+  });
+
+  it("never subtracts two vectors, so no row can go negative or vanish", () => {
+    // The gate's defect, 2026-11-29: `count by (…) (…) - count by (…) (… offset …)`
+    // is vector arithmetic. A group absent at the start was dropped (15 against
+    // 20), a window with nothing alive at its start answered an empty vector
+    // over 70 sessions, and a lookback edge produced a printed `-1`.
+    for (const map of [fixture, splittable, renamed]) {
+      for (const query of [
+        sessionsInWindowQuery(map, WINDOW),
+        sessionsInWindowQuery(map, WINDOW, SESSION_SPLIT_LABEL),
+      ]) {
+        expect(query).not.toBeNull();
+        expect(query).toContain("unless");
+        expect(query).not.toContain(" - ");
+        // The only arithmetic left is the zero fill, and it multiplies by 0.
+        expect(query).not.toMatch(/\)\s*-\s*count/);
+      }
+    }
+  });
+
+  it("makes a genuine zero a value, labelled per split group and never phantom", () => {
+    // An aggregation over an empty set returns nothing and the panel prints
+    // «стек не отдал счётчик сессий», so the count is filled with a zero. The
+    // plain total ends in `or vector(0)`; `count(...)` and `vector(0)` are both
+    // unlabelled, so `or` matches them exactly and no second series appears.
+    expect(sessionsInWindowQuery(fixture, WINDOW)).toContain("or vector(0)");
+    // A `by (…)`-aggregation with `or vector(0)` would keep the labelled rows
+    // AND an unlabelled one - a phantom «без метки 0» row. The split is filled
+    // from the labels the window itself carries instead, each with its own
+    // label and value 0.
+    const split = sessionsInWindowQuery(splittable, WINDOW, SESSION_SPLIT_LABEL) ?? "";
+    expect(split).not.toContain("vector(0)");
+    expect(split).toContain(`count by (${SESSION_SPLIT_LABEL}) (count_over_time(`);
+    expect(split).toContain(") * 0)");
+  });
+
+  it("is null when the catalog has no session counter", () => {
+    const absent: SeriesMap = {
+      ...fixture,
+      series: {
+        ...fixture.series,
+        sessionCount: { ...fixture.series.sessionCount, state: "absent-by-design", name: null },
+      },
+    };
+    expect(sessionsInWindowQuery(absent, WINDOW)).toBeNull();
   });
 });
 
@@ -162,20 +279,6 @@ describe("tokensByTypeQuery", () => {
   });
 });
 
-describe("consoleExampleQuery", () => {
-  it("opens on tokens per agent - short, real, and readable in both modes", () => {
-    expect(consoleExampleQuery(fixture)).toBe("sum by (agent) (fixture_tokens_total)");
-  });
-
-  it("takes the name from the catalog too", () => {
-    const renamedTokens: SeriesMap = {
-      ...fixture,
-      series: { ...fixture.series, tokens: { ...fixture.series.tokens, name: "renamed_tokens_total" } },
-    };
-    expect(consoleExampleQuery(renamedTokens)).toContain("renamed_tokens_total");
-  });
-});
-
 describe("ttftQuery", () => {
   it("is null on absent-by-design", () => {
     expect(ttftQuery(fixture, 0.95)).toBeNull();
@@ -192,37 +295,6 @@ describe("ttftQuery", () => {
     expect(ttftQuery(present, 0.5)).toBe(
       "histogram_quantile(0.5, sum by (le) (rate(fixture_ttft_ms_bucket[5m])))",
     );
-  });
-});
-
-describe("sessionsQuery", () => {
-  it("groups agent over sessionCount", () => {
-    expect(sessionsQuery(fixture, "agent", 60)).toBe(
-      "sum by (agent) (increase(fixture_sessions_total[60s]))",
-    );
-  });
-
-  it("groups model over sessionCount", () => {
-    expect(sessionsQuery(fixture, "model", 30)).toBe(
-      "sum by (model) (increase(fixture_sessions_total[30s]))",
-    );
-  });
-
-  it("groups runtime over spanCalls, filtered to agent invocations", () => {
-    expect(sessionsQuery(fixture, "runtime", 60)).toBe(
-      'sum by (harness_runtime) (increase(fixture_spans_total{gen_ai_operation_name="invoke_agent"}[60s]))',
-    );
-  });
-
-  it("is null for runtime when spanCalls has no runtime label", () => {
-    const noRuntime: SeriesMap = {
-      ...fixture,
-      series: {
-        ...fixture.series,
-        spanCalls: { ...fixture.series.spanCalls, runtimeLabel: null },
-      },
-    };
-    expect(sessionsQuery(noRuntime, "runtime", 60)).toBeNull();
   });
 });
 
@@ -256,15 +328,19 @@ describe("sessionListQuery", () => {
     },
   };
 
-  it("builds one series per session id over the window", () => {
-    expect(sessionListQuery(withSessionId, 90)).toBe(
-      "sum by (session_id) (increase(fixture_sessions_total[90s]))",
+  it("reads the counter itself, one series per session", () => {
+    // Measured 2026-11-29: `increase` over this counter answered 112 series and
+    // 6 953 points, not one of them non-zero, because each session's series is
+    // created at `1` and never increments.
+    expect(sessionListQuery(withSessionId)).toBe(
+      "sum by (session_id) (fixture_sessions_total)",
     );
+    expect(sessionListQuery(withSessionId)).not.toContain("increase");
   });
 
   it("is null when the counter carries no session_id label", () => {
     // The fixture's counter knows `agent` and `model` only: no list can be built.
-    expect(sessionListQuery(fixture, 90)).toBeNull();
+    expect(sessionListQuery(fixture)).toBeNull();
   });
 
   it("is null for an absent counter, whatever labels it claims", () => {
@@ -275,7 +351,7 @@ describe("sessionListQuery", () => {
         sessionCount: { ...withSessionId.series.sessionCount, state: "absent-by-design" },
       },
     };
-    expect(sessionListQuery(absent, 90)).toBeNull();
+    expect(sessionListQuery(absent)).toBeNull();
   });
 });
 
@@ -287,11 +363,10 @@ describe("hard rules over every builder", () => {
       toolLatencyQuery(map, 0.5),
       toolLatencyQuery(map, 0.95),
       toolLatencyQuery(map, 0.99),
-      retriesQuery(map, 15),
-      sessionsQuery(map, "agent", 60),
-      sessionsQuery(map, "model", 60),
-      sessionsQuery(map, "runtime", 60),
-      sessionListQuery(map, 60),
+      retriesInWindowQuery(map, WINDOW),
+      sessionsInWindowQuery(map, WINDOW),
+      sessionsInWindowQuery(map, WINDOW, SESSION_SPLIT_LABEL),
+      sessionListQuery(map),
       toolLatencyByToolQuery(map, 300),
       ttftQuery(map, 0.95),
       ...coverageQueries(map).map((c) => c.expr),
@@ -311,10 +386,32 @@ describe("hard rules over every builder", () => {
     },
   };
 
-  it("never contains vector(0) or or on()", () => {
+  /** The session count's two shapes: the one builder allowed to fill a zero. */
+  function sessionQueries(map: SeriesMap): string[] {
+    return [
+      sessionsInWindowQuery(map, WINDOW),
+      sessionsInWindowQuery(map, WINDOW, SESSION_SPLIT_LABEL),
+    ].filter((query): query is string => query !== null);
+  }
+
+  it("fills a gap with a zero only where a zero is a measurement (R7.2, R8.5)", () => {
+    // R7.2: a zero over a money panel would say "you spent nothing" where the
+    // stack said "no data". The session count is the single exception - it
+    // counts events, so `0` is an answer and an empty vector would be printed
+    // as a sentence about the stack over a window where nothing merely started.
+    for (const map of [fixture, renamed, listable]) {
+      const sessions = sessionQueries(map);
+      for (const query of allQueries(map)) {
+        if (sessions.includes(query)) continue;
+        expect(query).not.toContain("vector(0)");
+      }
+    }
+    expect(sessionsInWindowQuery(fixture, WINDOW)).toContain("or vector(0)");
+  });
+
+  it("never contains `or on()`", () => {
     for (const map of [fixture, renamed, listable]) {
       for (const query of allQueries(map)) {
-        expect(query).not.toContain("vector(0)");
         expect(query).not.toContain("or on()");
       }
     }
@@ -338,23 +435,19 @@ describe("hard rules over every builder", () => {
   it("follows the map: renaming every name changes every query", () => {
     expect(costQuery(renamed, 15)).toContain("renamed_cost_total");
     expect(toolLatencyQuery(renamed, 0.95)).toContain("renamed_tool_ms_bucket");
-    expect(retriesQuery(renamed, 15)).toContain("renamed_retries_total");
-    expect(sessionsQuery(renamed, "agent", 60)).toContain("renamed_sessions_total");
-    expect(sessionsQuery(renamed, "runtime", 60)).toContain("renamed_spans_total");
+    expect(retriesInWindowQuery(renamed, WINDOW)).toContain("renamed_retries_total");
+    expect(sessionsInWindowQuery(renamed, WINDOW)).toContain("renamed_sessions_total");
     expect(
-      sessionListQuery(
-        {
-          ...renamed,
-          series: {
-            ...renamed.series,
-            sessionCount: {
-              ...renamed.series.sessionCount,
-              labels: [...renamed.series.sessionCount.labels, "session_id"],
-            },
+      sessionListQuery({
+        ...renamed,
+        series: {
+          ...renamed.series,
+          sessionCount: {
+            ...renamed.series.sessionCount,
+            labels: [...renamed.series.sessionCount.labels, "session_id"],
           },
         },
-        60,
-      ),
+      }),
     ).toContain("renamed_sessions_total");
   });
 });

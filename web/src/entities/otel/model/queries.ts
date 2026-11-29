@@ -6,9 +6,13 @@
 //     literal (R6.4) - `name()` is the only road to one;
 //   * a histogram is stored *without* its unit suffix, so `_bucket` is appended
 //     at build time and never stored (R6.3, `series-map.json` `$comment`);
-//   * no builder ever emits `vector(0)` or `or on()` (R7.2). Filling a gap with
-//     a zero would turn "no data" into "you spent nothing", which is a lie
-//     about money; the gap stays a gap and the view says "no data".
+//   * no builder fills a gap with a zero *about money* (R7.2), and none uses
+//     `or on()`. Filling a missing price with a zero would turn "no data" into
+//     "you spent nothing", which is a lie; that gap stays a gap and the view
+//     says "no data". The one exception is the session count, where `0` is a
+//     measured number of events and an empty answer would be printed as a
+//     sentence about the stack instead of the window - see
+//     `sessionsInWindowQuery`.
 //
 // A builder that cannot be expressed returns `null` rather than a query that
 // would fail or mislead - `absent-by-design` TTFT, a sessions dimension with no
@@ -66,21 +70,154 @@ export function tokensByTypeQuery(map: SeriesMap): string {
   return `sum by (type) (${name(map, "tokens")})`;
 }
 
+/** The label the session counter splits main sessions from subagent ones by. */
+export const SESSION_SPLIT_LABEL = "is_subagent";
+
 /**
- * The expression the console opens with.
+ * R8.5: how many sessions **started** over the window, optionally split.
  *
- * Tokens per agent: the same counter the panel beside it splits by type, split
- * by the other label a reader can act on, so the two readings complement each
- * other instead of repeating. It is short enough to read in the field, it
- * answers something real at the instant (a vector: one row per agent) and it
- * answers something else over a window (one line per agent) - which is exactly
- * the lesson the mode switch teaches: the same expression is both questions.
+ * **Not `increase`, not a difference of totals, and not arithmetic at all.**
+ * The session counter is written as one series per session, created at `1` and
+ * never incremented, and the producer stops exposing a series once the session
+ * is over. Measured on the live stack 2026-11-29 (six-hour window):
+ * `increase(…[21600s])` answered `0` in every point, because nothing ever
+ * grows; `sum(c) - sum(c offset 6h)` answered 48 while 102 sessions had
+ * started, because it nets every session that ended during the window against
+ * the ones that began. What is wanted is "series that were not there at the
+ * window's start":
  *
- * Built from the catalogue, never spelled out: a renamed counter changes the
- * prefill with it (R6.4).
+ *     count(count_over_time(counter[<window>]) unless counter offset <window>)
+ *
+ * `unless` is a set operation: it keeps exactly the left-hand series whose
+ * label set has no partner on the right. A series that appeared inside the
+ * window and was not there at its start survives; one present in both terms is
+ * dropped; nothing is subtracted, so no answer can go negative and no group
+ * can disappear for want of a partner. The instant that is asked is the
+ * window's `end`, not the stack's `now`.
+ *
+ * **`count_over_time` is the left side, not the bare counter.** The bare
+ * `counter` selects what is alive at the instant it is asked - measured 76
+ * series on the live stack - so every session that started *and ended* inside
+ * the window would be missing from the answer. `count_over_time(counter[W])`
+ * selects every series with at least one sample in the window (133 measured on
+ * the same stack); its value is a sample count no one reads - only the label
+ * set feeds the `unless`. That is why the answer was 107 there (133 present in
+ * the window, 26 already alive at its start), the number the session list
+ * derives from the same series.
+ *
+ * **Why the subtraction that this replaced is gone (measured 2026-11-29).**
+ * `count by (…)(…) - count by (…)(… offset …)` is vector-to-vector arithmetic,
+ * and Prometheus drops label sets with no partner on either side:
+ *
+ *   * at a window whose start had no live session - routine for a 24 h or 7 d
+ *     window - the whole expression answered an empty vector over the 70
+ *     sessions that had started in it, and the panel printed «стек не отдал
+ *     счётчик сессий за 6 ч»;
+ *   * a split group with no series at the start vanished: one measured window
+ *     answered 15 where 20 sessions had started, and its split summed to 13 -
+ *     the projection of that error reads too **low**, not high (this comment
+ *     said the opposite before the gate caught it);
+ *   * a series whose last sample fell inside the `offset` instant's five-minute
+ *     lookback but before the window subtracted one that the window never
+ *     counted: `-1` was measured twice, printed as «-1 sessions».
+ *
+ * **Zero is a value on this panel, and the expression says so.** An
+ * aggregation over an empty set returns nothing, which the view prints as "the
+ * counter was not returned" over a window in which merely nothing started. The
+ * plain total therefore ends in `or vector(0)` - the only zero this module
+ * ever emits, because this is a count of events and «no session started» is a
+ * measurement (R8.5), not a missing price. The zero cannot pollute anything:
+ * `count(...)` is unlabelled, `vector(0)` is unlabelled, so `or` matches them
+ * exactly and adds the zero only when the answer is empty.
+ *
+ * The split needs its own handling, because `or vector(0)` next to a
+ * `by (…)`-aggregation carries no label: it matches no group, so the view
+ * would render a phantom «без метки 0» row beside the real ones (and the total,
+ * which adds the rows up, would grow a row nobody counted). The split instead
+ * is filled from the split values the window itself carries -
+ * `count by (…) (count_over_time(…[W])) * 0` - so every zero arrives with its
+ * own label, a group with sessions but no new ones prints `0` instead of
+ * vanishing, and a window with no session series at all still answers an empty
+ * vector, which is the honest reading of a counter that has nothing to say.
+ *
+ * `null` when the catalogue carries no session counter at all
+ * (`absent-by-design`), which is the only case in which no question can be
+ * asked. A split the measured labels do not carry is silently not applied
+ * rather than answered with an empty vector: the caller passes
+ * `SESSION_SPLIT_LABEL` and gets either the split or the plain total.
  */
-export function consoleExampleQuery(map: SeriesMap): string {
-  return `sum by (agent) (${name(map, "tokens")})`;
+export function sessionsInWindowQuery(
+  map: SeriesMap,
+  windowSec: number,
+  splitBy: string | null = null,
+): string | null {
+  const entry = map.series?.sessionCount;
+  if (entry === undefined || entry.name === null) return null;
+  const counter = entry.name;
+  const by = splitBy !== null && entry.labels.includes(splitBy) ? splitBy : null;
+  const inWindow = `count_over_time(${counter}[${windowSec}s])`;
+  const started = `${inWindow} unless ${counter} offset ${windowSec}s`;
+  if (by === null) return `count(${started}) or vector(0)`;
+  return `count by (${by}) (${started}) or (count by (${by}) (${inWindow}) * 0)`;
+}
+
+/**
+ * R8.3: how many retries happened over the window.
+ *
+ * `sum(increase(counter[<window>]))`, asked at the window's end. The retry
+ * counter *does* increment - four series holding 8 retries at measurement time -
+ * so `increase` over the whole window is the honest reading, and the defect the
+ * owner saw was the *step*: `increase(…[90s])` answered zero in every one of 121
+ * points over six hours because a 90-second step rarely holds a retry.
+ *
+ * A series that appears inside the window already carrying a value above zero
+ * contributes nothing here: its pre-window value was never observed. That misses
+ * at most the retries of a session that began and retried within one scrape, and
+ * no PromQL recovers them - the data does not carry a start value to subtract.
+ *
+ * Zero is a legitimate answer and the panel prints it as a number.
+ */
+export function retriesInWindowQuery(map: SeriesMap, windowSec: number): string | null {
+  const entry = map.series?.retryCount;
+  if (entry === undefined || entry.name === null) return null;
+  return `sum(increase(${entry.name}[${windowSec}s]))`;
+}
+
+/**
+ * R8.5: the **shape** of «Сессии» - how many session series Prometheus holds at
+ * each instant of the window.
+ *
+ * The figure on that panel is a count of events (how many sessions started);
+ * this is the quantity that is alive rather than counted, and it is what turns
+ * the panel into a chart without lying about the number: measured on the live
+ * stack 2026-11-29 over six hours, `count(counter)` ran 51 → 84 with every one
+ * of its points non-zero - a real curve, where `increase` of the same counter
+ * was a row of zeros.
+ *
+ * `null` when the catalogue has no session counter (`absent-by-design`).
+ */
+export function liveSessionsQuery(map: SeriesMap): string | null {
+  const entry = map.series?.sessionCount;
+  if (entry === undefined || entry.name === null) return null;
+  return `count(${entry.name})`;
+}
+
+/**
+ * R8.3: the **shape** of «Ретраи» - the cumulative retry counter over the
+ * window.
+ *
+ * The figure counts retries inside the window; this line is the counter itself,
+ * so it can sit flat at a number that is not zero next to a zero figure, and
+ * the two captions say which is which. Measured 2026-11-29: flat at 8 across
+ * six hours while the window held no retry - which is the honest picture of
+ * "no retries", not missing data.
+ *
+ * `null` when the catalogue has no retry counter (`absent-by-design`).
+ */
+export function retriesTotalQuery(map: SeriesMap): string | null {
+  const entry = map.series?.retryCount;
+  if (entry === undefined || entry.name === null) return null;
+  return `sum(${entry.name})`;
 }
 
 /** R8.2: one latency quantile of the tool-duration histogram. */
@@ -99,14 +236,6 @@ export function toolLatencyByToolQuery(map: SeriesMap, rangeSec: number): string
 }
 
 /**
- * R8.3: retries. The series may be `absent-until-event`; that is a state of the
- * answer ("no data"), never a reason to build a zero line.
- */
-export function retriesQuery(map: SeriesMap, stepSec: number): string {
-  return `sum(increase(${name(map, "retryCount")}[${stepSec}s]))`;
-}
-
-/**
  * R8.4: TTFT quantiles, or `null` when the catalog says `absent-by-design`.
  * An absent TTFT is never replaced by the step's duration (R8.4).
  */
@@ -116,48 +245,30 @@ export function ttftQuery(map: SeriesMap, q: number): string | null {
   return `histogram_quantile(${q}, sum by (le) (rate(${entry.name}_bucket[5m])))`;
 }
 
-/** The evidence a span is an agent invocation (`design.md` line 124). */
-const AGENT_SPAN_FILTER = 'gen_ai_operation_name="invoke_agent"';
-
 /**
- * R8.5: sessions, stacked by the chosen dimension.
+ * R12.5: the session list - the counter itself, one series per `session_id`.
  *
- * `agent` and `model` split the session counter by that label. `runtime` has no
- * label on the session counter at all: it reads `spanCalls`, filtered to agent
- * invocations, and splits by its runtime label. When that label is `null` the
- * dimension cannot be answered, so the builder answers `null` - the view shows
- * "not attributable by runtime" rather than an empty chart (R7.5).
- */
-export function sessionsQuery(
-  map: SeriesMap,
-  dim: "agent" | "model" | "runtime",
-  stepSec: number,
-): string | null {
-  if (dim === "agent" || dim === "model") {
-    return `sum by (${dim}) (increase(${name(map, "sessionCount")}[${stepSec}s]))`;
-  }
-  const runtimeLabel = map.series?.spanCalls?.runtimeLabel ?? null;
-  if (runtimeLabel === null) return null;
-  return `sum by (${runtimeLabel}) (increase(${name(map, "spanCalls")}{${AGENT_SPAN_FILTER}}[${stepSec}s]))`;
-}
-
-/**
- * R12.5: the session list - one series per session id, over the window.
+ * **Not `increase(...[step])`.** Measured 2026-11-29: `sum by (session_id)
+ * (increase(claude_code_session_count_total[90s]))` over six hours answered 112
+ * series and 6 953 points, none of them non-zero, because each session's series
+ * is created at `1` and never increments; the list therefore printed "no
+ * sessions" while 56 had started. The bare counter carries the same thing the
+ * stack actually holds - a series per session - and the widget reads a session
+ * as *started in the window* from its first sample (see `sessionRowsOf`).
  *
  * `null` when the catalog cannot answer: `session_id` is not among the session
  * counter's measured labels, or the counter itself is not `present`. The list
  * then prints "the catalogue has no session_id label" instead of asking a
- * question Prometheus would answer with nothing - the same shape as
- * `isDimensionEnabled` on the sessions view (R7.5).
+ * question Prometheus would answer with nothing (R7.5).
  *
  * The name comes from the catalog and nowhere else (R6.4): a renamed counter
  * changes this query without a second edit.
  */
-export function sessionListQuery(map: SeriesMap, stepSec: number): string | null {
+export function sessionListQuery(map: SeriesMap): string | null {
   const entry = map.series?.sessionCount;
   if (entry === undefined || entry.state !== "present") return null;
   if (!entry.labels.includes("session_id")) return null;
-  return `sum by (session_id) (increase(${name(map, "sessionCount")}[${stepSec}s]))`;
+  return `sum by (session_id) (${name(map, "sessionCount")})`;
 }
 
 /**

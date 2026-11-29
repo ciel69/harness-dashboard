@@ -39,3 +39,8 @@ export {
   rampStep,
 } from "./ink";
 export type { EChartsOption, EChartsType, SetOptionOpts } from "./echarts-setup";
+
+// One accent line from a range matrix: the shape two panels of «Наблюдаемость»
+// draw under their figures.
+export { toSingleLineOption } from "./line";
+export type { SingleLineOptions } from "./line";

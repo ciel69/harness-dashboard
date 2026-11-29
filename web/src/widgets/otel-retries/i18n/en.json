@@ -1,7 +1,10 @@
 {
   "obs.retries.title": "Retries",
-  "obs.retries.noData": "No data for {window}",
+  "obs.retries.caption": "retries over {window} · at {at}",
+  "obs.retries.lineName": "cumulative counter",
+  "obs.retries.lineCaption": "cumulative retry counter · over {window}",
+  "obs.retries.lineEmpty": "no points for the line over {window}",
+  "obs.retries.empty": "the stack returned no retry counter for {window}",
   "obs.retries.unavailable": "metrics unavailable",
-  "obs.retries.loading": "loading…",
-  "obs.retries.series": "retries"
+  "obs.retries.loading": "loading…"
 }
