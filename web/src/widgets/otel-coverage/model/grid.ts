@@ -26,7 +26,7 @@
 // of them partial, of one truth.
 
 import type { CoverageCell, CoverageCellState, SeriesKey, SeriesMap } from "@/entities/otel";
-import { coverageCell, entryOf, seriesKeys } from "@/entities/otel";
+import { coverageCell, entryOf, isUnlabeled, seriesKeys } from "@/entities/otel";
 import type { OtelQueryResult } from "@/shared/api";
 import { t } from "@/shared/i18n";
 
@@ -62,7 +62,8 @@ export interface CoverageLegendEntry {
 }
 
 /**
- * The `data` mark's fill, as the ramp rule has it: more series, stronger.
+ * The `data` mark's fill, as the ramp rule has it: the larger the group's
+ * value, the stronger the fill.
  *
  * The floor is 0.6 rather than a whisper because the count sits *inside* the
  * fill in `--bg` ink: at 0.6 over the panel the lime is `#839b45`, where the
@@ -72,9 +73,9 @@ export interface CoverageLegendEntry {
  * panel's own colour in the cell, so a full-strength mark still reads as a tint
  * of the accent rather than as a lamp of its own.
  */
-export function strengthOf(count: number): number {
-  const series = Math.max(count, 1);
-  return Math.min(0.96, 0.6 + 0.12 * (series - 1));
+export function strengthOf(value: number): number {
+  const total = Math.max(value, 1);
+  return Math.min(0.96, 0.6 + 0.12 * (total - 1));
 }
 
 /**
@@ -93,8 +94,15 @@ export function fieldsOf(map: SeriesMap): SeriesKey[] {
 /** The localized sentence one cell reads, by its state and nothing else. */
 export function cellText(cell: CoverageCell): string {
   switch (cell.state) {
-    case "data":
-      return t("obs.coverage.data", { count: cell.series ?? 1 });
+    case "data": {
+      // The matrix is the surface of state, the cut is the surface of numbers
+      // (R2.6, R4.4): a group that measured zero prints «данные», because
+      // «данные (0)» would print the zero matrix cells never print.
+      const value = cell.value ?? 0;
+      return value > 0
+        ? t("obs.coverage.data", { count: value })
+        : t("obs.coverage.dataNoCount");
+    }
     case "no-data":
       return t("obs.coverage.noData");
     case "not-attributable":
@@ -105,18 +113,63 @@ export function cellText(cell: CoverageCell): string {
 }
 
 /**
- * The runtime × field grid: one cell per catalog runtime (rows) and catalog
- * field (columns), in catalog order.
+ * The rows of the matrix (R5.4): the catalog's runtimes, the label values the
+ * answers carried, and the group with no label value when one came.
+ *
+ * The order is the answer's: runtimes with data go first, by descending total
+ * (ties by label, `localeCompare`), then the declared runtimes the stack did
+ * not answer in catalog order, and the unlabeled group last. "Such a group
+ * exists" is settled by `isUnlabeled` from the barrel, the same predicate
+ * `cutRows` groups by - the two cuts never drift apart in composition.
+ */
+export function rowsOf(map: SeriesMap, answers: CoverageAnswers): string[] {
+  const totals = new Map<string, number>();
+  let hasUnlabeled = false;
+
+  for (const field of fieldsOf(map)) {
+    const runtimeLabel = entryOf(map, field).runtimeLabel ?? null;
+    if (runtimeLabel === null) continue;
+    const answer = answers[field] ?? null;
+    if (answer === null || answer.status !== "success") continue;
+
+    for (const series of answer.data?.result ?? []) {
+      const raw = series.metric?.[runtimeLabel];
+      if (isUnlabeled(raw)) {
+        hasUnlabeled = true;
+        continue;
+      }
+      const runtime = String(raw);
+      if (!totals.has(runtime)) totals.set(runtime, 0);
+      const sample = Number(series.value?.[1]);
+      if (Number.isFinite(sample)) totals.set(runtime, (totals.get(runtime) ?? 0) + sample);
+    }
+  }
+
+  const withData = [...totals.keys()].sort((a, b) => {
+    const diff = (totals.get(b) ?? 0) - (totals.get(a) ?? 0);
+    return diff !== 0 ? diff : a.localeCompare(b);
+  });
+  const declared = map.runtimes ?? [];
+  const withoutData = declared.filter((runtime) => runtime !== "" && !totals.has(runtime));
+
+  const rows = [...withData, ...withoutData];
+  if (hasUnlabeled) rows.push("");
+  return [...new Set(rows)];
+}
+
+/**
+ * The runtime × field grid: one cell per row `rowsOf` returns and catalog field
+ * (columns), in that order.
  *
  * A dead refresh is not a cell state: when the whole stack cannot answer the
  * panel says so once and draws no matrix (the widget's `unavailable` phase).
  * What is left here is the per-field verdict - including a single field whose
  * answer was refused while the others landed, which stays `unavailable` for that
- * column alone rather than hiding six correct ones.
+ * column alone rather than hiding the other correct ones.
  */
 export function buildCoverageGrid(map: SeriesMap, answers: CoverageAnswers): CoverageGridCell[] {
   const fields = fieldsOf(map);
-  const runtimes = map.runtimes ?? [];
+  const runtimes = rowsOf(map, answers);
   const cells: CoverageGridCell[] = [];
 
   for (let rowIndex = 0; rowIndex < runtimes.length; rowIndex += 1) {
@@ -130,7 +183,7 @@ export function buildCoverageGrid(map: SeriesMap, answers: CoverageAnswers): Cov
         colIndex,
         mark: cell.state,
         text: cellText(cell),
-        strength: cell.state === "data" ? strengthOf(cell.series ?? 1) : 0,
+        strength: cell.state === "data" ? strengthOf(cell.value ?? 0) : 0,
       });
     }
   }

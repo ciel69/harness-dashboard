@@ -13,5 +13,22 @@
   "obs.coverage.field.sessionCount": "сессии",
   "obs.coverage.field.retryCount": "ретраи",
   "obs.coverage.field.spanCalls": "вызовы спанов",
-  "obs.coverage.field.ttft": "TTFT"
+  "obs.coverage.field.ttft": "TTFT",
+  "obs.coverage.answerCounts": "полей в каталоге: {fields} · по рантайму раскладывается: {attributable} · не определяется по рантайму: {notAttributable} · не объявлено в OTel: {absent}",
+  "obs.coverage.answerAttributable": "по рантайму раскладывается: {fields}",
+  "obs.coverage.answerNotAttributable": "не определяется по рантайму: {fields}",
+  "obs.coverage.answerAbsent": "в OTel не объявлено ни одной серии: {fields}",
+  "obs.coverage.absentTitle": "продьюсер OTel не несёт эти поля; отсутствие серии в OTel не значит, что измерения нет вовсе",
+  "obs.coverage.missingLabel": "у этих полей нет метки {label}",
+  "obs.coverage.labelsTitle": "несёт метки: {labels}; метки {label} нет",
+  "obs.coverage.none": "нет ни одного",
+  "obs.coverage.unlabeled": "без метки",
+  "obs.coverage.outsideCatalog": "вне каталога",
+  "obs.coverage.outsideCatalogTitle": "{runtime} пришёл из данных; в каталоге этого рантайма нет",
+  "obs.coverage.cutRuntime": "рантайм",
+  "obs.coverage.cutCalls": "вызовов",
+  "obs.coverage.cutEmpty": "стек не отдал ни одной серии по {label}",
+  "obs.coverage.matrixSummary": "все клетки: рантайм × поле",
+  "obs.coverage.caption": "{at} · окно к разрезу не применяется",
+  "obs.coverage.dataNoCount": "данные"
 }
