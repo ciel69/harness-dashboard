@@ -549,6 +549,7 @@
   "spend.legendRub": "rubles",
   "spend.legendSubs": "subscriptions (monthly share)",
   "spend.legendUsd": "dollars (converted)",
+  "spend.rampOrder": "bar layers, lime to blue: rubles · dollars · credits · subscriptions",
   "spend.noDays": "No spend data",
   "spend.notMeasured": "not measured",
   "spend.prov": "{name}: provider {total} · attributed {measured} · unattributed {gap}",

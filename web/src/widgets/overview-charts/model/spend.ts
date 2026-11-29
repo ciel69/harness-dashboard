@@ -52,11 +52,27 @@ export const INK = {
 export const TOOLTIP_CSS = "box-shadow: 0 24px 48px -20px #000; border-radius: 10px;";
 
 /**
- * The parts-of-a-total ladder: 100 / 72 / 48 / 28 % of `--gray` over the panel.
- * A stack's parts share one total, so they share one hue and differ by depth;
- * a second chromatic colour would read as a different measure.
+ * The parts-of-a-total ramp (foundation, "Чернила графиков"): four ordered steps
+ * of one family, lime -> mint -> teal -> steel blue, so a stack reads as one
+ * object made of ordered parts instead of four unrelated series.
+ *
+ * It replaced a grey ladder, which failed exactly here: four near-identical
+ * neutrals in one stack read as a greyscale photo, the legend explained nothing
+ * and the largest chart on the page lost its subject. The steps are spaced in
+ * lightness so each boundary is visible without a stroke - every neighbour pair
+ * is at least 1.39 : 1 against the panel, and the stack still draws a 1 px
+ * separator of panel colour between parts.
+ *
+ * The order is by role, never re-sorted per day: rubles are the provider's own
+ * billed money (the largest part by construction and the figure the hero
+ * states), then the converted dollars, then the Kiro credits estimate, then the
+ * monthly subscription share. A colour must mean one provider on every day.
+ *
+ * Ownership: these four hexes are the only chromatic this chart may use, and
+ * they live on the panel - no text sits on a fill, so the ramp carries no
+ * contrast obligation beyond its own visibility.
  */
-export const LADDER = ["#9ba1a8", "#757a80", "#54585d", "#393b40"] as const;
+export const RAMP = ["#cdf564", "#58dd8f", "#2fb3a6", "#4b82b4"] as const;
 
 /** One day of `summary.spend.days`, every figure optional on a wire payload. */
 export interface SpendDay {
@@ -189,10 +205,10 @@ export function toSpendOption(
     day.measured && value !== null && value > 0 ? value : null;
 
   const stacked = [
-    { name: texts.rub, color: LADDER[0], values: days.map((d) => part(d, d.rub)) },
-    { name: texts.usd, color: LADDER[1], values: days.map((d) => part(d, d.usdRub)) },
-    { name: texts.credits, color: LADDER[2], values: days.map((d) => part(d, d.creditsRub)) },
-    { name: texts.subs, color: LADDER[3], values: days.map((d) => part(d, d.subscriptionsRub)) },
+    { name: texts.rub, color: RAMP[0], values: days.map((d) => part(d, d.rub)) },
+    { name: texts.usd, color: RAMP[1], values: days.map((d) => part(d, d.usdRub)) },
+    { name: texts.credits, color: RAMP[2], values: days.map((d) => part(d, d.creditsRub)) },
+    { name: texts.subs, color: RAMP[3], values: days.map((d) => part(d, d.subscriptionsRub)) },
   ];
 
   const series: Array<Record<string, unknown>> = stacked.map((entry) => ({
@@ -200,9 +216,9 @@ export function toSpendOption(
     type: "bar",
     stack: "spend",
     barWidth: "55%",
-    // The 1 px gap between neighbouring parts is the panel showing through, not
-    // a hatch or a tint: a part of one total may not borrow a hue, and a texture
-    // on one of four equal parts read as a fifth kind of money.
+    // The 1 px gap between neighbouring parts is the panel showing through, so
+    // the boundary reads even where two ramp steps come close. No gradient on a
+    // bar: the area gradient belongs to line charts only.
     itemStyle: { color: entry.color, borderColor: INK.panel, borderWidth: 1 },
     data: entry.values,
   }));
@@ -271,20 +287,11 @@ export function toSpendOption(
         return day === undefined ? "" : tipOf(day);
       },
     },
-    // Legend in its own band above the plot (see `merged-fix.ts`): the default
-    // vertical centring puts the labels on the x-axis row, over the dates.
-    // Wrapping is on, so a long label list takes a second band row rather than
-    // running past the panel edge at 390 px.
-    legend: {
-      data: stacked.map((entry) => entry.name),
-      top: 0,
-      left: 0,
-      itemGap: 12,
-      textStyle: { color: INK.axisLabel, fontSize: 11 },
-      itemWidth: 9,
-      itemHeight: 9,
-    },
-    grid: { left: 52, right: 16, top: 48, bottom: 24 },
+    // The four-square legend is gone: four small swatches cannot carry the
+    // ramp's order, and at 390 they were crowding the plot. The component
+    // prints the order as one caption under the chart instead, with the same
+    // four colours in the same order.
+    grid: { left: 52, right: 16, top: 16, bottom: 24 },
     xAxis: {
       type: "category",
       data: dates,

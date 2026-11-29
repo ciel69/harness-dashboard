@@ -350,11 +350,21 @@ describe("toTrendOption", () => {
     expect(toTrendOption(single, facts(), TEXTS)).toBeNull();
   });
 
-  it("has no area fill: the reference line lives on this canvas", () => {
+  it("fills the area under the line with the series' own hue, never a second colour", () => {
     const golden = goldenDays();
     const option = toTrendOption(trendViewOf(undefined, golden.spend, golden.days)!, facts(), TEXTS);
     for (const entry of seriesOf(option!)) {
-      expect(entry).not.toHaveProperty("areaStyle");
+      const fill = (entry as unknown as { areaStyle?: { color: { colorStops: Array<{ offset: number; color: string }> } } })
+        .areaStyle;
+      expect(fill, "a line series carries its area").toBeDefined();
+      const stops = fill!.color.colorStops;
+      // Densest at the top of the plot, gone at the baseline, one hue.
+      expect(stops.map((stop) => stop.color)).toEqual([
+        "rgba(205, 245, 100, 0.26)",
+        "rgba(205, 245, 100, 0.07)",
+        "rgba(205, 245, 100, 0)",
+      ]);
+      expect(stops[stops.length - 1].offset).toBe(1);
     }
   });
 

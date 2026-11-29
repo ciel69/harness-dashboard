@@ -144,7 +144,7 @@ div.overview__summary
 |---|---|---|
 | ось X | нарисованные дни окна, `boundaryGap: false`, подпись `ММ-ДД` | `overview.trend`: `summary.days[].eff`; при наличии `summary.efficiency` — даты его сегментов (`trendViewOf`, `model/efficiency-trend.ts`) |
 | ось Y | `%`, окно по данным, а не 0–100: `lo = max(0, floor((min−8)/10)×10)`, `hi = min(100, ceil((max+8)/10)×10)`, минимальная амплитуда 30 единиц | `model/efficiency-trend.ts` |
-| линия | одна линейная серия (на рубричном источнике — по одной на сегмент); `--accent`, `width: 2`, свечение `shadowBlur: 14` и `rgba(205,245,100,.45)`; **заливки площади нет** — на канве опорная линия, а пунктир над 40 %-заливкой даёт 2,15 : 1 (foundation, «Чернила графиков») | `summary.days[].eff` / `summary.efficiency.trend.segments` |
+| линия | одна линейная серия (на рубричном источнике — по одной на сегмент); `--accent`, `width: 2`, свечение `shadowBlur: 14` и `rgba(205,245,100,.45)`; **заливка площади — градиент того же тона** `.26` → `.07` на 55 % → `0` (foundation, «Заливка под линией»): линия стоит на свете, как на борде | `summary.days[].eff` / `summary.efficiency.trend.segments` |
 | пунктир медианы | `markLine` по оси Y на медиане окна (ниже), `lineStyle.type: [5, 4]`, `width: 1`, `--gray`, `opacity: 1`, **подпись включена**: `eff.medianLine` («медиана {value}%») | — |
 | шов определения | `markLine` по оси X на `boundary`, только когда `break !== null` и граница попадает в ось: пунктир `--gray`, подпись `eff.breakLabel` («сменилось определение») | `model/efficiency-trend.ts` |
 | точки | `symbol: 'circle'`, 5 px, у последней точки 7 px и плашка с числом `{n}%` (заливка `--accent`, текст `--bg`); выше медианы `--pos`, ниже `--neg` — семантика на значении, линия сохраняет свой цвет (foundation, правило 2). Больше 40 точек — `showSymbol: false`, точка появляется при наведении | `windowPointsOf` |
@@ -281,7 +281,7 @@ div.overview__summary
 | медиана — по нарисованным точкам окна и с подписью | овнер `model/efficiency-trend.test.ts`: значение равно медиане точек окна (`windowMedianOf`), `label.show: true`, текст `eff.medianLine` | R16.1 |
 | направление: три состояния и календарный наклон | `directionOf` на трёх наборах точек (`up`/`down`/`flat`), `slopeOf` по дням от первого нарисованного; в тексте «п./день» и число дней | foundation R16.3 |
 | две точки — чипа направления нет | `directionOf` = `null`, линия и медиана нарисованы | — |
-| гладкость и отсутствие заливки | серия несёт `smooth: 0.35` и `smoothMonotone: 'x'`, `areaStyle` нет | foundation, «Сглаживание линий» |
+| гладкость и заливка | серия несёт `smooth: 0.35` и `smoothMonotone: 'x'`, а `areaStyle.color` — градиент `.26 / .07 / 0` того же тона | foundation, «Сглаживание линий», «Заливка под линией» |
 
 Не тестируется: пиксельная высота секций, порядок виджетов в DOM сверх одного сравнения «вердикт раньше первого графика», анимация появления (foundation гасит её при `prefers-reduced-motion`).
 

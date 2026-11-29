@@ -27,6 +27,25 @@
 
 .top-bar__title { min-width: 0; }
 
+/* The page's name carries one hair of the accent: a 1 px rule whose first
+ * 120 px run from a pale lime into the ordinary hairline. It is light, not a
+ * lime spot - a 1 px gradient at 45 % of one channel is the width of a
+ * text-decoration, and it marks the one place the eye starts on every screen.
+ * It sits below the text, so it never touches a text/background pair. */
+.top-bar__title::after {
+  content: "";
+  display: block;
+  width: 120px;
+  height: 1px;
+  margin-top: 4px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 45%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 8%, transparent) 55%,
+    var(--line) 100%
+  );
+}
+
 .top-bar__name {
   margin: 0;
   color: var(--ink);

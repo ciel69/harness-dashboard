@@ -1,11 +1,11 @@
 /* Palette, type, spacing, radii, elevation and the two gradients - the redesign
- * foundation, visual direction B ("ночь с одной лампой").
+ * foundation, visual direction B ("РЅРѕС‡СЊ СЃ РѕРґРЅРѕР№ Р»Р°РјРїРѕР№").
  *
- * The rules the values follow (redesign-foundation, design.md "Токены"):
+ * The rules the values follow (redesign-foundation, design.md "РўРѕРєРµРЅС‹"):
  *
  *   * the field is a gradient, not a colour: two fixed light spots over a
  *     vertical fade, and the whole of it lives in `--field-gradient`
- *     (design.md "Фон приложения - градиент поля");
+ *     (design.md "Р¤РѕРЅ РїСЂРёР»РѕР¶РµРЅРёСЏ - РіСЂР°РґРёРµРЅС‚ РїРѕР»СЏ");
  *   * a surface is raised, not outlined: a panel carries a fill plus a shadow
  *     and no border, the rail and the header carry a hairline and no shadow.
  *     Never both - which is why the old `--lift` is gone for good;
@@ -25,7 +25,7 @@
  * second edit in thirty files for no reader's benefit. `--teal` and
  * `--overhead` stay declared for the two slices that still draw with them; the
  * overview's charts may not - a third chromatic colour on a screen does not
- * exist in this direction (design.md "Чернила графиков").
+ * exist in this direction (design.md "Р§РµСЂРЅРёР»Р° РіСЂР°С„РёРєРѕРІ").
  */
 :root {
   color-scheme: dark;
@@ -72,13 +72,26 @@
    * that is not its screen's leader (drawn at 75 %, see the chart models). */
   --series-2: var(--info);
 
-  /* the field: lamp top-right, a warm reflection on the floor, a vertical
+  /* the field: a lamp top-right, a warm reflection on the floor, and a vertical
    * fade between them. Fixed, never scrolled, never tracking the pointer -
-   * `body::before` paints this once (base.css). */
+   * `body::before` paints this once (base.css).
+   *
+   * The fade is wide on purpose: `#12151d` at the top against `#070709` at the
+   * bottom is a ten-unit run, so the top of the page reads as lit and the floor
+   * as dark even in a screenshot - the first draft's five-unit run did not.
+   *
+   * The warm floor lamp doubles (0.05 -> 0.09): it sits on the darkest part of
+   * the field, where nothing suffers. The lime lamp does **not** double, and the
+   * number is a measured ceiling rather than a taste: at 0.14 the lightest
+   * visible point of a 1440x900 window is `#212722`, where `--dim` falls to
+   * 4.24 : 1; at 0.08 it is `#1b2020`, where `--dim` holds 4.59 and `--muted`
+   * 6.30. The field's light comes from the fade and the floor glow, and the lime
+   * lamp stays the accent the data already owns. `tokens.test.ts` derives that
+   * point from this declaration. */
   --field-gradient:
-    radial-gradient(1200px 700px at 88% -8%, rgba(205, 245, 100, 0.07) 0%, rgba(205, 245, 100, 0.03) 38%, rgba(205, 245, 100, 0) 66%),
-    radial-gradient(900px 560px at 8% 106%, rgba(255, 159, 69, 0.05) 0%, rgba(255, 159, 69, 0) 58%),
-    linear-gradient(180deg, #0d0f14 0%, #0a0b0e 34%, #08080a 62%, #09090b 86%, #0c0a0b 100%);
+    radial-gradient(1200px 700px at 88% -8%, rgba(205, 245, 100, 0.08) 0%, rgba(205, 245, 100, 0.03) 38%, rgba(205, 245, 100, 0) 66%),
+    radial-gradient(900px 560px at 8% 106%, rgba(255, 159, 69, 0.09) 0%, rgba(255, 159, 69, 0) 58%),
+    linear-gradient(180deg, #12151d 0%, #0e1117 30%, #0a0b0f 58%, #08080b 82%, #070709 100%);
 
   /* every text-bearing surface is opaque: the field never shines through a
    * panel, so "text on the gradient through a panel" is not a case. */

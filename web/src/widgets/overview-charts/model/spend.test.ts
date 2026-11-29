@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import { moneyCell } from "@/shared/lib";
 
-import { spendDaysOf, toSpendOption, type SpendDay, type SpendTexts } from "./spend";
+import { RAMP, spendDaysOf, toSpendOption, type SpendDay, type SpendTexts } from "./spend";
 
 const TEXTS: SpendTexts = {
   rub: "Rubles",
@@ -137,7 +137,48 @@ describe("toSpendOption", () => {
     expect(outline.barMinHeight).toBe(2);
   });
 
-  it("prints the measured day's parts and the not-measured day's own sentence", () => {
+  it("draws the stack as one ordered ramp, one hue path from lime to blue", () => {
+    const option = toSpendOption(days(), TEXTS);
+    const solid = seriesOf(option!).filter((entry) => entry.stack === "spend");
+
+    // The four parts keep one order on every day: the provider's own money is
+    // the accent, then the converted dollars, the credits estimate and the
+    // subscription share step away from it. A colour always means one provider.
+    expect(solid.map((entry) => entry.itemStyle?.color)).toEqual([...RAMP]);
+    expect(RAMP[0]).toBe("#cdf564");
+    expect(new Set(RAMP).size).toBe(4);
+
+    // One family, ordered: each step is at least 1.35 : 1 from the one before it
+    // against the panel, so the boundary reads even without the 1 px separator.
+    const luminance = (hex: string): number => {
+      const body = hex.replace("#", "");
+      const channels = [0, 2, 4].map((index) => parseInt(body.slice(index, index + 2), 16) / 255);
+      const linear = channels.map((value) =>
+        value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4),
+      );
+      return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    };
+    const contrast = (left: string, right: string): number => {
+      const a = luminance(left);
+      const b = luminance(right);
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    };
+    for (let index = 1; index < RAMP.length; index += 1) {
+      expect(contrast(RAMP[index - 1], RAMP[index]), `step ${index}`).toBeGreaterThanOrEqual(1.35);
+    }
+  });
+
+  it("prints the ramp's order once under the chart instead of a four-swatch legend", () => {
+    const option = toSpendOption(days(), TEXTS);
+    // A four-square legend above the plot could not say which way the ramp runs.
+    expect(option!.legend).toBeUndefined();
+    // And no bar takes a gradient: the area fill belongs to line charts.
+    for (const entry of seriesOf(option!)) {
+      expect(JSON.stringify(entry.itemStyle)).not.toContain("colorStops");
+    }
+  });
+
+  it("answers the tooltip's own sentences", () => {
     const option = toSpendOption(days(), TEXTS);
     const formatter = (option!.tooltip as { formatter: (params: unknown) => string }).formatter;
 

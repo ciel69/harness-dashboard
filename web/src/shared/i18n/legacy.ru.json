@@ -551,6 +551,7 @@
   "spend.legendRub": "рубли",
   "spend.legendSubs": "подписки (доля месяца)",
   "spend.legendUsd": "доллары (конвертированы)",
+  "spend.rampOrder": "слои бара, от лайма к синему: рубли · доллары · кредиты · подписки",
   "spend.noDays": "Нет данных о тратах",
   "spend.notMeasured": "не измерено",
   "spend.prov": "{name}: провайдер {total} · распределено {measured} · не отнесено {gap}",

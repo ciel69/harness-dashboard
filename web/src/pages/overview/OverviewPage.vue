@@ -866,6 +866,19 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
   align-items: flex-start;
   gap: var(--space-2);
   min-height: 200px;
+  /* One low-alpha accent glow behind the figure: light falling on the panel,
+   * not a second lime spot - it is 7 % of one hue under an opaque fill, it sits
+   * behind the number rather than beside it, and the largest number on the page
+   * is the one thing it lights. Text contrast is unaffected: --ink reads 14.1 : 1
+   * on the lit part of the fill. */
+  background-image:
+    radial-gradient(
+      520px 260px at 18% 64%,
+      color-mix(in srgb, var(--accent) 7%, transparent) 0%,
+      color-mix(in srgb, var(--accent) 3%, transparent) 45%,
+      transparent 72%
+    ),
+    var(--panel-gradient);
 }
 
 .money-hero__caption {

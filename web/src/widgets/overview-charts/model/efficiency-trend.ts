@@ -35,6 +35,30 @@ import type { EChartsOption } from "@/shared/ui/chart";
 
 import { chartMotion, INK, spendDaysOf, TOOLTIP_CSS } from "./spend";
 
+/** The area under a line: the accent at 26 % at the top, gone at the baseline. */
+const AREA_STOPS = [
+  { offset: 0, color: "rgba(205, 245, 100, 0.26)" },
+  { offset: 0.55, color: "rgba(205, 245, 100, 0.07)" },
+  { offset: 1, color: "rgba(205, 245, 100, 0)" },
+];
+
+/**
+ * The fill under a single-series line, as ECharts' own gradient object.
+ *
+ * Data ink, so it may only use the series' hue - no second colour, no neutral
+ * wash. ECharts builds the area from the curve it has already drawn, so the
+ * fill's edge and the stroke coincide by construction. The gradient is for line
+ * areas only: bars, the violations bars and the heatmap never take one.
+ */
+const AREA_FILL = {
+  type: "linear" as const,
+  x: 0,
+  y: 0,
+  x2: 0,
+  y2: 1,
+  colorStops: AREA_STOPS,
+};
+
 const DASH = "\u2014";
 
 /** A finite number, or null. */
@@ -458,6 +482,11 @@ export function toTrendOption(
       shadowColor: INK.glow,
     },
     itemStyle: { color: INK.accent, borderColor: INK.panel, borderWidth: 1 },
+    // Light falling on the data: the accent's own hue under the curve, densest
+    // at the top of the plot and gone at the baseline. The reference line is
+    // drawn over it, and the label of that line keeps its panel-coloured plate
+    // so no word sits on the fill.
+    areaStyle: { color: AREA_FILL },
     data: view.axis.map((date) => {
       const point = pointAt(entry, date);
       if (point === null || point.value === null) return null;

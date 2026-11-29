@@ -20,13 +20,24 @@ import type { EChartsOption } from "@/shared/ui/chart";
 import { chartMotion, INK, spendDaysOf, TOOLTIP_CSS, type SpendDay } from "./spend";
 
 /** The five depths of the accent: 20, 40, 60, 80 and 100 % of `--accent`. */
-const STEP_COLORS = [
+export const HEAT_STEPS = [
   "rgba(205, 245, 100, 0.20)",
   "rgba(205, 245, 100, 0.40)",
   "rgba(205, 245, 100, 0.60)",
   "rgba(205, 245, 100, 0.80)",
   "rgba(205, 245, 100, 1.00)",
-];
+] as const;
+
+/**
+ * A day with nothing to heat is a cell, not a hole.
+ *
+ * The heatmap used to paint zero and unmeasured days transparent, which meant
+ * the calendar only showed the weeks that had data - November appeared at the
+ * right end of a year-wide grid, and the panel read as a broken chart. The
+ * quiet fill keeps every day of the window a cell, visibly present and visibly
+ * quieter than any active one.
+ */
+export const EMPTY_FILL = "rgba(255, 255, 255, 0.06)";
 
 /** The gap between cells: the panel's own fill, so a year reads as a grid. */
 const CELL_BORDER = INK.panel;
@@ -101,14 +112,35 @@ function heatSteps(values: readonly number[]): number[] {
   return [quantile(20), quantile(40), quantile(60), quantile(80), sorted[sorted.length - 1]];
 }
 
-/** The step color for a value; zero and null stay empty, exactly as `colorForValue`. */
+/** The step color for a value; zero and null keep the quiet empty cell. */
 function colorFor(value: number, steps: readonly number[]): string {
-  if (!Number.isFinite(value) || value <= 0) return "rgba(0, 0, 0, 0)";
-  if (value <= steps[0]) return STEP_COLORS[0];
-  if (value <= steps[1]) return STEP_COLORS[1];
-  if (value <= steps[2]) return STEP_COLORS[2];
-  if (value <= steps[3]) return STEP_COLORS[3];
-  return STEP_COLORS[4];
+  if (!Number.isFinite(value) || value <= 0) return EMPTY_FILL;
+  if (value <= steps[0]) return HEAT_STEPS[0];
+  if (value <= steps[1]) return HEAT_STEPS[1];
+  if (value <= steps[2]) return HEAT_STEPS[2];
+  if (value <= steps[3]) return HEAT_STEPS[3];
+  return HEAT_STEPS[4];
+}
+
+/** The most days one calendar may draw: a year and its leader week, plus slack. */
+const MAX_CELLS = 400;
+
+/**
+ * Every date from `from` to `to`, inclusive, as `YYYY-MM-DD`.
+ *
+ * The grid is the window, not the data: a day the payload never mentioned is
+ * still a day of the year and still a cell. An unreadable or inverted range
+ * yields nothing, and a runaway one is capped rather than trusted.
+ */
+function dateRangeOf(from: string, to: string): string[] {
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return [];
+  const dates: string[] = [];
+  for (let stamp = start; stamp <= end && dates.length < MAX_CELLS; stamp += 86_400_000) {
+    dates.push(new Date(stamp).toISOString().slice(0, 10));
+  }
+  return dates;
 }
 
 /** The day's record, with the spend parts merged in (the legacy merge). */
@@ -203,11 +235,37 @@ export function monthNames(locale: string): string[] {
   );
 }
 
-/** One week column, in px: big enough that 53 of them plus the weekday column fit a phone. */
-const DEFAULT_CELL_SIZE = 12;
+/** One week column, in px, when nothing measured the box. */
+const DEFAULT_CELL_SIZE = 9;
 
 /** The month row's size where there is room for all twelve names. */
 export const DEFAULT_MONTH_LABEL_PX = 10;
+
+/**
+ * How the calendar is laid out inside its box, measured by the component.
+ *
+ * The model owns the geometry's *meaning* (square cells, a stepped month row),
+ * the component owns the measurement: jsdom has no layout, and a builder that
+ * guessed at the panel's width would be wrong in both places.
+ */
+export interface ActivityGeometry {
+  /** Cell edge in px - square by construction, ~9 at 1440 and ~5 at 390. */
+  cellSize: number;
+  /** Draw every `monthStep`-th month name, so neighbours never collide. */
+  monthStep: number;
+  /** The grid's top offset: clears the month row, centres what is left. */
+  top: number;
+  /** The month row's font size, in px. */
+  monthLabelSize: number;
+}
+
+/** The geometry a caller that measures nothing gets (tests, first paint). */
+export const DEFAULT_GEOMETRY: ActivityGeometry = {
+  cellSize: DEFAULT_CELL_SIZE,
+  monthStep: 1,
+  top: 26,
+  monthLabelSize: DEFAULT_MONTH_LABEL_PX,
+};
 
 /**
  * The calendar option over the activity days.
@@ -222,8 +280,7 @@ export function toActivityOption(
   texts: ActivityTexts,
   locale: string,
   reducedMotion = false,
-  /** The month row's font size, in px. See the `calendar` note in the body. */
-  monthLabelSize = DEFAULT_MONTH_LABEL_PX,
+  geometry: ActivityGeometry = DEFAULT_GEOMETRY,
 ): EChartsOption | null {
   if (activity === null || typeof activity !== "object") return null;
   const block = activity as Record<string, unknown>;
@@ -300,16 +357,21 @@ export function toActivityOption(
     return `<div style="display:flex;justify-content:space-between;gap:14px;font-weight:600">${day.date}<span>${head}</span></div><div style="display:grid;grid-template-columns:auto auto;gap:2px 10px;font-size:11px">${cells}</div>`;
   };
 
-  // A cell exists for every day the payload named, zero and null included:
-  // those keep the empty fill, but the day keeps its tooltip - a day with a
-  // record is not the same as a day the calendar never heard of.
-  const data = inRange.map((day) => {
-    const value = valueOf(day);
-    return {
-      value: [day.date, value ?? 0],
-      day,
+  // A cell exists for **every day of the declared window**, not only for the
+  // days the payload mentioned: a quiet day is a cell with the empty fill, and
+  // a day the payload never named is the same quiet cell without a tooltip.
+  // The range is the block's own window, never the extent of the points it
+  // carries - a sparse payload must not shrink the year to a fortnight.
+  const byDate = new Map(inRange.map((day) => [day.date, day] as const));
+  const data = dateRangeOf(from, to).map((date) => {
+    const day = byDate.get(date);
+    const value = day === undefined ? null : valueOf(day);
+    const cell: { value: [string, number]; day?: ActivityDay; itemStyle: { color: string } } = {
+      value: [date, value ?? 0],
       itemStyle: { color: colorFor(value ?? 0, steps) },
     };
+    if (day !== undefined) cell.day = day;
+    return cell;
   });
 
   return {
@@ -327,6 +389,9 @@ export function toActivityOption(
       },
     },
     calendar: {
+      // The year the block declares, not the span of the days it carried: a
+      // payload with 78 active days still draws fifty-odd week columns, and
+      // every other day of that window is a quiet cell (see `dateRangeOf`).
       range: [from, to],
       // The grid is laid out from the panel's left edge, one 12 px cell per
       // week: a year is 53 cells, so the box has to end inside the panel or
@@ -336,8 +401,8 @@ export function toActivityOption(
       // label inside the panel. `top: 26` clears the month row.
       left: 34,
       right: 8,
-      top: 26,
-      cellSize: DEFAULT_CELL_SIZE,
+      top: geometry.top,
+      cellSize: geometry.cellSize,
       splitLine: { show: false },
       itemStyle: { color: "rgba(0, 0, 0, 0)", borderColor: CELL_BORDER, borderWidth: 1 },
       // The border in the page's own background color is the gap the legacy
@@ -356,9 +421,9 @@ export function toActivityOption(
       // size cannot change the column spacing either - so the label is sized to
       // the space it actually gets, by the component (`monthFontSize`).
       monthLabel: {
-        nameMap: monthNames(locale),
+        nameMap: monthNames(locale).map((name, index) => (index % geometry.monthStep === 0 ? name : "")),
         color: INK.axisLabel,
-        fontSize: monthLabelSize,
+        fontSize: geometry.monthLabelSize,
         margin: 3,
       },
       yearLabel: { show: false },

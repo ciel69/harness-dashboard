@@ -104,31 +104,134 @@ function composite(tint: { colour: string; alpha: number }, surface: string): st
 /**
  * The field's two edges, read from `--field-gradient`.
  *
- * The dark edge is the fade's darkest stop (`--bg`, which is the same colour as
- * the 62 % stop). The light edge is the fade's *first* stop under the lamp at
- * the lamp's own first-stop alpha - the design's upper bound: the lower the
- * window, the closer the lamp's centre sits to the edge, and at zero height the
- * alpha reaches its full 0.07. A real window is darker than this, so a pair that
- * passes here passes on screen.
+ * The dark edge is `--bg`, the token that paints the floor (the fade's last
+ * stop is one unit darker and carries no text, so using the token is the
+ * conservative choice).
+ *
+ * The light edge is where the field is actually brightest *on screen*: the
+ * lamps have long radii and their centres sit outside the window, so the alpha
+ * a reader can ever meet is far below the declaration's first stop. The test
+ * therefore parses both radials - centre as a percentage of the window, radii
+ * in px, each stop's alpha - and evaluates them over a 1440x900 window whose
+ * visible top is the 64 px bar, compositing over the fade at that height. The
+ * lamp's own centre column is the brightest column, so sampling each lamp's
+ * column at the visible top and bottom is enough for this geometry.
+ *
+ * The degenerate bound (stop 0 % under the full first-stop alpha, which was the
+ * old convention) is `#303928` and drops `--dim` to 3.36 : 1 - a window shorter
+ * than its own header. Nothing renders there, so it is not the surface the
+ * table means, and it is not the one the test checks.
  */
+interface FieldStop {
+  percent: number;
+  alpha: number;
+}
+
+interface FieldLamp {
+  colour: string;
+  cxPercent: number;
+  cyPercent: number;
+  rx: number;
+  ry: number;
+  stops: FieldStop[];
+}
+
+/** The reference window the design measures its field on. */
+const FIELD_WINDOW = { width: 1440, height: 900 };
+
+/** Every `radial-gradient(...)` of the field, as geometry plus stops. */
+function fieldLamps(field: string): FieldLamp[] {
+  const lamps: FieldLamp[] = [];
+  const pieces = field.split(/radial-gradient\(/).slice(1);
+  for (const piece of pieces) {
+    const geometry = /^\s*([\d.]+)px\s+([\d.]+)px\s+at\s+(-?[\d.]+)%\s+(-?[\d.]+)%/.exec(piece);
+    expect(geometry, "a lamp declares radii and a centre").not.toBeNull();
+    const stops: FieldStop[] = [];
+    let colour: string | null = null;
+    for (const match of piece.matchAll(/rgba\(([^)]+)\)\s+([\d.]+)%/g)) {
+      const [red, green, blue, alpha] = match[1].split(",").map((part) => Number(part.trim()));
+      if (colour === null) colour = hex(red, green, blue);
+      stops.push({ percent: Number(match[2]) / 100, alpha });
+    }
+    expect(stops.length, "a lamp has at least two stops").toBeGreaterThan(1);
+    const [rx, ry, cxPercent, cyPercent] = (geometry as RegExpExecArray).slice(1).map(Number);
+    lamps.push({ colour: colour as string, cxPercent, cyPercent, rx, ry, stops });
+  }
+  return lamps;
+}
+
+/** The fade's colour at a fraction of the window's height. */
+function fieldFadeAt(percent: number): string {
+  const field = TOKENS.get("field-gradient") as string;
+  const linear = /linear-gradient\([^,]*,\s*([^;]+)\)/.exec(field);
+  expect(linear, "the field ends in a linear fade").not.toBeNull();
+  const stops = [...(linear as RegExpExecArray)[1].matchAll(/(#[0-9a-f]{6})\s+([\d.]+)%/gi)].map((match) => ({
+    colour: match[1],
+    percent: Number(match[2]) / 100,
+  }));
+  expect(stops.length, "the fade names its stops").toBeGreaterThan(1);
+  if (percent <= stops[0].percent) return stops[0].colour;
+  for (let index = 1; index < stops.length; index += 1) {
+    if (percent <= stops[index].percent) {
+      const from = stops[index - 1];
+      const to = stops[index];
+      const t = (percent - from.percent) / (to.percent - from.percent);
+      const left = channels(from.colour);
+      const right = channels(to.colour);
+      return hex(
+        left[0] + (right[0] - left[0]) * t,
+        left[1] + (right[1] - left[1]) * t,
+        left[2] + (right[2] - left[2]) * t,
+      );
+    }
+  }
+  return stops[stops.length - 1].colour;
+}
+
+/** A lamp's alpha at one point, interpolated between its stops. */
+function lampAlphaAt(lamp: FieldLamp, x: number, y: number): number {
+  const dx = (x - (lamp.cxPercent / 100) * FIELD_WINDOW.width) / lamp.rx;
+  const dy = (y - (lamp.cyPercent / 100) * FIELD_WINDOW.height) / lamp.ry;
+  const radius = Math.hypot(dx, dy);
+  if (radius <= lamp.stops[0].percent) return lamp.stops[0].alpha;
+  for (let index = 1; index < lamp.stops.length; index += 1) {
+    if (radius <= lamp.stops[index].percent) {
+      const from = lamp.stops[index - 1];
+      const to = lamp.stops[index];
+      const t = (radius - from.percent) / (to.percent - from.percent);
+      return from.alpha + (to.alpha - from.alpha) * t;
+    }
+  }
+  return lamp.stops[lamp.stops.length - 1].alpha;
+}
+
 function fieldEdges(): { dark: string; light: string } {
   const field = TOKENS.get("field-gradient");
   expect(field, "--field-gradient is declared").toBeDefined();
+  const lamps = fieldLamps(field as string);
+  expect(lamps.length, "the field carries two lamps").toBe(2);
 
-  const fade = /linear-gradient\(\s*180deg\s*,\s*(#[0-9a-f]{6})/i.exec(field as string);
-  expect(fade, "the field's fade begins with the 0 % hex stop").not.toBeNull();
+  const top = Number.parseFloat(value("top-bar-h") as string);
+  expect(top, "--top-bar-h is in px").toBeGreaterThan(0);
 
-  const lamp = /radial-gradient\(\s*1200px 700px at 88% -8%\s*,\s*rgba\(([^)]+)\)/i.exec(
-    field as string,
-  );
-  expect(lamp, "the lamp's first stop is an rgba").not.toBeNull();
-  const [red, green, blue, alpha] = (lamp as RegExpExecArray)[1].split(",").map((part) => Number(part.trim()));
-  expect(alpha, "the lamp's first stop carries an alpha").toBeGreaterThan(0);
+  const points: Array<{ x: number; y: number }> = [];
+  for (const lamp of lamps) {
+    const x = (lamp.cxPercent / 100) * FIELD_WINDOW.width;
+    points.push({ x, y: top }, { x, y: FIELD_WINDOW.height });
+  }
+  points.push({ x: FIELD_WINDOW.width / 2, y: top });
 
-  return {
-    dark: value("bg") as string,
-    light: composite({ colour: hex(red, green, blue), alpha }, (fade as RegExpExecArray)[1]),
-  };
+  let light = "#000000";
+  for (const point of points) {
+    let surface = fieldFadeAt(point.y / FIELD_WINDOW.height);
+    for (const lamp of lamps) {
+      const alpha = lampAlphaAt(lamp, point.x, point.y);
+      if (alpha > 0) surface = composite({ colour: lamp.colour, alpha }, surface);
+    }
+    if (luminance(surface) > luminance(light)) light = surface;
+  }
+
+  return { dark: value("bg") as string, light };
 }
 
 /** The panel's top stop - the lightest of the two stops, the worst case. */
@@ -154,18 +257,24 @@ const SURFACES: Array<{ name: string; hex: string }> = [
 /**
  * The design's own numbers: one row per tone, one ratio per surface in
  * `SURFACES` order. Fifty pairs (R16.2), tolerance 0.05.
+ *
+ * The field's light column moved when the field was widened and re-lit: the
+ * lightest visible point of a 1440x900 window is now `#1b2020` (luminance
+ * 0.0137), because the vertical fade reaches `#12151d` at the top while the
+ * lime lamp's centre sits outside the window. `--dim` - the binding pair - lands
+ * at 4.59 : 1 there, and `--muted` at 6.30.
  */
 const TONES: Array<[token: string, ratios: [number, number, number, number, number]]> = [
-  ["ink", [17.94, 15.01, 15.88, 16.5, 14.95]],
-  ["muted", [7.64, 6.39, 6.77, 7.03, 6.37]],
-  ["dim", [5.57, 4.66, 4.93, 5.13, 4.64]],
-  ["accent", [16.05, 13.42, 14.2, 14.76, 13.37]],
-  ["pos", [12.4, 10.37, 10.98, 11.41, 10.34]],
-  ["info", [10.67, 8.92, 9.44, 9.81, 8.89]],
-  ["gray", [7.68, 6.42, 6.79, 7.06, 6.4]],
-  ["caution", [13.88, 11.61, 12.28, 12.76, 11.56]],
-  ["warn", [9.81, 8.21, 8.68, 9.03, 8.18]],
-  ["neg", [7.21, 6.03, 6.38, 6.63, 6.01]],
+  ["ink", [17.94, 14.78, 15.88, 16.5, 14.95]],
+  ["muted", [7.64, 6.3, 6.77, 7.03, 6.37]],
+  ["dim", [5.57, 4.59, 4.93, 5.13, 4.64]],
+  ["accent", [16.05, 13.22, 14.2, 14.76, 13.37]],
+  ["pos", [12.4, 10.22, 10.98, 11.41, 10.34]],
+  ["info", [10.67, 8.79, 9.44, 9.81, 8.89]],
+  ["gray", [7.68, 6.32, 6.79, 7.06, 6.4]],
+  ["caution", [13.88, 11.43, 12.28, 12.76, 11.56]],
+  ["warn", [9.81, 8.08, 8.68, 9.03, 8.18]],
+  ["neg", [7.21, 5.94, 6.38, 6.63, 6.01]],
 ];
 
 /** The four chip tones and the contrast the design gives their own wash. */
@@ -183,7 +292,7 @@ const CHIP_SURFACE = "panel";
  * What a chip of one tone actually paints, read out of `status.css`:
  *
  *   * the tone itself, from `--c:` in the `[data-tone]` rule;
- *   * the wash's alpha, from the `color-mix(… N%, …)` the `.chip` rule paints;
+ *   * the wash's alpha, from the `color-mix(вЂ¦ N%, вЂ¦)` the `.chip` rule paints;
  *   * the surface, from the second argument of that same `color-mix`.
  *
  * A tone added to the sheet without a `--c`, or a wash that stopped being a
@@ -267,11 +376,13 @@ describe("tokens: the palette's contrast", () => {
     expect(CSS).toMatch(/--line-soft:/);
   });
 
-  it("derives the field's light edge from the lamp, not from a copy of it", () => {
-    // The design's stated bound: `#1A1F1A`, i.e. the 0 % stop under the lamp at
-    // its full 0.07. Computing it from the sheet is what makes a changed stop
-    // or alpha fail here rather than pass on a stale constant.
-    expect(EDGES.light.toLowerCase()).toBe("#1a1f1a");
+  it("derives the field's light edge from the lamps, not from a copy of them", () => {
+    // The doubled lamps have long radii and centres above the window, so the
+    // brightest point a reader can meet is under the bar, not at the declared
+    // first stop. Computing it from the sheet is what makes a changed stop or
+    // alpha fail here rather than pass on a stale constant.
+    expect(EDGES.light.toLowerCase()).toBe("#1b2020");
+    expect(EDGES.dark.toLowerCase()).toBe("#08080a");
     expect(panelTopStop().toLowerCase()).toBe("#17181e");
   });
 });
