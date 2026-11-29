@@ -46,6 +46,11 @@ from harness.app.realtime import live_protocol
 # The design's poll periods, deadlines and pool sizes.
 POLL_SECONDS = 0.05
 IDLE_POLL_SECONDS = 1.0
+
+# How long a fingerprint may be reused before the label is read again. The loop
+# runs at POLL_SECONDS; a disk fingerprint is a directory walk, and walking it
+# 20 times a second is the core this constant exists to stop burning.
+FINGERPRINT_SECONDS = 2.0
 FAST_WORKERS = 3
 SLOW_WORKERS = 1
 FAST_DEADLINE = 30.0
@@ -79,8 +84,9 @@ class Scheduler:
     """
 
     def __init__(self, registry, reads, store, hub, *, clock, poll=POLL_SECONDS,
-                 idle_poll=IDLE_POLL_SECONDS, fast_workers=FAST_WORKERS,
-                 slow_workers=SLOW_WORKERS, now=None, context_of=None):
+                 idle_poll=IDLE_POLL_SECONDS, fingerprint_every=FINGERPRINT_SECONDS,
+                 fast_workers=FAST_WORKERS, slow_workers=SLOW_WORKERS, now=None,
+                 context_of=None):
         self.registry = registry
         self.reads = reads
         self.store = store
@@ -88,6 +94,10 @@ class Scheduler:
         self.clock = clock
         self.poll = poll
         self.idle_poll = idle_poll
+        # A label's fingerprint is a disk walk; one is reused for this long.
+        # The price of that reuse is the freshness bound: a changed file is
+        # picked up within `fingerprint_every`, not within one poll.
+        self.fingerprint_every = fingerprint_every
         self.fast_workers = fast_workers
         self.slow_workers = slow_workers
         self._now = now or time.monotonic
@@ -95,6 +105,9 @@ class Scheduler:
         self._lock = threading.Lock()
         self._state = {}
         self._inflight = {}
+        # `label -> (fingerprint, at_monotonic)`, read and written by `tick()`
+        # only - that is the one `block-scheduler` thread - so it needs no lock.
+        self._fingerprinted = {}
         self._stop = threading.Event()
         self._thread = None
         self._pools = None
@@ -174,12 +187,24 @@ class Scheduler:
         return [one for one in self.registry.ids() if one in ids]
 
     def _fingerprint(self, descriptor, seen):
-        """The block's fingerprint: one value per `needs` label, cached for the pass."""
+        """The block's fingerprint: one value per `needs` label, reused for a while.
+
+        `seen` dedupes within one pass; `_fingerprinted` dedupes across passes,
+        so a label is computed once per `fingerprint_every` seconds however many
+        blocks want it and however often the loop spins. `probes` counts real
+        computations only, never a reuse.
+        """
         parts = []
+        at = self._now()
         for label in getattr(descriptor, "needs", ()):
             if label not in seen:
-                seen[label] = self.reads.fingerprint(label)
-                self.probes += 1
+                cached = self._fingerprinted.get(label)
+                if cached is not None and at - cached[1] < self.fingerprint_every:
+                    seen[label] = cached[0]
+                else:
+                    seen[label] = self.reads.fingerprint(label)
+                    self._fingerprinted[label] = (seen[label], at)
+                    self.probes += 1
             parts.append(seen[label])
         return tuple(parts)
 

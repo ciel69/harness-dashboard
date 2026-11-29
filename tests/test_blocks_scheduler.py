@@ -5,7 +5,7 @@
 
     py -3 tests/test_blocks_scheduler.py
 
-Five behaviours, one test each. `tick()` is synchronous and thread-free on
+Six behaviours, one test each. `tick()` is synchronous and thread-free on
 purpose (`start()` is a thread around it), so every case drives a pass by hand
 and no test sleeps for a poll interval.
 
@@ -18,7 +18,9 @@ and no test sleeps for a poll interval.
 4. **the retry ladder** - a failed build is reported once and retried at
    15/30/60/120 s, or at once on a fingerprint change (requirement 3.8);
 5. **a clock bucket is not a frame** - a minute moving over unchanged files is a
-   rebuild and zero frames (requirements 3.4, 9.4).
+   rebuild and zero frames (requirements 3.4, 9.4);
+6. **a fingerprint is cached** - a label is read once per `fingerprint_every`
+   seconds, not once per pass (the CPU half of requirement 9.4).
 
 The doubles are the design's: the registry is a stub with `get/ids/warm_ids`,
 the reads answer `fingerprint(label)`, the hub counts sessions and records every
@@ -132,7 +134,7 @@ def scheduler_for(descriptors, reads, hub=None, at=NOW, now=None, warm=()):
     store = BlockStore()
     clock = lambda: at  # noqa: E731 - one fixed instant, a test moves it by hand
     sched = Scheduler(Registry(descriptors, warm=warm), reads, store, hub,
-                      clock=clock, now=now or (lambda: 0.0))
+                      clock=clock, now=now or (lambda: 0.0), fingerprint_every=0.0)
     sched._pools = (ThreadPoolExecutor(1), ThreadPoolExecutor(1))
     sched._owned = sched._pools
     return sched, store, hub
@@ -330,6 +332,57 @@ class BucketTests(unittest.TestCase):
         sched.tick()
         self.assertTrue(settle(lambda: len(calls) == 3), "the day did not rebuild")
         self.assertEqual(len(hub.published), 1)
+
+
+class FingerprintCacheTests(unittest.TestCase):
+    """6. A label's fingerprint is read once per `fingerprint_every`, not per pass."""
+
+    def test_a_fingerprint_is_reused_until_the_interval_passes(self):
+        """N passes inside the interval read each label once; past it, once more.
+
+        Deterministic and free of sleeping: `now` is a cell the test moves, and
+        `tick()` is driven by hand, so "one second later" costs nothing.
+        """
+        reads = Reads(ledger=(1, 1), rules=(1, 1))
+        now = {"at": 100.0}
+        calls = []
+
+        def collector(context):
+            calls.append(now["at"])
+            return Result({"n": len(calls)})
+
+        descriptor = Descriptor("b.a", collector, needs=("ledger", "rules"))
+        hub = HubStub()
+        sched = Scheduler(Registry([descriptor]), reads, BlockStore(), hub,
+                          clock=lambda: NOW, now=lambda: now["at"],
+                          fingerprint_every=2.0)
+        sched._pools = (ThreadPoolExecutor(1), ThreadPoolExecutor(1))
+
+        sched.tick()
+        self.assertTrue(settle(lambda: len(calls) == 1), "the first build never ran")
+        now["at"] += 0.5
+        sched.tick()
+        sched.tick()
+        self.assertEqual(reads.probes, 2, "a label was read again inside the interval")
+        self.assertEqual(sched.probes, 2)
+        self.assertEqual(len(calls), 1, "an unchanged fingerprint rebuilt the block")
+
+        now["at"] += 2.0                        # past the interval: read once more
+        sched.tick()
+        self.assertEqual(reads.probes, 4, "the interval did not re-read the labels")
+        self.assertEqual(len(calls), 1, "the same value rebuilt the block")
+
+        reads.fingerprints["ledger"] = (2, 20)
+        now["at"] += 0.5
+        sched.tick()                            # inside the interval: still cached
+        self.assertEqual(reads.probes, 4, "a change was seen before the interval")
+        self.assertEqual(len(calls), 1, "a cached fingerprint rebuilt the block")
+        now["at"] += 2.0
+        sched.tick()
+        self.assertEqual(reads.probes, 6)
+        self.assertTrue(settle(lambda: len(calls) == 2),
+                        "a moved fingerprint did not rebuild the block")
+        self.assertEqual(sched.built, ["b.a", "b.a"])
 
 
 if __name__ == "__main__":
