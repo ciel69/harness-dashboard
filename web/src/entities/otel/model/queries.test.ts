@@ -179,19 +179,24 @@ describe("retriesInWindowQuery", () => {
 });
 
 describe("sessionsInWindowQuery", () => {
-  it("counts the series that were not there at the window's start", () => {
+  it("counts the series that were not there at the window's start, by set difference", () => {
     // The session counter is one series per session, created at `1` and never
     // incremented, and the producer drops the series when the session ends:
     // `increase` answers 0 always, and a difference of totals nets the sessions
     // that ended against the ones that began (measured: 48 against 102).
+    //
+    // `unless` and not `-`: vector arithmetic drops a label set with no partner
+    // on either side (a group with no series at the start vanished; measured
+    // 2026-11-29: 15 against 20) and goes negative on a lookback edge (`-1`,
+    // measured twice). A set operation cannot do either.
     expect(sessionsInWindowQuery(fixture, WINDOW)).toBe(
-      "count(count_over_time(fixture_sessions_total[21600s])) - count(fixture_sessions_total offset 21600s)",
+      "count(count_over_time(fixture_sessions_total[21600s]) unless fixture_sessions_total offset 21600s) or vector(0)",
     );
   });
 
   it("splits by the measured label when the counter carries it", () => {
     expect(sessionsInWindowQuery(splittable, WINDOW, SESSION_SPLIT_LABEL)).toBe(
-      "count by (is_subagent) (count_over_time(fixture_sessions_total[21600s])) - count by (is_subagent) (fixture_sessions_total offset 21600s)",
+      "count by (is_subagent) (count_over_time(fixture_sessions_total[21600s]) unless fixture_sessions_total offset 21600s) or (count by (is_subagent) (count_over_time(fixture_sessions_total[21600s])) * 0)",
     );
   });
 
@@ -200,12 +205,47 @@ describe("sessionsInWindowQuery", () => {
     // split would select no series, and a panel of one empty row is not a
     // reading.
     expect(sessionsInWindowQuery(fixture, WINDOW, SESSION_SPLIT_LABEL)).toBe(
-      "count(count_over_time(fixture_sessions_total[21600s])) - count(fixture_sessions_total offset 21600s)",
+      "count(count_over_time(fixture_sessions_total[21600s]) unless fixture_sessions_total offset 21600s) or vector(0)",
     );
   });
 
   it("never leans on `increase`, which a non-growing counter answers with zero", () => {
     expect(sessionsInWindowQuery(splittable, WINDOW, SESSION_SPLIT_LABEL)).not.toContain("increase");
+  });
+
+  it("never subtracts two vectors, so no row can go negative or vanish", () => {
+    // The gate's defect, 2026-11-29: `count by (…) (…) - count by (…) (… offset …)`
+    // is vector arithmetic. A group absent at the start was dropped (15 against
+    // 20), a window with nothing alive at its start answered an empty vector
+    // over 70 sessions, and a lookback edge produced a printed `-1`.
+    for (const map of [fixture, splittable, renamed]) {
+      for (const query of [
+        sessionsInWindowQuery(map, WINDOW),
+        sessionsInWindowQuery(map, WINDOW, SESSION_SPLIT_LABEL),
+      ]) {
+        expect(query).not.toBeNull();
+        expect(query).toContain("unless");
+        expect(query).not.toContain(" - ");
+        // The only arithmetic left is the zero fill, and it multiplies by 0.
+        expect(query).not.toMatch(/\)\s*-\s*count/);
+      }
+    }
+  });
+
+  it("makes a genuine zero a value, labelled per split group and never phantom", () => {
+    // An aggregation over an empty set returns nothing and the panel prints
+    // «стек не отдал счётчик сессий», so the count is filled with a zero. The
+    // plain total ends in `or vector(0)`; `count(...)` and `vector(0)` are both
+    // unlabelled, so `or` matches them exactly and no second series appears.
+    expect(sessionsInWindowQuery(fixture, WINDOW)).toContain("or vector(0)");
+    // A `by (…)`-aggregation with `or vector(0)` would keep the labelled rows
+    // AND an unlabelled one - a phantom «без метки 0» row. The split is filled
+    // from the labels the window itself carries instead, each with its own
+    // label and value 0.
+    const split = sessionsInWindowQuery(splittable, WINDOW, SESSION_SPLIT_LABEL) ?? "";
+    expect(split).not.toContain("vector(0)");
+    expect(split).toContain(`count by (${SESSION_SPLIT_LABEL}) (count_over_time(`);
+    expect(split).toContain(") * 0)");
   });
 
   it("is null when the catalog has no session counter", () => {
@@ -346,10 +386,32 @@ describe("hard rules over every builder", () => {
     },
   };
 
-  it("never contains vector(0) or or on()", () => {
+  /** The session count's two shapes: the one builder allowed to fill a zero. */
+  function sessionQueries(map: SeriesMap): string[] {
+    return [
+      sessionsInWindowQuery(map, WINDOW),
+      sessionsInWindowQuery(map, WINDOW, SESSION_SPLIT_LABEL),
+    ].filter((query): query is string => query !== null);
+  }
+
+  it("fills a gap with a zero only where a zero is a measurement (R7.2, R8.5)", () => {
+    // R7.2: a zero over a money panel would say "you spent nothing" where the
+    // stack said "no data". The session count is the single exception - it
+    // counts events, so `0` is an answer and an empty vector would be printed
+    // as a sentence about the stack over a window where nothing merely started.
+    for (const map of [fixture, renamed, listable]) {
+      const sessions = sessionQueries(map);
+      for (const query of allQueries(map)) {
+        if (sessions.includes(query)) continue;
+        expect(query).not.toContain("vector(0)");
+      }
+    }
+    expect(sessionsInWindowQuery(fixture, WINDOW)).toContain("or vector(0)");
+  });
+
+  it("never contains `or on()`", () => {
     for (const map of [fixture, renamed, listable]) {
       for (const query of allQueries(map)) {
-        expect(query).not.toContain("vector(0)");
         expect(query).not.toContain("or on()");
       }
     }

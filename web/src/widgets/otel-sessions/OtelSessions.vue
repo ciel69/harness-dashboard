@@ -13,12 +13,14 @@
 
     * the measurement counts the series that **were not there at the window's
       start** (`sessionsInWindowQuery`:
-      `count(count_over_time(c[6h])) - count(c offset 6h)`), asked once, at the
+      `count(count_over_time(c[6h]) unless c offset 6h)`), asked once, at the
       window's own end - an instant answer, a number, no time axis. `increase`
       cannot answer it: this counter is created at `1` and never grows, and the
       producer drops the series when the session ends, so a difference of totals
       nets finished sessions against new ones (measured 2026-11-29: 48 against
-      102);
+      102). `unless` and not `-`: vector arithmetic drops a split group with no
+      series at the start and goes negative on a lookback edge (measured: 15
+      against 20, an empty vector against 70, and a printed `-1`);
     * the split is the one the measured catalog actually carries on this
       counter, `is_subagent` (main vs subagent sessions). The old switch
       offered `agent`, `model` and `runtime`: the first two are not labels of
@@ -29,9 +31,13 @@
       gone, and the split that exists is printed under the figure.
 
   Zero is a legitimate answer and is printed as `0`: «за окно не началось ни
-  одной сессии» is a measurement. The empty sentence is reserved for an answer
-  that carried no series at all (`useRangeQuery`'s `zerosAreData` keeps the
-  zero, `obs.sessions.empty` covers the silence).
+  одной сессии» is a measurement. That is why the expression itself ends in a
+  zero fill (`or vector(0)` for the total, a labelled `* 0` for the split): an
+  aggregation over an empty set would otherwise hand the panel nothing to draw,
+  and the panel would print the «стек не отдал счётчик» sentence over a window
+  in which nothing merely started. `useRangeQuery`'s `zerosAreData` keeps that
+  zero; `obs.sessions.empty` is left for an answer that carried no series at
+  all, which now means the counter itself has nothing to say.
 
   Motion: none of its own. The number is data the reader came for, and there is
   no entrance to animate - a poll that re-renders a figure must not make it

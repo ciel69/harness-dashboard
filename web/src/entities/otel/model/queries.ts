@@ -6,9 +6,13 @@
 //     literal (R6.4) - `name()` is the only road to one;
 //   * a histogram is stored *without* its unit suffix, so `_bucket` is appended
 //     at build time and never stored (R6.3, `series-map.json` `$comment`);
-//   * no builder ever emits `vector(0)` or `or on()` (R7.2). Filling a gap with
-//     a zero would turn "no data" into "you spent nothing", which is a lie
-//     about money; the gap stays a gap and the view says "no data".
+//   * no builder fills a gap with a zero *about money* (R7.2), and none uses
+//     `or on()`. Filling a missing price with a zero would turn "no data" into
+//     "you spent nothing", which is a lie; that gap stays a gap and the view
+//     says "no data". The one exception is the session count, where `0` is a
+//     measured number of events and an empty answer would be printed as a
+//     sentence about the stack instead of the window - see
+//     `sessionsInWindowQuery`.
 //
 // A builder that cannot be expressed returns `null` rather than a query that
 // would fail or mislead - `absent-by-design` TTFT, a sessions dimension with no
@@ -72,27 +76,69 @@ export const SESSION_SPLIT_LABEL = "is_subagent";
 /**
  * R8.5: how many sessions **started** over the window, optionally split.
  *
- * **Not `increase`, and not a difference of totals.** The session counter is
- * written as one series per session, created at `1` and never incremented, and
- * the producer stops exposing a series once the session is over. Measured on the
- * live stack 2026-11-29 (six-hour window): `increase(…[21600s])` answered `0`
- * in every point, because nothing ever grows; `sum(c) - sum(c offset 6h)`
- * answered 48 while 102 sessions had started, because it nets every session
- * that ended during the window against the ones that began. What is wanted is
- * "series that were not there at the window's start":
+ * **Not `increase`, not a difference of totals, and not arithmetic at all.**
+ * The session counter is written as one series per session, created at `1` and
+ * never incremented, and the producer stops exposing a series once the session
+ * is over. Measured on the live stack 2026-11-29 (six-hour window):
+ * `increase(…[21600s])` answered `0` in every point, because nothing ever
+ * grows; `sum(c) - sum(c offset 6h)` answered 48 while 102 sessions had
+ * started, because it nets every session that ended during the window against
+ * the ones that began. What is wanted is "series that were not there at the
+ * window's start":
  *
- *     count by (…)(count_over_time(counter[<window>])) - count by (…)(counter offset <window>)
+ *     count(count_over_time(counter[<window>]) unless counter offset <window>)
  *
- * whose answer on the same window is 103 (72 main + 31 subagent) - the number
- * the session list derives client-side from the same series. A session alive at
- * the window's start is counted in both terms and cancels; one that started and
- * ended inside the window is counted once. The instant that is asked is the
+ * `unless` is a set operation: it keeps exactly the left-hand series whose
+ * label set has no partner on the right. A series that appeared inside the
+ * window and was not there at its start survives; one present in both terms is
+ * dropped; nothing is subtracted, so no answer can go negative and no group
+ * can disappear for want of a partner. The instant that is asked is the
  * window's `end`, not the stack's `now`.
  *
- * A split value with no series at the window's start has nothing to subtract, so
- * Prometheus drops the group and its count reads too high by the group's size.
- * That is the honest direction of the error (the group really did start inside
- * the window) and it is reported, not hidden.
+ * **`count_over_time` is the left side, not the bare counter.** The bare
+ * `counter` selects what is alive at the instant it is asked - measured 76
+ * series on the live stack - so every session that started *and ended* inside
+ * the window would be missing from the answer. `count_over_time(counter[W])`
+ * selects every series with at least one sample in the window (133 measured on
+ * the same stack); its value is a sample count no one reads - only the label
+ * set feeds the `unless`. That is why the answer was 107 there (133 present in
+ * the window, 26 already alive at its start), the number the session list
+ * derives from the same series.
+ *
+ * **Why the subtraction that this replaced is gone (measured 2026-11-29).**
+ * `count by (…)(…) - count by (…)(… offset …)` is vector-to-vector arithmetic,
+ * and Prometheus drops label sets with no partner on either side:
+ *
+ *   * at a window whose start had no live session - routine for a 24 h or 7 d
+ *     window - the whole expression answered an empty vector over the 70
+ *     sessions that had started in it, and the panel printed «стек не отдал
+ *     счётчик сессий за 6 ч»;
+ *   * a split group with no series at the start vanished: one measured window
+ *     answered 15 where 20 sessions had started, and its split summed to 13 -
+ *     the projection of that error reads too **low**, not high (this comment
+ *     said the opposite before the gate caught it);
+ *   * a series whose last sample fell inside the `offset` instant's five-minute
+ *     lookback but before the window subtracted one that the window never
+ *     counted: `-1` was measured twice, printed as «-1 sessions».
+ *
+ * **Zero is a value on this panel, and the expression says so.** An
+ * aggregation over an empty set returns nothing, which the view prints as "the
+ * counter was not returned" over a window in which merely nothing started. The
+ * plain total therefore ends in `or vector(0)` - the only zero this module
+ * ever emits, because this is a count of events and «no session started» is a
+ * measurement (R8.5), not a missing price. The zero cannot pollute anything:
+ * `count(...)` is unlabelled, `vector(0)` is unlabelled, so `or` matches them
+ * exactly and adds the zero only when the answer is empty.
+ *
+ * The split needs its own handling, because `or vector(0)` next to a
+ * `by (…)`-aggregation carries no label: it matches no group, so the view
+ * would render a phantom «без метки 0» row beside the real ones (and the total,
+ * which adds the rows up, would grow a row nobody counted). The split instead
+ * is filled from the split values the window itself carries -
+ * `count by (…) (count_over_time(…[W])) * 0` - so every zero arrives with its
+ * own label, a group with sessions but no new ones prints `0` instead of
+ * vanishing, and a window with no session series at all still answers an empty
+ * vector, which is the honest reading of a counter that has nothing to say.
  *
  * `null` when the catalogue carries no session counter at all
  * (`absent-by-design`), which is the only case in which no question can be
@@ -109,10 +155,10 @@ export function sessionsInWindowQuery(
   if (entry === undefined || entry.name === null) return null;
   const counter = entry.name;
   const by = splitBy !== null && entry.labels.includes(splitBy) ? splitBy : null;
-  const select = by === null ? "count(" : `count by (${by}) (`;
-  const active = `${select}count_over_time(${counter}[${windowSec}s]))`;
-  const aliveAtStart = `${select}${counter} offset ${windowSec}s)`;
-  return `${active} - ${aliveAtStart}`;
+  const inWindow = `count_over_time(${counter}[${windowSec}s])`;
+  const started = `${inWindow} unless ${counter} offset ${windowSec}s`;
+  if (by === null) return `count(${started}) or vector(0)`;
+  return `count by (${by}) (${started}) or (count by (${by}) (${inWindow}) * 0)`;
 }
 
 /**

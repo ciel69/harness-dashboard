@@ -1,8 +1,8 @@
 // What one instant answer about «Сессии» means: a number, and the split under it.
 //
-// The panel asks a *difference of totals* (`sessionsInWindowQuery`), so its
+// The panel asks a *set difference of series* (`sessionsInWindowQuery`), so its
 // answer is an instant vector: one series per split value, each carrying one
-// number - how much the counter grew between the window's start and its end.
+// number - how many sessions started between the window's start and its end.
 // There is no time axis to draw here, and drawing one would be a lie: the
 // session counter does not move between samples (measured 2026-11-29), so every
 // point of a range answer is the same number or zero.

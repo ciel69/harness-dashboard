@@ -1,8 +1,8 @@
 // Owner test for `widgets/otel-sessions` (frontend-vue task 14, R8.5, R7.1, R7.3).
 //
 // The panel answers one question - how many sessions **started** in the window -
-// and the tests below hold the three things that made it print "no data" before
-// the 2026-11-29 correction:
+// and the tests below hold what made it print "no data" before the 2026-11-29
+// correction, plus the three defects the gate then found in the first fix:
 //
 //   * the measurement counts the series that were not there at the window's
 //     start (`sessionsInWindowQuery`), asked once at the window's own end, not
@@ -10,8 +10,13 @@
 //     created at `1`, never incremented, and dropped when the session ends, so
 //     `increase` answered zero and a difference of totals netted 48 against 102
 //     sessions that had started;
-//   * a zero is a count and is printed as `0` (`zerosAreData`) - the empty
-//     sentence belongs to an answer that carried no series at all;
+//   * the count is a **set** difference (`unless`), never vector arithmetic: a
+//     subtract drops a split group with no series at the start (measured 15
+//     against 20), answers an empty vector when nothing was alive at the start
+//     (0 against 70), and printed `-1` on a lookback edge;
+//   * a zero is a count and is printed as `0` (`zerosAreData`, and the zero is
+//     folded into the expression so an empty aggregation does not turn into the
+//     «стек не отдал счётчик» sentence);
 //   * the split is the label the counter carries (`is_subagent`), spelled in the
 //     interface's language, not a switch over labels the counter never had.
 
@@ -129,6 +134,76 @@ describe("OtelSessions: new sessions over the window (R8.5)", () => {
     expect(wrapper.attributes("data-sessions-state")).toBe("ok");
     expect(wrapper.find("[data-sessions-total]").text()).toBe("0");
     expect(wrapper.find(".empty-state").exists()).toBe(false);
+  });
+
+  // The three cases the gate found uncovered on 2026-11-29. All three were
+  // vector arithmetic: a label set with no partner on one side was dropped, and
+  // a lookback edge subtracted below zero. The expression is now a set
+  // operation, so the *answer* cannot carry them; each test pins the shape that
+  // cannot, and the number the panel prints for the answer the stack now gives.
+
+  it("counts a split group that had no series at the window's start", async () => {
+    // Measured 2026-11-29: the subagent group had no series at one window's
+    // start, `count by (…) - count by (…)` dropped it entirely, and the answer
+    // read 15 where the session list showed 20 (its split summed to 13).
+    // `unless` keeps the group; 18 main + 2 subagent is the list's 20.
+    const spy = vi.spyOn(api, "otelQuery").mockResolvedValue(
+      vector(point({ is_subagent: "false" }, "18"), point({ is_subagent: "true" }, "2")),
+    );
+
+    const wrapper = mountSessions();
+    await settle();
+
+    const expr = spy.mock.calls[0]![0];
+    expect(expr).toContain("unless");
+    expect(expr).not.toContain(" - ");
+
+    expect(wrapper.find("[data-sessions-total]").text()).toBe("20");
+    const rows = wrapper.findAll("[data-sessions-split] li");
+    expect(rows.map((row) => row.text())).toEqual(["основные18", "субагенты2"]);
+  });
+
+  it("answers the true number when nothing was alive at the window's start", async () => {
+    // Measured 2026-11-29 over one six-hour window: nothing was live at its
+    // start, the subtraction answered an empty vector, and the panel printed
+    // «стек не отдал счётчик сессий за 6 ч» while 70 sessions had started in
+    // it. The set difference answers 70 (55 main + 15 subagent) - the list's
+    // number - and `or vector(0)` is not what produced it: the `unless` kept
+    // every series the window saw.
+    const spy = vi.spyOn(api, "otelQuery").mockResolvedValue(
+      vector(point({ is_subagent: "false" }, "55"), point({ is_subagent: "true" }, "15")),
+    );
+
+    const wrapper = mountSessions();
+    await settle();
+
+    expect(spy.mock.calls[0]![0]).not.toContain(" - ");
+    expect(wrapper.attributes("data-sessions-state")).toBe("ok");
+    expect(wrapper.find("[data-sessions-total]").text()).toBe("70");
+    expect(wrapper.text()).not.toContain("стек не отдал счётчик сессий");
+    expect(wrapper.find(".empty-state").exists()).toBe(false);
+  });
+
+  it("prints a count where the subtraction printed -1", async () => {
+    // Measured 2026-11-29 at T=1795980119: a session's last sample fell inside
+    // the `offset` instant's five-minute lookback but before the window, and
+    // the subtraction answered «{-1 main, 1 subagent}» - a figure of -1
+    // sessions. The set difference answers «{1 main, 1 subagent}», which is the
+    // two sessions the list shows.
+    const spy = vi.spyOn(api, "otelQuery").mockResolvedValue(
+      vector(point({ is_subagent: "false" }, "1"), point({ is_subagent: "true" }, "1")),
+    );
+
+    const wrapper = mountSessions();
+    await settle();
+
+    const expr = spy.mock.calls[0]![0];
+    expect(expr).not.toMatch(/\)\s*-\s*count/);
+    expect(wrapper.attributes("data-sessions-state")).toBe("ok");
+    expect(wrapper.find("[data-sessions-total]").text()).toBe("2");
+    expect(wrapper.text()).not.toContain("-1");
+    const rows = wrapper.findAll("[data-sessions-split] li");
+    expect(rows.map((row) => row.text())).toEqual(["основные1", "субагенты1"]);
   });
 
   it("names the window when the answer carries no series at all", async () => {
