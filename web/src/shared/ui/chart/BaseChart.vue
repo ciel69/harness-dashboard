@@ -94,12 +94,16 @@ const failed = ref(false);
  * host needs a real height or ECharts has nothing to draw into: a chart box
  * with `height: 0` renders an empty panel, which is exactly how the whole
  * overview shipped once. 260 px is the one default; a page that needs another
- * height sets it on its own wrapper. */
+ * height sets `--chart-height` on its own wrapper, which this component
+ * inherits, so it never has to reach into a widget it does not own. */
 const DEFAULT_HEIGHT_PX = 260;
+
+/** The default box as the inline style spells it: the token above, plus `px`. */
+const DEFAULT_HEIGHT = `${DEFAULT_HEIGHT_PX}px`;
 
 const hostStyle = computed(() =>
   props.size === undefined
-    ? { width: "100%", height: `${DEFAULT_HEIGHT_PX}px` }
+    ? { width: "100%", height: `var(--chart-height, ${DEFAULT_HEIGHT})` }
     : { width: `${props.size.width}px`, height: `${props.size.height}px` },
 );
 

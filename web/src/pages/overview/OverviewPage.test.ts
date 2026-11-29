@@ -1,14 +1,16 @@
-// Owner test for the "Обзор" page on `/api/live` (live-dashboard task 5): the
-// page draws from the six blocks it declares, since the shell subscribes them
-// and the store merges their frames. The cases:
+// Owner test for the "Обзор" page on `/api/live`, rewritten for the
+// redesign-overview composition. The cases:
 //
-//   * the golden board, fed as block frames, renders the same key numbers the
-//     `frontend-vue` page always rendered (requirement 6.3's content, read
-//     through the live path);
-//   * a live frame for one block re-feeds the SAME ECharts instance exactly
-//     once (the Property-3 discipline, now on the frame path);
+//   * the golden board renders the figures the legacy page rendered, in the
+//     new places: one hero figure, four cards, a meta line (requirement 4.1);
+//   * the verdict stands above the first chart and names the failed checks
+//     instead of printing their measurements (requirement 5.1, 5.2);
+//   * one measurement is printed once on the page - `28.6` appears exactly
+//     once before the efficiency panel;
+//   * a `yellow` on a thin sample reads `sparse`, a `yellow` with no sample at
+//     all reads `unknown` while still printing the figure (requirement 5.4);
 //   * a block that never arrived leaves its widget in its own empty state and
-//     never crashes the page (requirement 5.9);
+//     never crashes the page;
 //   * a board with nothing at all stays upright: dashes and empty states.
 //
 // The store is seeded the way the shell seeds it: `applyBoot`/`applyBlock` -
@@ -27,8 +29,7 @@ import OverviewPage from "./OverviewPage.vue";
 
 // Every catalogue on disk, collected and registered the way the app's single
 // loader (`app/i18n-register.ts`) does: the same walk, the same winner on a
-// shared key. The page's sentences are legacy keys, so the legacy table has to
-// be on the board exactly as it is in production.
+// shared key.
 const CATALOGUES = import.meta.glob("../../**/i18n/*.json", {
   eager: true,
   import: "default",
@@ -56,7 +57,7 @@ function slice(board: Board, keys: readonly string[]): Board {
 }
 
 /**
- * The six `overview.*` blocks, each carrying the paths the design's registry
+ * The seven `overview.*` blocks, each carrying the paths the design's registry
  * table gives it, plus `meta.shell` with `sources` and `summary.build`.
  */
 function bootOf(board: Board | null): {
@@ -111,6 +112,18 @@ async function mountPage(board: Board | null, skip: readonly string[] = []): Pro
   return wrapper;
 }
 
+/** The rendered HTML up to (not including) the first chart. */
+function htmlBeforeFirstChart(wrapper: VueWrapper): string {
+  const html = wrapper.html();
+  const cut = html.indexOf('data-widget="efficiency"');
+  return cut === -1 ? html : html.slice(0, cut);
+}
+
+/** How many times `needle` occurs in `haystack`. */
+function occurrences(haystack: string, needle: string): number {
+  return haystack.split(needle).length - 1;
+}
+
 let wrapper: VueWrapper | null = null;
 
 beforeEach(() => {
@@ -119,10 +132,8 @@ beforeEach(() => {
   window.localStorage.clear();
   // ECharts carries a development-only guard that rejects a heatmap series
   // without a `visualMap` component - a component this client deliberately
-  // does not register (its registration list is the contract, and the cells
-  // color themselves per item). Every bundle this project ships pins
-  // `process.env.NODE_ENV` to "production" (`vite.config.ts`), so the guard
-  // never fires in the product; the test runs the same way the bundle does.
+  // does not register. Every bundle this project ships pins
+  // `process.env.NODE_ENV` to "production", so the test runs the same way.
   vi.stubEnv("NODE_ENV", "production");
 });
 
@@ -133,41 +144,128 @@ afterEach(() => {
 });
 
 describe("the golden page, from block frames", () => {
-  it("shows the board's key numbers, formatted the way the legacy board formatted them", async () => {
+  it("prints one hero figure with its coverage caption, and no upper bound line", async () => {
     wrapper = await mountPage(golden as unknown as Board);
 
-    // The money headline: the confirmed part only, with the upper bound and
-    // the estimate as their own marked lines, never folded into the hero.
     const hero = wrapper.find("[data-hero]");
-    expect(hero.find(".kpi-value").text()).toContain("862,48");
-    expect(hero.find(".kpi-recon").text()).toContain("862,48");
-    const heroLines = hero.findAll(".kpi-lines li").map((line) => line.text());
-    expect(heroLines.join(" | ")).toContain("7,31\u00a0\u20bd");
-    expect(heroLines.join(" | ")).toContain("upper bound 862,48\u00a0\u20bd");
-
-    // The four counting cards, each with the status the payload carried.
-    expect(wrapper.find('[data-kpi="merged"]').find(".kpi-value").text()).toBe("1");
-    const work = wrapper.find('[data-kpi="work"]');
-    expect(work.find(".kpi-value").text()).toContain("28,6");
-    expect(work.attributes("data-status")).toBe("yellow");
-    const violations = wrapper.find('[data-kpi="violations"]');
-    expect(violations.find(".kpi-value").text()).toBe("2");
-    expect(violations.attributes("data-status")).toBe("red");
-
-    // The window line and the specs line, from their own blocks.
-    expect(wrapper.find("[data-period]").text()).toContain("05.11 \u2013 19.11.2026");
-    expect(wrapper.find("[data-specs]").text()).toContain("specs on disk: 2, undispatched 1");
-    expect(wrapper.find("[data-specs]").find("a").attributes("href")).toBe("#/projects");
+    expect(hero.find(".money-hero__figure").text()).toContain("862,48");
+    // R4.1: at most two lines under the figure, each under 80 characters.
+    const lines = hero
+      .findAll(".money-hero__cohout")
+      .map((line) => line.text())
+      .filter((text) => text.trim() !== "");
+    expect(lines.length).toBeLessThanOrEqual(2);
+    for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
+    // The caption names the coverage, not a second instruction.
+    expect(hero.find(".money-hero__cohout").text()).toContain("tasks");
+    // R4.3: the bound equals the figure here, so the sentence is absent.
+    expect(hero.text()).not.toContain("upper bound");
+    expect(wrapper.html()).not.toContain("money.heroUpper");
   });
 
-  it("names the limit the verdict talks about, chip and detail together", async () => {
+  it("keeps the caveats behind the explicit disclosure", async () => {
     wrapper = await mountPage(golden as unknown as Board);
 
-    const panel = wrapper.find("[data-verdict]");
-    expect(panel.find(".chip-red").text()).toBe("degrading: a limit is exceeded");
-    const detail = panel.find("[data-verdict-detail]").text();
-    expect(detail).toContain("28,6 min vs a 30 min target");
-    expect(detail).toContain("2 violation(s) vs a target of 0");
+    const hero = wrapper.find("[data-hero]");
+    // D-8: the currency caveat is not in the body; the estimate is not either.
+    expect(hero.find(".money-hero__cohout").text()).not.toContain("may differ");
+    expect(hero.find(".money-hero__more").exists()).toBe(false);
+
+    const button = hero.find(".money-hero__detail");
+    expect(button.exists()).toBe(true);
+    expect(button.attributes("aria-expanded")).toBe("false");
+    await button.trigger("click");
+    expect(hero.find(".money-hero__detail").attributes("aria-expanded")).toBe("true");
+    // The disclosure carries the parts the body may not: the unlinked bill and
+    // the provider rows of the estimate.
+    expect(hero.find(".money-hero__more").text()).toContain("not linked to tasks");
+  });
+
+  it("puts the verdict above the first chart, and prints check names instead of values", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    const verdict = wrapper.find("[data-verdict]");
+    const efficiency = wrapper.find('[data-widget="efficiency"]');
+    expect(verdict.exists()).toBe(true);
+    expect(efficiency.exists()).toBe(true);
+    // R5.1: the verdict precedes the first chart in document order.
+    const position = verdict.element.compareDocumentPosition(efficiency.element);
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // R5.3: one chip, and it is the worst measured status.
+    const chip = verdict.find(".chip");
+    expect(chip.attributes("data-status")).toBe("red");
+
+    // R5.2: the detail names the checks, never their measurements.
+    const detail = verdict.find("[data-verdict-detail]").text();
+    expect(detail).toContain("Time per task");
+    expect(detail).toContain("Rule breaks");
+    expect(detail).not.toContain("28,6");
+    expect(detail).not.toContain("2 violation");
+    expect(detail).not.toMatch(/\d/);
+  });
+
+  it("prints one measurement once before the first chart", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    // R5.2: the design's own acceptance - "28.6" occurs exactly once in the
+    // HTML that precedes the efficiency panel.
+    expect(occurrences(htmlBeforeFirstChart(wrapper), "28,6")).toBe(1);
+  });
+
+  it("reads a thin yellow as sparse and keeps a real zero a real zero", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    // The fixture's `workP90` is `{ n: 4, status: "yellow" }` - under MIN_SAMPLE.
+    const work = wrapper.find('[data-kpi="work"]');
+    expect(work.find(".kpi-card__value").text()).toContain("28,6");
+    expect(work.attributes("data-status")).toBe("sparse");
+    expect(work.find(".chip").attributes("data-status")).toBe("sparse");
+    expect(work.find(".chip").text()).toBe("few samples");
+
+    // A count is not a measurement: the one merged task prints as `1`.
+    expect(wrapper.find('[data-kpi="merged"]').find(".kpi-card__value").text()).toBe("1");
+
+    const violations = wrapper.find('[data-kpi="violations"]');
+    expect(violations.find(".kpi-card__value").text()).toBe("2");
+    expect(violations.attributes("data-status")).toBe("red");
+  });
+
+  it("reads a yellow with no sample at all as unknown, and still prints the figure", async () => {
+    const summary = summaryOf(golden as unknown as Board);
+    // `n: null` proves neither "near the limit" nor "few samples" (R5.4).
+    const workP90 = { ...(summary["workP90"] as Board), n: null };
+    wrapper = await mountPage({ ...(golden as unknown as Board), summary: { ...summary, workP90 } });
+
+    const work = wrapper.find('[data-kpi="work"]');
+    expect(work.attributes("data-status")).toBe("unknown");
+    expect(work.find(".chip").text()).toBe("no data");
+    // The measured value is real, so it is printed - not a dash.
+    expect(work.find(".kpi-card__value").text()).toContain("28,6");
+  });
+
+  it("separates the stats link and the per-merge rate into the meta line", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    // R4.4: the window is signed next to the cards, not in a paragraph below.
+    expect(wrapper.find("[data-period]").text()).toContain("05.11 \u2013 19.11.2026");
+
+    // R4.5: the link is its own element, never glued to the figure's text.
+    const specs = wrapper.find("[data-specs]");
+    expect(specs.text()).toContain("specs on disk: 2, undispatched 1");
+    const link = specs.find("a");
+    expect(link.attributes("href")).toBe("#/projects");
+    expect(link.text()).toBe("Projects");
+    // The figure's text node ends before the link's own text begins.
+    const contentSpan = specs.find("span");
+    expect(contentSpan.text()).not.toContain("Projects");
+
+    // D-4a: the fifth card is a meta link, not a second money figure.
+    expect(wrapper.find('[data-kpi="perMerge"]').exists()).toBe(false);
+    const perMerge = wrapper.find("[data-per-merge]");
+    expect(perMerge.find("a").attributes("href")).toBe("#/money");
+    // The fixture's spec total is incomplete, so the rate states the reason.
+    expect(perMerge.text()).toContain("Not computed: a spec's total is incomplete");
   });
 
   it("leaves the trend empty without summary.efficiency while the other charts live", async () => {
@@ -189,38 +287,34 @@ describe("the golden page, from block frames", () => {
     const activity = wrapper.find('[data-widget="activity"]');
     expect(activity.find(".empty-state--empty").exists()).toBe(true);
     expect(activity.find("h2").text()).toBe("Activity calendar");
-    expect(wrapper.find('[data-kpi="merged"]').find(".kpi-value").text()).toBe("1");
+    expect(wrapper.find('[data-kpi="merged"]').find(".kpi-card__value").text()).toBe("1");
     expect(chartOf(wrapper, '[data-widget="spend"]')).not.toBeNull();
   });
 
   it("prints the dash for a card whose own block never arrived, never a sibling's number", async () => {
-    // `overview.kpi` and `overview.money` are the two blocks the hero, the
-    // counted cards and the verdict read; without them every figure they carry
-    // is a dash, while `overview.violations` still answers for its own card.
+    // `overview.kpi` and `overview.money` are the two blocks the hero and the
+    // cards read; without them every figure they carry is a dash, while
+    // `overview.violations` still answers for its own card.
     wrapper = await mountPage(golden as unknown as Board, ["overview.kpi", "overview.money"]);
 
-    expect(wrapper.find("[data-hero]").find(".kpi-value").text()).toBe("\u2014");
-    expect(wrapper.find('[data-kpi="merged"]').find(".kpi-value").text()).toBe("\u2014");
+    expect(wrapper.find("[data-hero]").find(".money-hero__figure").text()).toBe("\u2014");
+    expect(wrapper.find("[data-hero]").find(".money-hero__cohout").text()).toContain("No data");
+    expect(wrapper.find('[data-kpi="merged"]').find(".kpi-card__value").text()).toBe("\u2014");
     const work = wrapper.find('[data-kpi="work"]');
-    expect(work.find(".kpi-value").text()).toContain("\u2014");
+    expect(work.find(".kpi-card__value").text()).toContain("\u2014");
     expect(work.attributes("data-status")).toBe("unknown");
-    expect(wrapper.find('[data-kpi="perMerge"]').find(".kpi-value").text()).toContain("\u2014");
-    // The verdict keeps the one limit that was measured, and prints dashes for
-    // the two its blocks never delivered.
-    expect(wrapper.find("[data-verdict]").find(".chip-red").text()).toBe("degrading: a limit is exceeded");
-    const detail = wrapper.find("[data-verdict-detail]").text();
-    expect(detail).toContain("time per task \u2014 min vs a \u2014 min target");
-    expect(detail).toContain("violation(s) vs a target of 0");
+    // The verdict keeps the one limit that was measured and names it.
+    expect(wrapper.find("[data-verdict]").find(".chip").attributes("data-status")).toBe("red");
+    expect(wrapper.find("[data-verdict-detail]").text()).toContain("Rule breaks");
     // The window line needs `overview.kpi`; its own block still counts.
     expect(wrapper.find("[data-period]").text()).toContain("No data yet");
-    expect(wrapper.find('[data-kpi="violations"]').find(".kpi-value").text()).toBe("2");
+    expect(wrapper.find('[data-kpi="violations"]').find(".kpi-card__value").text()).toBe("2");
   });
 
   it("answers the efficiency stat row from the blocks that carry each figure", async () => {
     // Without `overview.trend` the day series is gone: the median and the last
     // day print the dash and the chart says so, but the rework share (from
-    // `overview.kpi`) and the per-merge bill (from `overview.money`) still read
-    // their own blocks instead of vanishing with the trend.
+    // `overview.kpi`) still reads its own block.
     wrapper = await mountPage(golden as unknown as Board, ["overview.trend"]);
 
     const efficiency = wrapper.find('[data-widget="efficiency"]');
@@ -229,14 +323,13 @@ describe("the golden page, from block frames", () => {
     expect(values[0]).toBe("\u2014"); // median: the day series is gone
     expect(values[1]).toBe("\u2014"); // last day: same series
     expect(values[2]).toBe("0%"); // rework share: overview.kpi answered
-    expect(values[3]).toBe("\u2014"); // per-merge bill: the fixture has no price
     expect(efficiency.findAll(".eff-stat .n")[2].text()).toBe("limit 10%");
   });
 
-  it("prices a merged task from the full spec price, with a breakdown, and never as zero", async () => {
-    // The golden's item is incomplete (conductor unmarked): the dash, not 0.
+  it("prices a merged task in the meta line from the full spec price", async () => {
+    // The golden's item is incomplete (conductor unmarked): the reason, not 0.
     wrapper = await mountPage(golden as unknown as Board);
-    expect(wrapper.find('[data-kpi="perMerge"] .kpi-value').text()).toBe("\u2014");
+    expect(wrapper.find("[data-per-merge]").text()).toContain("Not computed");
     wrapper.unmount();
 
     const summary = summaryOf(golden as unknown as Board);
@@ -250,15 +343,65 @@ describe("the golden page, from block frames", () => {
       totalRub: 12,
     };
     const totals = { tasksRub: 6, tasksCreditsRub: 1, conductorRub: 5, totalRub: 12 };
-    wrapper = await mountPage({ ...(golden as unknown as Board), summary: { ...summary, specBudget: { items: [item], totals } } });
+    wrapper = await mountPage({
+      ...(golden as unknown as Board),
+      summary: { ...summary, specBudget: { items: [item], totals } },
+    });
 
-    const card = wrapper.find('[data-kpi="perMerge"]');
-    expect(card.find(".kpi-value").text()).toBe("\u2248 3,00 ₽");
-    expect(card.find(".kpi-value").attributes("title")).toBe(
+    const perMerge = wrapper.find("[data-per-merge]");
+    expect(perMerge.text()).toContain("Per merged task \u2248 3,00\u00a0\u20bd");
+    // The breakdown lives on the line's tooltip, not in a second sentence.
+    expect(perMerge.attributes("title")).toBe(
       "tasks 6,00\u00a0\u20bd (ledger) \u00b7 credits 1,00\u00a0\u20bd (estimate) \u00b7 conductor 5,00\u00a0\u20bd (unmarked)",
     );
     // The efficiency stat reads the same figure, not the old task-bill one.
     expect(wrapper.findAll('[data-widget="efficiency"] .eff-stat .v')[3].text()).toBe("\u2248 3,00\u00a0\u20bd");
+  });
+
+  it("says a chart's source is unavailable when its block answered with an error", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+    const store = useAppState();
+    store.applyError({ type: "error", block: "overview.trend", code: "trend-failed", message: "down" });
+    await flushPromises();
+
+    // The three panels that read `overview.trend` say so, and keep the series
+    // they already drew rather than blanking the chart (R17.3).
+    for (const panel of ["efficiency", "spend", "merged-fix"]) {
+      const line = wrapper.find(`[data-overview-panel="${panel}"] .empty-state--unavailable`);
+      expect(line.exists()).toBe(true);
+      expect(line.text()).toBe("Data unavailable: the source did not answer.");
+    }
+    // A panel whose block is fine says nothing.
+    expect(wrapper.find('[data-overview-panel="activity"] .empty-state--unavailable').exists()).toBe(false);
+    expect(chartOf(wrapper!, '[data-widget="spend"]')).not.toBeNull();
+  });
+
+  it("keeps the last good figure under an error frame, and the store says why", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+    const store = useAppState();
+    store.applyError({ type: "error", block: "overview.money", code: "money-failed", message: "no answer" });
+    await flushPromises();
+
+    // A block that arrived keeps its value; the error rides along as a line in
+    // the store (design.md: the last good value is kept, `has()` stays true).
+    expect(store.blockError("overview.money")?.code).toBe("money-failed");
+    expect(store.has(["overview.money"])).toBe(true);
+    expect(wrapper.find("[data-hero]").find(".money-hero__figure").text()).toContain("862,48");
+    expect(wrapper.find("[data-hero] [data-block-error]").attributes("data-block-error")).toBe("money-failed");
+  });
+
+  it("names the failed block under a card whose block answered with an error", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+    const store = useAppState();
+    // A block that never delivered gets no value, so it lands in the store's
+    // `missingErrors` and its section prints the code (foundation R17.3).
+    store.applyError({ type: "error", block: "overview.violations", code: "viol-failed", message: "down" });
+    await flushPromises();
+
+    const line = wrapper.find('[data-kpi="violations"] [data-block-error]');
+    expect(line.exists()).toBe(true);
+    expect(line.attributes("data-block-error")).toBe("viol-failed");
+    expect(line.text()).toContain("The block did not answer: viol-failed");
   });
 });
 
@@ -312,8 +455,12 @@ describe("a live frame re-feeds the charts", () => {
   it("keeps the page upright on a board with no blocks at all", async () => {
     wrapper = await mountPage(null);
 
-    expect(wrapper.find("[data-hero]").find(".kpi-value").text()).toBe("\u2014");
-    expect(wrapper.find("[data-verdict]").find(".chip-unknown").text()).toBe("no data yet");
+    expect(wrapper.find("[data-hero]").find(".money-hero__figure").text()).toBe("\u2014");
+    // The verdict's chip says the status; with nothing measured it is `unknown`.
+    // The word under it is `verdict.unknown` from the legacy catalogue.
+    const chip = wrapper.find("[data-verdict]").find(".chip");
+    expect(chip.attributes("data-status")).toBe("unknown");
+    expect(chip.text()).toBe("no data");
     expect(wrapper.find('[data-widget="spend"]').find(".empty-state--empty").text()).toBe("No spend data");
     expect(wrapper.find('[data-widget="merged-fix"]').find(".empty-state--empty").exists()).toBe(true);
     expect(wrapper.find("[data-period]").text()).toContain("No data yet");

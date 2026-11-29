@@ -263,7 +263,10 @@ describe("BaseChart: the one road to ECharts", () => {
     const bare = mount(BaseChart, { props: { option: lineOption("tasks"), state: "ok" } });
     await nextTick();
     expect((bare.find(".chart").element as HTMLElement).style.width).toBe("100%");
-    expect((bare.find(".chart").element as HTMLElement).style.height).toBe("260px");
+    // The default box, handed through a custom property so a page can lower it
+// without reaching into this component (--chart-height); 260 px is what an
+// unstyled host falls back to.
+expect((bare.find(".chart").element as HTMLElement).style.height).toBe("var(--chart-height, 260px)");
     expect(bare.find("svg").exists()).toBe(true);
 
     wrapper.unmount();
