@@ -59,6 +59,14 @@ export default defineConfig({
   build: {
     outDir: here("../dist"),
     emptyOutDir: false, // `dist/` also holds build.json, written by scripts/build.mjs
+    // `web/public/` holds the three page icons, and they are served from there:
+    // the server's static table (`harness/app/cli.py`) names those paths, and
+    // that is how they reach a browser. Vite's default `copyPublicDir` would
+    // also copy them into `dist/` - a second copy per icon that `build.json`
+    // does not list and `build_status` never compares, so it could go stale
+    // silently, and the tab would show a mark nothing in the build knows about.
+    // One home per icon is the rule; this is where it is enforced.
+    copyPublicDir: false,
     sourcemap: true,
     target: "es2020",
     lib: {

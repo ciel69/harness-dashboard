@@ -6,6 +6,7 @@
 // drawing: the two components, the sampler that feeds them, and the two types
 // they share.
 
+export { default as BrandMark } from "./BrandMark.vue";
 export { default as FreshnessBadge } from "./FreshnessBadge.vue";
 export { default as TopBar } from "./TopBar.vue";
 export { useFreshness } from "./useFreshness";

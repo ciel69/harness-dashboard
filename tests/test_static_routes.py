@@ -178,6 +178,32 @@ class StaticRouteTests(unittest.TestCase):
         self.assertNotIn("data-i18n", text)
         self.assertNotIn("styles.css", text)
 
+    def test_the_page_icons_are_served(self):
+        """The three icons the shipped shell names all answer 200.
+
+        The mark is not a build product: the three files are committed under
+        `web/public/` and the table serves them from there, so the tab has a
+        drawing before anyone runs `npm run build`. Their absence would be an
+        honest 404 rather than a 503 - unlike `/app.js`, nothing on the page
+        breaks without them - and `/favicon.ico` stays unknown on purpose: the
+        shell declares its icons, so no browser has to guess that path.
+        """
+        port = self.serve_shipped()
+        for route, content_type in (
+            ("/favicon.svg", "image/svg+xml"),
+            ("/favicon-32.png", "image/png"),
+            ("/favicon-16.png", "image/png"),
+        ):
+            status, headers, body = request(port, route)
+            self.assertEqual(status, 200, route)
+            self.assertEqual(headers["content-type"], content_type, route)
+            self.assertTrue(body, route)
+        # The page names exactly the routes that answered above.
+        shell = request(port, "/")[2].decode("utf-8")
+        for href in ('href="/favicon.svg"', 'href="/favicon-32.png"', 'href="/favicon-16.png"'):
+            self.assertIn(href, shell)
+        self.assertIn('<meta name="theme-color" content="#08080a">', shell)
+
     def test_the_legacy_stylesheet_route_is_gone(self):
         """`/styles.css` is an unknown route, not a file the table names.
 

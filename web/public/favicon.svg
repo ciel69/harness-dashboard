@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- Волна: three ascending steps, the top one in the accent. The wave is the
+       product's own unit of work (waves in the task graph), and the top step is
+       the one still running.
+
+       The geometry is the style board's, not a redraw: two subpaths on a
+       32-unit grid, stroke 3 (3/32 of the box, 1.5 px at 16), round caps and
+       joins, and nothing thinner anywhere. The stroke's own bbox - the
+       endpoints grown by half the stroke - is x 4..28, y 5.5..26.5, whose
+       centre is exactly (16, 16): the mark is centred on its ink, not on the
+       box it is drawn in.
+
+       The two strokes are the product's ink and its accent, written out as
+       literals because a file in a tab strip cannot read the page's custom
+       properties.
+
+       The plate is the one thing this file has that the header's mark does not.
+       A tab strip is the browser's surface, not ours: on a light one (Chrome's
+       is #DEE1E6) the two ink steps fall to about 1.2 : 1 and disappear, and
+       only the acid step survives. The plate is the page's own background token
+       in a rounded square - the token the product already uses for its darkest
+       surface - so the mark always meets the contrast it was drawn for. Radius
+       7 of 32 is the ladder's step for a large surface (a 16 px raster rounds it
+       to 3.5 px, which is still a corner and not a square). It is drawn first,
+       behind both strokes, and it does not enter the mark's own geometry: the
+       ink still starts 5.5 units in from the plate's edge. -->
+  <title>Дашборд харнесса</title>
+  <rect width="32" height="32" rx="7" fill="#08080A"/>
+  <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5.5 25H12.5V16H19.5" stroke="#F2F3EE"/>
+    <path d="M19.5 16V7h7" stroke="#CDF564"/>
+  </g>
+</svg>

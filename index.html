@@ -4,6 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Harness dashboard</title>
+<!-- The mark and the tab strip. `favicon.svg` is the file the tab actually
+     draws; the two PNGs are the fallback for a browser that will not rasterise
+     SVG (and for a shell that asks for a bitmap). All three are served from
+     `web/public/` through the static table in `harness/app/cli.py` - the client
+     is a library build, so Vite never copies a `public/` directory itself.
+     Declaring `rel="icon"` at all is what stops the browser asking for the
+     `/favicon.ico` this server does not have. -->
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
+<!-- The colour of the browser's own chrome, and the page's first pixel: `--bg`. -->
+<meta name="theme-color" content="#08080a">
 <script id="harness-boot" type="application/json">null</script>
 <link rel="stylesheet" href="/app.css">
 </head>
