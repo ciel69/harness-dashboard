@@ -86,7 +86,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 12.5_
   - _Tests: mvp_
 
-- [ ] 3. `#/session/:id`: пустое состояние без синтаксиса URL, карточки Grafana
+- [x] 3. `#/session/:id`: пустое состояние без синтаксиса URL, карточки Grafana
   - Файлы: `web/src/pages/session/SessionPage.vue` (шаблон `:22-50`, `<style scoped>`), `web/src/pages/session/i18n/ru.json` и `en.json` (новый ключ `session.pick`), `web/src/app/styles/link-cards.css` (новый), `web/src/app/main.ts` (один `import "./styles/link-cards.css";` после `tables.css`), `web/src/pages/session/SessionPage.test.ts` (`:56-95`).
   - Что сделать: (а) без id — `EmptyState kind="empty" for="session"` с заголовком `session.pick` и `a.btn[href="#/observability"]` с текстом `obs.tab`; текста `#/session/<id>` на странице больше нет. (б) С id и конфигом Grafana — `h2` `session.title`, строка `session.bound`, затем две карточки (`a.grafana-card.grafana-card--link`, `span.grafana-card__title` = `session.links.tokens` / `session.links.trace`, `span.grafana-card__note` = `…Note`), ссылки как сегодня (`tokensDashboardUrl`, `exploreUrl` + `traceQlBySession`); голый URL в тексте не печатается, TraceQL-запрос уходит в `title` ссылки. (в) С id, но без конфига — `p[data-grafana-down]` с существующим ключом `obs.grafana.down` (переиспользуется, не создаётся; `session.grafanaUnavailable` остаётся в каталоге), id на экране остаётся, ссылок нет. (г) Новый файл `link-cards.css` содержит правила `.grafana-cards`, `.grafana-card`, `.grafana-card--link`, `.grafana-card--note`, `.grafana-card__title`, `.grafana-card__note`, перенесённые из `<style scoped>` страницы наблюдаемости (`ObservabilityPage.vue:168-243`, правила `.obs-grafana__*` — значения и состояния наведения без изменений); сама страница наблюдаемости на них переходит в задаче 7. Если после правки `session.none` не читается ни одним файлом (`rg -F "session.none" web/src`), ключ удаляется из обоих каталогов.
   - Контракт: `data-block="session"` остаётся на корне; в `SessionPage` нет текста с `#/session/`; при `grafanaBase === null` нет ни одной ссылки на Grafana; `session.pick` — в обоих каталогах слайса и больше нигде.
@@ -97,7 +97,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 12.2, 12.3_
   - _Tests: mvp_
 
-- [ ] 4. Документация: панель «Снято в этом выпуске» переезжает в `docs/frontend.md`
+- [x] 4. Документация: панель «Снято в этом выпуске» переезжает в `docs/frontend.md`
   - Файлы: `docs/frontend.md` (раздел «Что мы потеряли», `:175` и дальше).
   - Что сделать: перенести текст трёх пунктов `agents.retired.kpi|matrix|logs` вместе с заголовком `agents.retired.title` и подписью `agents.retired.caption` — дословно, русские значения из `web/src/pages/agents/i18n/ru.json` — подразделом раздела «Что мы потеряли»; указать, что панель убрана из интерфейса (`#/agents` — редирект на `#/observability`, D-4; R12.1, D-6). Остальной текст `docs/frontend.md` и строка таблицы слоёв `:23` не меняются.
   - Контракт: в документации появляются все пять русских значений (`title`, `caption`, `kpi`, `matrix`, `logs`) без перефразирования; задача идёт **до** задачи 6, потому что та удаляет каталог, из которого текст копируется.
@@ -119,7 +119,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 12.5_
   - _Tests: mvp_
 
-- [ ] 6. Удалить `AgentsPage`: второй `OtelSessions` и панель заметок уходят из кода
+- [x] 6. Удалить `AgentsPage`: второй `OtelSessions` и панель заметок уходят из кода
   - Файлы: `web/src/pages/agents/AgentsPage.vue` (удаляется), `web/src/pages/agents/AgentsPage.test.ts` (удаляется), `web/src/pages/agents/i18n/ru.json`, `en.json` (удаляются), `web/src/pages/agents/index.ts` (строка `export { default as component } …` и комментарий о том, что удаление — работа этой спеки, правятся).
   - Что сделать: убрать `AgentsPage.vue`, его тест и каталоги `agents.links.*`, `agents.grafanaUnavailable`, `agents.retired.*` (текст уже в `docs/frontend.md`, задача 4). `pages/agents/index.ts` остаётся записью маршрута: `path: "/agents"`, `name: "agents"`, `redirect: "/observability"`, `labelKey: "tab.agents"`, `blocks: []`; экспорт компонента удаляется, комментарий переписывается — компонента у перенаправления нет. Ключ `tab.agents` в `legacy` остаётся (его читает `labelKey` записи).
   - Контракт: `#/agents` по-прежнему ведёт на `#/observability` (`app/app.test.ts:315` «sends #/agents to the page it now belongs to», `:233-253,309` — запись без `component`); `<OtelSessions` встречается во всём `web/src` ровно один раз (в `ObservabilityPage.vue`); текста «Снято в этом выпуске» в каталогах нет.
@@ -130,7 +130,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 11.5, 12.1_
   - _Tests: mvp_
 
-- [ ] 7. `ObservabilityPage`: список сессий, карточки Grafana, «Покрытие данных»
+- [x] 7. `ObservabilityPage`: список сессий, карточки Grafana, «Покрытие данных»
   - Файлы: `web/src/pages/observability/ObservabilityPage.vue` (шаблон `:30-90`, `<style scoped>` `:151-244`), `web/src/widgets/otel-coverage/i18n/ru.json` и `en.json` (значения `obs.coverage.title`, `obs.coverage.subtitle`), `web/src/pages/observability/ObservabilityPage.test.ts` (`:103-110`, `:313`, `:323`, `:336-360`, `:363-379`, `:410-447`).
   - Что сделать: (а) после `<OtelTokens>` — `<OtelSessionList :range="metricRange.range" :catalog="activeCatalog" :window-label="t('obs.range.period.' + metricRange.period.value)" />`. (б) **Одна** карточка Grafana (`ul.grafana-cards` и `li.grafana-card*`, в базе — `grafana-card grafana-card--link` с `data-grafana-link="tempo"`) переводится на классы `grafana-cards`, `grafana-card*` из `link-cards.css` (задача 3); соответствующие правила `.obs-grafana__card*` из `<style scoped>` удаляются, правило `.obs-grafana__down` и разметка `p[data-grafana-down]` остаются; хуки `data-grafana*` не меняются. Карточек «токены по типам» и «Explore: Prometheus» в базе нет и быть SHALL не должно: токены стали панелью `OtelTokens`, а карточка Prometheus снята — сервер и так проксирует её источник (правка 29.11.2026, R12.2). **Поля PromQL на странице нет и быть SHALL NOT**: консоль `widgets/otel-console`, поставленная первой редакцией 29.11.2026, удалена второй редакцией того же дня (слайс, каталог `obs.console.*`, `consoleExampleQuery`, тесты). (в) «Покрытие данных»: секция `section.panel.obs-page__coverage` получает верхний отступ и тонкую границу (`border-top: 1px solid var(--line-soft)`, `margin-top: var(--space-6)` в `<style scoped>`), значения заголовка и подзаголовка виджета — по разделу «Решения»; порядок на странице: «Задержка» + «Стоимость» → «Сессии» + «Ретраи» → «TTFT» + «Токены по типам» → «Список сессий» → «Покрытие данных» → «Grafana». (г) Полоса окна не получает второго заголовка: `MetricRange` остаётся единственным и стоит выше всех панелей.
   - Контракт: ровно один `.metric-range` и один `[data-widget="otel-sessions"]` на странице; полоса окна идёт в документе раньше любой панели; `data-grafana-down` и `data-grafana-link` меняют вид, не поведение; при `useGrafanaBase() === null` карточка скрыта, `OtelSessions`, список и остальные виджеты рисуются как обычно; `findAll("input, textarea")` на странице пуст.
@@ -141,7 +141,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 11.5, 12.2, 12.4, 12.5_
   - _Tests: mvp_
 
-- [ ] 8. Приёмка страницы: сплошной прогон, чек-лист состояний, снимки
+- [x] 8. Приёмка страницы: сплошной прогон, чек-лист состояний, снимки
   - Файлы: отчёт задачи; правки — только найденные расхождения в файлах задач 1–7.
   - Что сделать: прогнать `npx vitest run` в `web/` целиком (красный тест сначала проверяется в worktree и на базе); пройти по таблице «Пустота и отказ по секциям» строкой на клетку (для четырёх метрических виджетов — только сверка существующего поведения, код не меняется); снять `#/observability` и `#/session/<id>` на 1440 и 390 px после загрузки: на оси сессий даты, а не 13-значные числа; легенда не налезает на подписи; в «Списке сессий» ссылки ведут на `#/session/<id>`; карточки Grafana на двух страницах выглядят одинаково; «Покрытие данных» отделено и подписано как качество данных; открыть `#/agents` и убедиться, что он ведёт на «Наблюдаемость», а в боковой навигации нет «Агентов» и «Сессии».
   - Контракт: `blocks: []` у `observability` и `session` не изменены; новых блоков реестра нет; `OtelSessions` — одно вхождение на продукт; ключи этой спеки есть в обоих каталогах своих слайсов и нигде больше: `obs.sessions.listTitle|emptyWindow|noLabel|colId|colStarted|listCaption|caption|empty|noSeries|split.main|split.subagent`, `session.pick`; ключей `obs.sessions.colCount|dim.*|dimDisabled|noData` и `obs.console.*` нет нигде; `obs.retries.caption|empty` на месте, `obs.retries.noData|series` сняты.
