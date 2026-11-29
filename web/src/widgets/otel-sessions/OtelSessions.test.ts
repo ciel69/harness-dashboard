@@ -20,6 +20,7 @@ import { sessionsQuery, seriesMap, type SeriesMap } from "@/entities/otel";
 import type { OtelQueryResult, PromSeries, Range } from "@/shared/api";
 import * as api from "@/shared/api";
 import { setLanguage } from "@/shared/i18n";
+import { BAR_TOP_RADIUS, INK, RAMP } from "@/shared/ui/chart";
 
 import OtelSessions from "./OtelSessions.vue";
 import { toSessionsOption } from "./model/to-option";
@@ -96,7 +97,10 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
 
     const text = wrapper.text();
     expect(text).toContain("рантайм");
-    expect(text).toContain("нет метки в каталоге");
+    // R11.4: the reason is in the interface's language ("the producer does not
+    // record this split"), never the catalogue's words ("no label in the catalog").
+    expect(text).toContain("продьюсер не записывает этот разрез");
+    expect(text).not.toContain("нет метки в каталоге");
     expect(wrapper.find("svg").exists()).toBe(false);
   });
 
@@ -120,7 +124,7 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     expect((dimButton(wrapper, "agent").element as HTMLButtonElement).disabled).toBe(true);
     expect((dimButton(wrapper, "model").element as HTMLButtonElement).disabled).toBe(true);
     expect((dimButton(wrapper, "runtime").element as HTMLButtonElement).disabled).toBe(false);
-    expect(wrapper.text()).toContain("нет метки в каталоге");
+    expect(wrapper.text()).toContain("продьюсер не записывает этот разрез");
 
     // A live chart: the answer had series, so an instance is mounted.
     const instance = (wrapper.vm as InstanceType<typeof OtelSessions>).getInstance();
@@ -182,18 +186,97 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     const option = toSessionsOption(seriesList, "harness_runtime");
     expect(option).not.toBeNull();
 
-    const bars = option!.series as unknown as { name: string; stack: string; data: (number | null)[] }[];
+    const bars = option!.series as unknown as {
+      name: string;
+      stack: string;
+      data: (number | { value: number } | null)[];
+    }[];
     expect(bars.map((bar) => bar.name).sort()).toEqual(["kiro-cli", "opencode"]);
     for (const bar of bars) {
       expect(bar.stack).toBe("sessions");
     }
 
+    // The outermost segment of a bucket carries its radius on the data item
+    // (foundation, "Радиусы": a stack is rounded at the value end only), so a
+    // point may arrive as `{ value }`. The composition is what this test holds.
+    const composition = (bar: (typeof bars)[number]) =>
+      bar.data.map((point) => (point === null ? null : typeof point === "number" ? point : point.value));
+
     // 1060 is a gap for opencode: null, not a fabricated 0 (R7.2).
     const opencode = bars.find((bar) => bar.name === "opencode")!;
-    expect(opencode.data).toEqual([2, null, 5]);
+    expect(composition(opencode)).toEqual([2, null, 5]);
+
+    // R11.1: the axis prints a UTC date and time, not thirteen-digit epoch
+    // milliseconds. The literals are UTC, so the assertion holds on a machine
+    // in any zone - `toISOString` and `shortTime` are both zone-free.
+    const xAxis = option!.xAxis as unknown as { data: string[] };
+    expect(xAxis.data).toEqual([
+      "1970-01-01 00:16",
+      "1970-01-01 00:17",
+      "1970-01-01 00:18",
+    ]);
+
+    // R11.3: the legend has its own band above the plot, so its labels never
+    // land on the axis captions of a short window.
+    expect((option!.grid as unknown as { top: number }).top).toBe(44);
 
     // An empty or absent answer is no chart at all, not an empty axis.
     expect(toSessionsOption([], "harness_runtime")).toBeNull();
     expect(toSessionsOption(null, "harness_runtime")).toBeNull();
+  });
+
+  it("paints six runtimes without wrapping the ramp into a second lime", () => {
+    // The catalogue declares six runtimes and `runtime` is a dimension of this
+    // very chart, so six groups is a Tuesday, not a stress case. `RAMP[0]` is
+    // the accent itself: an index that wraps paints a second lime bar with a
+    // second lime swatch beside it, which the foundation forbids on one canvas.
+    const names = ["a", "b", "c", "d", "e", "f"];
+    const seriesList: PromSeries[] = names.map((runtime, index) => ({
+      metric: { harness_runtime: runtime },
+      values: [[1000 + index, String(index + 1)]],
+    }));
+
+    const option = toSessionsOption(seriesList, "harness_runtime");
+    expect(option).not.toBeNull();
+
+    type Bar = { name: string; itemStyle: { color: string }; data: unknown[] };
+    const bars = option!.series as unknown as Bar[];
+    expect(bars).toHaveLength(names.length);
+
+    const colours = bars.map((bar) => bar.itemStyle.color);
+    // One lime, and it is the first step: the wrap that would repeat it is gone.
+    expect(colours[0]).toBe(INK.accent);
+    expect(colours.filter((colour) => colour === INK.accent)).toHaveLength(1);
+    expect(colours.slice(1)).not.toContain(INK.accent);
+
+    // The four-step ramp is used once, in order, and never folded onto itself.
+    expect(colours.slice(0, 4)).toEqual([...RAMP]);
+    expect(new Set(colours.slice(0, 4)).size).toBe(4);
+
+    // Everything past the ramp is the neutral: the tail reads as "the rest"
+    // rather than as a fourth identity in a colour the chart does not have.
+    expect(colours.slice(4)).toEqual([INK.gray, INK.gray]);
+  });
+
+  it("rounds the value end of the outermost segment only, never every part of the stack", () => {
+    // Two parts in one bucket: the lower one is covered by the one above it, so
+    // its top is flat - a radius there would carve a notch into the joint and
+    // turn the column into a chain of pills (foundation, "Радиусы").
+    const seriesList: PromSeries[] = [
+      { metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] },
+      { metric: { harness_runtime: "kiro-cli" }, values: [[1000, "4"]] },
+    ];
+    const option = toSessionsOption(seriesList, "harness_runtime");
+    type Point = number | { value: number; itemStyle: { borderRadius: number[] } } | null;
+    type Bar = { name: string; data: Point[] };
+    const bars = option!.series as unknown as Bar[];
+
+    const lower = bars.find((bar) => bar.name === "kiro-cli")!.data[0];
+    const upper = bars.find((bar) => bar.name === "opencode")!.data[0];
+
+    // `kiro-cli` sorts first, so it is drawn at the bottom of the stack and is
+    // covered by `opencode`; only the top of `opencode` takes the radius.
+    expect(typeof lower).toBe("number");
+    expect(upper).toMatchObject({ value: 2, itemStyle: { borderRadius: BAR_TOP_RADIUS } });
   });
 });

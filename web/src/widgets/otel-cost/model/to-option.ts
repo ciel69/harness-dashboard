@@ -1,15 +1,19 @@
 // Option builder for `otel-cost`: stacked columns by `currency`, no total series,
 // and `null` for missing points so gaps never pretend to be zero money (R7.1,
 // R7.2, R7.4, R8.1).
+//
+// The ink is the foundation's, not this file's: `shared/ui/chart/ink.ts` owns
+// every value a chart draws with, because a hex pasted into a slice is exactly
+// how a page keeps the palette of the previous direction. A currency is a part
+// of one total, so the currencies take the ordered ramp from its first step -
+// the order never follows the biggest part of a bucket, so a colour means the
+// same currency on every column - and the chart's chrome (axes, grid, labels,
+// tooltip) sits on the panel's own scale.
 
 import type { PromSeries } from "@/shared/api";
+import { shortTime } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
-
-// The app tokens, spelled as hex because an ECharts series
-// color is drawn by the chart, not styled by the page's CSS variables:
-// accent, pos, warn, overhead, teal, neg - so a currency keeps the palette the
-// surrounding dashboard already speaks.
-const PALETTE = ["#4db3ff", "#5fd38d", "#f5a524", "#9b87f5", "#3cc4b5", "#ff7b7b"];
+import { BAR_TOP_RADIUS, chartMotion, INK, rampStep, TOOLTIP_CSS } from "@/shared/ui/chart";
 
 function parsePoint(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === "") return null;
@@ -17,10 +21,42 @@ function parsePoint(raw: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function formatAxisTime(sec: number): string {
-  const date = new Date(sec * 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+/**
+ * One spelling of a moment on this page: `shortTime` of the UTC ISO string
+ * ("2026-11-29 04:26"). The same conversion the sessions view makes on its own
+ * input - `shortTime` reads ISO and escapes everything else, so a number here
+ * would print as a number.
+ */
+function axisLabelOf(sec: number): string {
+  return shortTime(new Date(sec * 1000).toISOString());
+}
+
+/**
+ * The data of one stack part, with the value end rounded only where this part
+ * is the outermost drawn segment of its bucket.
+ *
+ * ECharts takes a radius per data item, and a radius on every segment would
+ * read as a chain of pills; the panel-coloured 1 px border already separates
+ * the parts, so only the top of the whole column is rounded.
+ */
+function stackData(
+  parts: ReadonlyArray<ReadonlyArray<number | null>>,
+  index: number,
+): Array<number | { value: number; itemStyle: Record<string, unknown> } | null> {
+  return parts[index].map((value, bucket) => {
+    if (value === null) return null;
+    const top = parts.reduce((last, part, partIndex) => (part[bucket] !== null ? partIndex : last), -1);
+    if (top !== index) return value;
+    return {
+      value,
+      itemStyle: {
+        color: rampStep(index),
+        borderColor: INK.panel,
+        borderWidth: 1,
+        borderRadius: BAR_TOP_RADIUS,
+      },
+    };
+  });
 }
 
 /**
@@ -29,8 +65,13 @@ function formatAxisTime(sec: number): string {
  *
  * Returns `null` when there are no series or no finite points, so the caller
  * falls through to the empty state block instead of drawing a zero axis.
+ *
+ * `reducedMotion` turns the entry growth off; the caller reads the media query.
  */
-export function toCostOption(series: readonly PromSeries[] | null | undefined): EChartsOption | null {
+export function toCostOption(
+  series: readonly PromSeries[] | null | undefined,
+  reducedMotion = false,
+): EChartsOption | null {
   if (!series || series.length === 0) return null;
 
   const timestamps = new Set<number>();
@@ -55,38 +96,57 @@ export function toCostOption(series: readonly PromSeries[] | null | undefined): 
   if (timestamps.size === 0 || byCurrency.size === 0) return null;
 
   const sortedTs = [...timestamps].sort((a, b) => a - b);
-  const categories = sortedTs.map(formatAxisTime);
+  const categories = sortedTs.map(axisLabelOf);
   const currencies = [...byCurrency.keys()];
 
-  const echartsSeries = currencies.map((currency, index) => {
+  const parts = currencies.map((currency) => {
     const bucket = byCurrency.get(currency)!;
-    const data: (number | null)[] = sortedTs.map((ts) =>
-      bucket.has(ts) ? bucket.get(ts)! : null,
-    );
-    return {
-      name: currency,
-      type: "bar" as const,
-      stack: "currency",
-      connectNulls: false,
-      itemStyle: { color: PALETTE[index % PALETTE.length] },
-      data,
-    };
+    return sortedTs.map((ts) => (bucket.has(ts) ? bucket.get(ts)! : null));
   });
 
+  const echartsSeries = currencies.map((currency, index) => ({
+    name: currency,
+    type: "bar" as const,
+    stack: "currency",
+    connectNulls: false,
+    itemStyle: { color: rampStep(index), borderColor: INK.panel, borderWidth: 1 },
+    data: stackData(parts, index),
+  }));
+
   return {
-    tooltip: { trigger: "axis" },
-    legend: { data: currencies, textStyle: { color: "#93a4b8" } },
-    grid: { left: 48, right: 16, top: 32, bottom: 28 },
+    ...chartMotion(reducedMotion),
+    tooltip: {
+      trigger: "axis",
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
+      extraCssText: TOOLTIP_CSS,
+    },
+    // The legend keeps its own band above the plot (`grid.top`), and its
+    // swatches are dots: nothing on this board keeps a square corner.
+    legend: {
+      data: currencies,
+      icon: "circle",
+      itemWidth: 8,
+      itemHeight: 8,
+      itemGap: 16,
+      top: 0,
+      left: 0,
+      textStyle: { color: INK.axisLabel, fontSize: 11 },
+    },
+    grid: { left: 48, right: 16, top: 44, bottom: 28 },
     xAxis: {
       type: "category",
       data: categories,
-      axisLine: { lineStyle: { color: "#31445a" } },
-      axisLabel: { color: "#93a4b8" },
+      axisLine: { lineStyle: { color: INK.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
     },
     yAxis: {
       type: "value",
-      splitLine: { lineStyle: { color: "#223142", type: "dashed" } },
-      axisLabel: { color: "#93a4b8" },
+      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
     },
     series: echartsSeries,
   };

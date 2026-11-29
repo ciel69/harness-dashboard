@@ -212,10 +212,18 @@ const emptyText = computed<string>(() => {
   return t("obs.sessions.noData");
 });
 
+/** The reader's motion preference: a polling board chart never has to grow. */
+function reducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 const option = computed<EChartsOption | null>(() => {
   const shot = rendered.value;
   if (shot === null || query.state.value !== "ok") return null;
-  return toSessionsOption(shot.data, shot.labelKey);
+  return toSessionsOption(shot.data, shot.labelKey, reducedMotion());
 });
 
 const chart = ref<InstanceType<typeof BaseChart> | null>(null);

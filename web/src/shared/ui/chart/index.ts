@@ -35,5 +35,7 @@ export {
   RAMP,
   TOOLTIP_CSS,
   chartMotion,
+  inkAlpha,
+  rampStep,
 } from "./ink";
 export type { EChartsOption, EChartsType, SetOptionOpts } from "./echarts-setup";

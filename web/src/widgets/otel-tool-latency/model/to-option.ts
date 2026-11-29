@@ -3,36 +3,54 @@
 //
 // Missing points stay `null` with `connectNulls: false` so a gap is never
 // interpolated or replaced by zero.
+//
+// The ink is `shared/ui/chart/ink.ts`, never a literal here:
+//
+//   * the three quantiles are one measurement read at three thresholds, so they
+//     are not three colours of equal weight. **p95 is the chart's own number** -
+//     it is what the tool split is built on (`toolLatencyByToolQuery`) and what
+//     a reader quotes - so it takes the one lime this canvas is allowed. p50 is
+//     the calm frame around it (`series2`, the comparison ink at 75 %), and p99
+//     is the tail, where pain lives (`warn`);
+//   * the per-tool columns are context for those lines, not ten identities:
+//     they alternate two muted steps of the ramp rather than inventing a
+//     ten-colour palette, which was this file's old shape and the reason the
+//     panel read as a different product from the rest of the board;
+//   * both line kinds are smoothed with `smoothMonotone: 'x'`: a monotone cubic
+//     fit cannot rise above the larger of two neighbours or fall below the
+//     smaller, so the curve never claims a spike that a sample did not hold.
+//     `smooth: true` is banned for the same reason - it means 0.5 and overshoots.
 
 import type { PromSeries } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { shortTime } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
+import {
+  BAR_TOP_RADIUS,
+  chartMotion,
+  INK,
+  RAMP,
+  TOOLTIP_CSS,
+} from "@/shared/ui/chart";
 
 const MAX_TOOL_SERIES = 10;
 
-// The app tokens, as hex (a chart draws its own colors):
-// pos for the median, accent for p95, warn for p99 - severity reads left to
-// right, green to amber.
+/**
+ * The quantile inks, by role: the comparison frame, the chart's own number, and
+ * the tail. One lime per canvas, and it belongs to p95.
+ */
 const QUANTILE_COLORS: Record<"p50" | "p95" | "p99", string> = {
-  p50: "#5fd38d",
-  p95: "#4db3ff",
-  p99: "#f5a524",
+  p50: INK.series2,
+  p95: INK.accent,
+  p99: INK.warn,
 };
 
-// Overhead and teal first (the tokens the page already names), then tonal
-// steps of the same world: ten tools need ten distinguishable columns.
-const TOOL_PALETTE = [
-  "#9b87f5",
-  "#3cc4b5",
-  "#ff7b7b",
-  "#63a4ff",
-  "#e0a96d",
-  "#7bd389",
-  "#c792ea",
-  "#89ddff",
-  "#ffcb6b",
-  "#f78c6c",
-];
+/**
+ * The per-tool columns: two muted steps of the ramp, alternating. A tool is
+ * context for the quantile lines, so it may not borrow the lime - and ten
+ * distinct hues on one panel is a legend nobody can read.
+ */
+const TOOL_INKS = [RAMP[2], RAMP[3]] as const;
 
 export interface ToolLatencyInput {
   p50: readonly PromSeries[];
@@ -48,10 +66,14 @@ function parsePoint(raw: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function formatAxisTime(sec: number): string {
-  const date = new Date(sec * 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+/**
+ * One spelling of a moment on this page: `shortTime` of the UTC ISO string
+ * ("2026-11-29 04:26"). `shortTime` reads ISO and escapes everything else, so
+ * a number here would print as a number - the epoch-milliseconds axis this
+ * page shipped once.
+ */
+function axisLabelOf(sec: number): string {
+  return shortTime(new Date(sec * 1000).toISOString());
 }
 
 function collectSeriesPoints(
@@ -78,8 +100,12 @@ function collectSeriesPoints(
  *   (one per tool, sorted by peak p95 descending).
  *
  * Returns `null` when every input series is empty or carries no finite points.
+ * `reducedMotion` turns the entry growth off; the caller reads the media query.
  */
-export function toToolLatencyOption(input: ToolLatencyInput | null | undefined): EChartsOption | null {
+export function toToolLatencyOption(
+  input: ToolLatencyInput | null | undefined,
+  reducedMotion = false,
+): EChartsOption | null {
   if (!input) return null;
 
   const timestamps = new Set<number>();
@@ -113,7 +139,7 @@ export function toToolLatencyOption(input: ToolLatencyInput | null | undefined):
   if (timestamps.size === 0 || (!hasQuantiles && !hasTools)) return null;
 
   const sortedTs = [...timestamps].sort((a, b) => a - b);
-  const categories = sortedTs.map(formatAxisTime);
+  const categories = sortedTs.map(axisLabelOf);
 
   const quantiles: Array<{ key: "p50" | "p95" | "p99"; label: string; map: Map<number, number> }> = [
     { key: "p50", label: t("obs.toolLatency.p50"), map: p50Map },
@@ -126,8 +152,20 @@ export function toToolLatencyOption(input: ToolLatencyInput | null | undefined):
     type: "line" as const,
     connectNulls: false,
     showSymbol: false,
+    symbol: "circle",
+    smooth: 0.35,
+    smoothMonotone: "x" as const,
+    // Above the tool columns: they are the context this chart is read against,
+    // and a column drawn on top of a quantile hides the very line a reader came
+    // for (measured at 1440: ten tool columns buried p50 and p95).
+    z: 3,
     itemStyle: { color: QUANTILE_COLORS[key] },
-    lineStyle: { width: 2, color: QUANTILE_COLORS[key] },
+    lineStyle: {
+      width: key === "p95" ? 2 : 1.5,
+      color: QUANTILE_COLORS[key],
+      cap: "round" as const,
+      join: "round" as const,
+    },
     data: sortedTs.map((ts) => (map.has(ts) ? map.get(ts)! : null)),
   }));
 
@@ -146,29 +184,55 @@ export function toToolLatencyOption(input: ToolLatencyInput | null | undefined):
     name: t("obs.toolLatency.toolSeries", { tool }),
     type: "bar" as const,
     connectNulls: false,
-    itemStyle: { color: TOOL_PALETTE[index % TOOL_PALETTE.length] },
+    barMaxWidth: 14,
+    // Under the quantile lines - see the `z: 3` on `lineSeries`.
+    z: 1,
+    itemStyle: {
+      color: TOOL_INKS[index % TOOL_INKS.length],
+      borderColor: INK.panel,
+      borderWidth: 1,
+      borderRadius: BAR_TOP_RADIUS,
+    },
     data: sortedTs.map((ts) => (map.has(ts) ? map.get(ts)! : null)),
   }));
 
   const allSeries = [...lineSeries, ...barSeries];
 
   return {
-    tooltip: { trigger: "axis" },
+    ...chartMotion(reducedMotion),
+    tooltip: {
+      trigger: "axis",
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
+      extraCssText: TOOLTIP_CSS,
+    },
+    // The legend has its band above the plot: with four to thirteen entries it
+    // wraps, and a wrapped legend drawn over the canvas would land on the axis.
     legend: {
       data: allSeries.map((s) => s.name),
-      textStyle: { color: "#93a4b8" },
+      type: "scroll",
+      icon: "circle",
+      itemWidth: 8,
+      itemHeight: 8,
+      itemGap: 14,
+      top: 0,
+      left: 0,
+      textStyle: { color: INK.axisLabel, fontSize: 11 },
     },
-    grid: { left: 52, right: 16, top: 32, bottom: 28 },
+    grid: { left: 52, right: 16, top: 44, bottom: 28 },
     xAxis: {
       type: "category",
       data: categories,
-      axisLine: { lineStyle: { color: "#31445a" } },
-      axisLabel: { color: "#93a4b8" },
+      axisLine: { lineStyle: { color: INK.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
     },
     yAxis: {
       type: "value",
-      splitLine: { lineStyle: { color: "#223142", type: "dashed" } },
-      axisLabel: { color: "#93a4b8" },
+      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
     },
     series: allSeries,
   };

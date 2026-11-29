@@ -62,7 +62,15 @@ const query = useRangeQuery(
   { range: rangeRef },
 );
 
-const chartOption = computed(() => toCostOption(query.data.value));
+/** The reader's motion preference: a polling board chart never has to grow. */
+function reducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+const chartOption = computed(() => toCostOption(query.data.value, reducedMotion()));
 
 const chartState = computed<ChartState>(() => {
   if (query.state.value === "ok" && chartOption.value === null) return "empty";

@@ -29,6 +29,7 @@ import type { SeriesMap } from "@/entities/otel";
 import type { PromSeries, Range } from "@/shared/api";
 import { shortTime, type QueryState } from "@/shared/lib";
 import type { ChartSize, EChartsOption } from "@/shared/ui/chart";
+import { chartMotion, INK, TOOLTIP_CSS } from "@/shared/ui/chart";
 import type { Ref } from "vue";
 
 export interface OtelTtftProps {
@@ -49,11 +50,31 @@ export const TTFT_QUANTILES = [
 ] as const;
 
 /**
+ * The quantile inks, by role: p95 is the number the panel is about and takes
+ * the one lime; p50 is the calm frame around it (the comparison ink at 75 %);
+ * p99 is the tail, where pain lives.
+ */
+const QUANTILE_INK: Record<string, string> = {
+  p50: INK.series2,
+  p95: INK.accent,
+  p99: INK.warn,
+};
+
+/**
  * Turns quantile `PromSeries[]` into an ECharts multi-line option.
  * Returns `null` when there are no finite points, so `BaseChart` renders
  * `EmptyState` rather than an empty axis or zeros (R7.1, R7.2).
+ *
+ * Three quantiles are one measurement read at three thresholds, and they are
+ * all this canvas holds - so the middle one (p95) takes the one lime, the calm
+ * frame (p50) takes the comparison ink and the tail (p99) takes `warn`. Curves
+ * are smoothed monotone in x: the fit cannot invent a spike a sample did not
+ * hold. Every value comes from `shared/ui/chart/ink.ts`, never from a literal.
  */
-export function toTtftOption(seriesList: PromSeries[] | null): EChartsOption | null {
+export function toTtftOption(
+  seriesList: PromSeries[] | null,
+  reducedMotion = false,
+): EChartsOption | null {
   if (seriesList === null || seriesList.length === 0) return null;
 
   const timestamps = new Set<number>();
@@ -78,24 +99,65 @@ export function toTtftOption(seriesList: PromSeries[] | null): EChartsOption | n
   if (timestamps.size === 0) return null;
 
   const sortedTs = [...timestamps].sort((a, b) => a - b);
-  const categories = sortedTs.map((ts) => shortTime(ts * 1000));
+  const categories = sortedTs.map((ts) => shortTime(new Date(ts * 1000).toISOString()));
 
-  const series = [...seriesByName.entries()].map(([name, points]) => ({
-    name,
-    type: "line" as const,
-    connectNulls: false,
-    data: sortedTs.map((ts) => {
-      const val = points.get(ts);
-      return val === undefined ? null : val;
-    }),
-  }));
+  const series = [...seriesByName.entries()].map(([name, points]) => {
+    const ink = QUANTILE_INK[name] ?? INK.gray;
+    return {
+      name,
+      type: "line" as const,
+      connectNulls: false,
+      showSymbol: false,
+      symbol: "circle",
+      smooth: 0.35,
+      smoothMonotone: "x" as const,
+      itemStyle: { color: ink },
+      lineStyle: {
+        color: ink,
+        width: name === "p95" ? 2 : 1.5,
+        cap: "round" as const,
+        join: "round" as const,
+      },
+      data: sortedTs.map((ts) => {
+        const val = points.get(ts);
+        return val === undefined ? null : val;
+      }),
+    };
+  });
 
   return {
-    tooltip: { trigger: "axis" },
-    legend: { data: series.map((s) => s.name) },
-    grid: { left: 48, right: 16, top: 28, bottom: 28 },
-    xAxis: { type: "category", data: categories },
-    yAxis: { type: "value" },
+    ...chartMotion(reducedMotion),
+    tooltip: {
+      trigger: "axis",
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
+      extraCssText: TOOLTIP_CSS,
+    },
+    legend: {
+      data: series.map((s) => s.name),
+      icon: "circle",
+      itemWidth: 8,
+      itemHeight: 8,
+      itemGap: 14,
+      top: 0,
+      left: 0,
+      textStyle: { color: INK.axisLabel, fontSize: 11 },
+    },
+    grid: { left: 48, right: 16, top: 44, bottom: 28 },
+    xAxis: {
+      type: "category",
+      data: categories,
+      axisLine: { lineStyle: { color: INK.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
+    },
+    yAxis: {
+      type: "value",
+      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
+    },
     series,
   };
 }
@@ -182,8 +244,16 @@ const emptyText = computed<string>(() => {
 
 const option = computed<EChartsOption | null>(() => {
   if (isAbsent.value || query.state.value !== "ok") return null;
-  return toTtftOption(query.data.value);
+  return toTtftOption(query.data.value, reducedMotion());
 });
+
+/** The reader's motion preference: a polling board chart never has to grow. */
+function reducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 
 const chart = ref<InstanceType<typeof BaseChart> | null>(null);
 

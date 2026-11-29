@@ -1,6 +1,6 @@
 {
-  "obs.coverage.title": "Coverage",
-  "obs.coverage.subtitle": "Runtime × field",
+  "obs.coverage.title": "Data coverage",
+  "obs.coverage.subtitle": "Data quality: runtime × field",
   "obs.coverage.data": "data ({count})",
   "obs.coverage.noData": "no data",
   "obs.coverage.notAttributable": "not attributable by runtime",

@@ -1,0 +1,90 @@
+/* Destination cards: the Grafana doors, in one style for every page that
+ * carries them.
+ *
+ * The rules moved here out of the observability page's `<style scoped>` (W-26,
+ * W-27): the same three destinations appeared on «Агенты», «Сессия» and
+ * «Наблюдаемость» in three different shapes - two of them as a bare URL printed
+ * as link text. One card is a name, a one-line note and the door itself; the
+ * address lives in `href`, where a reader does not have to read it.
+ *
+ * Geometry follows the radius ladder and never a literal: a 44 px row inside a
+ * panel reads as a capsule if it takes the panel's step, so the card takes
+ * `--r-sm`, and the panel around it keeps `--r-md`. Nothing here declares a
+ * `--r-*` of its own - the ladder belongs to the foundation.
+ */
+
+.grafana-cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  /* Three doors fill one row on a wide screen and two fill theirs; below the
+     card's readable width they stack rather than truncating their notes. */
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-3);
+}
+
+.grafana-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--panel-2);
+  padding: 10px 12px;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+
+.grafana-card a {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 24px;
+  text-decoration: none;
+  color: inherit;
+}
+
+.grafana-card__title {
+  color: var(--text);
+  font-size: var(--type-small-size);
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.grafana-card__note {
+  color: var(--muted);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+}
+
+/* The sentence beside the doors is not a door: no frame, no fill, no hover -
+ * it must never read as a link that lost its href. */
+.grafana-card--note {
+  margin: var(--space-3) 0 0;
+  color: var(--muted);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+}
+
+/* Hover lifts the door, not the sentence. Pure colour, gated for fine pointers
+ * - touch never sees a sticky hover - and the reader's reduced-motion
+ * preference keeps it, because a colour change is comprehension, not motion. */
+@media (hover: hover) and (pointer: fine) {
+  .grafana-card--link:hover {
+    border-color: var(--line-2);
+    background: var(--raised);
+  }
+
+  .grafana-card--link:hover .grafana-card__title {
+    color: var(--accent);
+  }
+}
+
+.grafana-card--link:focus-within {
+  border-color: var(--line-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grafana-card,
+  .grafana-card__title {
+    transition: none;
+  }
+}

@@ -19,6 +19,7 @@ export {
   costQuery,
   coverageQueries,
   retriesQuery,
+  sessionListQuery,
   sessionsQuery,
   toolLatencyByToolQuery,
   toolLatencyQuery,

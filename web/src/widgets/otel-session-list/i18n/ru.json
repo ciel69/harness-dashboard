@@ -1,0 +1,7 @@
+{
+  "obs.sessions.listTitle": "Список сессий",
+  "obs.sessions.colId": "Сессия",
+  "obs.sessions.colCount": "Событий",
+  "obs.sessions.emptyWindow": "Нет сессий за окно {window}",
+  "obs.sessions.noLabel": "В каталоге метрик нет метки session_id; список сессий недоступен"
+}

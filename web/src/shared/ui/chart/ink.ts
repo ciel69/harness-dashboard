@@ -67,6 +67,52 @@ export const TOOLTIP_CSS =
  */
 export const RAMP = ["#cdf564", "#58dd8f", "#2fb3a6", "#4b82b4"] as const;
 
+/**
+ * The colour of the n-th part of a stack - and the end of the ramp.
+ *
+ * `RAMP[0]` *is* `accent`, so the obvious `RAMP[index % RAMP.length]` paints a
+ * second lime the moment a stack has five parts, with a second lime swatch in
+ * the legend beside it. That is not a hypothetical: the catalogue declares six
+ * runtimes and `runtime` is a dimension of the sessions chart, so the wrap is
+ * one busy window away.
+ *
+ * The rule here: the ramp keeps its four steps and is never wrapped. The fifth
+ * part and everything after it take the neutral (`gray`) - the ink that already
+ * means "not one of the named colours" - so the tail is visibly "the rest"
+ * rather than a second identity in a colour the chart does not have. The legend
+ * still names every part, and the 1 px panel border still separates two greys
+ * that meet inside a bucket.
+ */
+export function rampStep(index: number): string {
+  return index < RAMP.length ? RAMP[index] : INK.gray;
+}
+
+/**
+ * The same ink at `alpha`, as an `rgba()` string.
+ *
+ * A cell fill is a tint of the ink that owns its state, not a colour of its
+ * own: spelling the channels by hand (`rgba(205, 245, 100, .18)`) is how a
+ * slice quietly keeps a second copy of the palette, and it drifts the day the
+ * ink moves. `ink` may be a hex (`#cdf564`) or an `rgb()`/`rgba()` string,
+ * because `INK` carries both.
+ */
+export function inkAlpha(ink: string, alpha: number): string {
+  const hex = /^#([0-9a-f]{6})$/i.exec(ink.trim());
+  if (hex !== null) {
+    const n = Number.parseInt(hex[1], 16);
+    return `rgba(${(n >> 16) & 0xff}, ${(n >> 8) & 0xff}, ${n & 0xff}, ${alpha})`;
+  }
+  const parts = /^rgba?\(([^)]+)\)$/i.exec(ink.trim());
+  if (parts !== null) {
+    const [r, g, b] = parts[1].split(",").map((channel) => Number(channel.trim()));
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  // An ink this function cannot read is a caller's mistake, and a transparent
+  // fill is the one failure a chart survives visibly: the cell keeps its
+  // border and its sentence.
+  return `rgba(0, 0, 0, ${alpha})`;
+}
+
 /** The radius of a vertical bar's value end, as ECharts takes it. */
 export const BAR_TOP_RADIUS: number[] = [4, 4, 0, 0];
 
