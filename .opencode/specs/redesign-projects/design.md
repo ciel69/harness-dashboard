@@ -43,7 +43,7 @@ a.project-card[data-project-card]
 | `span.project-card__name` | `repo` как есть | `--type-body` 13.5 px, 600 | R10.2 |
 | `div.project-card__figure` | `moneyCell(item.totalRub)` + `span.unit` «₽»; при `totalRub === null` — `DASH` | `--type-figure-lg` **32 px/1.1**, mono; это единственное число такого размера в карточке | R10.2 |
 | `div.project-card__row` | четыре пары «подпись — значение», значение mono `--type-small` | 22 px высоты, `--muted` подпись | R10.2 |
-| `a.project-card` | вся карточка — ссылка на `#/projects/<repo>` | фон `--panel`, граница 1 px `--line`, радиус 10 px, без тени | R10.2 |
+| `a.project-card` | вся карточка — ссылка на `#/projects/<repo>` | фон `--panel`, граница 1 px `--line`, радиус `var(--r-md)`, без тени | R10.2 |
 | наведение | фон `--raised`, без сдвига и без тени | переход `background 150ms var(--ease-out)` | — |
 
 Главное поле — **то же `item.totalRub`**, которое задаёт сортировку (R10.1 и R10.2 называют одно поле). Это то, что печатает `cardSpend` в `.pc-spend` (`ProjectsPage.vue:398`); подписи `projects.total` в карточке нет — цифра говорит сама, а расшифровка слагаемых живёт в `title` (сегодняшний `spendTitle`: «OpenCode … · вне задач … · Kiro ≈ …»).
@@ -86,6 +86,26 @@ a.project-card[data-project-card]
 ### Существующие хуки, которые сохраняются
 
 `data-project-card` (новый, на карточке индекса), `data-project-grid` (сетка), `data-project-detail`, `data-project-title`, `data-project-meta`, `data-project-kpis`, `data-project-overhead`, `data-project-specs` (ledger-таблица), `data-project-specs-count`, `data-project-specs-disk`, `data-project-specs-disk-count`, `data-spec-card`, `data-spec-card-name`, `data-projects-missing`, `data-projects-pending`, `data-budget-total`, `data-budget-conductor`, `data-budget-credits`, `data-budget-loop`.
+
+### Радиусы на этой странице
+
+Шкала и запрет литерала — foundation, «Радиусы: ни одного острого угла» (поправка владельца №4). Страница не выбирает ступеней.
+
+| Элемент | Токен |
+|---|---|
+| `a.project-card` (индекс, 168 px) | `--r-md`; наведение меняет только фон, радиус не трогает |
+| `Panel` — карточка спеки, «Спеки проекта», «Спеки на диске» | `--r-md` |
+| `ChartFrame` графика по дням | `--r-md` |
+| карточки `.kpi` страницы проекта | `--r-md`; внутренний блик — `calc(var(--r-md) - 1px)` |
+| `div.table-shell` двух таблиц спек | `--r-md` |
+| `a.back-link` | без радиуса: это текст со стрелкой, а не кнопка |
+| `tr.spec-row` и `tr.spec-row__detail` | `--r-sm` на фоне раскрытой строки; `border-top` между строками остаётся острым |
+| `span.chip` (если появится статус спеки) | `--r-pill` |
+| `.empty-cell`, `EmptyState` | без собственного радиуса |
+
+| График | Радиус |
+|---|---|
+| `ProjectChart` (столбики по дням проекта) | `cornerRadius: [4,4,0,0]` в `itemStyle` серии; тултип `borderRadius: 8`; при добавлении второй серии, стековой — радиусы только у верхнего сегмента |
 
 ## Components and Interfaces
 
