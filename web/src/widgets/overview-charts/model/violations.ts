@@ -17,6 +17,41 @@ const AXIS_COLOR = "#93a4b8"; // var(--muted)
 const GRID_COLOR = "#223142"; // var(--line)
 const LINE_COLOR = "#31445a"; // var(--line-2)
 
+/**
+ * The rule-name column, in px.
+ *
+ * The names are the content of this chart, so none of them is allowed to end in
+ * an ellipsis: "работали дольше 30 мин" and "работали дольше 90 мин" must be
+ * tellable apart without hovering. The longest name is ~153 px at this size,
+ * which a single line could carry at 1440 - but it would then take a third of
+ * a 537 px panel from the bars, and at 390 (a 322 px panel) it leaves the plot
+ * nothing. So the column is capped and the label **wraps** instead:
+ *
+ *   * `overflow: "break"` breaks at a space, and inside a word only when the
+ *     word alone is wider than the column;
+ *   * `lineOverflow: "truncate"` is the safety net for that sub-case - with it
+ *     a pathologically long single word is cut, without it ECharts would paint
+ *     it straight over the plot;
+ *   * `lineHeight` keeps the two wrapped lines tight enough to stay inside the
+ *     row the bar occupies.
+ *
+ * 132 px is measured rather than guessed: every name in the fixture wraps to
+ * exactly two lines inside it (a narrower column pushes "тесты в эксперименте"
+ * onto three), and the bars keep ~320 px of a 537 px panel at 1440 and ~150 px
+ * of 322 at 390.
+ */
+const LABEL_COLUMN_PX = 132;
+
+const yAxisLabel = {
+  color: AXIS_COLOR,
+  fontSize: 10.5,
+  width: LABEL_COLUMN_PX,
+  overflow: "break" as const,
+  lineOverflow: "truncate" as const,
+  lineHeight: 12,
+  ellipsis: "\u2026",
+};
+
 /** One kind of `summary.violations.byKind`. */
 export interface ViolationKind {
   kind: string;
@@ -140,7 +175,7 @@ export function toViolationsOption(
       type: "category",
       data: reversed.map((entry) => texts.kindLabel(entry.kind)),
       axisLine: { lineStyle: { color: LINE_COLOR } },
-      axisLabel: { color: AXIS_COLOR, fontSize: 10.5, width: 132, overflow: "truncate" },
+      axisLabel: yAxisLabel,
     },
     series: [
       {

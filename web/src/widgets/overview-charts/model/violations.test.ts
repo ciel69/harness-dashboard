@@ -14,6 +14,26 @@ const TEXTS: ViolationsTexts = {
   nA: "n/a",
 };
 
+describe("the rule-name axis", () => {
+  it("wraps a long name instead of truncating it", () => {
+    // The names are the content of this chart: "работали дольше 30 мин" and
+    // "работали дольше 90 мин" must stay tellable apart without hovering, so
+    // the axis label may break at a space but must not cut at a fixed width.
+    const option = toViolationsOption(
+      [
+        { kind: "task-over-90min", count: 3, computable: true, registered: true, ruleIds: [] },
+      ],
+      { ...TEXTS, kindLabel: () => "работали дольше 90 мин" },
+    );
+    const label = (option?.yAxis as { axisLabel: Record<string, unknown> }).axisLabel;
+    expect(label["overflow"]).toBe("break");
+    // `truncate` only guards a single word wider than the column.
+    expect(label["lineOverflow"]).toBe("truncate");
+    expect(label["width"]).toBeTypeOf("number");
+    expect(label["width"]).toBeGreaterThanOrEqual(120);
+  });
+});
+
 /** The golden shape: two counted kinds, one uncomputable, one unregistered zero. */
 function summary(): Record<string, unknown> {
   return {
