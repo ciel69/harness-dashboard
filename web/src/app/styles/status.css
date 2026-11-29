@@ -8,8 +8,10 @@
  *
  * The chip inks are separate tokens from `--neg` / `--warn` / `--pos`: those
  * saturated hues reach only 4.2 : 1 on their own tinted background, which is
- * not enough for 11 px text. `tokens.test.ts` holds the substitution to the
- * design's numbers.
+ * not enough for 11 px text. `tokens.test.ts` reads the tints below - not a
+ * copy of them - composites each one over the surface the chip sits on, and
+ * holds the result to the design's numbers; change a tint's alpha here and the
+ * contrast test moves with it.
  */
 
 /* ---------- the chip ---------- */

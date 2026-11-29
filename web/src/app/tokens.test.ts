@@ -17,6 +17,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const CSS = fs.readFileSync(path.join(import.meta.dirname, "styles", "tokens.css"), "utf8");
+const STATUS_CSS = fs.readFileSync(path.join(import.meta.dirname, "styles", "status.css"), "utf8");
+const TABLES_CSS = fs.readFileSync(path.join(import.meta.dirname, "styles", "tables.css"), "utf8");
+const BASE_CSS = fs.readFileSync(path.join(import.meta.dirname, "styles", "base.css"), "utf8");
 
 /** Every `--name: value;` declaration in the file, value trimmed. */
 function declarations(): Map<string, string> {
@@ -57,10 +60,52 @@ function contrast(foreground: string, background: string): number {
   return (Math.max(left, right) + 0.05) / (Math.min(left, right) + 0.05);
 }
 
+/** `#rrggbb` to its three 0-255 channels. */
+function channels(hex: string): [number, number, number] {
+  const body = hex.replace("#", "");
+  return [0, 2, 4].map((index) => parseInt(body.slice(index, index + 2), 16)) as [
+    number,
+    number,
+    number,
+  ];
+}
+
+/** Three channels back to `#rrggbb`, rounded as the browser rounds them. */
+function hex(red: number, green: number, blue: number): string {
+  return `#${[red, green, blue]
+    .map((channel) => Math.round(channel).toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
+/** The tint's own `#rrggbb` and its alpha, from the stylesheet's `rgba(...)`. */
+function tintOf(tone: string): { colour: string; alpha: number } {
+  const rule = STATUS_CSS.match(
+    new RegExp(`\\.chip\\[data-tone="${tone}"\\]\\s*\\{[^}]*background:\\s*rgba\\(([^)]+)\\)`),
+  );
+  expect(rule, `.chip[data-tone="${tone}"] paints an rgba background`).not.toBeNull();
+  const parts = (rule as RegExpMatchArray)[1].split(",").map((part) => Number(part.trim()));
+  expect(parts, `the ${tone} tint is r, g, b, a`).toHaveLength(4);
+  return { colour: hex(parts[0], parts[1], parts[2]), alpha: parts[3] };
+}
+
+/** A translucent tint over an opaque surface - what the eye actually gets. */
+function composite(tint: { colour: string; alpha: number }, surface: string): string {
+  const top = channels(tint.colour);
+  const bottom = channels(surface);
+  return hex(
+    top[0] * tint.alpha + bottom[0] * (1 - tint.alpha),
+    top[1] * tint.alpha + bottom[1] * (1 - tint.alpha),
+    top[2] * tint.alpha + bottom[2] * (1 - tint.alpha),
+  );
+}
+
 /** The surfaces from the design's table, by token name. */
 const BG = "bg";
 const PANEL = "panel";
 const PANEL_2 = "panel-2";
+
+/** The chip sits in a table body cell, not on a named surface. */
+const CHIP_SURFACE = PANEL;
 
 /** The design's own numbers: [ink, surface, ratio]. */
 const PAIRS: Array<[string, string, number]> = [
@@ -97,13 +142,18 @@ const PAIRS: Array<[string, string, number]> = [
   ["chip-gray-ink", "", 10.58],
 ];
 
-/** The chip backgrounds as the design derives them (`--panel` under a tint). */
-const CHIP_BACKGROUNDS: Record<string, string> = {
-  "chip-red-ink": "#2e2732",
-  "chip-yellow-ink": "#2d2c28",
-  "chip-green-ink": "#1b3234",
-  "chip-gray-ink": "#212b38",
-};
+/** The chip backgrounds as the design derives them: `status.css`'s tint, not a
+ * copy of it. `toneOf` maps `chip-red-ink` to the `red` the stylesheet paints,
+ * and `composite` blends that tint over the surface the chip actually sits on,
+ * so a changed alpha or surface fails the number below instead of passing on a
+ * stale constant. */
+const CHIP_TONES = ["chip-red-ink", "chip-yellow-ink", "chip-green-ink", "chip-gray-ink"];
+const CHIP_BACKGROUNDS: Record<string, string> = Object.fromEntries(
+  CHIP_TONES.map((ink) => [
+    ink,
+    composite(tintOf(ink.replace(/^chip-/, "").replace(/-ink$/, "")), value(CHIP_SURFACE) as string),
+  ]),
+);
 
 describe("tokens: the palette's contrast", () => {
   it("holds every sampled pair at the design's number, within 0.05", () => {
@@ -126,6 +176,21 @@ describe("tokens: the palette's contrast", () => {
       const measured = contrast(value(foreground) as string, background as string);
       expect(measured, `${foreground} on ${surface || "its chip background"}`).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it("composites the tint over the surface the chip really sits on", () => {
+    // `CHIP_SURFACE` is the one input to the derivation a stylesheet could move
+    // under the test's feet. The chip appears inside `.panel` tiles and inside
+    // table cells, and neither paints anything of its own: a cell's only
+    // backgrounds are the selection and zebra overlays of `tables.css`. So both
+    // paths reach `--panel` - through `.panel`, or through `--line-soft`, which
+    // is why the zebra sits on `--panel` and not on `--bg`, where 11 px text
+    // would drop under the 4.5 the chip inks are chosen for.
+    expect(CHIP_SURFACE).toBe(PANEL);
+    expect(BASE_CSS).toMatch(/\.panel\s*\{[^}]*background:\s*var\(--panel\)/);
+    expect(TABLES_CSS).not.toMatch(/tbody\s*td\s*\{[^}]*background/);
+    expect(TABLES_CSS).toMatch(/tr:nth-child\(even\)\s+td\s*\{\s*background:\s*rgba\(255,\s*255,\s*255,\s*\.0\d+\)/);
+    expect(CSS).toMatch(/--line-soft:/);
   });
 });
 
