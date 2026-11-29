@@ -154,7 +154,7 @@
   "evals.legendRegression": "regression (pass → fail on the same task)",
   "evals.meta": "{runs} runs · {rows} rows · {tasks} tasks · {reg}",
   "evals.minutesMissing": "minutes missing",
-  "evals.more": "Commands and Orca spaces",
+  "evals.more": "Commands for the terminal",
   "evals.noRegressions": "no regressions",
   "evals.noRuns": "no runs",
   "evals.passRate": "{n}% pass",

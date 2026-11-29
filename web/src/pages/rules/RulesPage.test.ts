@@ -21,7 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { mount, type VueWrapper } from "@vue/test-utils";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -207,5 +207,56 @@ describe("the negatives", () => {
     expect(row.text()).toContain("the probe failed");
     expect(row.text()).toContain("0,50 ₽");
     expect(row.text()).toContain("harness-review.ps1 -Revoke probe -Apply");
+  });
+});
+
+describe("the section frame and its failure codes", () => {
+  it("marks the registry root as the page's data half", () => {
+    const wrapper = mountRules([frame("rules.list", RULES), frame("overview.violations", VIOLATIONS)]);
+    const root = wrapper.find("[data-rules-root]");
+    expect(root.exists()).toBe(true);
+    expect(root.element.tagName).toBe("SECTION");
+    expect(root.attributes("data-section")).toBe("data");
+    expect(wrapper.findAll("[data-section]")).toHaveLength(1);
+  });
+
+  it("shows the failure line inside the registry when its block arrived and then failed", async () => {
+    const wrapper = mountRules([frame("rules.list", RULES)]);
+    useAppState().applyError({ type: "error", block: "rules.list", code: "collector-failed", message: "boom" });
+    await flushPromises();
+
+    const root = wrapper.find("[data-rules-root]");
+    expect(root.exists()).toBe(true);
+    expect(root.find("[data-block-error]").attributes("data-block-error")).toBe("collector-failed");
+  });
+
+  it("draws neither the root nor an error line while `rules.list` has never arrived", async () => {
+    const wrapper = mountRules([]);
+    useAppState().applyError({ type: "error", block: "rules.list", code: "collector-failed", message: "boom" });
+    await flushPromises();
+
+    expect(wrapper.find("[data-rules-root]").exists()).toBe(false);
+    expect(wrapper.find("[data-block-error]").exists()).toBe(false);
+  });
+
+  it("stays off the page when `rules.list` failed while other blocks arrived", async () => {
+    const wrapper = mountRules([frame("review.list", REVIEWS), frame("overview.violations", VIOLATIONS)]);
+    useAppState().applyError({ type: "error", block: "rules.list", code: "collector-failed", message: "boom" });
+    await flushPromises();
+
+    expect(wrapper.find("[data-rules-root]").exists()).toBe(false);
+    expect(wrapper.text()).toBe("");
+  });
+
+  it("prints DASH and hangs the code on the ledger cell when that block failed", async () => {
+    const wrapper = mountRules([frame("rules.list", RULES), frame("review.list", REVIEWS)]);
+    useAppState().applyError({ type: "error", block: "overview.violations", code: "collector-failed", message: "boom" });
+    await flushPromises();
+
+    const cell = wrapper.find('[data-rule="work-limit"] .metric-cell');
+    expect(cell.text()).toContain("—");
+    expect(cell.attributes("data-block-error")).toBe("collector-failed");
+    // The absent block never becomes a zero count.
+    expect(wrapper.text()).not.toContain("in ledger");
   });
 });

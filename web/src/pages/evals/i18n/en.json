@@ -1,3 +1,6 @@
 {
-  "evals.runOutcome": "finished in {sec} s · exit {code}"
+  "evals.runOutcome": "finished in {sec} s · exit {code}",
+  "evals.sectionData": "Data",
+  "evals.sectionActions": "Actions",
+  "evals.runCostAfter": "The amount appears in the matrix after the run: the “Credits” column"
 }

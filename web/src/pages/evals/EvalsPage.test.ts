@@ -284,7 +284,7 @@ describe("the matrix", () => {
 });
 
 describe("the run block", () => {
-  it("starts the one-button run, posts cancel, and the frame ends the wait with output and the Orca note", async () => {
+  it("posts only on the second click, then cancel, and the frame ends the wait with output and the Orca note", async () => {
     posted.mockResolvedValueOnce({ jobId: "job-9" });
     // The cancel call gets its own answer, the way the endpoint answers it.
     posted.mockResolvedValueOnce({});
@@ -292,8 +292,17 @@ describe("the run block", () => {
 
     const button = wrapper.find(".run-main");
     expect(button.exists()).toBe(true);
-    await button.trigger("click");
+    expect(button.attributes("data-step")).toBe("idle");
 
+    // R14.2: the first click asks, it does not spend.
+    await button.trigger("click");
+    expect(posted).not.toHaveBeenCalled();
+    expect(wrapper.find(".run-main").attributes("data-step")).toBe("confirm");
+    expect(wrapper.text()).toContain("Confirm: this spends money");
+    expect(wrapper.text()).toContain("The amount appears in the matrix after the run");
+
+    // The second click is the order.
+    await wrapper.find(".run-main").trigger("click");
     expect(posted).toHaveBeenCalledWith("/api/eval-run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -411,5 +420,233 @@ describe("the run block", () => {
     expect(panel.text()).toContain("the space for 3.1 is closed");
     // The refreshed spaces hold nothing open: the section says so, not a table.
     expect(wrapper.text()).toContain("No Orca space for the fixture: nothing to clean up.");
+  });
+});
+
+describe("the data / actions skeleton (R14.1)", () => {
+  it("puts the data half first, a divider between the halves, and the paid controls only in actions", () => {
+    const wrapper = mountEvals({ evals: [], orcaSpaces: [], evalTasks: ["1.1"], allowRun: true });
+
+    const data = wrapper.find('[data-section="data"]');
+    const actions = wrapper.find('[data-section="actions"]');
+    expect(data.exists()).toBe(true);
+    expect(actions.exists()).toBe(true);
+    expect(
+      data.element.compareDocumentPosition(actions.element) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // The two dividers carry the catalogue's own words, in order.
+    expect(wrapper.find('[data-divider="data"]').text()).toBe("Data");
+    expect(wrapper.find('[data-divider="actions"]').text()).toBe("Actions");
+    const divider = wrapper.find('[data-divider="actions"]').element;
+    expect(data.element.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(divider.compareDocumentPosition(actions.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // The button that spends money is not in the data half.
+    expect(wrapper.find('[data-section="data"] .run-main').exists()).toBe(false);
+    expect(wrapper.find('[data-section="actions"] .run-main').exists()).toBe(true);
+  });
+
+  it("keeps the space-closing control out of the data half too", () => {
+    const wrapper = mountEvals({
+      evals: [],
+      orcaSpaces: [{ task: "1.1", key: "demo/1.1", status: "dispatched", exists: true, path: "C:/wt/demo-1-1" }],
+      evalTasks: ["1.1"],
+      allowRun: true,
+    });
+    expect(wrapper.find('[data-section="data"] .space-close').exists()).toBe(false);
+    expect(wrapper.find('[data-section="actions"] .space-close').exists()).toBe(true);
+  });
+
+  it("draws both halves even when no block has arrived", () => {
+    const wrapper = mountEvals(null);
+    expect(wrapper.find('[data-section="data"]').exists()).toBe(true);
+    expect(wrapper.find('[data-section="actions"]').exists()).toBe(true);
+    expect(wrapper.find('[data-divider="actions"]').exists()).toBe(true);
+  });
+});
+
+describe("the regressions panel (R13.2)", () => {
+  it("is the one place a regression table lives: four headings and one row", () => {
+    const wrapper = mountEvals({
+      allowRun: false,
+      evalTasks: [],
+      orcaSpaces: [],
+      evals: [
+        { run: "run_a", task: "1.1", result: "pass", minutes: 12.5, credits: null, atParsed: "2026-11-01T10:00:00+00:00" },
+        { run: "run_b", task: "1.1", result: "fail", minutes: 30, credits: 0.5, atParsed: "2026-11-02T10:00:00+00:00" },
+      ],
+    });
+    const panel = wrapper.find('[data-panel="evals-regressions"]');
+    expect(panel.exists()).toBe(true);
+    expect(panel.findAll("thead th").map((cell) => cell.text())).toEqual(["Task", "Run", "Minutes", "Credits"]);
+    expect(panel.findAll("tbody tr")).toHaveLength(1);
+    // The amount keeps the matrix's formatter and adds the unit separately.
+    expect(panel.find("tbody tr").text()).toContain("0,500");
+    expect(panel.find("tbody .unit").text()).toBe("₽");
+
+    // The matrix panel no longer carries a second copy of it.
+    const matrixPanel = wrapper.find('[data-panel="evals-matrix"]');
+    expect(matrixPanel.findAll("table")).toHaveLength(1);
+  });
+
+  it("says there are no regressions in one line and draws no table", () => {
+    const wrapper = mountEvals({
+      allowRun: false,
+      evalTasks: [],
+      orcaSpaces: [],
+      evals: [{ run: "run_a", task: "1.1", result: "pass", minutes: 12.5, credits: null, atParsed: "2026-11-01T10:00:00+00:00" }],
+    });
+    const panel = wrapper.find('[data-panel="evals-regressions"]');
+    expect(panel.find("table").exists()).toBe(false);
+    expect(panel.find(".empty-cell").text()).toBe("no regressions");
+  });
+
+  it("is absent until `evals.runs` arrives, and its failure frame lands on the matrix", async () => {
+    const wrapper = mountEvals(null);
+    expect(wrapper.find('[data-panel="evals-regressions"]').exists()).toBe(false);
+
+    useAppState().applyError({ type: "error", block: "evals.runs", code: "collector-failed", message: "boom" });
+    await flushPromises();
+    expect(wrapper.find('[data-panel="evals-matrix"] [data-block-error="collector-failed"]').exists()).toBe(true);
+  });
+});
+
+describe("the Orca spaces panel (R14.3)", () => {
+  it("heads its table with three columns and closes a live space", async () => {
+    const wrapper = mountEvals({
+      evals: [],
+      orcaSpaces: [{ task: "4.1", key: "demo/4.1", status: "dispatched", exists: true, path: "C:/wt/demo-4-1" }],
+      evalTasks: ["4.1"],
+      allowRun: true,
+    });
+    const panel = wrapper.find('[data-panel="evals-spaces"]');
+    const headings = panel.findAll("thead th");
+    expect(headings.map((cell) => cell.text())).toEqual(["task", "status", "workspace"]);
+    expect(panel.findAll("tbody tr")).toHaveLength(1);
+    expect(panel.find(".space-close").exists()).toBe(true);
+
+    posted.mockResolvedValueOnce({ jobId: "job-s" });
+    await panel.find(".space-close").trigger("click");
+    expect(posted).toHaveBeenCalledWith("/api/eval-run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "close", task: "4.1", record: false }),
+    });
+  });
+
+  it("keeps no close button on a space that is already closed", () => {
+    const wrapper = mountEvals({
+      evals: [],
+      orcaSpaces: [{ task: "4.2", key: "demo/4.2", status: "closed", exists: true, path: "C:/wt/demo-4-2" }],
+      evalTasks: ["4.2"],
+      allowRun: true,
+    });
+    const panel = wrapper.find('[data-panel="evals-spaces"]');
+    expect(panel.findAll("tbody tr")).toHaveLength(1);
+    expect(panel.find(".space-close").exists()).toBe(false);
+  });
+
+  it("prints the empty sentence with no table when the fixture has no space", () => {
+    const wrapper = mountEvals({ evals: [], orcaSpaces: [], evalTasks: [], allowRun: false });
+    const panel = wrapper.find('[data-panel="evals-spaces"]');
+    expect(panel.find(".spaces-table").exists()).toBe(false);
+    expect(panel.find(".empty-cell").text()).toBe("No Orca space for the fixture: nothing to clean up.");
+  });
+});
+
+describe("the paid run: the guard and the bill (R14.2)", () => {
+  it("drops the confirmation without a request, and again when the task changes", async () => {
+    const wrapper = mountEvals({ evals: [], orcaSpaces: [], evalTasks: ["1.1", "2.2"], allowRun: true });
+
+    await wrapper.find(".run-main").trigger("click");
+    expect(wrapper.find(".run-cancel").exists()).toBe(true);
+    await wrapper.find(".run-cancel").trigger("click");
+    expect(posted).not.toHaveBeenCalled();
+    expect(wrapper.find(".run-main").attributes("data-step")).toBe("idle");
+    expect(wrapper.find(".run-confirm").exists()).toBe(false);
+
+    await wrapper.find(".run-main").trigger("click");
+    expect(wrapper.find(".run-main").attributes("data-step")).toBe("confirm");
+    await wrapper.find("select.run-task").setValue("2.2");
+    expect(wrapper.find(".run-main").attributes("data-step")).toBe("idle");
+    expect(posted).not.toHaveBeenCalled();
+  });
+
+  it("prints the finished run's own amount, matched by jobId, in the matrix's formatter", async () => {
+    posted.mockResolvedValueOnce({ jobId: "job-42" });
+    const wrapper = mountEvals({
+      evals: [
+        {
+          jobId: "job-42",
+          run: "run_z",
+          task: "1.1",
+          result: "pass",
+          minutes: 9,
+          credits: 0.5,
+          atParsed: "2026-11-03T10:00:00+00:00",
+        },
+      ],
+      orcaSpaces: [],
+      evalTasks: ["1.1"],
+      allowRun: true,
+    });
+
+    await wrapper.find(".run-main").trigger("click");
+    await wrapper.find(".run-main").trigger("click");
+    await flushPromises();
+    feed({ id: "job-42", state: "finished", exitCode: 0, ok: true, output_tail: "ok" });
+    await flushPromises();
+    await flushPromises();
+
+    const panel = wrapper.find(".run-result");
+    expect(panel.find(".run-cost").text()).toContain("0,500");
+    expect(panel.find(".run-cost small").text()).toBe("₽");
+  });
+
+  it("prints DASH and the hint when the row carries no amount or no jobId", async () => {
+    // A row with the id but a null amount.
+    posted.mockResolvedValueOnce({ jobId: "job-43" });
+    const nullCredits = mountEvals({
+      evals: [
+        { jobId: "job-43", run: "run_y", task: "1.1", result: "pass", minutes: 9, credits: null, atParsed: "2026-11-03T10:00:00+00:00" },
+      ],
+      orcaSpaces: [],
+      evalTasks: ["1.1"],
+      allowRun: true,
+    });
+    await nullCredits.find(".run-main").trigger("click");
+    await nullCredits.find(".run-main").trigger("click");
+    await flushPromises();
+    feed({ id: "job-43", state: "finished", exitCode: 0, ok: true, output_tail: "ok" });
+    await flushPromises();
+    await flushPromises();
+
+    let panel = nullCredits.find(".run-result");
+    expect(panel.find(".run-cost").text()).toBe("—");
+    expect(panel.find(".run-cost small").exists()).toBe(false);
+    expect(panel.text()).toContain("The amount appears in the matrix after the run");
+
+    // An older ledger: the row has no `jobId`, so no amount is claimed at all.
+    posted.mockResolvedValueOnce({ jobId: "job-44" });
+    const noJobId = mountEvals({
+      evals: [
+        { run: "run_x", task: "1.1", result: "pass", minutes: 9, credits: 0.7, atParsed: "2026-11-03T10:00:00+00:00" },
+      ],
+      orcaSpaces: [],
+      evalTasks: ["1.1"],
+      allowRun: true,
+    });
+    await noJobId.find(".run-main").trigger("click");
+    await noJobId.find(".run-main").trigger("click");
+    await flushPromises();
+    feed({ id: "job-44", state: "finished", exitCode: 0, ok: true, output_tail: "ok" });
+    await flushPromises();
+    await flushPromises();
+
+    panel = noJobId.find(".run-result");
+    expect(panel.find(".run-cost").text()).toBe("—");
+    expect(panel.text()).not.toContain("0,700");
+    expect(panel.text()).toContain("The amount appears in the matrix after the run");
   });
 });

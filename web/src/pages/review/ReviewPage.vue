@@ -39,10 +39,11 @@
       <p class="caption">{{ t("review.emptyFoot", { dir: reviewsDir }) }}</p>
     </section>
 
-    <template v-else>
+    <div v-else class="harness__data" data-section="data">
       <section class="panel">
         <header class="panel-head">
           <h2>{{ latestTitle }}</h2>
+          <span v-if="reviewAgeDays !== null" class="review-age mono" data-review-age>{{ t("review.age", { days: reviewAgeDays }) }}</span>
           <span class="muted mono">{{ fileLine }}</span>
         </header>
         <div class="review-grid">
@@ -55,7 +56,7 @@
         <p class="caption">{{ evalsCaption }}</p>
       </section>
 
-      <section class="panel bucket">
+      <section class="panel bucket" :class="{ 'bucket--empty': propose.length === 0 }">
         <h3>{{ t("review.propose") }} <span class="chip chip-neutral">{{ propose.length }}</span></h3>
         <ul v-if="propose.length > 0">
           <li v-for="item in propose" :key="`${item.label}\u0000${item.count ?? ''}`">
@@ -66,7 +67,7 @@
         <p v-else class="nothing">{{ t("review.nothingUncovered") }}</p>
       </section>
 
-      <section class="panel bucket">
+      <section class="panel bucket" :class="{ 'bucket--empty': decide.length === 0 }">
         <h3>{{ t("review.decide") }} <span class="chip chip-neutral">{{ decide.length }}</span></h3>
         <div v-if="decide.length > 0" class="table-wrap">
           <table>
@@ -95,7 +96,7 @@
         <p v-else class="nothing">{{ t("review.noDecisions") }}</p>
       </section>
 
-      <section class="panel bucket">
+      <section class="panel bucket" :class="{ 'bucket--empty': revert.length === 0 }">
         <h3>
           {{ t("review.revert") }}
           <span class="chip" :class="revert.length > 0 ? 'chip-red' : 'chip-neutral'">{{ revert.length }}</span>
@@ -115,42 +116,26 @@
         <p v-else class="nothing">{{ t("review.nothingToRevert") }}</p>
       </section>
 
-      <section class="panel bucket">
+      <section class="panel bucket" :class="{ 'bucket--empty': regressions.length === 0 }">
         <h3>
           {{ t("review.regressions") }}
           <span class="chip" :class="regressions.length > 0 ? 'chip-red' : 'chip-neutral'">{{ regressions.length }}</span>
         </h3>
-        <div v-if="regressions.length > 0" class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{{ t("evals.colTask") }}</th>
-                <th>{{ t("evals.colRun") }}</th>
-                <th class="num">{{ t("evals.colMinutes") }}</th>
-                <th class="num">{{ t("evals.colCredits") }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="item in regressions" :key="`${item.task}\u0000${item.run}`">
-                <td class="mono">{{ item.task }}</td>
-                <td class="mono">{{ item.run }}</td>
-                <td class="num">{{ item.minutes }}</td>
-                <td class="num">{{ item.credits }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p v-else class="nothing">{{ t("review.noRegressions") }}</p>
+        <p v-if="regressions.length === 0" class="nothing">{{ t("review.noRegressions") }}</p>
+        <p v-else class="bucket__line">
+          <span class="dim" aria-hidden="true">→</span>
+          <a class="bucket__link" href="#/evals">{{ t("tab.evals") }}</a>
+        </p>
       </section>
 
-      <section class="panel bucket">
+      <section class="panel bucket bucket--wide">
         <h3>{{ t("review.actions") }} <span class="chip chip-neutral">{{ actionsSource }}</span></h3>
         <ol>
           <li v-for="action in actions" :key="action">{{ action }}</li>
         </ol>
         <p v-if="moreFiles !== ''" class="caption">{{ moreFiles }}</p>
       </section>
-    </template>
+    </div>
   </template>
 </template>
 
@@ -261,6 +246,23 @@ const stats = computed<StatView[]>(() => {
 const latestTitle = computed(() =>
   t("review.latest", { date: text(review.value?.date) || t("review.undated") }),
 );
+
+/**
+ * How old the report is, in whole days, or `null` while it says nothing worth
+ * marking (R13.4).
+ *
+ * Both dates are UTC - `reviews[].date` is a `YYYY-MM-DD` string and "today"
+ * is read the same way - so the threshold does not swing on a midnight
+ * boundary. Nothing is printed at seven days or less: a report from yesterday
+ * needs no excuse, and an undated report has no age to claim.
+ */
+const reviewAgeDays = computed<number | null>(() => {
+  const date = text(review.value?.date);
+  if (date === "") return null;
+  const today = new Date().toISOString().slice(0, 10);
+  const days = Math.floor((Date.parse(today) - Date.parse(date)) / 86400000);
+  return Number.isFinite(days) && days > 7 ? days : null;
+});
 
 const fileLine = computed(() => {
   const markdownFile = text(record(review.value?.markdown).file);
@@ -473,7 +475,32 @@ function selectCodeOf(button: HTMLElement): void {
 
 <style scoped>
 /* The stat grid and the buckets, ported from the legacy page stylesheet's blocks
-   this page owns ("page-level styling belongs to page slices", base.css). */
+   this page owns ("page-level styling belongs to page slices", base.css), then
+   laid out as one data half: a 12-column grid whose two-column bucket pair
+   collapses into one column below 1280 px (design.md, «Раскладка по маршрутам»). */
+
+/* The data half. There is no actions half on this page: nothing here spends
+   money or changes state, so nothing here gets a divider. */
+.harness__data {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.harness__data > * {
+  grid-column: span 12;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+/* Two buckets per row from 1280 px; "Что делать" keeps the full width. */
+@media (min-width: 1280px) {
+  .harness__data > .bucket:not(.bucket--wide) {
+    grid-column: span 6;
+  }
+}
 
 .review-grid {
   display: grid;
@@ -489,7 +516,7 @@ function selectCodeOf(button: HTMLElement): void {
 .stat {
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: var(--r-md);
   padding: 8px 10px;
 }
 .stat .k {
@@ -504,8 +531,24 @@ function selectCodeOf(button: HTMLElement): void {
   margin-top: 2px;
 }
 
+/* The report's age: a quiet mark beside the date, never a second heading. */
+.review-age {
+  margin-right: auto;
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0;
+}
+
+/* `tables.css` pins the header under the 64 px application bar, but a
+   `.table-wrap` is itself a scrollport, so the header is displaced 64 px down
+   and covers the first row of the decisions table. The wrapper scrolls
+   sideways at 390 px and never down, so the header stays in flow inside it. */
+.table-wrap thead th {
+  top: 0;
+}
+
 .bucket {
-  margin-bottom: 14px;
+  margin-bottom: 0;
 }
 .bucket h3 {
   display: flex;
@@ -522,6 +565,38 @@ function selectCodeOf(button: HTMLElement): void {
 .nothing {
   color: var(--dim);
   font-size: 11.5px;
+}
+
+/* An empty bucket is a row, not a panel (R13.3): three of them cost 3 × 44 px
+   instead of 3 × 220 px, and the page stops looking half-filled. It keeps the
+   heading and its zero chip - the reader still sees that the bucket exists. */
+.bucket--empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--r-sm);
+  background: var(--panel-2);
+  background-image: none;
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+.bucket--empty h3 {
+  margin-bottom: 0;
+}
+.bucket--empty .nothing {
+  margin: 0;
+}
+
+/* The regressions bucket stopped being a table (R13.2): it points at the one
+   place the table lives. */
+.bucket__line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 0;
+  font-size: var(--type-small-size);
 }
 
 .reason {
