@@ -187,16 +187,21 @@ describe("the golden board, from block frames", () => {
     // one coverage sentence in the open - no caveat in the body (D-8).
     const hero = wrapper.find("[data-money-hero]");
     expect(hero.find(".money-hero__figure").text()).toContain("862,48");
-    expect(hero.find(".money-hero__cohout").text()).toBe(
-      "tasks \u2014 \u00b7 priced 0 of 0 rows",
-    );
+    // The golden has no task bill, so there is no coverage to state: printing
+    // "priced 0 of 0 rows" beside a dash is a zero nobody measured (R7.5), the
+    // same rule the page's tables follow. The reason line keeps the class for its
+    // type, so it is excluded from this selector.
+    expect(hero.find(".money-hero__cohout:not(.is-missing)").exists()).toBe(false);
+    expect(hero.text()).not.toContain("0 of 0");
     expect(hero.text()).not.toContain("upper bound");
     expect(hero.text()).not.toContain("Kiro");
     expect(hero.text()).not.toContain("ledger");
     expect(hero.text()).not.toContain("may differ");
     expect(hero.text()).not.toContain("может отличаться");
-    // The label is the key's own value, never the retired one.
-    expect(hero.find(".money-hero__caption").text()).not.toBe("Confirmed by counters");
+    // The label is the key's own value: the total across what the providers
+    // report, never a claim that every provider answered.
+    expect(hero.find(".money-hero__caption").text()).toBe("Total across the providers' data");
+    expect(hero.find(".money-hero__caption").text()).not.toMatch(/all providers|reported/i);
 
     // Closed, the disclosure is absent from the DOM entirely.
     expect(hero.find("[data-hero-detail]").exists()).toBe(false);
@@ -268,6 +273,27 @@ describe("the golden board, from block frames", () => {
     expect(provider).toContain("PlusVibe: provider 18,40 ₽");
     expect(provider).toContain("DeepSeek: attributed 0,00 ₽ \u00b7 balance 17,62 $");
     expect(provider).toContain("total: provider 18,40 ₽ + 1 without a daily figure");
+  });
+
+  it("lays the sections out in the design's order", async () => {
+    const wrapper = mountMoney(golden);
+    await settle();
+
+    // Task 1's order: hero, band, spec total, chart - asserted by position in
+    // the document, not by the template's text.
+    const order = [
+      "[data-money-hero]",
+      "[data-money-kpis]",
+      "[data-spec-total]",
+      '[data-widget="money-cost"]',
+    ];
+    for (let index = 1; index < order.length; index += 1) {
+      const before = wrapper.find(order[index - 1]).element;
+      const after = wrapper.find(order[index]).element;
+      expect(
+        before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
   });
 
   it("draws the rest of the page while the slow money.by-project is still in flight", async () => {
@@ -368,6 +394,43 @@ describe("the acceptance negatives", () => {
     expect(wrapper.find("[data-projects-alloc]").text()).toContain("weights: by tokens");
   });
 
+  it("keeps the projects table's empty cell when its block answers with an error", async () => {
+    const wrapper = mountMoney(golden, ["money.by-project"]);
+    await settle();
+    boardOf().applyError({
+      type: "error",
+      block: "money.by-project",
+      code: "spend_failed",
+      message: "boom",
+    });
+    await settle();
+
+    // The cell of the requirements' table: the notice stays, the code stands
+    // beside it, and the rest of the page keeps drawing (task 8).
+    const panel = wrapper.find(".money__projects");
+    expect(panel.find("[data-projects-table]").exists()).toBe(false);
+    expect(panel.find(".empty-cell").text()).toBe("No sessions priced by project yet.");
+    expect(panel.find('[data-block-error="spend_failed"]').exists()).toBe(true);
+    expect(wrapper.find("[data-money-hero]").find(".money-hero__figure").text()).toContain("862,48");
+  });
+
+  it("keeps the top-10's empty cell when its block answers with an error", async () => {
+    const wrapper = mountMoney(golden, ["tasks.rows"]);
+    await settle();
+    boardOf().applyError({
+      type: "error",
+      block: "tasks.rows",
+      code: "ledger_failed",
+      message: "boom",
+    });
+    await settle();
+
+    const panel = wrapper.find(".money__top");
+    expect(panel.find("[data-top-table]").exists()).toBe(false);
+    expect(panel.find(".empty-cell").text()).toBe("No prices collected yet");
+    expect(panel.find('[data-block-error="ledger_failed"]').exists()).toBe(true);
+  });
+
   it("explains a dash in the hero and an error frame beside it", async () => {
     const wrapper = mountMoney(golden, ["overview.money"]);
     await settle();
@@ -453,7 +516,7 @@ describe("the acceptance negatives", () => {
     expect(wrapper.find("[data-roles-caption]").text()).toContain("priced 3 of 3 ledger rows");
   });
 
-  it("sums the three parts of the spec total, with the dash for an unknown one and the mark for an incomplete total", async () => {
+  it("sums the four parts of the spec total, with the dash for an unknown one and the mark for an incomplete total", async () => {
     // The golden's one item is incomplete: the conductor was never marked.
     const wrapper = mountMoney(golden);
     await settle();
@@ -469,7 +532,8 @@ describe("the acceptance negatives", () => {
       "Smaller than the main figure: only spend tied to specs \u2014 spec tasks, the credit estimate, the conductor.",
     );
 
-    // A complete item prints the plain total; without the block there is no section.
+    // A complete item prints the plain total; the credit estimate is one of its
+    // addends, so it is on the row in rubles - a reader can size the sum.
     const complete = (golden.summary as Board)["specBudget"] as Board;
     const item = { ...((complete["items"] as Board[])[0]), conductorRub: 2, totalRub: 6, tasksRub: 3, tasksCreditsRub: 1, totalComplete: true };
     const full = mountMoney({
@@ -477,7 +541,20 @@ describe("the acceptance negatives", () => {
       summary: { ...(golden.summary as Board), specBudget: { items: [item], totals: { tasksRub: 3, tasksCreditsRub: 1, conductorRub: 2, totalRub: 6 } } },
     });
     await settle();
+    expect(full.findAll("[data-spec-total-part]")).toHaveLength(4);
+    expect(full.find('[data-spec-total-part="credits"]').find(".money-spec-total__label").text()).toBe(
+      "Credits, in rubles",
+    );
+    expect(full.find('[data-spec-total-part="credits"] .money-spec-total__value').text()).toBe("1,00\u20bd");
     expect(full.find('[data-spec-total-part="total"] .money-spec-total__value').text()).toBe("6,00\u20bd");
+    // The honest caption: what the total includes, without a completeness claim.
+    expect(full.find('[data-spec-total-part="total"] .money-spec-total__note').text()).toBe(
+      "Includes spec tasks, credits in rubles and the conductor.",
+    );
+    const addends = ["tasks", "credits", "conductor"].map((name) =>
+      full.find(`[data-spec-total-part="${name}"] .money-spec-total__value`).text(),
+    );
+    expect(addends).toEqual(["3,00\u20bd", "1,00\u20bd", "2,00\u20bd"]);
     expect(mountMoney(golden, ["budget.summary"]).find("[data-spec-total]").exists()).toBe(false);
   });
 
@@ -546,6 +623,12 @@ describe("the informer rule over the store", () => {
       summary: {
         ...summary,
         days: [day("2026-11-10", 10, 0), day("2026-11-11", 5, 2)],
+        // One unlinked day, so the stack has its third part and the chart
+        // legend prints the catalogue's name for it.
+        overhead: {
+          ...(summary.overhead as Board),
+          perDay: [{ at: "2026-11-10", sessionRub: 2, residualRub: 0 }],
+        },
         weeks: [
           {
             key: "W46",
@@ -572,9 +655,16 @@ describe("the informer rule over the store", () => {
     expect(before).not.toBeNull();
     const setOption = vi.spyOn(before!, "setOption");
     // The daily buckets are on screen, in stack order - the legacy legend names.
+    // The third part is the unlinked overhead, and its name is the interface's
+    // word for it in both catalogues (the English one used to say "overhead").
     const series = (before!.getOption() as unknown as { series: Array<Record<string, unknown>> })
       .series;
-    expect(series.map((entry) => entry.name)).toEqual(["work", "gates", "\u20bd per merged task"]);
+    expect(series.map((entry) => entry.name)).toEqual([
+      "work",
+      "gates",
+      "not linked to tasks",
+      "\u20bd per merged task",
+    ]);
     // A stack's outermost segment carries its radius as `{ value, itemStyle }`;
     // the reading rule is about the number, so the decoration is dropped here.
     const values = (series[0].data as Array<number | { value: number }>).map((item) =>
@@ -620,7 +710,7 @@ describe("the informer rule over the store", () => {
     // per-merge line disappears with the series set (replaceMerge).
     const series = (before.getOption() as unknown as { series: Array<Record<string, unknown>> })
       .series;
-    expect(series.map((entry) => entry.name)).toEqual(["work", "gates"]);
+    expect(series.map((entry) => entry.name)).toEqual(["work", "gates", "not linked to tasks"]);
     expect(series[0].data).toEqual([13]);
   });
 });

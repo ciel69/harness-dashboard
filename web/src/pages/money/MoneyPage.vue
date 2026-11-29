@@ -71,7 +71,7 @@
           >{{ rubUnit }}</span>
         </div>
         <div class="money-hero__side">
-          <p v-if="heroCohout !== null && heroMeasured" class="money-hero__cohout" :title="heroCohoutTitle">
+          <p v-if="heroCohout !== null" class="money-hero__cohout" :title="heroCohoutTitle">
             {{ heroCohout }}
           </p>
           <p v-if="heroMissingLine !== null" class="money-hero__cohout is-missing">
@@ -180,6 +180,7 @@
               class="unit"
             >{{ part.unit }}</span>
           </span>
+          <span v-if="part.note !== undefined" class="money-spec-total__note">{{ part.note }}</span>
         </div>
       </div>
     </section>
@@ -416,22 +417,39 @@ const spendByProject = computed(
  * dash, and an incomplete total keeps its `≈` and says so in the header.
  */
 interface SpecTotalPart {
-  name: "tasks" | "conductor" | "total";
+  name: "tasks" | "credits" | "conductor" | "total";
   label: string;
   value: string;
   unit: string | null;
   title: string | undefined;
+  /** The one line that names what a total is made of; only the total carries it. */
+  note?: string;
 }
 
 const specTotalView = computed(() => specBudgetView(carried("budget.summary", "specBudget")));
 
-/** Whether the section is drawn at all: its own block, nothing else. */
+/**
+ * Whether the section is drawn at all: its own block, nothing else.
+ *
+ * The row is the sum the payload states, part by part: the spec tasks, the
+ * credit estimate **in rubles** (the payload already converted it and added it
+ * to `totalRub`), the conductor, then the total. The credit addend is shown
+ * because it is inside the total: a reader who sees a total and only two of its
+ * three addends cannot size the rest. The raw credit count keeps its own unit in
+ * the band above; this part is the ruble figure the total was summed from.
+ */
 const specTotalCards = computed<SpecTotalPart[] | null>(() =>
   arrived("budget.summary")
     ? [
         { name: "tasks", label: t("money.specTasks"), ...specTotalValue(specTotalView.value.tasksRub, false) },
+        { name: "credits", label: t("money.specTotal.creditsRub"), ...specTotalValue(specTotalView.value.creditsRub, false) },
         { name: "conductor", label: t("money.specTotal.conductor"), ...specTotalValue(specTotalView.value.conductorRub, false) },
-        { name: "total", label: t("money.specTotal.total"), ...specTotalValue(specTotalView.value.totalRub, !specTotalView.value.complete) },
+        {
+          name: "total",
+          label: t("money.specTotal.total"),
+          ...specTotalValue(specTotalView.value.totalRub, !specTotalView.value.complete),
+          note: t("money.specTotalIncludes"),
+        },
       ]
     : null,
 );
@@ -533,9 +551,12 @@ const sharePct = computed(() => {
  */
 const heroCohout = computed<string | null>(() => {
   const task = taskRub.value;
+  // The sentence is the coverage of its own figure: with no task bill there is
+  // nothing to cover, and "priced 0 of 0 rows" beside a dash is a zero nobody
+  // measured - the same rule the tables follow (R7.5).
+  if (task === null) return null;
   const priced = asNumber(overhead.value["taskPricedRows"]);
   const rows = asNumber(overhead.value["taskRows"]);
-  if (task === null && (priced === null || rows === null)) return null;
   return t("money.heroTasks", {
     label: t("money.heroPartTasks"),
     value: money(task),
@@ -1541,6 +1562,18 @@ const specsNoteText = computed(() => {
   white-space: nowrap;
 }
 
+/* The one line that names what the total is summed from: it sits under the
+   figure, quieter than the label, and never repeats the arithmetic - the addends
+   beside it are the numbers themselves. */
+.money-spec-total__note {
+  margin: var(--space-1) 0 0;
+  max-width: 44ch;
+  color: var(--dim);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+  overflow-wrap: anywhere;
+}
+
 /* The total closes the row: a hairline above it separates the sum from the
    parts it is summed from, which is the one relationship the row must carry. */
 .money-spec-total__part.is-total {
@@ -1688,6 +1721,14 @@ const specsNoteText = computed(() => {
     align-items: baseline;
     justify-content: space-between;
     gap: var(--space-3);
+    flex-wrap: wrap;
+  }
+
+  /* On a phone the parts are label + value on one line; the total's composition
+     note takes the whole next line instead of squeezing the value. */
+  .money-spec-total__note {
+    flex-basis: 100%;
+    margin-top: 0;
   }
 
   .money-spec-total__part.is-total {
