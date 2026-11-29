@@ -34,7 +34,7 @@
 
 **D-8. `agent` — роль, а не рантайм.** `fact`: значения `agent` у `cost` — `conductor`, `backend`, `build`, `architect`, `explore`, `reviewer`, `ui-polisher`; у спанов то же в `harness_agent`. Панель не подставляет их в разрез и не считает поле с `agent` раскладываемым (R3.4, R3.5).
 
-**D-9. Мгновенный ответ, окно — повод перезапросить.** Запрос остаётся мгновенным (`otelQuery(expr)` без `time`, как в базе), подпись называет мгновение через `localClock` и говорит, что окно к разрезу не применяется. Арифметика окна (`increase`, `rate`, `offset`, `@`) в разрез не заводится.
+**D-9. Мгновенный ответ, окно — повод перезапросить.** Запрос остаётся мгновенным (`otelQuery(expr)` без `time`, как в базе), подпись называет мгновение получения ответа — `receivedAt` = `Date.now()` в обработчике успешного ответа, печать через `localClock(new Date(receivedAt).toISOString())` (на вход `localClock` принимает только ISO-текст: `format.ts:226-238` отбрасывает не-ISO, `:272-277` возвращает неразобранное значение как есть, а `shared/**` не правится) — и говорит, что окно к разрезу не применяется. Арифметика окна (`increase`, `rate`, `offset`, `@`) в разрез не заводится.
 
 **D-10. Стек недоступен — панель отвечает всё равно.** Блок ответа считается из каталога, поэтому остаётся на экране и при `unavailable`, и при `loading`; одной фразой заменяются только разрез и матрица (R6.2).
 
@@ -72,7 +72,7 @@ section.panel.obs-page__coverage[data-coverage]            (страница, б
    │  ├─ summary                                          obs.coverage.matrixSummary
    │  ├─ div.otel-coverage__scroll → table.otel-coverage__grid                        (без правок формы)
    │  └─ ul.otel-coverage__legend                          obs.coverage.legend        (без правок)
-   └─ p.otel-coverage__caption                             obs.coverage.caption       (новое, R6.4)
+   └─ p.otel-coverage__caption[data-coverage-caption]                             obs.coverage.caption       (новое, R6.4)
 ```
 
 Пустое состояние отказа (`unavailable`) и загрузки заменяет разрез и `details` **одним** `EmptyState`; блок ответа остаётся (D-10).
@@ -95,7 +95,7 @@ section.panel.obs-page__coverage[data-coverage]            (страница, б
 | Число | печатается всегда, включая `0` (R2.6) |
 | Ноль групп | одна фраза `obs.coverage.cutEmpty` с именем метки (R2.7) |
 | Атрибуты строки | `data-cut-runtime` — на каждой строке, сырое значение метки; `data-cut-unlabeled` — только у строки «без метки», значение `""`; `data-cut-outside` — только у строки вне каталога, значение `""`. Безусловных `data-cut-unlabeled`/`data-cut-outside` не бывает: на каждой строке они матчили бы весь `<tbody>` и R2.3/R2.4 стали бы непроверяемыми |
-| Мгновение подписи | `receivedAt` — `Date.now()` в обработчике успешного ответа, в `localClock`; не `value[0]` и не `range.end` (R6.4). Печатается и при пустом ответе. Дату здесь не печатаем намеренно: разрез — ответ, полученный сейчас, а дата нужна там, где число живёт днями (`ttft-measured`, D-5 там) |
+| Мгновение подписи | `receivedAt` — epoch-миллисекунды из `Date.now()` в обработчике успешного ответа; печать — `localClock(new Date(receivedAt).toISOString())`, потому что `localClock` принимает только ISO-текст (`format.ts:226-238,272-277`) и голое число вернуло бы `1764…`; `shared/**` не правится (Non-Goal 4). Не `value[0]` и не `range.end` (R6.4). Печатается и при пустом ответе. Дату здесь не печатаем намеренно: разрез — ответ, полученный сейчас, а дата нужна там, где число живёт днями (`ttft-measured`, D-5 там) |
 | Отказ единственного поля (`status: "error"`) | таблицы нет, `[data-coverage-cut]` остаётся и печатает фразу `obs.coverage.unavailable` (R6.3); `cutEmpty` здесь не печатается |
 | Два раскладываемых поля (сегодня невозможно) | у каждого своя таблица со своим `[data-coverage-cut]` и `data-coverage-cut-field="<field>"`; хуки не задваиваются, потому что адресуются по полю |
 
@@ -126,7 +126,7 @@ section.panel.obs-page__coverage[data-coverage]            (страница, б
 // web/src/entities/otel/model/types.ts
 export type CoverageCellState = "data" | "no-data" | "not-attributable" | "unavailable";
 
-export type CoverageCell = {
+export interface CoverageCell {
   field: SeriesKey;
   runtime: string;            // "" — группа без значения метки
   state: CoverageCellState;
@@ -135,7 +135,7 @@ export type CoverageCell = {
                               // { field, runtime, state } без поля, а `"strict": true` (web/tsconfig.json:7)
                               // не даст присвоить такой литерал обязательному nullable-полю;
                               // coverageCell у `data` всегда пишет сумму группы, у остальных состояний — null
-};
+}
 
 // новое
 export type CoverageCutRow = {
@@ -156,6 +156,11 @@ export function coverageQueries(map: SeriesMap): { field: string; runtime: strin
 export function cellState(field: SeriesEntry, runtime: string, answer: OtelQueryResult | null): CoverageCellState;
 export function coverageCell(field: SeriesEntry, fieldKey: SeriesKey, runtime: string, answer: OtelQueryResult | null): CoverageCell;
 export function cutRows(field: SeriesEntry, answer: OtelQueryResult | null, declared: readonly string[]): CoverageCutRow[]; // новое
+// cellState решает «есть ли у группы серия», а не «сумма > 0»: `data` тогда и только тогда,
+// когда в ответе нашлась хотя бы одна серия с `metric[<runtimeLabel>] === runtime`. Группа,
+// чья сумма равна 0, — измерение и обязана остаться `data` с текстом `obs.coverage.dataNoCount`
+// (R4.4); сегодняшний `pointsFor(...) > 0` (coverage.ts:50-51) после смены семантики вернул бы
+// `no-data` и напечатал «нет данных» там, где стек ответил нулём.
 
 // web/src/entities/otel/index.ts — к экспорту добавляются cutRows и type CoverageCutRow
 ```
@@ -254,7 +259,7 @@ export function strengthOf(value: number): number;                              
 | **не определяется по рантайму** | свойство **поля** (у него нет `runtimeLabel`) и состояние его клетки; слова заморожены (R7.2) | R3.1, R4.2 |
 | **не пишется вовсе** | свойство **поля** без имени (`name === null`): запрос по нему не строится, раскладывать нечего | R1.2, R3.3 |
 | **нет данных** | состояние клетки: ответ пришёл, точек группы нет (`no-data`) | R4.2 |
-| **мгновение ответа** | `receivedAt` — когда клиент получил последний успешный ответ на разрез (`Date.now()` в обработчике); это и печатает `obs.coverage.caption`, а не `value[0]` и не `range.end` | R6.4 |
+| **мгновение ответа** | `receivedAt` — когда клиент получил последний успешный ответ на разрез (epoch-миллисекунды из `Date.now()` в обработчике); печатается как `localClock(new Date(receivedAt).toISOString())`, а не `value[0]` и не `range.end` | R6.4 |
 
 ## Error Handling
 
@@ -298,8 +303,8 @@ export function strengthOf(value: number): number;                              
 | группа без метки — клетка `data` | `coverage.test.ts`: `cellState(entry, "", answer)` при серии без метки → `data`, `value` — сумма | R4.5 |
 | слова состояния один раз в легенде | `OtelCoverage.test.ts`: внутри клетки видимого текста состояния нет, легенда печатает четыре слова | R4.3 |
 | отказ: блок ответа остаётся, таблиц нет | `OtelCoverage.test.ts`: 502 → `[data-coverage-answer]` есть, `[data-coverage-cut]` нет, `.empty-state` один | R6.2 |
-| подпись называет мгновение получения ответа | `OtelCoverage.test.ts` с закреплёнными часами — `process.env.TZ = "Europe/Moscow"` (как в `OtelSessions.test.ts:54`) + `vi.setSystemTime(new Date("2026-11-29T12:55:00Z"))`: после ответа `obs.coverage.caption` содержит `15:55` и не содержит слова «окно»; тот же ответ без групп даёт `cutEmpty` и ту же подпись; при `loading` и при отказе подписи нет | R6.4 |
-| комментарии, описывавшие число серий, переписаны | `rg "серий" web/src/entities/otel/model/coverage.ts web/src/widgets/otel-coverage/model/grid.ts` — 0 совпадений (`grid.ts:65,75`, `coverage.ts:20-28`) | R2.1 |
+| подпись называет мгновение получения ответа | `OtelCoverage.test.ts` с закреплёнными часами — `process.env.TZ = "Europe/Moscow"` (как в `OtelSessions.test.ts:54`) + `vi.setSystemTime(new Date("2026-11-29T12:55:00Z"))`: обработчик ответа берёт `receivedAt = Date.now()` (это epoch-миллисекунды того же мгновения) и печатает `localClock(new Date(receivedAt).toISOString())`, поэтому `obs.coverage.caption` содержит `15:55` и не содержит слова «окно»; тот же ответ без групп даёт `cutEmpty` и ту же подпись; при `loading` и при отказе подписи нет | R6.4 |
+| комментарии, описывавшие число серий, переписаны | `rg "more series|How many points the answer holds|count by \(runtime\)" web/src/entities/otel/model/coverage.ts web/src/widgets/otel-coverage/model/grid.ts` — 0 совпадений (`grid.ts:65,75`, `coverage.ts:20-28,34`). Проверка ищет **английские** формулировки, а не слово «серий»: устаревшие комментарии написаны по-английски, и русский шаблон не покраснел бы ни до правки, ни после | R2.1 |
 | повтор не возвращает в `loading` | `OtelCoverage.test.ts`: после успешного ответа второй запрос в полёте → строки разреза на месте, `.empty-state--loading` нет | R6.7 |
 | страница: четыре мгновенных запроса | `ObservabilityPage.test.ts`: фикстура отвечает на маркер `sum by (harness_runtime)`, `otelQuery` вызван 4 раза | R7.5 |
 | паритет ключей | `web/tests/i18n-keys.test.ts`, `web/tests/i18n-parity.test.ts` | R7.1, R7.3 |
