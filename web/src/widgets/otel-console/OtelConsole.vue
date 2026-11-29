@@ -22,13 +22,15 @@
     * an answer to draw       - a table for a vector, a chart for a matrix;
     * an **empty** answer     - the stack answered and selected nothing. The
       sentence names the moment or the window, never a zero;
-    * a **refusal**           - the proxy validated the expression and said no
-      (`400 {kind: "otel"}`), or Prometheus refused the PromQL itself. This is
-      the reader's own mistake, so it is printed under the field, in `--neg`,
-      with the producer's exact words - a parser's `parse error at char 5` is
-      the only text that says where the mistake is;
-    * **unavailable**         - 502/504, a dead transport. The stack is not
-      there, which is not the same sentence as "your query is wrong";
+    * a **refusal**           - a **4xx**: the proxy validated the expression and
+      said no (`400 {kind: "otel"}`), or Prometheus refused the PromQL itself.
+      This is the reader's own mistake, so it is printed under the field, in
+      `--neg`, with the producer's exact words - a parser's `parse error at char
+      5` is the only text that says where the mistake is;
+    * **unavailable**         - any **5xx** (502/504 from the proxy, a
+      producer's own 500/503 passed through verbatim), or a dead transport. The
+      stack is not there, which is not the same sentence as "your query is
+      wrong";
     * **loading**             - nothing has answered yet.
 
   The window is the page's (`range`), read **at the moment of the run** and

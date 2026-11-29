@@ -8,7 +8,7 @@
 //     says;
 //   * a `400 {kind: "otel"}` / Prometheus `400` is a **refusal**, printed under
 //     the field with the producer's own words, and it is not the same sentence
-//     as 502/504 (`unavailable`);
+//     as any 5xx (502/504 from the proxy, a producer's own 503) - `unavailable`;
 //   * an instant answer is a table, sorted largest first; a range answer is a
 //     chart in the panel's ink;
 //   * a range answer of **zeros** is drawn, not replaced by "no data": the
@@ -186,6 +186,24 @@ describe("OtelConsole: one input, one run, one result", () => {
     const text = wrapper.text();
     expect(text).toContain("метрики недоступны");
     expect(text).not.toContain("запрос отклонён");
+    expect(wrapper.find("[data-console-refusal]").exists()).toBe(false);
+    expect(wrapper.find(".empty-state--unavailable").exists()).toBe(true);
+  });
+
+  it("negative: a producer's 503 is the same unavailable notice, not a refusal", async () => {
+    // The proxy forwards the upstream's status verbatim, so a Prometheus 503
+    // reaches this panel through the same `OtelUnavailableError` - and the
+    // sentence has to stay the stack's. Regression: it once printed «запрос
+    // отклонён», blaming an expression nothing was wrong with.
+    vi.mocked(otelQueryOutcome).mockRejectedValue(
+      new OtelUnavailableError("/api/otel/query answered 503: upstream is restarting", 503),
+    );
+
+    const wrapper = mountConsole();
+    await settle();
+
+    expect(wrapper.text()).toContain("метрики недоступны");
+    expect(wrapper.text()).not.toContain("запрос отклонён");
     expect(wrapper.find("[data-console-refusal]").exists()).toBe(false);
     expect(wrapper.find(".empty-state--unavailable").exists()).toBe(true);
   });
