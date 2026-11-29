@@ -14,6 +14,7 @@ Stdlib only, no network.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import sys
@@ -131,6 +132,42 @@ class JournalSourceTests(unittest.TestCase):
             conn.close()
             self.assertEqual(fingerprint(str(path)), 4)
         self.assertIsNone(fingerprint(str(ROOT / "no-such-harness.db")))
+
+    def test_two_calls_on_an_unchanged_journal_read_the_same_id(self):
+        """The stamp gate: an untouched file answers the same id, from the cache."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "harness.db"
+            shutil.copyfile(DB, path)
+            self.assertEqual(fingerprint(str(path)), 3)
+            self.assertEqual(fingerprint(str(path)), 3)
+
+    def test_a_wal_append_moves_the_id_without_moving_the_database_file(self):
+        """The one way this fix can be wrong: a WAL append never touches the file.
+
+        With a writer connection open in WAL mode the insert lands in
+        `harness.db-wal`, and the database's own `(mtime_ns, size)` does not
+        move - so a stamp pair that forgot the WAL would freeze the id forever
+        and the board would look healthy while nothing framed.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "harness.db"
+            shutil.copyfile(DB, path)
+            conn = sqlite3.connect(str(path))
+            try:
+                self.assertEqual(
+                    conn.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+                self.assertEqual(fingerprint(str(path)), 3)
+                before = (os.stat(path).st_mtime_ns, os.stat(path).st_size)
+                conn.execute("INSERT INTO events (id, at, kind) VALUES "
+                             "(4, '2026-11-21', 'x')")
+                conn.commit()
+                self.assertTrue(Path(str(path) + "-wal").exists(),
+                                "the append did not land in a WAL")
+                self.assertEqual((os.stat(path).st_mtime_ns, os.stat(path).st_size),
+                                 before, "the database file itself moved")
+                self.assertEqual(fingerprint(str(path)), 4)
+            finally:
+                conn.close()
 
 
 if __name__ == "__main__":
