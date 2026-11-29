@@ -63,7 +63,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
 
 ## Tasks
 
-- [ ] 1. Индекс: порядок по `totalRub`, строка сортировки, `data-project-card`
+- [x] 1. Индекс: порядок по `totalRub`, строка сортировки, `data-project-card`
   - Файлы: `web/src/pages/projects/ProjectsPage.vue` (интерфейс `ProjectCard` `:350-360`, `projectCards` `:422-455`, шаблон индекса `:29-63`, `<style scoped>`), `web/src/pages/projects/i18n/ru.json`, `en.json` (один новый ключ), `web/src/pages/projects/ProjectsPage.test.ts`.
   - Что сделать: в `ProjectCard` добавить поле `totalRub: number | null` (значение `asNumber(item["totalRub"])`); `projectCards` возвращает карточки, отсортированные по правилу из раздела «Решения» (убывание `totalRub`, `null` в конец, равенство — `localeCompare(..., "ru")`); сортируется только индексный список, `projects` и `project` (поиск по `repo`) остаются в порядке полезной нагрузки. Над сеткой, рядом с существующей `p.caption`, — `p.projects-sort[data-projects-sort]` с `t("projects.sortSpend")`. Каждый `RouterLink.project-card` получает `data-project-card`. Ключ `projects.sortSpend` — в оба каталога слайса. Второго `h2` нет (см. «Решения»).
   - Контракт: порядок — тот же `item.totalRub`, который печатает `.pc-spend`; `data-projects-grid` и `data-projects-index` не переименовываются; ссылка карточки — `#/projects/<repo>` с `encodeURIComponent(repo)` (`cardHref`, `:458-460`); строка сортировки — элемент `p`, не `button`.
@@ -74,7 +74,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 10.1_
   - _Tests: mvp_
 
-- [ ] 2. График по дням: состояние `unavailable` и передача отказа
+- [x] 2. График по дням: состояние `unavailable` и передача отказа
   - Файлы: `web/src/widgets/money-charts/ProjectChart.vue` (`ProjectChartProps` `:46-56`, `chartState` `:87`, шаблон `:16-33`), `web/src/pages/projects/ProjectsPage.test.ts` (кейсы про `[data-widget="money-project"]`).
   - Что сделать: в `ProjectChartProps` — необязательный `unavailable?: boolean` (по умолчанию `false`); `chartState` возвращает `"unavailable"`, когда он `true`, иначе прежнее `empty`/`ok`; в `BaseChart` передаётся `:unavailable-text="t('chart.unavailable')"` (ключ существует, см. «Решения», не объявляется). Страница передаёт проп в задаче 6. Состояния `empty` (текст `projects.chartEmpty`) и `ok` не меняются; при `unavailable` заголовок панели остаётся, подпись `data-project-caption` и заметка `data-project-note` не рисуются.
   - Контракт: виджет по-прежнему не читает хранилище; `chart.unavailable` в каталогах не добавляется; `ProjectChartProps` не получает обязательных полей.
@@ -85,7 +85,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 10.4_
   - _Tests: mvp_
 
-- [ ] 3. Карточка индекса: одно главное поле, остальное вторично, токены словом
+- [x] 3. Карточка индекса: одно главное поле, остальное вторично, токены словом
   - Файлы: `web/src/pages/projects/ProjectsPage.vue` (карточка `:34-60`, `<style scoped>`: правила `.project-card`, `.pc-spend`, `.pc-row`), `web/src/pages/projects/ProjectsPage.test.ts`.
   - Что сделать: `.pc-spend` — единственное число крупного кегля (`font-size: var(--type-figure-lg-size); line-height: var(--type-figure-lg-line)`, шрифт mono); `.pc-row` — `font-size: var(--type-small-size)`, подпись `--muted`; шесть строк R10.2 (задачи, ₽ за слитую, цена известна, «вне задач», спеки, токены) остаются, порядок и тексты не меняются. Подписи у главной цифры нет (`projects.total` на карточке не печатается), расшифровка слагаемых остаётся в `title` (`spendTitle`). Токены остаются через `compactNum` (`:58`).
   - Контракт: в карточке ровно один `.pc-spend`; вторичные значения не имеют крупного кегля; на карточке нет суффиксов `M` и `k` у токенов — только «млрд», «млн», «тыс.» или целое; `cardSpend` (`:385-402`) и `spendTitle` не меняются.
@@ -96,7 +96,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 10.2, 10.3_
   - _Tests: mvp_
 
-- [ ] 4. «Спеки в ledger»: семь колонок и раскрытие строки с тремя бюджетными значениями
+- [x] 4. «Спеки в ledger»: семь колонок и раскрытие строки с тремя бюджетными значениями
   - Файлы: `web/src/pages/projects/ProjectsPage.vue` (панель `:137-203`, `budgetColumns` `:807`, `specRows` `:809-856`, `<style scoped>`), `web/src/pages/projects/ProjectsPage.test.ts`.
   - Что сделать: в `thead` остаются семь заголовков (`:146-151` и `:157`: «Спека», «Задач», «Слито», «С ценой», «Потрачено, ₽», «₽ за слитую», «Токены»); блоки `v-if="budgetColumns"` (`:152-156`, `:170-196`) удаляются из строки. Строка `tr.spec-row` получает `tabindex="0"`, `:aria-expanded`, переключение по клику, `Enter` и `Space` (множество раскрытых имён в локальном `ref`); сразу под ней, только когда раскрыто и `row.budget !== null`, — `tr.spec-row__detail` с `td colspan="7"`, внутри три подписанных значения: `projects.colFullPrice` (`data-budget-total`, `title` = `row.budget.totalTitle`), `projects.colConductor` (`data-budget-conductor`, значок цикла `data-budget-loop` со `loopTitle` — `loopBadgeText`), `projects.colCredits` (`data-budget-credits`); значения и `title` берутся из `row.budget` без изменений (`budgetCellsOf`, `:744`). Панель «Спеки на диске» остаётся под таблицей спек, график — под ней (порядок уже такой, `:137` → `:205` → `:245`). Раскрытие — мгновенная смена `v-if`, без анимации высоты.
   - Контракт: `[data-project-specs] thead th` длиной ровно 7; закрытая строка не содержит ни одного `data-budget-*`; без блока `budget.summary` (все `row.budget === null`) раскрытия нет и `aria-expanded` не рисуется; `data-project-specs`, `data-project-specs-count`, `data-project-specs-disk`, `data-project-specs-disk-count` не переименовываются.
@@ -107,7 +107,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 10.4_
   - _Tests: mvp_
 
-- [ ] 5. Карточка спеки: три бюджетных значения всегда видны
+- [x] 5. Карточка спеки: три бюджетных значения всегда видны
   - Файлы: `web/src/pages/projects/ProjectsPage.vue` (интерфейс `SpecCard` и `specCard` `:496-567`, шаблон `:74-124`, `budgetItems` `:722`, `<style scoped>`), `web/src/pages/projects/ProjectsPage.test.ts`.
   - Что сделать: `specCard` получает `budget: SpecBudgetCells | null` (через `budgetKey(repo, name)` и `budgetCellsOf`, как у строки таблицы); в шаблоне под `.spec-card__money` — три пары «подпись — значение»: полная цена ≈, кондуктор, кредиты, с хуками `data-spec-budget="total|conductor|credits"` и теми же `title`, что у раскрытия строки. Карточка показывает их без клика: она и есть «раскрытие по умолчанию» для одной спеки. Факты (прогресс, режим, изменена) и таблица `.spec-card__money` с задачами/слито/с ценой/потрачено/токены не меняются.
   - Контракт: при `budget === null` (блок `budget.summary` не пришёл или спеки нет в нём) три пары не рисуются, факты остаются; значения — те же, что в раскрытии строки той же спеки; хуки `data-budget-*` в карточке не используются.
@@ -118,7 +118,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 10.4_
   - _Tests: mvp_
 
-- [ ] 6. Пустота и отказ по секциям: `pending`, `error`, KPI без блока, неизвестный репо
+- [x] 6. Пустота и отказ по секциям: `pending`, `error`, KPI без блока, неизвестный репо
   - Файлы: `web/src/pages/projects/ProjectsPage.vue` (`pending` `:319`, шаблон `:24-253`, `kpiCards` `:600`), `web/src/pages/projects/ProjectsPage.test.ts`.
   - Что сделать: ошибка блока читается как `store.blockError(id)?.code ?? null` (так `OverviewPage.vue:249-251`) для `projects.list`, `overview.specs`, `tasks.rows`, `budget.summary`; код печатается в `BlockError :code` (слот по умолчанию — сам код, нового ключа нет). (а) `pending = !projectsCarried && blockError("projects.list") === null && repoName === ""`: «Читаем доску…» показывается только на индексе — детальный адрес при отсутствующем блоке рисует свою страницу в `DASH`, а не ждёт, и `error` не оставляет страницу на «Читаем доску…». (б) Индекс: блок не пришёл или `error` → под `data-projects-pending` (когда он есть) или вместо него — `p.empty-cell` `projects.empty`; при `error` ещё `BlockError`. (в) Детальный адрес — отдельный признак `isDetail = repoName !== "" && (project !== null || (!projectsCarried && blockError("projects.list") === null))`: найденный проект держит деталь и при пришедшем блоке, а без блока и без `error` детальный адрес всё равно рисуется — `data-project-kpis` с четырьмя карточками `data-status="unknown"` и `DASH` в значении; при `error` — то же + `BlockError`. Индексом страница остаётся ровно в одном случае — `repoName === ""`. (г) «Спеки в ledger»: ошибка `projects.list` или `budget.summary` → `BlockError` под заголовком панели (`.empty-cell` `projects.specsEmpty` остаётся, когда нет строк). (д) «Спеки на диске»: панель скрыта при нуле строк и без `overview.specs` (`v-if="diskRows.length"`, `:205`, нулевой счётчик не печатается); при `error` блока `overview.specs` код печатается `BlockError` внутри панели «Спеки в ledger», то есть «на предыдущей секции». (е) График: `:unavailable="blockError('tasks.rows') !== null"` (проп из задачи 2). (ж) Карточка спеки: `BlockError` для первого отказавшего из `projects.list`, `overview.specs`, `budget.summary`. (з) Неизвестный репо: существующие `data-projects-missing` и `projects.missing` остаются, все карточки на экране; при `error` блока `projects.list` — то же + `BlockError`.
   - Контракт: `pending` и `data-projects-pending` сохраняются с текстом `page.projects.pending`; `data-project-detail`, `data-project-title`, `data-project-meta`, `data-spec-card` не переименовываются; новых id блоков нет (`PROJECTS_BLOCKS`, `pages/projects/index.ts`, не меняется).
@@ -129,7 +129,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 10.1, 10.4, 10.5_
   - _Tests: mvp_
 
-- [ ] 7. Приёмка страницы: сплошной прогон, чек-лист состояний
+- [x] 7. Приёмка страницы: сплошной прогон, чек-лист состояний
   - Файлы: отчёт задачи; правки — только найденные расхождения в `ProjectsPage.vue`, `ProjectChart.vue` и их тестах.
   - Что сделать: прогнать `npx vitest run` в `web/` целиком (красный тест сначала проверяется в worktree и на базе; форматтеры меняет `redesign-format`); пройти по таблице «Пустота и отказ по секциям» строкой на клетку; снять `/projects`, `/projects/<repo>`, `/projects/<repo>/spec/<name>` на 1440 и 390 px: сортировка видна, у карточки одна крупная цифра, таблица спек — семь колонок без горизонтальной прокрутки на 1440, три значения в раскрытии и в карточке спеки; проверить, что `data-specs-table` на этой странице не появился.
   - Контракт: `PROJECTS_BLOCKS` не изменился; единственный новый ключ — `projects.sortSpend`, он есть в обоих каталогах слайса; `chart.unavailable` по-прежнему ровно в двух файлах `legacy`; `MoneyPage.*` не тронуты.
