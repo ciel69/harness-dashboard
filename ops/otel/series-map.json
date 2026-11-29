@@ -24,7 +24,7 @@
     "",
     "A histogram is stored WITHOUT its unit suffix; queries add `_bucket`/`_sum`/`_count`."
   ],
-  "measuredAt": "2026-11-24T20:46:50+00:00",
+  "measuredAt": "2026-11-29T12:51:12+00:00",
   "runtimes": [
     "opencode",
     "claude-code",
