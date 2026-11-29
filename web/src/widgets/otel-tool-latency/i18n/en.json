@@ -7,5 +7,10 @@
   "obs.toolLatency.p50": "p50",
   "obs.toolLatency.p95": "p95",
   "obs.toolLatency.p99": "p99",
-  "obs.toolLatency.toolSeries": "{tool} (p95)"
+  "obs.toolLatency.unit": "ms",
+  "obs.toolLatency.trendCaption": "How latency moved over the window: median, p95 and the p99 tail.",
+  "obs.toolLatency.rankTitle": "Slowest tools",
+  "obs.toolLatency.rankCaption": "Tools with the highest p95 over the window, slowest first.",
+  "obs.toolLatency.rankValue": "{value} {unit}",
+  "obs.toolLatency.noLabel": "The metric catalogue has no tool label; there is no split by tool"
 }

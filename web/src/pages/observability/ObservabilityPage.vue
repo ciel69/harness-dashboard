@@ -51,13 +51,19 @@
       />
     </div>
 
+    <!-- «Задержка» leads this row because it is the only panel with two
+         surfaces inside it: the grid's wide track is the first column, and a
+         trend beside a ranking needs it. «Стоимость» takes the narrow track -
+         one series per currency and a legend read fine at 440 px (measured at
+         1440) - and the row stretches both cards to one height, so the taller
+         ranking never leaves a bare gap between them. -->
     <div class="panel-grid">
-      <OtelCost :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
       <OtelToolLatency
         :range="metricRange.range"
         :catalog="activeCatalog"
         :window-label="windowLabel"
       />
+      <OtelCost :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
     </div>
 
     <div class="panel-grid">
