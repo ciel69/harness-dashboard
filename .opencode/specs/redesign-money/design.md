@@ -4,7 +4,18 @@
 
 Страница `#/money` отвечает на один вопрос: сколько стоит харнесс. Сегодня на ней две «главные суммы» без подписи охвата (37207.71 ₽ и ≈ 2528.87 ₽), три группы KPI разной нарезки (3 × 455 px и 4 × 338 px), девять абзацев-оговорок и таблица спек, дублирующая страницу «Проекты» (W-17, W-19, W-21, W-22, W-23).
 
-Источник требований: `.opencode/specs/redesign-money/requirements.md` (R7.1–R7.7, R8.1–R8.3, R9.1–R9.2). Оболочка, токены, `Panel`, `KpiCard`, `Chip`, `EmptyState`, `BlockError`, `ChartFrame`, `Segmented` — из `.opencode/specs/redesign-foundation/design.md`; всё ниже ими пользуется и новых токенов не вводит.
+Источник требований: `.opencode/specs/redesign-money/requirements.md` (R7.1–R7.7, R8.1–R8.3, R9.1–R9.2). Оболочка и токены — из `.opencode/specs/redesign-foundation/design.md`; новых токенов эта спека не вводит. Из общих компонентов страница использует только те, что реально лежат в `web/src/shared/ui`: `Chip`, `EmptyState`, `BlockError`, `StatusBanner`, `BaseChart` (см. «Исправления относительно первой редакции»).
+
+## Исправления относительно первой редакции
+
+Шесть сознательных поправок, внесённых после того, как `tasks.md` сверил дизайн с репозиторием. Требования (`requirements.md`) не менялись.
+
+1. **`money.heroLabel` не «ожидает ответа».** Значение «Всего по данным провайдеров» (D-7a) уже в master: оно пришло с merge обзора, лежит в обоих каталогах (`legacy.ru.json:345`, `legacy.en.json:343` — «All providers reported»). Откат — правка одной строки в двух каталогах. Причина: формулировка «сейчас — Подтверждено счётчиками» устарела и вводила исполнителя в заблуждение.
+2. **Общих компонентов `Panel`, `KpiCard`, `ChartFrame`, `Segmented`, `TableShell` нет.** `shared/ui` содержит `Chip`, `EmptyState`, `BlockError`, `StatusBanner`, `BaseChart` и навигацию; foundation обещала больший набор и поставила меньший. Эта страница собирает разметку существующими классами и новых компонентов не вводит. Сохраняются семейства классов, на которые опираются тесты страницы: `kpi`, `kpi-head`, `kpi-label`, `kpi-value`, `kpi-sub`, `kpi-grid`, `kpi-hero`, `panel`, `panel-head`, `table-wrap`. Имена вида `panel__head`, `money-hero__*`, `money-spec-total__*` в деревьях ниже — это модификаторы поверх этих классов, а не замена им; везде, где ниже написано «`KpiCard`» или «`ChartFrame`», читать «блок на классе `kpi` / `panel`». Не построены и остаются за отдельной будущей единицей: `Panel`, `KpiCard`, `ChartFrame`, `Segmented`, `TableShell` — добавлять их нужно осознанно, а не попутно с этой страницей. Причина: инвентарь foundation расходится с кодом, а выдуманный компонент сломал бы существующие тесты.
+3. **Крючок `data-provider-block` занят.** Он уже стоит на подписи провайдера в `web/src/widgets/money-charts/CostChart.vue:66`, и три проверки (`MoneyPage.test.ts:243,299,306`) читают первый такой элемент. Раскрываемая область hero получает крючок `data-hero-detail`; `data-provider-block` остаётся за графиком. Причина: два элемента с одним крючком ломают `wrapper.find`.
+4. **Сводка спек при отсутствии блока.** Раньше: «секции нет». Теперь по `requirements.md` (строка про «сводка спек»): `.empty-cell` с `money.specsEmpty`. Причина: требования главнее дизайна.
+5. **Диапазон `MoneyPage.test.ts:188-246` — исключение.** `redesign-format` владеет в нём ожиданиями числовых строк; эта единица вправе менять только селекторы и размещение (`:229-233`, `:266`: `[data-specs-table]`, hero), числовые строки не трогаются. Причина: в диапазоне лежат hero- и `data-specs-table`-проверки, которые R7 и R9.1 ломают неизбежно.
+6. **Новых ключей четыре, не три.** `requirements.md` называет три; берётся дизайн: `chart.unavailable`, `money.specTotalWhySmaller`, `money.costEmpty`, `money.specTasks`. Причина: `money.specTasks` («Задачи спек») нужен для R7.6, без него два «задачи» совпадают по подписи.
 
 Композиция сверху вниз: один hero на всю ширину, одна полоса из четырёх карточек, вторичная поверхность «Только спеки», график интервалов, затем две таблицы и сводка спек. Ровно одна цифра претендует на главную (R7.1).
 
@@ -49,16 +60,16 @@ section.panel.money-hero[data-money-hero]
 │  └─ div.money-hero__side
 │     ├─ p.money-hero__cohout             одна строка охвата
 │     └─ button.money-hero__detail        money.detailSummary, aria-expanded
-└─ div.money-hero__detail[data-provider-block]   раскрываемая область
+└─ div.money-hero__detail[data-hero-detail]       раскрываемая область
 ```
 
 | Элемент | Содержимое | Размер | Реализует |
 |---|---|---|---|
-| `p.money-hero__caption` | ключ `money.heroLabel` — **одна строка, которую меняет ответ владельца по D-7a**. Сейчас значение «Подтверждено счётчиками»; предложено «Всего по данным провайдеров». Дизайн рисует ключ, а не строку: смена ответа — правка одного значения в двух каталогах | `--type-small`, `--muted`, uppercase-off | R7.1 |
+| `p.money-hero__caption` | ключ `money.heroLabel`; D-7a уже применён в обоих каталогах: «Всего по данным провайдеров» (ru) / «All providers reported» (en). Дизайн рисует ключ, а не строку: откат — правка одной строки в двух каталогах | `--type-small`, `--muted`, uppercase-off | R7.1 |
 | `div.money-hero__figure` | `moneyCell(summary.money.confirmedRub)` + `span.unit` «₽»; при `null` — `DASH` 48 px и `money.notMeasured` подписью, ноль не печатается | `--type-display` 48 px/1.05, mono | R7.1, R7.5 |
 | `p.money-hero__cohout` | «задачи 3432,59 ₽ · цена у 603 из 1433 строк» — `money.heroTasks` без хвоста «может отличаться…»; одна строка, ≤ 80 знаков | `--type-small`, `--muted` | R7.1, R8.1 |
 | `button.money-hero__detail` | `money.detailSummary` («Подробнее»), `aria-expanded` | `.btn` высота 28 px | R8.1 |
-| `div.money-hero__detail[data-provider-block]` | строки `summary.money.rows[]` по провайдерам: имя, слагаемое, «счётчик месяца» или «сумма записанных сессий» — по строке | `--type-small`, mono 11 px для чисел | R7.7 |
+| `div.money-hero__detail[data-hero-detail]` | строки `summary.money.rows[]` по провайдерам: имя, слагаемое, «счётчик месяца» или «сумма записанных сессий» — по строке | `--type-small`, mono 11 px для чисел | R7.7 |
 
 Второй строки под цифрой нет вообще: «верхняя граница», когда она равна главной цифре, не показывается (R7.1 через R4.3), а «не привязано к задачам» и «Kiro ≈ …» живут только в раскрытии (D-8).
 
@@ -97,7 +108,7 @@ section.panel.money-spec-total[data-spec-total]
 
 «Задачи спек» — свой термин из §5.3 спеки, а не «задачи»: рядом с hero-подписью «задачи 3432,59 ₽» это два разных числа, и R7.6 требует разных имён. Здесь стоит «Задачи спек» и значение `summary.specBudget.tasksRub` (2 527,72 ₽ в замере); полоса карточек показывает `summary.cost` через свои карточки ролей и слова «задачи» не печатает.
 
-Секция не рисуется вовсе при `specTotalCards === null` (R9.2 через «нет блока»): пустой рамки нет.
+Секция «Только спеки» не рисуется вовсе при `specTotalCards === null`: пустой рамки нет. Это не касается сводки спек из секции 6 — она при отсутствии блока показывает `.empty-cell` с `money.specsEmpty` (исправление 4).
 
 ### Секция 4 — интервалы
 
@@ -151,9 +162,9 @@ section.panel.money-spec-total[data-spec-total]
 | интервалы | `EmptyState kind="empty"` с `money.costEmpty` | `kind="unavailable"` + `chart.unavailable` | тот же `money.costEmpty` | один столбик рисуется |
 | по проектам | `p.empty-cell` с `money.projEmpty` | `p.empty-cell` + `BlockError` | та же фраза; счётчик «проектов 0» не печатается | одна строка таблицы |
 | дорогие задачи | `p.empty-cell` с `money.empty` («Цены ещё не собраны») | `p.empty-cell` + `BlockError` | та же фраза | одна строка, топ из одного |
-| сводка спек | секции нет | `BlockError` под заголовком | `money.specsEmpty` («Спек в ledger пока нет.») | «задач N в 1 спеке» |
+| сводка спек | `p.empty-cell` с `money.specsEmpty` | `p.empty-cell` + `BlockError` под заголовком | `money.specsEmpty` («Спек в ledger пока нет.») | «задач N в 1 спеке» |
 
-Новые ключи этой спеки: `chart.unavailable`, `money.specTotalWhySmaller`, `money.costEmpty`, `money.specTasks` — все четыре в `ru` и `en`, вводятся здесь (страницы overview, harness и observability первые три цитируют). Существующие ключи, на которые опирается разметка: `money.heroLabel`, `money.heroTasks`, `money.heroMissing`, `money.notMeasured`, `money.detailSummary`, `money.work`, `money.gateRoutine`, `money.gateDeep`, `money.deepSub`, `money.creditsNote`, `money.specTotalCaption`, `money.specTotal.tasks`, `money.specTotal.conductor`, `money.specTotal.total`, `money.specTotalComplete`, `money.specTotalIncomplete`, `money.chartTitle`, `money.projTitle`, `money.projEmpty`, `money.top`, `money.topCaption`, `money.empty`, `money.specsTitle`, `money.specsCount`, `money.specsEmpty`, `overview.specsLink`, `eff.legendWork`, `eff.legendGate`, `unit.credits`, `unit.rub`.
+Новые ключи этой спеки — четыре (в `requirements.md` названы три; берётся число из дизайна, исправление 6): `chart.unavailable`, `money.specTotalWhySmaller`, `money.costEmpty`, `money.specTasks` — все четыре в `ru` и `en`, вводятся здесь (страницы overview, harness и observability первые три цитируют). Существующие ключи, на которые опирается разметка: `money.heroLabel`, `money.heroTasks`, `money.heroMissing`, `money.notMeasured`, `money.detailSummary`, `money.work`, `money.gateRoutine`, `money.gateDeep`, `money.deepSub`, `money.creditsNote`, `money.specTotalCaption`, `money.specTotal.tasks`, `money.specTotal.conductor`, `money.specTotal.total`, `money.specTotalComplete`, `money.specTotalIncomplete`, `money.chartTitle`, `money.projTitle`, `money.projEmpty`, `money.top`, `money.topCaption`, `money.empty`, `money.specsTitle`, `money.specsCount`, `money.specsEmpty`, `overview.specsLink`, `eff.legendWork`, `eff.legendGate`, `unit.credits`, `unit.rub`.
 
 ## Error Handling
 
@@ -165,18 +176,18 @@ section.panel.money-spec-total[data-spec-total]
 | `specBudget.complete === false` | «Итого» с «≈» и подпись `money.specTotalIncomplete` | R7.1 |
 | `money.by-project` не пришёл, остальные пришли | таблица проектов в `money.projEmpty`, страница жива | R9.1 |
 | `tasks.rows` не пришёл | «Дорогие задачи» в `money.empty`, топ не рисуется | R9.1 |
-| `projects.list` не пришёл | секция «Стоимость по спеке» скрыта, ссылка на `/projects` остаётся в мете-строке Обзора | R9.2 |
+| `projects.list` не пришёл | секция «Стоимость по спекам» остаётся с `p.empty-cell` и `money.specsEmpty`, ссылка на `/projects` на месте | R9.2 |
 | Ошибка рендера `CostChart` | `EmptyState kind="unavailable"`, страница не падает | R17.3 foundation |
 
 ## Testing Strategy
 
-Режим `mvp`. Овнер — `web/src/pages/money/MoneyPage.test.ts`; строки `188-246` и `343-372` принадлежат `redesign-format` (вывод форматтеров) и здесь не правятся.
+Режим `mvp`. Овнер — `web/src/pages/money/MoneyPage.test.ts`; строки `188-246` и `343-372` принадлежат `redesign-format` (вывод форматтеров). Исключение для `188-246`: ожидания числовых строк остаются за `redesign-format` и здесь не правятся, но эта единица вправе менять селекторы и размещение внутри диапазона (`:229-233`, `:266`), потому что R7 и R9.1 ломают hero- и `data-specs-table`-проверки (исправление 5).
 
 | Проверка | Точка | Реализует |
 |---|---|---|
 | hero печатает одну цифру и одну строку охвата | `[data-money-hero] .money-hero__figure`, `.money-hero__cohout` | R7.1 |
-| раскрытие показывает строки провайдеров, закрытое — нет | `[data-provider-block]` | R7.7 |
-| полоса карточек — четыре в одну линию, сетка `repeat(4, …)` | `[data-money-kpis] .kpi-card` длиной 4; стиль проверяется в foundation-тесте токенов | R7.3 |
+| раскрытие показывает строки провайдеров, закрытое — нет | `[data-hero-detail]` (не `[data-provider-block]` — он за подписью графика) | R7.7 |
+| полоса карточек — четыре в одну линию, сетка `repeat(4, …)` | `[data-money-kpis] .kpi` длиной 4; стиль проверяется в foundation-тесте токенов | R7.3 |
 | кредиты без рублей и с единицей «кр.» | `[data-kpi="credits"]` не содержит «₽» | R7.4 |
 | «Только спеки» печатает строку «почему меньше» | `[data-spec-total] .money-spec-total__why` | R7.1 |
 | два числа «задачи» имеют разные подписи | hero-подпись содержит `money.heroPartTasks` («задачи»), секция 3 — `money.specTasks` («Задачи спек»); ни одна карточка полосы слова «задачи» не печатает | R7.6 |
