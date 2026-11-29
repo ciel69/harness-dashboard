@@ -910,13 +910,20 @@ section[data-tasks-band] {
   --tasks-band-h: calc(var(--tasks-band-header-h) + var(--tasks-band-filters-h));
 }
 
-/* The open band is measured, not guessed: one 32 px row of controls, an 8 px
-   gap, the field grid, and the 12 px foot. Four field columns give two rows
-   (132 px); three give three (164 px); two give four (204 px). The number is
-   the content's own height, so the fields never spill over the table, and the
-   head below follows `--tasks-band-h` wherever it goes. */
+/* The open band is its content plus a 12 px foot, and nothing else: one 32 px
+   row of controls, an 8 px gap, then the field grid - two rows at four columns
+   (32 + 8 + 72 + 12 = 124 px), three at three (164 px), four at two (204 px).
+   The number is the content's own height, so the fields never spill over the
+   table, and the head below follows `--tasks-band-h` wherever it goes.
+
+   The first draft declared 132 px here, carried over from the design's
+   pre-layout sentence. Measured, 132 was 8 px taller than its content: the
+   grid's bottom sat 20 px above the band's foot instead of 12, and the extra
+   8 px belonged to no element - a flex column does not stretch its children.
+   The two narrower widths had always been exact, so the widest one now is
+   too. */
 section[data-tasks-band][data-filters-open="true"] {
-  --tasks-band-filters-h: 132px;
+  --tasks-band-filters-h: 124px;
 }
 
 @media (max-width: 1079px) {

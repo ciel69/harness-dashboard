@@ -605,10 +605,12 @@ describe("the sticky band", () => {
       /--tasks-band-h:\s*calc\(var\(--tasks-band-header-h\) \+ var\(--tasks-band-filters-h\)\)/,
     );
     expect(STYLE).toMatch(
-      /\[data-filters-open="true"\]\s*\{[^}]*--tasks-band-filters-h:\s*132px/s,
+      /\[data-filters-open="true"\]\s*\{[^}]*--tasks-band-filters-h:\s*124px/s,
     );
-    // The open band is measured per width: three field columns need three
-    // rows (164 px), two need four (204 px). Neither is a guess.
+    // The open band is its content plus a 12 px foot at every width: four
+    // field columns need two rows (124 px), three need three (164 px), two
+    // need four (204 px). None of the three is a guess, and none carries air
+    // that belongs to no element.
     expect(STYLE).toMatch(/max-width: 1079px\)\s*\{[^@]*?--tasks-band-filters-h:\s*164px/s);
     expect(STYLE).toMatch(/max-width: 639px\)\s*\{[^@]*?--tasks-band-filters-h:\s*204px/s);
     // The head parks under the band, not under the application bar.
