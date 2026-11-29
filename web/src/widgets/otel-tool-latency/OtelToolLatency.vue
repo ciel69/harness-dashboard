@@ -108,9 +108,17 @@ async function runLatencyQueries(r: Range): Promise<OtelQueryResult> {
 
 const query = useRangeQuery(runLatencyQueries, { range: rangeRef });
 
+/** The reader's motion preference: a polling board chart never has to grow. */
+function reducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 const chartOption = computed(() => {
   if (query.state.value !== "ok") return null;
-  return toToolLatencyOption(bucketInput.value);
+  return toToolLatencyOption(bucketInput.value, reducedMotion());
 });
 
 const chartState = computed<ChartState>(() => {

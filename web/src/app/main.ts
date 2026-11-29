@@ -35,6 +35,7 @@ import "./styles/nav.css";
 import "./styles/top-bar.css";
 import "./styles/status.css";
 import "./styles/tables.css";
+import "./styles/link-cards.css";
 import "./app.css";
 
 import { useAppState } from "@/entities/app-state";

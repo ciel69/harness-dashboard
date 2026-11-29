@@ -9,6 +9,7 @@ import {
   costQuery,
   coverageQueries,
   retriesQuery,
+  sessionListQuery,
   sessionsQuery,
   toolLatencyByToolQuery,
   toolLatencyQuery,
@@ -200,6 +201,42 @@ describe("coverageQueries", () => {
   });
 });
 
+describe("sessionListQuery", () => {
+  /** The fixture's counter measured with `session_id`, as the live catalog is. */
+  const withSessionId: SeriesMap = {
+    ...fixture,
+    series: {
+      ...fixture.series,
+      sessionCount: {
+        ...fixture.series.sessionCount,
+        labels: [...fixture.series.sessionCount.labels, "session_id"],
+      },
+    },
+  };
+
+  it("builds one series per session id over the window", () => {
+    expect(sessionListQuery(withSessionId, 90)).toBe(
+      "sum by (session_id) (increase(fixture_sessions_total[90s]))",
+    );
+  });
+
+  it("is null when the counter carries no session_id label", () => {
+    // The fixture's counter knows `agent` and `model` only: no list can be built.
+    expect(sessionListQuery(fixture, 90)).toBeNull();
+  });
+
+  it("is null for an absent counter, whatever labels it claims", () => {
+    const absent: SeriesMap = {
+      ...fixture,
+      series: {
+        ...fixture.series,
+        sessionCount: { ...withSessionId.series.sessionCount, state: "absent-by-design" },
+      },
+    };
+    expect(sessionListQuery(absent, 90)).toBeNull();
+  });
+});
+
 describe("hard rules over every builder", () => {
   /** Every string any builder can produce for the fixture. */
   function allQueries(map: SeriesMap): string[] {
@@ -211,6 +248,8 @@ describe("hard rules over every builder", () => {
       retriesQuery(map, 15),
       sessionsQuery(map, "agent", 60),
       sessionsQuery(map, "model", 60),
+      sessionsQuery(map, "runtime", 60),
+      sessionListQuery(map, 60),
       toolLatencyByToolQuery(map, 300),
       ttftQuery(map, 0.95),
       ...coverageQueries(map).map((c) => c.expr),
@@ -218,10 +257,24 @@ describe("hard rules over every builder", () => {
     return built.filter((q): q is string => q !== null);
   }
 
+  /** The fixture with `session_id` measured, so the list builder has a string. */
+  const listable: SeriesMap = {
+    ...fixture,
+    series: {
+      ...fixture.series,
+      sessionCount: {
+        ...fixture.series.sessionCount,
+        labels: [...fixture.series.sessionCount.labels, "session_id"],
+      },
+    },
+  };
+
   it("never contains vector(0) or or on()", () => {
-    for (const query of allQueries(fixture).concat(allQueries(renamed))) {
-      expect(query).not.toContain("vector(0)");
-      expect(query).not.toContain("or on()");
+    for (const map of [fixture, renamed, listable]) {
+      for (const query of allQueries(map)) {
+        expect(query).not.toContain("vector(0)");
+        expect(query).not.toContain("or on()");
+      }
     }
   });
 
@@ -229,7 +282,7 @@ describe("hard rules over every builder", () => {
     const names = Object.values(fixture.series)
       .map((entry) => entry.name)
       .filter((name): name is string => name !== null);
-    for (const query of allQueries(fixture)) {
+    for (const query of allQueries(fixture).concat(allQueries(listable))) {
       // Every metric identifier in the query is a catalog name (with the
       // histogram's `_bucket` suffix), tested as a prefix match.
       const identifiers = query.match(/[a-z][a-z0-9_]*_total|[a-z][a-z0-9_]*_ms(?:_bucket)?/g) ?? [];
@@ -246,5 +299,20 @@ describe("hard rules over every builder", () => {
     expect(retriesQuery(renamed, 15)).toContain("renamed_retries_total");
     expect(sessionsQuery(renamed, "agent", 60)).toContain("renamed_sessions_total");
     expect(sessionsQuery(renamed, "runtime", 60)).toContain("renamed_spans_total");
+    expect(
+      sessionListQuery(
+        {
+          ...renamed,
+          series: {
+            ...renamed.series,
+            sessionCount: {
+              ...renamed.series.sessionCount,
+              labels: [...renamed.series.sessionCount.labels, "session_id"],
+            },
+          },
+        },
+        60,
+      ),
+    ).toContain("renamed_sessions_total");
   });
 });

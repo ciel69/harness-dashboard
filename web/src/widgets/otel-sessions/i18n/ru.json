@@ -3,7 +3,7 @@
   "obs.sessions.dim.agent": "агент",
   "obs.sessions.dim.model": "модель",
   "obs.sessions.dim.runtime": "рантайм",
-  "obs.sessions.dimDisabled": "{dim}: нет метки в каталоге",
+  "obs.sessions.dimDisabled": "{dim}: продьюсер не записывает этот разрез",
   "obs.sessions.noData": "нет данных",
   "obs.sessions.unavailable": "метрики недоступны",
   "obs.sessions.loading": "загрузка…",

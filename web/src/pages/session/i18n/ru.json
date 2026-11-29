@@ -1,8 +1,8 @@
 {
   "session.tab": "Сессия",
   "session.title": "Сессия",
+  "session.pick": "Выберите сессию из списка в «Наблюдаемости»",
   "session.bound": "Сессия {id}",
-  "session.none": "Сессия не выбрана — откройте страницу с #/session/<id>, чтобы привязать её.",
   "session.links.tokens": "Токены сессии — Grafana",
   "session.links.tokensNote": "Дашборд токенов, привязанный к этой сессии.",
   "session.links.trace": "Спаны сессии — Explore по Tempo",

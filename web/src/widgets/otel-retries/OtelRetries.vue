@@ -29,6 +29,7 @@ import type { PromSeries, Range } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { shortTime } from "@/shared/lib";
 import type { ChartSize, EChartsOption } from "@/shared/ui/chart";
+import { chartMotion, INK, TOOLTIP_CSS } from "@/shared/ui/chart";
 import type { SeriesMap } from "@/entities/otel";
 import type { Ref } from "vue";
 
@@ -47,8 +48,18 @@ export interface OtelRetriesProps {
  * Turns a non-empty `PromSeries[]` matrix into an ECharts line option.
  * Returns `null` when there are no finite points, so `BaseChart` renders
  * `EmptyState` rather than an empty axis or a fabricated zero line (R7.1, R7.2).
+ *
+ * One series is the chart's whole subject, so it takes the one lime the canvas
+ * is allowed; the chrome is the panel's own scale (`shared/ui/chart/ink.ts`).
+ * Smoothing is monotone in x: the curve cannot rise above the larger of two
+ * neighbouring samples, so a retry spike is a sampled spike or nothing.
+ *
+ * `reducedMotion` turns the entry growth off; the caller reads the media query.
  */
-export function toRetriesOption(seriesList: PromSeries[] | null): EChartsOption | null {
+export function toRetriesOption(
+  seriesList: PromSeries[] | null,
+  reducedMotion = false,
+): EChartsOption | null {
   if (seriesList === null || seriesList.length === 0) return null;
 
   const timestamps = new Set<number>();
@@ -66,22 +77,46 @@ export function toRetriesOption(seriesList: PromSeries[] | null): EChartsOption 
   if (timestamps.size === 0) return null;
 
   const sortedTs = [...timestamps].sort((a, b) => a - b);
-  const categories = sortedTs.map((ts) => shortTime(ts * 1000));
+  const categories = sortedTs.map((ts) => shortTime(new Date(ts * 1000).toISOString()));
   const values: (number | null)[] = sortedTs.map((ts) => {
     const val = byTs.get(ts);
     return val === undefined ? null : val;
   });
 
   return {
-    tooltip: { trigger: "axis" },
+    ...chartMotion(reducedMotion),
+    tooltip: {
+      trigger: "axis",
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
+      extraCssText: TOOLTIP_CSS,
+    },
     grid: { left: 44, right: 16, top: 20, bottom: 28 },
-    xAxis: { type: "category", data: categories },
-    yAxis: { type: "value" },
+    xAxis: {
+      type: "category",
+      data: categories,
+      axisLine: { lineStyle: { color: INK.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
+    },
+    yAxis: {
+      type: "value",
+      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
+    },
     series: [
       {
         name: t("obs.retries.series"),
         type: "line",
         connectNulls: false,
+        showSymbol: false,
+        symbol: "circle",
+        smooth: 0.35,
+        smoothMonotone: "x",
+        itemStyle: { color: INK.accent },
+        lineStyle: { color: INK.accent, width: 2, cap: "round", join: "round" },
         data: values,
       },
     ],
@@ -128,8 +163,16 @@ const query = useRangeQuery(
 
 const option = computed<EChartsOption | null>(() => {
   if (query.state.value !== "ok") return null;
-  return toRetriesOption(query.data.value);
+  return toRetriesOption(query.data.value, reducedMotion());
 });
+
+/** The reader's motion preference: a polling board chart never has to grow. */
+function reducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 
 const chart = ref<InstanceType<typeof BaseChart> | null>(null);
 

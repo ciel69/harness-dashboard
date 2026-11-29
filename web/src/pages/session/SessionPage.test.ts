@@ -21,13 +21,26 @@ import { createRouter, createWebHashHistory, type Router } from "vue-router";
 
 import { exploreUrl, resetGrafanaBase, tokensDashboardUrl, traceQlBySession } from "@/entities/grafana-link";
 import * as api from "@/shared/api";
-import { setLanguage } from "@/shared/i18n";
+import { registerMessages, setLanguage } from "@/shared/i18n";
 
 import SessionPage from "./SessionPage.vue";
 import { route } from "./index";
 
 const BASE = "http://grafana.local:3000";
 const ID = "ses_42";
+
+/**
+ * The two sentences this page reuses from the observability slice, registered
+ * with the values the catalogue carries: the page prints them by key, and a
+ * page test may not import another slice's file (FSD, R2.3) - nor does the app,
+ * which registers every catalogue in one walk before the first render.
+ */
+const FOREIGN = {
+  ru: { "obs.tab": "Наблюдаемость", "obs.grafana.down": "Grafana недоступна" },
+  en: { "obs.tab": "Observability", "obs.grafana.down": "Grafana is unreachable" },
+};
+registerMessages("ru", FOREIGN.ru);
+registerMessages("en", FOREIGN.en);
 
 /** The page under its own route record, at the path the reader addresses. */
 async function mountAt(path: string): Promise<{ wrapper: VueWrapper; router: Router }> {
@@ -67,8 +80,15 @@ describe("SessionPage: the two links", () => {
     expect(links[1]!.attributes("href")).toBe(
       exploreUrl(BASE, { datasource: "tempo", expr: traceQlBySession(ID) }),
     );
-    // The trace link shows the query it will run, not the encoded pane.
-    expect(links[1]!.text()).toBe(traceQlBySession(ID));
+    // The trace card shows its name, not the encoded pane; the TraceQL query
+    // it will run is the card's title, where it is still readable.
+    expect(links[1]!.text()).toContain("Спаны сессии");
+    expect(links[1]!.attributes("title")).toBe(traceQlBySession(ID));
+    // R12.2: neither door prints a bare URL as its text - the address is the
+    // `href`, where a reader does not have to read it.
+    for (const link of links) {
+      expect(link.text()).not.toContain("http");
+    }
   });
 
   it("negative: grafanaBase === null hides both links, says «Grafana недоступна», and the id stays", async () => {
@@ -82,12 +102,20 @@ describe("SessionPage: the two links", () => {
     expect(wrapper.text()).toContain(ID);
   });
 
-  it("negative: the tab's own address names no session and draws no links", async () => {
+  it("negative: the route's own address says where sessions are picked, and links to the list", async () => {
     vi.spyOn(api, "otelConfig").mockResolvedValue({ grafanaBase: BASE });
     const { wrapper } = await mountAt("/session");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("Сессия не выбрана");
-    expect(wrapper.findAll("a")).toHaveLength(0);
+    // R12.3: the sentence names the list, never the URL syntax.
+    expect(wrapper.text()).toContain("Выберите сессию из списка в «Наблюдаемости»");
+    expect(wrapper.text()).not.toContain("#/session/");
+
+    // Exactly one door, and it is the session list: no Grafana link exists
+    // while nothing is bound (a dashboard without a session would be a lie).
+    const links = wrapper.findAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0]!.attributes("href")).toBe("#/observability");
+    expect(wrapper.find('[data-grafana-link]').exists()).toBe(false);
   });
 });

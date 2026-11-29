@@ -1,6 +1,6 @@
 {
-  "obs.coverage.title": "Покрытие",
-  "obs.coverage.subtitle": "Рантайм × поле",
+  "obs.coverage.title": "Покрытие данных",
+  "obs.coverage.subtitle": "Качество данных: рантайм × поле",
   "obs.coverage.data": "данные ({count})",
   "obs.coverage.noData": "нет данных",
   "obs.coverage.notAttributable": "не определяется по рантайму",

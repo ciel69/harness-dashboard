@@ -105,6 +105,25 @@ export function sessionsQuery(
 }
 
 /**
+ * R12.5: the session list - one series per session id, over the window.
+ *
+ * `null` when the catalog cannot answer: `session_id` is not among the session
+ * counter's measured labels, or the counter itself is not `present`. The list
+ * then prints "the catalogue has no session_id label" instead of asking a
+ * question Prometheus would answer with nothing - the same shape as
+ * `isDimensionEnabled` on the sessions view (R7.5).
+ *
+ * The name comes from the catalog and nowhere else (R6.4): a renamed counter
+ * changes this query without a second edit.
+ */
+export function sessionListQuery(map: SeriesMap, stepSec: number): string | null {
+  const entry = map.series?.sessionCount;
+  if (entry === undefined || entry.state !== "present") return null;
+  if (!entry.labels.includes("session_id")) return null;
+  return `sum by (session_id) (increase(${name(map, "sessionCount")}[${stepSec}s]))`;
+}
+
+/**
  * R8.6: one coverage query per runtime-split field.
  *
  * `expr` is `null` for a field whose series carries no runtime label - it is

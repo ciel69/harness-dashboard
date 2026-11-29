@@ -32,38 +32,43 @@
       :loading-text="t('obs.coverage.loading')"
     />
 
-    <table v-if="rows.length > 0" class="otel-coverage__grid" :aria-label="t('obs.coverage.title')">
-      <thead>
-        <tr>
-          <th scope="col" class="otel-coverage__corner" aria-hidden="true"></th>
-          <th
-            v-for="field in fields"
-            :key="field"
-            scope="col"
-            class="otel-coverage__colhead"
-            :title="t(`obs.coverage.field.${field}`)"
-          >
-            {{ t(`obs.coverage.field.${field}`) }}
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="row in rows" :key="row.runtime">
-          <th scope="row" class="otel-coverage__rowhead">{{ row.runtime }}</th>
-          <td
-            v-for="cell in row.cells"
-            :key="cell.field"
-            class="otel-coverage__cell"
-            :class="`otel-coverage__cell--${cell.styleKind}`"
-            :data-field="cell.field"
-            :data-runtime="cell.runtime"
-            :style="cellStyle(cell.styleKind)"
-          >
-            {{ cell.text }}
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <div v-if="rows.length > 0" class="otel-coverage__scroll">
+      <table
+        class="otel-coverage__grid"
+        :aria-label="t('obs.coverage.title')"
+      >
+        <thead>
+          <tr>
+            <th scope="col" class="otel-coverage__corner" aria-hidden="true"></th>
+            <th
+              v-for="field in fields"
+              :key="field"
+              scope="col"
+              class="otel-coverage__colhead"
+              :title="t(`obs.coverage.field.${field}`)"
+            >
+              {{ t(`obs.coverage.field.${field}`) }}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in rows" :key="row.runtime">
+            <th scope="row" class="otel-coverage__rowhead">{{ row.runtime }}</th>
+            <td
+              v-for="cell in row.cells"
+              :key="cell.field"
+              class="otel-coverage__cell"
+              :class="`otel-coverage__cell--${cell.styleKind}`"
+              :data-field="cell.field"
+              :data-runtime="cell.runtime"
+              :style="cellStyle(cell.styleKind)"
+            >
+              {{ cell.text }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </section>
 </template>
 
@@ -207,14 +212,14 @@ function cellStyle(kind: CoverageCellState): Record<string, string> {
 </script>
 
 <style scoped>
-/* Palette values are the app tokens (`tokens.css` `:root`): --muted #93a4b8,
-   --dim #7d8fa3, --radius-sm 6px.
-   Cell colors come from CELL_STYLE_PALETTE in the script, so the reading
-   table and the canvas cannot drift apart.
-   Motion: exactly one transition - a 150 ms color ease (the tokens'
-   --dur-fast/--ease-out) when a cell's state changes on a refresh. Pure
-   color, nothing moves, so reduced motion is unaffected; there is no entrance
-   animation on a polling board. */
+/* Every colour here is a token (`tokens.css`) or a chart ink (`ink.ts`): the
+   commentary that used to name hex values was the tell that this file kept a
+   second copy of the palette. Cell colours come from `CELL_STYLE_PALETTE` in
+   the script, so the reading table and the canvas cannot drift apart.
+   Motion: exactly one transition - a 150 ms colour ease (--dur-fast/--ease-out)
+   when a cell's state changes on a refresh. Pure colour, nothing moves, so
+   reduced motion is unaffected; there is no entrance animation on a polling
+   board. */
 .otel-coverage__head {
   display: flex;
   align-items: baseline;
@@ -223,19 +228,22 @@ function cellStyle(kind: CoverageCellState): Record<string, string> {
   margin-bottom: 10px;
 }
 
+/* The title and the subtitle are the panel's header row, not a heading of the
+   page: the title takes the panel step, the subtitle says *what* the matrix is
+   about - quality of the data, not the business numbers above it (R12.4). */
 .otel-coverage__title {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--type-panel-size);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: #93a4b8; /* --muted */
+  color: var(--muted);
 }
 
 .otel-coverage__subtitle {
   margin: 0;
-  font-size: 12px;
-  color: #7d8fa3; /* --dim */
+  font-size: var(--type-micro-size);
+  color: var(--dim);
 }
 
 .otel-coverage__chart {
@@ -248,8 +256,27 @@ function cellStyle(kind: CoverageCellState): Record<string, string> {
   height: 250px;
 }
 
+/* Six sentences per row and seven columns are wider than a phone: the matrix
+   scrolls inside its own box instead of dragging the page with it (measured at
+   390 px before this box: the table asked for 442 px inside a 324 px panel and
+   the document grew to 470). The box takes the panel's radius step, so the
+   scroll never shows a square corner inside a rounded panel. */
+.otel-coverage__scroll {
+  overflow-x: auto;
+  border-radius: var(--r-md);
+}
+
+/* A scrolling box makes `thead th` sticky by the global table rule, and a head
+   that pins 64 px down lands on the row underneath it (measured: it split the
+   matrix between `opencode` and `codex`). This matrix is six rows tall and does
+   not scroll vertically, so its head stays where it is written. */
+.otel-coverage__scroll :deep(thead th) {
+  position: static;
+}
+
 .otel-coverage__grid {
   width: 100%;
+  min-width: 480px;
   border-collapse: separate;
   border-spacing: 3px;
   /* Even columns, like the heatmap's: one field reads the same width on both
@@ -257,39 +284,57 @@ function cellStyle(kind: CoverageCellState): Record<string, string> {
   table-layout: fixed;
 }
 
+/* The shared table rule keeps every cell on one line (`tbody td` in
+   `tables.css`), which is right for a data table and wrong for this matrix: a
+   sentence about a missing measurement is not a value that fits a column, and
+   held on one line it overflowed its fixed column and widened the whole panel
+   (measured at 390 px: 442 px of table in a 324 px box). Here the sentence
+   wraps inside its plaque, which is what the cell is. */
+.otel-coverage__colhead,
+.otel-coverage__cell {
+  white-space: normal;
+}
+
 .otel-coverage__corner {
   width: 92px;
 }
 
 .otel-coverage__colhead {
-  font-size: 11px;
+  font-size: var(--type-micro-size);
   font-weight: 500;
-  color: #93a4b8; /* --muted */
+  color: var(--muted);
   text-align: center;
   padding: 2px 4px 6px;
   overflow-wrap: break-word;
 }
 
 .otel-coverage__rowhead {
-  font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: 10.5px;
   font-weight: 400;
-  color: #93a4b8; /* --muted */
+  color: var(--muted);
   text-align: right;
   padding-right: 8px;
   white-space: nowrap;
 }
 
 .otel-coverage__cell {
-  border-radius: 6px; /* --radius-sm */
+  /* A cell is a plaque, not a table cell: the ladder's smallest step. */
+  border-radius: var(--r-xs);
   font-size: 11px;
   line-height: 1.25;
   text-align: center;
   padding: 6px 4px;
   overflow-wrap: break-word;
   transition:
-    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
-    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
-    color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .otel-coverage__cell {
+    transition: none;
+  }
 }
 </style>

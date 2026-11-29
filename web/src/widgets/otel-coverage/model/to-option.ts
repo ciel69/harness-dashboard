@@ -27,6 +27,7 @@ import { coverageCell, entryOf, seriesKeys } from "@/entities/otel";
 import type { OtelQueryResult } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { EChartsOption } from "@/shared/ui/chart";
+import { INK } from "@/shared/ui/chart";
 
 /** Answers keyed by field (`SeriesKey`); `null` = not asked. */
 export type CoverageAnswers = Partial<Record<SeriesKey, OtelQueryResult | null>>;
@@ -48,19 +49,27 @@ export interface CoverageGridOptions {
 }
 
 /**
- * One cell-state's colors. The values are the app palette (`tokens.css`
- * `:root`: `--pos`, `--line`/`--muted`, `--overhead`, `--neg`), carried here
- * with their names. Both surfaces read this one table - the canvas through
- * `itemStyle`, the reading grid through inline styles - so they cannot drift.
+ * One cell-state's colors. The values come from the chart ink system
+ * (`shared/ui/chart/ink.ts`), which is the one place a chart colour may be
+ * spelled - the canvas and the reading grid both read this table, so the two
+ * surfaces cannot drift.
+ *
+ * The roles, not the shades: a `data` cell is what this chart is about and
+ * takes the lime; `no-data` is a measured silence and stays neutral grey;
+ * `not-attributable` is a field the producer never split by runtime, which is a
+ * fact to look at rather than an absence, so it takes `warn`; `unavailable` is
+ * the stack being down and takes `neg`. The text is the same ink on every tint,
+ * because the sentence in the cell - never the tint - is what tells the four
+ * apart (R7.5, and "never rely on colour alone").
  */
 export const CELL_STYLE_PALETTE: Record<
   CoverageCellState,
   { fill: string; border: string; text: string }
 > = {
-  data: { fill: "rgba(95, 211, 141, 0.22)", border: "#5fd38d", text: "#e8eef4" },
-  "no-data": { fill: "rgba(147, 164, 184, 0.08)", border: "#223142", text: "#93a4b8" },
-  "not-attributable": { fill: "rgba(155, 135, 245, 0.12)", border: "#9b87f5", text: "#c4b8f8" },
-  unavailable: { fill: "rgba(255, 123, 123, 0.14)", border: "#ff7b7b", text: "#ff9e9e" },
+  data: { fill: "rgba(205, 245, 100, 0.18)", border: INK.accent, text: INK.tooltipInk },
+  "no-data": { fill: "rgba(155, 161, 168, 0.10)", border: INK.gray, text: INK.tooltipInk },
+  "not-attributable": { fill: "rgba(255, 159, 69, 0.12)", border: INK.warn, text: INK.tooltipInk },
+  unavailable: { fill: "rgba(255, 107, 107, 0.14)", border: INK.neg, text: INK.tooltipInk },
 };
 
 /**
@@ -184,6 +193,10 @@ export function toOption(
     grid: { top: 24, right: 16, bottom: 8, left: 96, containLabel: true },
     tooltip: {
       trigger: "item",
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
       // "opencode × span calls: 2" - the default formatter would print the
       // raw `[col, row, value]` triple, which reads as coordinates, not data.
       formatter: (params: unknown) => {
@@ -197,17 +210,17 @@ export function toOption(
       type: "category",
       data: fields.map((field) => t(`obs.coverage.field.${field}`)),
       splitArea: { show: false },
-      axisLine: { lineStyle: { color: "#223142" } }, // --line
+      axisLine: { lineStyle: { color: INK.axisLine } },
       axisTick: { show: false },
-      axisLabel: { color: "#93a4b8", interval: 0, rotate: 30 }, // --muted
+      axisLabel: { color: INK.axisLabel, interval: 0, rotate: 30 },
     },
     yAxis: {
       type: "category",
       data: runtimes,
       splitArea: { show: false },
-      axisLine: { lineStyle: { color: "#223142" } },
+      axisLine: { lineStyle: { color: INK.axisLine } },
       axisTick: { show: false },
-      axisLabel: { color: "#e8eef4" }, // --text
+      axisLabel: { color: INK.axisLabel },
     },
     series: [
       {
@@ -216,7 +229,7 @@ export function toOption(
         data: dataPoints,
         label: {
           show: true,
-          color: "#e8eef4",
+          color: INK.tooltipInk,
           formatter: (params: unknown) => {
             const value = (params as { value?: unknown }).value;
             const count = Array.isArray(value) ? value[2] : undefined;

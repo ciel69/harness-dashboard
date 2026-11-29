@@ -1,0 +1,7 @@
+{
+  "obs.sessions.listTitle": "Session list",
+  "obs.sessions.colId": "Session",
+  "obs.sessions.colCount": "Events",
+  "obs.sessions.emptyWindow": "No sessions in {window}",
+  "obs.sessions.noLabel": "The metric catalogue has no session_id label; the session list is unavailable"
+}

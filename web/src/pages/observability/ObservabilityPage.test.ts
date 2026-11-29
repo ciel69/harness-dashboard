@@ -57,6 +57,7 @@ import { stepOf } from "@/features/metric-range";
 import { OtelCost } from "@/widgets/otel-cost";
 import { OtelCoverage } from "@/widgets/otel-coverage";
 import { OtelRetries } from "@/widgets/otel-retries";
+import { OtelSessionList } from "@/widgets/otel-session-list";
 import { OtelSessions } from "@/widgets/otel-sessions";
 import { OtelToolLatency } from "@/widgets/otel-tool-latency";
 import { OtelTtft } from "@/widgets/otel-ttft";
@@ -78,6 +79,15 @@ const featureTables = import.meta.glob("../../features/metric-range/i18n/*.json"
   eager: true,
 }) as Record<string, { default: Record<string, string> }>;
 
+/**
+ * The widgets that own no catalogue of their own: `otel-coverage` prints its
+ * sentences from the global registry (it registers no file, unlike the other
+ * views), so a page test has to load them the way the app's loader does.
+ */
+const widgetTables = import.meta.glob("../../widgets/otel-coverage/i18n/*.json", {
+  eager: true,
+}) as Record<string, { default: Record<string, string> }>;
+
 function register(tablesOf: Record<string, { default: Record<string, string> }>): void {
   for (const [file, module] of Object.entries(tablesOf)) {
     const locale = file.endsWith("/en.json") ? "en" : file.endsWith("/ru.json") ? "ru" : null;
@@ -87,6 +97,7 @@ function register(tablesOf: Record<string, { default: Record<string, string> }>)
 
 register(pageTables);
 register(featureTables);
+register(widgetTables);
 
 // ---------------------------------------------------------------------------
 // The clock, the catalog, the fixtures.
@@ -99,15 +110,23 @@ const T0_SEC = T0_MS / 1000;
 /** The Grafana address the doubled config hands the page. */
 const GRAFANA_BASE = "http://grafana.test:3000";
 
-/** The six views in spec order; the page mounts exactly these. */
+/** The seven views in spec order; the page mounts exactly these. */
 const VIEWS: ReadonlyArray<Component> = [
   OtelCost,
   OtelToolLatency,
   OtelRetries,
   OtelTtft,
   OtelSessions,
+  OtelSessionList,
   OtelCoverage,
 ];
+
+/**
+ * The six of them that draw a chart. «Список сессий» is a table - it owns a
+ * request and four states, and no ECharts instance - so the instance
+ * assertions walk this list and the round assertions walk `VIEWS`.
+ */
+const CHART_VIEWS: ReadonlyArray<Component> = VIEWS.filter((view) => view !== OtelSessionList);
 
 /**
  * One ask per view, as a query marker and the calls that ask makes.
@@ -115,13 +134,15 @@ const VIEWS: ReadonlyArray<Component> = [
  * A view's "one new request" is one round: «Задержка» asks four questions
  * (three quantiles over the one histogram series plus the topk split), «TTFT»
  * asks its three quantiles. The marker counts the whole round, which is what
- * the page owns - it never fires half a view.
+ * the page owns - it never fires half a view. «Список сессий» asks once, over
+ * its own `sum by (session_id)`.
  */
 const ROUND_SIZES: ReadonlyArray<readonly [string, number]> = [
   ["cost_usage_USD_total", 1],
   ["tool_duration_milliseconds_bucket", 4],
   ["retry_count_total", 1],
   ["invoke_agent", 1],
+  ["session_id", 1],
   ["synth_ttft", 3],
 ];
 
@@ -161,6 +182,12 @@ function rangeAnswer(expr: string): OtelQueryResult {
     return matrix(
       series({ currency: "USD" }, [[TS[0], "1.5"], [TS[1], "2.5"], [TS[2], "3.5"]]),
       series({ currency: "RUB" }, [[TS[0], "100"], [TS[1], "200"]]),
+    );
+  }
+  if (expr.includes("session_id")) {
+    return matrix(
+      series({ session_id: "ses_a" }, [[TS[0], "3"]]),
+      series({ session_id: "ses_b" }, [[TS[1], "7"]]),
     );
   }
   if (expr.includes("topk(")) {
@@ -305,14 +332,21 @@ describe("the page slice's declaration", () => {
   });
 });
 
-describe("ObservabilityPage: one window, six views", () => {
-  it("mounts the six views on the default 6h window and carries no query field", async () => {
+describe("ObservabilityPage: one window, seven views", () => {
+  it("mounts the seven views on the default 6h window and carries no query field", async () => {
     const wrapper = mountPage();
     await settle();
 
     for (const view of VIEWS) expect(wrapper.findComponent(view).exists()).toBe(true);
-    // Five panels say their own name; «Покрытие» sits inside its frame.
-    for (const name of ["otel-cost", "otel-tool-latency", "otel-retries", "otel-ttft", "otel-sessions"]) {
+    // Six panels say their own name; «Покрытие» sits inside its frame.
+    for (const name of [
+      "otel-cost",
+      "otel-tool-latency",
+      "otel-retries",
+      "otel-ttft",
+      "otel-sessions",
+      "otel-session-list",
+    ]) {
       expect(wrapper.find(`[data-widget="${name}"]`).exists()).toBe(true);
     }
 
@@ -320,7 +354,7 @@ describe("ObservabilityPage: one window, six views", () => {
     expect(wrapper.find('[data-period="6h"]').attributes("aria-pressed")).toBe("true");
 
     // Every range ask went out over the same 6h window: one shared `Range`.
-    expect(vi.mocked(otelQueryRange).mock.calls.length).toBe(7);
+    expect(vi.mocked(otelQueryRange).mock.calls.length).toBe(8);
     for (const [, rangeArg] of vi.mocked(otelQueryRange).mock.calls) {
       expect(rangeArg).toEqual({ start: T0_SEC - 21600, end: T0_SEC, step: 90 });
     }
@@ -331,6 +365,59 @@ describe("ObservabilityPage: one window, six views", () => {
 
     // R11.4: the app repeats no Explore - no free-form field exists anywhere.
     expect(wrapper.find("input, textarea").exists()).toBe(false);
+  });
+
+  it("puts the window in one band above every panel, and «Сессии» on the page once", async () => {
+    const wrapper = mountPage();
+    await settle();
+
+    // R11.5: one instance of the sessions view on the whole product.
+    expect(wrapper.findAll('[data-widget="otel-sessions"]')).toHaveLength(1);
+    // The window is a control, not a section: exactly one, and the page adds no
+    // second page title (the shell's `TopBar` prints that one).
+    expect(wrapper.findAll(".metric-range")).toHaveLength(1);
+    expect(wrapper.findAll("h2").map((h) => h.text())).not.toContain("Наблюдаемость");
+
+    // The band is the first thing in the document: the control a reader changes
+    // before reading anything must not be below the numbers it changes.
+    const band = wrapper.find(".obs-page__band").element;
+    for (const selector of [
+      '[data-widget="otel-cost"]',
+      '[data-widget="otel-sessions"]',
+      '[data-widget="otel-session-list"]',
+      "[data-coverage]",
+      "[data-grafana]",
+    ]) {
+      const node = wrapper.find(selector).element;
+      expect(band.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+
+    // R12.4, R12.5: the reading order the spec fixes - the sessions view, then
+    // the list that leads into one session, then the coverage matrix, then the
+    // Grafana doors.
+    const order = (selector: string) => wrapper.find(selector).element;
+    const sessions = order('[data-widget="otel-sessions"]');
+    const list = order('[data-widget="otel-session-list"]');
+    const coverage = order("[data-coverage]");
+    const grafana = order("[data-grafana]");
+    expect(sessions.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list.compareDocumentPosition(coverage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      coverage.compareDocumentPosition(grafana) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("labels the coverage matrix as the quality of the data, apart from the business charts", async () => {
+    const wrapper = mountPage();
+    await settle();
+
+    const coverage = wrapper.find("[data-coverage]");
+    // R12.4: signed as data quality, not as a seventh metric panel.
+    expect(coverage.text()).toContain("Data coverage");
+    expect(coverage.text()).toContain("Data quality");
+    // It is not a sibling chart of the metric grid: the wrapper carries the
+    // break, so the matrix never reads as one more business panel.
+    expect(coverage.classes()).toContain("obs-page__coverage");
   });
 
   it("builds the three Grafana cards and the note from the one base", async () => {
@@ -365,8 +452,8 @@ describe("ObservabilityPage: the negatives the task names", () => {
     await settle();
 
     const baseline = roundBaseline();
-    // All six views are alive with the synthetic present-TTFT catalog.
-    const before = VIEWS.map((view) => chartOf(wrapper, view));
+    // Every chart view is alive with the synthetic present-TTFT catalog.
+    const before = CHART_VIEWS.map((view) => chartOf(wrapper, view));
     expect(before.every((instance) => instance !== null)).toBe(true);
     const setOption = before.map((instance) => vi.spyOn(instance!, "setOption"));
 
@@ -376,7 +463,7 @@ describe("ObservabilityPage: the negatives the task names", () => {
     // One new ask per view - its own round, no more.
     assertRounds(baseline, 1);
     // The same instances, each fed exactly one new option.
-    VIEWS.forEach((view, index) => expect(chartOf(wrapper, view)).toBe(before[index]));
+    CHART_VIEWS.forEach((view, index) => expect(chartOf(wrapper, view)).toBe(before[index]));
     for (const spy of setOption) expect(spy).toHaveBeenCalledTimes(1);
 
     // And the ask is the 24h question: span, end and the step the rule gives.

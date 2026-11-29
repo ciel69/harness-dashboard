@@ -118,9 +118,15 @@ describe("otel-cost", () => {
     await settle();
 
     // RUB has no third point: the gap stays `null` (R7.2), never a zero
-    // column standing in for a measurement nobody made (R7.1).
+    // column standing in for a measurement nobody made (R7.1). The outermost
+    // segment of a bucket carries its radius on the data item (foundation,
+    // "Радиусы"), so a point may arrive as `{ value }` - the composition is
+    // what this test holds.
     const rub = seriesOf(wrapper).find((s) => s.name === "RUB")!;
-    expect(rub.data).toEqual([100, 200, null]);
+    const composition = (rub.data as Array<number | { value: number } | null>).map((point) =>
+      point === null ? null : typeof point === "number" ? point : point.value,
+    );
+    expect(composition).toEqual([100, 200, null]);
   });
 
   it("carries the producer caption and the title in both languages", async () => {

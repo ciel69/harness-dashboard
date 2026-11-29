@@ -96,7 +96,10 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
 
     const text = wrapper.text();
     expect(text).toContain("рантайм");
-    expect(text).toContain("нет метки в каталоге");
+    // R11.4: the reason is in the interface's language ("the producer does not
+    // record this split"), never the catalogue's words ("no label in the catalog").
+    expect(text).toContain("продьюсер не записывает этот разрез");
+    expect(text).not.toContain("нет метки в каталоге");
     expect(wrapper.find("svg").exists()).toBe(false);
   });
 
@@ -120,7 +123,7 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     expect((dimButton(wrapper, "agent").element as HTMLButtonElement).disabled).toBe(true);
     expect((dimButton(wrapper, "model").element as HTMLButtonElement).disabled).toBe(true);
     expect((dimButton(wrapper, "runtime").element as HTMLButtonElement).disabled).toBe(false);
-    expect(wrapper.text()).toContain("нет метки в каталоге");
+    expect(wrapper.text()).toContain("продьюсер не записывает этот разрез");
 
     // A live chart: the answer had series, so an instance is mounted.
     const instance = (wrapper.vm as InstanceType<typeof OtelSessions>).getInstance();
@@ -182,15 +185,39 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     const option = toSessionsOption(seriesList, "harness_runtime");
     expect(option).not.toBeNull();
 
-    const bars = option!.series as unknown as { name: string; stack: string; data: (number | null)[] }[];
+    const bars = option!.series as unknown as {
+      name: string;
+      stack: string;
+      data: (number | { value: number } | null)[];
+    }[];
     expect(bars.map((bar) => bar.name).sort()).toEqual(["kiro-cli", "opencode"]);
     for (const bar of bars) {
       expect(bar.stack).toBe("sessions");
     }
 
+    // The outermost segment of a bucket carries its radius on the data item
+    // (foundation, "Радиусы": a stack is rounded at the value end only), so a
+    // point may arrive as `{ value }`. The composition is what this test holds.
+    const composition = (bar: (typeof bars)[number]) =>
+      bar.data.map((point) => (point === null ? null : typeof point === "number" ? point : point.value));
+
     // 1060 is a gap for opencode: null, not a fabricated 0 (R7.2).
     const opencode = bars.find((bar) => bar.name === "opencode")!;
-    expect(opencode.data).toEqual([2, null, 5]);
+    expect(composition(opencode)).toEqual([2, null, 5]);
+
+    // R11.1: the axis prints a UTC date and time, not thirteen-digit epoch
+    // milliseconds. The literals are UTC, so the assertion holds on a machine
+    // in any zone - `toISOString` and `shortTime` are both zone-free.
+    const xAxis = option!.xAxis as unknown as { data: string[] };
+    expect(xAxis.data).toEqual([
+      "1970-01-01 00:16",
+      "1970-01-01 00:17",
+      "1970-01-01 00:18",
+    ]);
+
+    // R11.3: the legend has its own band above the plot, so its labels never
+    // land on the axis captions of a short window.
+    expect((option!.grid as unknown as { top: number }).top).toBe(44);
 
     // An empty or absent answer is no chart at all, not an empty axis.
     expect(toSessionsOption([], "harness_runtime")).toBeNull();
