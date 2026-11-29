@@ -910,21 +910,22 @@ section[data-tasks-band] {
   --tasks-band-h: calc(var(--tasks-band-header-h) + var(--tasks-band-filters-h));
 }
 
-/* Opening the filters makes the band taller by two rows of fields. The head
-   below follows `--tasks-band-h`, so it follows this single number too. */
+/* The open band is measured, not guessed: one 32 px row of controls, an 8 px
+   gap, the field grid, and the 12 px foot. Four field columns give two rows
+   (132 px); three give three (164 px); two give four (204 px). The number is
+   the content's own height, so the fields never spill over the table, and the
+   head below follows `--tasks-band-h` wherever it goes. */
 section[data-tasks-band][data-filters-open="true"] {
   --tasks-band-filters-h: 132px;
 }
 
 @media (max-width: 1079px) {
-  /* Three field columns instead of four: three rows instead of two. */
   section[data-tasks-band][data-filters-open="true"] {
-    --tasks-band-filters-h: 152px;
+    --tasks-band-filters-h: 164px;
   }
 }
 
 @media (max-width: 639px) {
-  /* Two field columns: four rows. */
   section[data-tasks-band][data-filters-open="true"] {
     --tasks-band-filters-h: 204px;
   }
@@ -941,7 +942,7 @@ section[data-tasks-band][data-filters-open="true"] {
   margin: -16px -16px 0;
   padding: 0 16px;
   background: var(--panel);
-  border-radius: var(--r-md) var(--r-md) 0 0;
+  border-radius: var(--radius) var(--radius) 0 0;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   flex-wrap: nowrap;
   overflow: visible;
@@ -1045,7 +1046,7 @@ section[data-tasks-band][data-filters-open="true"] {
   min-width: 0;
   background: var(--bg-soft);
   border: 1px solid var(--line);
-  border-radius: var(--r-sm);
+  border-radius: var(--radius-sm);
   color: var(--text);
   font: inherit;
   font-size: var(--type-small-size);
@@ -1089,7 +1090,7 @@ section[data-tasks-band][data-filters-open="true"] {
    below stick to the window instead of to a box the height of the table. */
 .table-wrap.tasks-table-wrap {
   overflow: visible;
-  border-radius: var(--r-md);
+  border-radius: var(--radius);
 }
 
 /* Twenty-three columns need a horizontal run of their own. The wrapper is then
@@ -1142,24 +1143,24 @@ section[data-tasks-band][data-filters-open="true"] {
 /* A row's wash is one band: its ends follow the surface rule, the grid between
    them stays square. */
 .tasks-table-wrap tbody tr.selected td:first-child {
-  border-top-left-radius: var(--r-sm);
-  border-bottom-left-radius: var(--r-sm);
+  border-top-left-radius: var(--radius-sm);
+  border-bottom-left-radius: var(--radius-sm);
 }
 
 .tasks-table-wrap tbody tr.selected td:last-child {
-  border-top-right-radius: var(--r-sm);
-  border-bottom-right-radius: var(--r-sm);
+  border-top-right-radius: var(--radius-sm);
+  border-bottom-right-radius: var(--radius-sm);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .tasks-table-wrap tbody tr:hover td:first-child {
-    border-top-left-radius: var(--r-sm);
-    border-bottom-left-radius: var(--r-sm);
+    border-top-left-radius: var(--radius-sm);
+    border-bottom-left-radius: var(--radius-sm);
   }
 
   .tasks-table-wrap tbody tr:hover td:last-child {
-    border-top-right-radius: var(--r-sm);
-    border-bottom-right-radius: var(--r-sm);
+    border-top-right-radius: var(--radius-sm);
+    border-bottom-right-radius: var(--radius-sm);
   }
 }
 
@@ -1236,7 +1237,7 @@ section[data-tasks-band][data-filters-open="true"] {
   margin: 12px 0;
   padding: 8px 12px;
   border: 1px solid var(--line);
-  border-radius: var(--r-sm);
+  border-radius: var(--radius-sm);
   background: var(--bg-soft);
   color: var(--muted);
   font-size: var(--type-small-size);

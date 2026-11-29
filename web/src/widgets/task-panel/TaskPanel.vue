@@ -299,7 +299,7 @@ const groups = computed<PanelGroupView[]>(() => {
   margin: 0;
   /* The right edge is the window's edge, so only the left side is a real
      corner of the surface - and it is rounded like every other surface. */
-  border-radius: var(--r-md) 0 0 var(--r-md);
+  border-radius: var(--radius) 0 0 var(--radius);
   border-left: 1px solid var(--line);
   z-index: 21;
   overflow-y: auto;
