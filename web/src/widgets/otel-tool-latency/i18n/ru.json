@@ -7,5 +7,10 @@
   "obs.toolLatency.p50": "p50",
   "obs.toolLatency.p95": "p95",
   "obs.toolLatency.p99": "p99",
-  "obs.toolLatency.toolSeries": "{tool} (p95)"
+  "obs.toolLatency.unit": "мс",
+  "obs.toolLatency.trendCaption": "Как задержка менялась за окно: медиана, p95 и хвост p99.",
+  "obs.toolLatency.rankTitle": "Самые медленные инструменты",
+  "obs.toolLatency.rankCaption": "Инструменты с самой высокой p95 за окно, от самого медленного.",
+  "obs.toolLatency.rankValue": "{value} {unit}",
+  "obs.toolLatency.noLabel": "В каталоге метрик нет метки инструмента; разреза по инструментам нет"
 }
