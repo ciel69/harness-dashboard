@@ -52,16 +52,20 @@ const BASE = "http://grafana.test:3000";
 const mounted: VueWrapper[] = [];
 
 function mountPanel(row: DerivedTaskRow | null, grafanaBase: string | null = BASE): VueWrapper {
-  const wrapper = mount(TaskPanel, { props: { row, grafanaBase } });
+  // The drawer teleports to `body` so it can float over the page; in a test the
+  // teleport is stubbed and the content renders in place, where the assertions
+  // address it.
+  const wrapper = mount(TaskPanel, {
+    props: { row, grafanaBase },
+    global: { stubs: { teleport: true } },
+  });
   mounted.push(wrapper);
   return wrapper;
 }
 
-/** The rendered value cell of one field, by the field key its label carries. */
+/** The rendered value cell of one field, by the pair's own `[data-field]` hook. */
 function valueOf(wrapper: VueWrapper, field: string): DOMWrapper<Element> {
-  const labels = wrapper.findAll(".task-panel .kv div.k");
-  const index = labels.findIndex((cell) => cell.attributes("title") === field);
-  return wrapper.findAll(".task-panel .kv div.v")[index];
+  return wrapper.find(`[data-field="${field}"] .v`);
 }
 
 afterEach(() => {
@@ -74,6 +78,17 @@ describe("the task panel", () => {
     const wrapper = mountPanel(null, null);
     expect(wrapper.find(".scrim").exists()).toBe(false);
     expect(wrapper.find(".task-panel").exists()).toBe(false);
+    expect(wrapper.find("[data-task-panel]").exists()).toBe(false);
+  });
+
+  it("anchors every field pair with its own data-field hook", () => {
+    const wrapper = mountPanel(firstRow);
+    // The detail is addressed by the field key, not by the order of its labels:
+    // the page's deep link and the tests both find a value by what it is.
+    expect(wrapper.find("[data-task-panel]").exists()).toBe(true);
+    expect(valueOf(wrapper, "tokensIn").exists()).toBe(true);
+    // The label still carries the key in its tooltip, as the pair's other half.
+    expect(wrapper.find('[data-field="minutesTotal"] .k').attributes("title")).toBe("minutesTotal");
   });
 
   it("shows the row's own fields with the golden's numbers, legacy-formatted", async () => {
@@ -88,7 +103,9 @@ describe("the task panel", () => {
     // and the coverage cell counts dispatches, never zeroes them.
     expect(valueOf(wrapper, "minutesTotal").text()).toBe("44,0 min");
     expect(valueOf(wrapper, "costCoverage").text()).toBe("2 of 2 dispatches");
-    expect(valueOf(wrapper, "tokensIn").text()).toBe("1\u2009000");
+    // R6.7: the visible token count is grouped like every other figure on the
+    // page - a no-break space, not the legacy thin one.
+    expect(valueOf(wrapper, "tokensIn").text()).toBe("1\u00a0000");
 
     // A missing money field is a dash that says why, not a zero.
     const costRub = valueOf(wrapper, "costRub");

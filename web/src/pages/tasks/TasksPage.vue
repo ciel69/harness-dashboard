@@ -26,11 +26,20 @@
   to show.
 -->
 <template>
-  <section class="panel">
+  <!-- Three sticky layers, each with its own opaque fill: the page header from
+       64 px, the filters from 120 px, and the table's own head under both. The
+       numbers live once, on this root, so the head's offset cannot drift from
+       the band's real height. -->
+  <section
+    class="panel"
+    data-tasks-band
+    :data-band-stuck="bandStuck ? 'true' : 'false'"
+    :data-filters-open="open ? 'true' : 'false'"
+  >
     <div class="panel-head">
       <h2>{{ t('tasks.title') }}</h2>
       <div class="head-right">
-        <span v-if="hasBoard" class="muted" v-html="countText" />
+        <span class="muted tasks-count" :title="countPlain" v-html="countMarkup" />
         <div class="seg" role="group" :aria-label="t('tasks.columns')">
           <button
             type="button"
@@ -50,12 +59,48 @@
       </div>
     </div>
 
-    <template v-if="hasBoard">
-      <div class="filters">
+    <!-- The filters answer to the same block as the table: while it has not
+         arrived they are drawn, disabled, and say why in their tooltip. -->
+    <div
+      class="filters"
+      data-tasks-filters
+      :aria-disabled="hasBoard ? undefined : 'true'"
+      :data-block-error="blockErrorCode ?? undefined"
+      :title="hasBoard ? undefined : t('tasks.blockMissing')"
+    >
+      <div class="filters-row">
         <div class="field grow">
           <label for="f-q">{{ t('filter.search') }}</label>
-          <input id="f-q" v-model="filters.q" type="search" :placeholder="t('filter.searchHint')" />
+          <input
+            id="f-q"
+            v-model="filters.q"
+            type="search"
+            :placeholder="t('filter.searchHint')"
+            :disabled="!hasBoard"
+          />
         </div>
+        <button
+          type="button"
+          class="btn filters-toggle"
+          :aria-expanded="open"
+          :disabled="!hasBoard"
+          @click="open = !open"
+        >
+          {{ t('tasks.filters') }}
+          <Chip v-if="activeCount > 0" status="neutral">{{ activeCount }}</Chip>
+        </button>
+        <button
+          v-if="hasFilters"
+          type="button"
+          class="btn reset"
+          :disabled="!hasBoard"
+          @click="resetFilters"
+        >
+          {{ t('filter.reset') }}
+        </button>
+      </div>
+
+      <div v-if="open" class="filters-more">
         <div v-if="repoValues.length > 1" class="field">
           <label for="f-repo">{{ t('filter.repo') }}</label>
           <select id="f-repo" v-model="filters.repo">
@@ -99,11 +144,20 @@
           <label for="f-maxMax">{{ t('filter.workMax') }}</label>
           <input id="f-maxMax" v-model="filters.maxMax" type="number" step="1" min="0" />
         </div>
-        <button type="button" class="btn reset" @click="resetFilters">{{ t('filter.reset') }}</button>
       </div>
+    </div>
 
-      <div class="table-wrap">
-        <table>
+    <!-- A key the ledger does not name is a stale bookmark: the address keeps
+         it, and the page says which key it cannot find instead of showing
+         nothing at all. -->
+    <p v-if="unknownKey !== null" class="tasks-unknown-key" data-unknown-key>
+      <span>{{ t('tasks.unknownKey', { key: unknownKey }) }}</span>
+      <button type="button" class="btn" @click="clearSelection">{{ t('filter.reset') }}</button>
+    </p>
+
+    <template v-if="hasBoard">
+      <div class="table-wrap tasks-table-wrap" :data-density="density">
+        <table :data-density="density">
           <thead>
             <tr>
               <th
@@ -124,6 +178,7 @@
             <tr
               v-for="row in sortedRows"
               :key="keyOf(row)"
+              :data-key="keyOf(row)"
               :class="{ selected: keyOf(row) === selectedKey }"
               tabindex="0"
               @click="select(keyOf(row))"
@@ -138,18 +193,15 @@
               >
                 <template v-if="column.key === 'task'">
                   {{ row['task'] }}
-                  <svg
+                  <Chip
                     v-if="kindsOf(row).length > 0"
-                    class="warn-mark"
-                    width="10"
-                    height="10"
-                    viewBox="0 0 10 10"
+                    status="red"
+                    class="warn-badge"
                     role="img"
+                    :title="kindsText(row)"
                     :aria-label="kindsText(row)"
+                    >{{ kindsShort(row) }}</Chip
                   >
-                    <title>{{ kindsText(row) }}</title>
-                    <path d="M5 1 L9.4 9 L0.6 9 Z" fill="#e35b5f" />
-                  </svg>
                 </template>
                 <template v-else-if="column.key === 'outcome'">
                   <span class="chip" :class="'chip-' + outcomeStatus(row['outcome'])">{{
@@ -186,6 +238,21 @@
       </div>
       <p class="caption">{{ t('tasks.caption') }}</p>
     </template>
+
+    <!-- Before the block arrives there is no table at all: a section that says
+         which block it is waiting for, and the failure code when there is one. -->
+    <template v-else>
+      <EmptyState
+        :kind="blockPhase === 'failed' ? 'unavailable' : 'loading'"
+        for="tasks.rows"
+        data-tasks-empty
+      >
+        <template #title>{{ t('tasks.blockMissing') }}</template>
+      </EmptyState>
+      <BlockError v-if="blockErrorCode !== null" :code="blockErrorCode">{{
+        t('tasks.blockError', { code: blockErrorCode })
+      }}</BlockError>
+    </template>
   </section>
 
   <TaskPanel :row="selectedRow" :grafana-base="grafanaBase" @close="clearSelection" />
@@ -200,7 +267,13 @@ import { useGrafanaBase } from "@/entities/grafana-link";
 import { useTaskRows, type DerivedTaskRow } from "@/entities/task";
 import { t } from "@/shared/i18n";
 import { DASH, cellClass, compactNum, int, moneyCell, num, shortTime } from "@/shared/lib";
+import { BlockError, EmptyState, blockState } from "@/shared/ui/empty";
+import { Chip } from "@/shared/ui/status";
 import { TaskPanel } from "@/widgets/task-panel";
+
+/* The block this page draws from, named once: the store is asked about it, the
+   empty state is keyed to it, and the shell subscribes exactly this id. */
+const TASKS_BLOCK = "tasks.rows";
 
 /* ------------------------------------------------------------------ */
 /* the board                                                           */
@@ -214,13 +287,19 @@ const router = useRouter();
 const grafanaBase = useGrafanaBase();
 
 /** A board exists: the table renders, and never half-draws before that. */
-const hasBoard = computed(() => board.has(["tasks.rows"]));
+const hasBoard = computed(() => board.has([TASKS_BLOCK]));
 
 /** The ledger through the store's guard: a block of the wrong shape reads empty. */
 const ledger = computed(() => (hasBoard.value ? board.asArray(board.data?.["ledger"]) : []));
 
 /** The rows with the legacy fields derived on copies (Requirement 4.6). */
 const rows = useTaskRows(ledger);
+
+/* The block's three states (foundation requirement 17.3), from the two store
+   readings: waiting, failed with a code, or loaded. */
+const blockStatus = computed(() => blockState(hasBoard.value, board.blockError(TASKS_BLOCK)));
+const blockPhase = computed(() => blockStatus.value.phase);
+const blockErrorCode = computed(() => blockStatus.value.error?.code ?? null);
 
 /* ------------------------------------------------------------------ */
 /* density                                                             */
@@ -386,6 +465,18 @@ function resetFilters(): void {
   filters.maxMax = "";
 }
 
+/** Whether the eight filters are folded away: the search is always on screen. */
+const open = ref(false);
+
+/** The seven fields behind the button; the search is visible, so it never counts. */
+const MORE_FIELDS = ["repo", "spec", "outcome", "mode", "runtime", "minMax", "maxMax"] as const;
+
+/** How many of the folded fields are filled - the figure on the button. */
+const activeCount = computed(() => MORE_FIELDS.filter((key) => filters[key] !== "").length);
+
+/** Whether anything at all is set, the search included: the reset's condition. */
+const hasFilters = computed(() => filters.q !== "" || activeCount.value > 0);
+
 /* ------------------------------------------------------------------ */
 /* sorting                                                             */
 /* ------------------------------------------------------------------ */
@@ -419,14 +510,39 @@ const sortedRows = computed(() => {
   });
 });
 
-/** The count line: shown of total, and how many carry a violation. */
+/** A phone has one line in the header: the count keeps its first phrase. */
+const narrow = ref(false);
+
+/** How many visible rows carry at least one violation kind. */
+const violatingCount = computed(() => sortedRows.value.filter((row) => kindsOf(row).length > 0).length);
+
+/** The count line as text: the sentence itself, no markup. */
+const countPlain = computed(() =>
+  t("tasks.count", {
+    shown: sortedRows.value.length,
+    total: rows.value.length,
+    violating: violatingCount.value,
+  }),
+);
+
+/** The count line with both figures in the mono face, for the wide header. */
 const countText = computed(() =>
   t("tasks.count", {
     shown: `<span class="mono">${sortedRows.value.length}</span>`,
     total: rows.value.length,
-    violating: `<span class="mono">${sortedRows.value.filter((row) => kindsOf(row).length > 0).length}</span>`,
+    violating: `<span class="mono">${violatingCount.value}</span>`,
   }),
 );
+
+/** The first phrase of `countPlain` - "498 of 498 rows" - and the rest in `title`. */
+const countCompact = computed(() => countPlain.value.split(" · ")[0] ?? countPlain.value);
+
+/* Before the block arrives the header prints the dash, never a zero: a count
+   over an unknown ledger is not a measurement (foundation R17.1). */
+const countMarkup = computed(() => {
+  if (!hasBoard.value) return DASH;
+  return narrow.value ? countCompact.value : countText.value;
+});
 
 /* ------------------------------------------------------------------ */
 /* cell views                                                          */
@@ -473,9 +589,14 @@ function kindsOf(row: DerivedTaskRow): string[] {
 
 /** The kinds as a reader reads them - the warn mark's label and tooltip. */
 function kindsText(row: DerivedTaskRow): string {
-  return kindsOf(row)
-    .map((kind) => t(`kind.${kind}`))
-    .join(", ");
+  return kindsOf(row).map((kind) => t(`kind.${kind}`)).join(", ");
+}
+
+/** The marker's own word: the whole list up to two kinds, the first plus "+N" beyond. */
+function kindsShort(row: DerivedTaskRow): string {
+  const kinds = kindsOf(row).map((kind) => t(`kind.${kind}`));
+  if (kinds.length <= 2) return kinds.join(", ");
+  return `${kinds[0]} +${kinds.length - 1}`;
 }
 
 /** The outcome's chip colour: the map the legacy badge used. */
@@ -683,6 +804,15 @@ const selectedRow = computed(
   () => sortedRows.value.find((row) => keyOf(row) === selectedKey.value) ?? null,
 );
 
+/* A key that names no row at all is a stale bookmark. The address keeps it -
+   the URL is the selection, and rewriting it silently would hide the reason -
+   so the page names the key it cannot find and offers to drop it. */
+const unknownKey = computed<string | null>(() => {
+  const key = selectedKey.value;
+  if (key === null || !hasBoard.value) return null;
+  return rows.value.some((row) => keyOf(row) === key) ? null : key;
+});
+
 /** Selects a row: the URL is the selection, so the back button agrees. */
 function select(key: string): void {
   if (key === "" || key === selectedKey.value) return;
@@ -695,8 +825,7 @@ function clearSelection(): void {
 }
 
 /* A key whose row the filters have hidden closes the panel - the legacy rule.
-   A key that names no row at all is a stale bookmark: it keeps its URL and
-   shows nothing, exactly as the legacy `openTask` refused an unknown key. */
+   A key that names no row at all keeps its URL; `unknownKey` above says why. */
 watch(
   () => {
     const key = selectedKey.value;
@@ -708,73 +837,414 @@ watch(
   },
 );
 
+/* ------------------------------------------------------------------ */
+/* the sticky band                                                     */
+/* ------------------------------------------------------------------ */
+
+/* The hairline under the band belongs to the scrolled state only: at rest the
+   panels sit on the field with nothing between them. The flag is read from the
+   page's own scroll, folded through one animation frame so a fast wheel does
+   not queue a write per event. It trips a few pixels before the header really
+   sticks - the content's top padding - which is a hint, not layout. */
+const bandStuck = ref(false);
+
+/** The frame a scroll write is waiting on; `0` when none is scheduled. */
+let scrollFrame = 0;
+
+function onScroll(): void {
+  if (scrollFrame !== 0) return;
+  scrollFrame = window.requestAnimationFrame(() => {
+    scrollFrame = 0;
+    bandStuck.value = window.scrollY > 0;
+  });
+}
+
+/** The phone measurement the header folds into; absent in a bare DOM. */
+let narrowQuery: MediaQueryList | null = null;
+
+function onNarrowChange(event: MediaQueryListEvent): void {
+  narrow.value = event.matches;
+}
+
 /** Escape closes the panel, from anywhere on the page. */
 function onKeydown(event: KeyboardEvent): void {
   if (event.key === "Escape") clearSelection();
 }
 
-onMounted(() => document.addEventListener("keydown", onKeydown));
-onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
+onMounted(() => {
+  document.addEventListener("keydown", onKeydown);
+  window.addEventListener("scroll", onScroll, { passive: true });
+  onScroll();
+  /* `matchMedia` is absent from a bare DOM (jsdom): a page mounted without it
+     keeps the wide header, which is the layout the tests describe. */
+  if (typeof window.matchMedia === "function") {
+    narrowQuery = window.matchMedia("(max-width: 639px)");
+    narrow.value = narrowQuery.matches;
+    narrowQuery.addEventListener("change", onNarrowChange);
+  }
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("keydown", onKeydown);
+  window.removeEventListener("scroll", onScroll);
+  if (scrollFrame !== 0) window.cancelAnimationFrame(scrollFrame);
+  scrollFrame = 0;
+  narrowQuery?.removeEventListener("change", onNarrowChange);
+  narrowQuery = null;
+});
 </script>
 
 <style scoped>
-/* The filter bar, as the legacy styles carried it: labelled fields that wrap,
-   the search that grows, numbers in the mono face. */
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: flex-end;
-  margin-bottom: 10px;
+/* ------------------------------------------------------------------ *
+ * the sticky band                                                      *
+ * ------------------------------------------------------------------ *
+ * Three layers, three opaque fills: the page header from 64 px, the
+ * filters from 120 px, the table's own head from 164 px. The numbers
+ * live once, here on the page root, so the head's offset cannot drift
+ * from the band's real height - it is derived, never typed twice.     */
+
+section[data-tasks-band] {
+  --tasks-band-top: 64px;
+  --tasks-band-header-h: 56px;
+  --tasks-band-filters-h: 44px;
+  --tasks-band-h: calc(var(--tasks-band-header-h) + var(--tasks-band-filters-h));
 }
 
-.field {
+/* Opening the filters makes the band taller by two rows of fields. The head
+   below follows `--tasks-band-h`, so it follows this single number too. */
+section[data-tasks-band][data-filters-open="true"] {
+  --tasks-band-filters-h: 132px;
+}
+
+@media (max-width: 1079px) {
+  /* Three field columns instead of four: three rows instead of two. */
+  section[data-tasks-band][data-filters-open="true"] {
+    --tasks-band-filters-h: 152px;
+  }
+}
+
+@media (max-width: 639px) {
+  /* Two field columns: four rows. */
+  section[data-tasks-band][data-filters-open="true"] {
+    --tasks-band-filters-h: 204px;
+  }
+}
+
+/* The header of the panel, pinned. It bleeds over the panel's 16 px padding so
+   no row can travel through the gutters beside it, and it keeps one line: a
+   wrap would change its height and desync every offset below. */
+.panel-head {
+  position: sticky;
+  top: var(--tasks-band-top);
+  z-index: 2;
+  height: var(--tasks-band-header-h);
+  margin: -16px -16px 0;
+  padding: 0 16px;
+  background: var(--panel);
+  border-radius: var(--r-md) var(--r-md) 0 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  flex-wrap: nowrap;
+  overflow: visible;
+  min-width: 0;
+}
+
+.panel-head h2 {
+  flex: 0 0 auto;
+}
+
+.head-right {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+/* The counter is the one thing that may give way on a narrow window. */
+.tasks-count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The hairline belongs to the scrolled state: at rest the band sits on the
+   panel with nothing between them, and a line there would be a border for a
+   surface that has none. The shadow is the wide, faint part of level 1. */
+[data-band-stuck="true"] [data-tasks-filters] {
+  box-shadow: 0 1px 0 var(--line), 0 34px 66px -46px #000;
+}
+
+/* ------------------------------------------------------------------ *
+ * filters                                                             *
+ * ------------------------------------------------------------------ */
+
+/* The second layer of the band. Always drawn, even before the block arrives:
+   a bar that appears and disappears moves the table under the reader's eyes. */
+.filters {
+  position: sticky;
+  top: calc(var(--tasks-band-top) + var(--tasks-band-header-h));
+  z-index: 2;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 8px;
+  height: var(--tasks-band-filters-h);
+  margin: 0 -16px;
+  padding: 0 16px 12px;
+  background: var(--panel);
+  overflow: visible;
+}
+
+.filters-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.filters-more {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+@media (max-width: 1079px) {
+  .filters-more {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 639px) {
+  .filters-more {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* A field is one 32 px line: the label leads, the control takes the rest. A
+   stacked label would put 46 px into a 32 px row and push the band out of its
+   declared height. */
+.field {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  min-width: 0;
 }
 
 .field > label {
   color: var(--dim);
-  font-size: 10px;
+  font-size: var(--type-micro-size);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 .field input,
 .field select {
+  width: 100%;
+  height: 32px;
+  min-width: 0;
   background: var(--bg-soft);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   color: var(--text);
   font: inherit;
-  font-size: 11.5px;
-  padding: 4px 7px;
-  min-width: 90px;
-}
-
-.field input:focus,
-.field select:focus {
-  outline: 1px solid var(--blue);
-  border-color: var(--blue);
+  font-size: var(--type-small-size);
+  padding: 0 8px;
 }
 
 .field input[type="number"] {
-  width: 82px;
   font-family: var(--mono);
 }
 
+.field input:disabled,
+.field select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.field :is(input, select):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .field.grow {
-  flex: 1 1 180px;
+  flex: 1 1 240px;
+  max-width: 420px;
+  min-width: 0;
 }
 
-.field.grow input {
-  width: 100%;
+/* A focused field is never parked under the band: the browser stops short of
+   the header's bottom edge instead of at the window's top. */
+.panel-head :is(button, input, select, a),
+[data-tasks-filters] :is(button, input, select, a),
+[data-unknown-key] button {
+  scroll-margin-top: calc(var(--tasks-band-top) + var(--tasks-band-header-h) + 8px);
 }
 
-.filters .reset {
-  margin-left: auto;
+/* ------------------------------------------------------------------ *
+ * the table: one scroll                                               *
+ * ------------------------------------------------------------------ */
+
+/* The page is the scroller (R6.1). `overflow: visible` is what lets the head
+   below stick to the window instead of to a box the height of the table. */
+.table-wrap.tasks-table-wrap {
+  overflow: visible;
+  border-radius: var(--r-md);
 }
+
+/* Twenty-three columns need a horizontal run of their own. The wrapper is then
+   a scroll container, and a sticky head inside one parks at its own top edge -
+   five rows above the header, not under the band - so it stops being sticky
+   here on purpose (design.md, "Разрыв по ширине": the head gives way where the
+   table needs a second axis). */
+.tasks-table-wrap[data-density="full"] {
+  overflow-x: auto;
+}
+
+.tasks-table-wrap[data-density="full"] thead th {
+  position: static;
+}
+
+/* The head is the third layer: it parks under the band, not under the app bar. */
+.tasks-table-wrap thead th {
+  top: calc(var(--tasks-band-top) + var(--tasks-band-h));
+  z-index: 1;
+}
+
+/* Row heights are the density's: 33 px for a scan of six columns, 28 px when
+   twenty-three are on screen and air is the first thing to go. */
+.tasks-table-wrap table {
+  font-size: var(--type-small-size);
+}
+
+.tasks-table-wrap tbody td {
+  height: 33px;
+  padding: 0 10px;
+  vertical-align: middle;
+}
+
+.tasks-table-wrap[data-density="full"] table {
+  font-size: var(--type-micro-size);
+}
+
+.tasks-table-wrap[data-density="full"] tbody td {
+  height: 28px;
+  padding: 0 8px;
+}
+
+/* The empty sentence is a message, not a row of data. */
+.tasks-table-wrap tbody td.empty-cell {
+  height: auto;
+  padding: 18px;
+  text-align: center;
+}
+
+/* A row's wash is one band: its ends follow the surface rule, the grid between
+   them stays square. */
+.tasks-table-wrap tbody tr.selected td:first-child {
+  border-top-left-radius: var(--r-sm);
+  border-bottom-left-radius: var(--r-sm);
+}
+
+.tasks-table-wrap tbody tr.selected td:last-child {
+  border-top-right-radius: var(--r-sm);
+  border-bottom-right-radius: var(--r-sm);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tasks-table-wrap tbody tr:hover td:first-child {
+    border-top-left-radius: var(--r-sm);
+    border-bottom-left-radius: var(--r-sm);
+  }
+
+  .tasks-table-wrap tbody tr:hover td:last-child {
+    border-top-right-radius: var(--r-sm);
+    border-bottom-right-radius: var(--r-sm);
+  }
+}
+
+/* A row that is focused or jumped to clears the band, not just the window. */
+.tasks-table-wrap tbody tr,
+.caption,
+[data-unknown-key] {
+  scroll-margin-top: calc(var(--tasks-band-top) + var(--tasks-band-h) + 8px);
+}
+
+/* Six columns fit a desktop and not a phone; the two that go first are the
+   ones the detail repeats in full. Nothing is lost - the row opens.
+   `th` and `td` are spelled out rather than written as `:is(th, td)`: the
+   build emits a `:-webkit-any()` twin for `:is()`, and Blink counts that twin
+   as one more class, so it would outrank the head's own padding rule below. */
+@media (max-width: 1079px) {
+  .tasks-table-wrap[data-density="compact"] th:nth-child(2),
+  .tasks-table-wrap[data-density="compact"] th:nth-child(6),
+  .tasks-table-wrap[data-density="compact"] td:nth-child(2),
+  .tasks-table-wrap[data-density="compact"] td:nth-child(6) {
+    display: none;
+  }
+}
+
+@media (max-width: 639px) {
+  .tasks-table-wrap[data-density="compact"] th:nth-child(4),
+  .tasks-table-wrap[data-density="compact"] td:nth-child(4) {
+    display: none;
+  }
+
+  /* Fixed layout so three columns share the phone's width instead of the
+     table taking its intrinsic one: the grid is 46 / 26 / 28 and the name
+     gets the room the three hidden columns leave behind. */
+  .tasks-table-wrap[data-density="compact"] table {
+    table-layout: fixed;
+    width: 100%;
+  }
+
+  .tasks-table-wrap[data-density="compact"] th,
+  .tasks-table-wrap[data-density="compact"] td {
+    white-space: normal;
+    padding: 0 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .tasks-table-wrap[data-density="compact"] th:nth-child(1),
+  .tasks-table-wrap[data-density="compact"] td:nth-child(1) {
+    width: 46%;
+  }
+
+  .tasks-table-wrap[data-density="compact"] th:nth-child(3),
+  .tasks-table-wrap[data-density="compact"] td:nth-child(3) {
+    width: 26%;
+  }
+
+  .tasks-table-wrap[data-density="compact"] th:nth-child(5),
+  .tasks-table-wrap[data-density="compact"] td:nth-child(5) {
+    width: 28%;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * the two states outside the table                                    *
+ * ------------------------------------------------------------------ */
+
+/* A bookmark the ledger does not name: a sentence with the key in it, and the
+   one action that clears the address. */
+.tasks-unknown-key {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 12px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg-soft);
+  color: var(--muted);
+  font-size: var(--type-small-size);
+}
+
+/* ------------------------------------------------------------------ *
+ * the table's own cells                                               *
+ * ------------------------------------------------------------------ */
 
 /* The claim cell: a glyph that carries its own colour, and tight red flags. */
 .claim-glyph {
@@ -790,15 +1260,69 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 }
 
 .claim-chip {
-  font-size: 10px;
-  padding: 1px 4px;
-  margin-left: 3px;
+  font-size: var(--type-micro-size);
+  padding: 1px 6px;
+  margin-left: 4px;
 }
 
-/* The violation mark beside a task name: a small red wedge, baseline-aligned,
-   with its reason in the tooltip for the pointer and the label for a reader. */
-.warn-mark {
-  vertical-align: baseline;
-  margin-left: 4px;
+/* The violation marker is a word, not a wedge: the reason is what a reader
+   needs, so it stands beside the task name as a chip. One or two kinds print
+   in full; beyond that the first one plus a count, the list in the tooltip. */
+.warn-badge {
+  height: 18px;
+  margin-left: 6px;
+  vertical-align: middle;
+  cursor: help;
+}
+
+@media (max-width: 639px) {
+  .panel-head {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .filters {
+    padding: 0 12px 12px;
+  }
+
+  /* The search keeps its label for a reader and loses the line it costs; the
+     one remaining track then holds the input alone. */
+  .filters-row .field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .filters-row .field > label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .filters-row {
+    gap: 6px;
+  }
+
+  .filters-toggle,
+  .filters-row .reset {
+    padding: 0 8px;
+  }
+
+  /* The violation chip is a whole sentence, and on a phone it wraps inside its
+     pill instead of widening the table past the screen. It follows the rule
+     above on purpose: same specificity, so the last one wins. */
+  .warn-badge {
+    height: auto;
+    min-height: 18px;
+    padding: 2px 6px;
+    white-space: normal;
+  }
+
+  /* A body row is 33 px because a row of six columns must scan; a header of
+     three keeps its own breathing room. The selector carries the same weight
+     as the cell rule above, so it is the one that ends up applying. */
+  .tasks-table-wrap[data-density="compact"] thead th {
+    padding: 6px 8px;
+  }
 }
 </style>

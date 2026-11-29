@@ -126,10 +126,17 @@
   --space-8: 32px;
   --space-12: 48px;
 
-  /* radii */
+  /* radii. Two spellings of one ladder: the long names are what the merged
+   * slices already use, and the short ones are what a page writes. No rule may
+   * carry a pixel literal here - an input is `--r-sm` because it is an input,
+   * not because 6 was a nice number that day. */
   --radius: 10px;
   --radius-sm: 6px;
   --radius-pill: 999px;
+  --r-xs: 4px;
+  --r-sm: var(--radius-sm);
+  --r-md: var(--radius);
+  --r-pill: var(--radius-pill);
 
   /* elevation: field, rail, panel, overlay - never a border and a shadow */
   --elevation-0: none;

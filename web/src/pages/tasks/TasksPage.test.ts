@@ -25,6 +25,9 @@
 // no real network is touched. The router is built from this slice's own route
 // declaration, so the test judges exactly the contract the collector sees.
 
+import fs from "node:fs";
+import path from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia, type Pinia } from "pinia";
@@ -114,12 +117,26 @@ async function mountPage(initial = "/tasks", ledger: unknown | null = golden["le
   const router = makeRouter();
   await router.push(initial);
   if (ledger !== null) seedRows(ledger);
-  const wrapper = mount(TasksPage, { global: { plugins: [pinia, router] } });
+  const wrapper = mount(TasksPage, {
+    global: {
+      plugins: [pinia, router],
+      // The detail overlay teleports to `body` in the app; here it renders in
+      // place, so the assertions below keep addressing it through the wrapper.
+      stubs: { teleport: true },
+    },
+  });
   await flushPromises();
   await nextTick();
   const page: Mounted = { wrapper, router, pinia };
   mounted.push(page);
   return page;
+}
+
+/** Opens the folded filters: the search is on screen, the other seven are not. */
+async function openFilters(wrapper: VueWrapper): Promise<void> {
+  if (wrapper.find(".filters-more").exists()) return;
+  await wrapper.find(".filters-toggle").trigger("click");
+  await nextTick();
 }
 
 /** The Grafana base is absent for every test that does not name one. */
@@ -141,6 +158,8 @@ afterEach(() => {
   resetGrafanaBase();
   document.body.innerHTML = "";
   window.location.hash = "";
+  // The band reads the window's own scroll; a test that moved it puts it back.
+  Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
 });
 
 describe("the route declaration", () => {
@@ -179,11 +198,16 @@ describe("the ledger table on the golden board", () => {
     expect(wrapper.text()).toContain("≈ 5,09");
     expect(wrapper.text()).toContain("21\u00a0720 min");
 
-    // The violating row carries the warn mark with its reason.
+    // The violating row carries the marker with its reason as a word, not as
+    // a wedge: the chip's text, its tooltip and its label all say the kinds.
     const violating = rows.find((row) => row.text().includes("1.3"));
-    expect(violating!.find(".warn-mark").attributes("aria-label")).toBe(
-      "worked over 30 min, continued without a review",
-    );
+    const badge = violating!.find(".warn-badge");
+    expect(badge.text()).toBe("worked over 30 min, continued without a review");
+    expect(badge.attributes("aria-label")).toBe("worked over 30 min, continued without a review");
+    expect(badge.attributes("title")).toBe("worked over 30 min, continued without a review");
+    // The legacy mark is gone, and the row carries its key as a hook.
+    expect(wrapper.find("svg.warn-mark").exists()).toBe(false);
+    expect(violating!.attributes("data-key")).toBe("demo-showcase/1.3");
   });
 
   it("renders a frozen ledger without a throw, and the ledger rows gain no keys", async () => {
@@ -269,6 +293,7 @@ describe("the ledger table on the golden board", () => {
     noGrafana();
     const { wrapper } = await mountPage();
 
+    await openFilters(wrapper);
     await wrapper.find("#f-outcome").setValue("merged");
     await nextTick();
 
@@ -282,13 +307,40 @@ describe("the ledger table on the golden board", () => {
   it("keeps its existing blank state until the block arrives", async () => {
     noGrafana();
     // No `tasks.rows` frame: the page is upright, titled, and draws no table -
-    // the legacy view before its first payload (requirement 5.9's negative).
+    // the section says which block it is waiting for, and prints no count.
     const { wrapper } = await mountPage("/tasks", null);
 
     expect(wrapper.find(".panel-head h2").text()).toBe("Tasks");
     expect(wrapper.findAll(".seg button")).toHaveLength(2);
     expect(wrapper.find("table").exists()).toBe(false);
     expect(wrapper.findAll("tbody tr")).toHaveLength(0);
+    const empty = wrapper.find("[data-tasks-empty]");
+    expect(empty.exists()).toBe(true);
+    expect(empty.text()).toContain("The task ledger has not arrived yet");
+    // A count over an unknown ledger is not a zero.
+    expect(wrapper.find(".head-right .muted").text()).toBe("—");
+    expect(wrapper.find("[data-block-error]").exists()).toBe(false);
+  });
+
+  it("says which block failed, with its code, and names no table", async () => {
+    noGrafana();
+    const { wrapper, pinia } = await mountPage("/tasks", null);
+    setActivePinia(pinia);
+    useAppState().applyError({
+      type: "error",
+      block: "tasks.rows",
+      code: "collector_failed",
+      message: "boom",
+    });
+    await nextTick();
+
+    expect(wrapper.find("table").exists()).toBe(false);
+    expect(wrapper.find("[data-tasks-empty]").text()).toContain(
+      "The task ledger has not arrived yet",
+    );
+    const line = wrapper.find(".block-error");
+    expect(line.attributes("data-block-error")).toBe("collector_failed");
+    expect(line.text()).toBe("The ledger did not answer: collector_failed");
   });
 });
 
@@ -334,6 +386,7 @@ describe("selection: the URL is the panel", () => {
     await nextTick();
     expect(wrapper.find(".task-panel h2").text()).toContain("1.3");
 
+    await openFilters(wrapper);
     await wrapper.find("#f-outcome").setValue("active");
     await flushPromises();
     await nextTick();
@@ -382,5 +435,200 @@ describe("language", () => {
 
     expect(wrapper.find(".panel-head h2").text()).toBe("Задачи");
     expect(wrapper.find(".head-right .muted").text()).toBe("строк 6 из 6 · с нарушением 1");
+  });
+});
+
+describe("one scroll: the table lives in the page", () => {
+  it("carries no box of its own for the rows to scroll inside", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage();
+
+    const shell = wrapper.find(".tasks-table-wrap");
+    expect(shell.exists()).toBe(true);
+    // No inline height, no second scroller: the page is the only one (R6.1).
+    expect(shell.attributes("style") ?? "").not.toContain("max-height");
+    const tables = fs.readFileSync(
+      path.join(import.meta.dirname, "..", "..", "app", "styles", "tables.css"),
+      "utf8",
+    );
+    expect(tables).not.toMatch(/max-height\s*:/);
+    // Twenty-three columns are still twenty-three, and the wrapper says so.
+    await wrapper.findAll(".seg button")[1].trigger("click");
+    await nextTick();
+    expect(wrapper.find('table[data-density="full"]').exists()).toBe(true);
+    expect(wrapper.find('table[data-density="full"]').attributes("data-density")).toBe("full");
+  });
+});
+
+describe("the folded filters", () => {
+  it("shows the search and hides the other seven until the button is pressed", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage();
+
+    // Default: folded. The search never folds away.
+    expect(wrapper.find("#f-q").exists()).toBe(true);
+    expect(wrapper.find(".filters-more").exists()).toBe(false);
+    expect(wrapper.find(".filters-toggle").attributes("aria-expanded")).toBe("false");
+
+    await wrapper.find(".filters-toggle").trigger("click");
+    await nextTick();
+    expect(wrapper.find(".filters-more").exists()).toBe(true);
+    expect(wrapper.find("#f-outcome").exists()).toBe(true);
+    expect(wrapper.find(".filters-toggle").attributes("aria-expanded")).toBe("true");
+    expect(wrapper.find("[data-tasks-band]").attributes("data-filters-open")).toBe("true");
+  });
+
+  it("counts the folded fields on the button, the search excluded", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage();
+
+    // The search is on screen, so it is not one of the hidden fields.
+    await wrapper.find("#f-q").setValue("2.1");
+    await nextTick();
+    expect(wrapper.find(".filters-toggle .chip").exists()).toBe(false);
+
+    await openFilters(wrapper);
+    await wrapper.find("#f-outcome").setValue("merged");
+    await wrapper.find("#f-maxMax").setValue("40");
+    await nextTick();
+    expect(wrapper.find(".filters-toggle .chip").text()).toBe("2");
+  });
+
+  it("disables the bar and says why before the block arrives", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", null);
+
+    const filters = wrapper.find("[data-tasks-filters]");
+    expect(filters.attributes("aria-disabled")).toBe("true");
+    expect(filters.attributes("title")).toBe("The task ledger has not arrived yet");
+    expect(wrapper.find("#f-q").attributes("disabled")).toBeDefined();
+    expect(wrapper.find(".filters-toggle").attributes("disabled")).toBeDefined();
+  });
+
+  it("stamps the failure code on the same bar", async () => {
+    noGrafana();
+    const { wrapper, pinia } = await mountPage("/tasks", null);
+    setActivePinia(pinia);
+    useAppState().applyError({
+      type: "error",
+      block: "tasks.rows",
+      code: "collector_failed",
+      message: "boom",
+    });
+    await nextTick();
+
+    const filters = wrapper.find("[data-tasks-filters]");
+    expect(filters.attributes("data-block-error")).toBe("collector_failed");
+    expect(filters.attributes("aria-disabled")).toBe("true");
+  });
+});
+
+describe("the violation marker", () => {
+  it("prints the first kind and a count when a row breaks three rules", async () => {
+    noGrafana();
+    const ledger = JSON.parse(goldenRaw).ledger as Record<string, unknown>[];
+    const three = ledger.map((row, index) =>
+      index === 3
+        ? {
+            ...row,
+            violationKinds: ["task-over-30min", "continue-after-gate", "over-90min-to-gate"],
+          }
+        : row,
+    );
+    const { wrapper } = await mountPage("/tasks", three);
+
+    const badge = wrapper.find(".warn-badge");
+    expect(badge.text()).toBe("worked over 30 min +2");
+    expect(badge.attributes("title")).toBe(
+      "worked over 30 min, continued without a review, waited over 90 min for review",
+    );
+    expect(badge.attributes("aria-label")).toBe(badge.attributes("title"));
+  });
+
+  it("leaves a clean row without a marker", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage();
+
+    const clean = wrapper.findAll("tbody tr").find((row) => row.text().includes("2.3"));
+    expect(clean!.find(".warn-badge").exists()).toBe(false);
+  });
+});
+
+describe("a key the ledger does not know", () => {
+  it("names it, keeps the registry, and opens no panel", async () => {
+    noGrafana();
+    const { wrapper, router } = await mountPage("/tasks/no-such-task");
+
+    const note = wrapper.find("[data-unknown-key]");
+    expect(note.exists()).toBe(true);
+    expect(note.text()).toContain("No task no-such-task in the ledger");
+    expect(wrapper.find("[data-task-panel]").exists()).toBe(false);
+    // The ledger is still there: the bookmark is wrong, the page is not empty.
+    expect(wrapper.findAll("tbody tr")).toHaveLength(6);
+
+    await note.find("button").trigger("click");
+    await flushPromises();
+    await nextTick();
+    expect(router.currentRoute.value.params).not.toHaveProperty("key");
+    expect(wrapper.find("[data-unknown-key]").exists()).toBe(false);
+  });
+});
+
+describe("the sticky band", () => {
+  /** The page's own `<style scoped>`: the band is a rule, not a runtime. */
+  const SFC = fs.readFileSync(path.join(import.meta.dirname, "TasksPage.vue"), "utf8");
+  const STYLE = SFC.slice(SFC.indexOf("<style scoped>"));
+
+  it("pins exactly two layers, each with its own opaque fill", () => {
+    // The header and the filters stick; the table's own head is the third
+    // layer and keeps the offset derived from the band's height.
+    expect((STYLE.match(/position:\s*sticky/g) ?? []).length).toBe(2);
+    expect(STYLE).toMatch(/\.panel-head\s*\{[^}]*position:\s*sticky[^}]*top:\s*var\(--tasks-band-top\)/s);
+    expect(STYLE).toMatch(
+      /\.filters\s*\{[^}]*position:\s*sticky[^}]*top:\s*calc\(var\(--tasks-band-top\) \+ var\(--tasks-band-header-h\)\)/s,
+    );
+    expect(STYLE).toMatch(
+      /thead th\s*\{[^}]*top:\s*calc\(var\(--tasks-band-top\) \+ var\(--tasks-band-h\)\)/s,
+    );
+    // Opaque on both surfaces: a translucent band would let rows read through.
+    expect((STYLE.match(/background:\s*var\(--panel\);/g) ?? []).length).toBe(2);
+    expect(STYLE).not.toMatch(/background:\s*rgba\(/);
+    expect(STYLE).not.toMatch(/background:\s*color-mix\(/);
+    expect(STYLE).not.toMatch(/background:\s*transparent/);
+  });
+
+  it("lives on one ladder of numbers, on the page root", () => {
+    expect(STYLE).toMatch(/--tasks-band-top:\s*64px/);
+    expect(STYLE).toMatch(/--tasks-band-header-h:\s*56px/);
+    expect(STYLE).toMatch(/--tasks-band-filters-h:\s*44px/);
+    expect(STYLE).toMatch(
+      /--tasks-band-h:\s*calc\(var\(--tasks-band-header-h\) \+ var\(--tasks-band-filters-h\)\)/,
+    );
+    expect(STYLE).toMatch(
+      /\[data-filters-open="true"\]\s*\{[^}]*--tasks-band-filters-h:\s*132px/s,
+    );
+    // The head parks under the band, not under the application bar.
+    expect(STYLE).not.toMatch(/thead th\s*\{[^}]*top:\s*var\(--top-bar-h\)/s);
+  });
+
+  it("raises its hairline only once the page has scrolled", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage();
+
+    const band = () => wrapper.find("[data-tasks-band]").attributes("data-band-stuck");
+    expect(band()).toBe("false");
+
+    Object.defineProperty(window, "scrollY", { value: 600, configurable: true });
+    window.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(band()).toBe("true"));
+
+    Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
+    window.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(band()).toBe("false"));
+
+    // The hairline is a rule of the stuck state, not a border of the panel.
+    expect(STYLE).toMatch(
+      /\[data-band-stuck="true"\]\s*\[data-tasks-filters\]\s*\{[^}]*box-shadow:[^}]*var\(--line\)/s,
+    );
   });
 });

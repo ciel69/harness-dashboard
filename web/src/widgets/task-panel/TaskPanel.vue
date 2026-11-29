@@ -14,57 +14,65 @@
   a throw or a zero (Requirements 4.5, 7.1).
 -->
 <template>
-  <template v-if="row">
-    <div class="scrim" @click="emit('close')" />
-    <aside class="task-panel" :aria-label="t('panel.aria')">
-      <div class="panel-head">
-        <h2>{{ row.task }} <span class="mono dim">{{ row.repo }}</span></h2>
-        <button type="button" class="btn" @click="emit('close')">{{ t('panel.close') }}</button>
-      </div>
-
-      <div class="chips">
-        <span
-          v-for="chip in chips"
-          :key="chip.label"
-          class="chip"
-          :class="'chip-' + chip.status"
-          :title="chip.title || undefined"
-          >{{ chip.label }}</span
-        >
-      </div>
-
-      <p v-if="breaksText" class="revert-note">{{ breaksText }}</p>
-      <p v-else class="caption">{{ t('panel.noViolation') }}</p>
-      <p v-if="row.isPriced" class="caption dim">{{ t('money.overheadExcluded') }}</p>
-
-      <a
-        v-if="traceUrl"
-        class="task-trace"
-        :href="traceUrl"
-        target="_blank"
-        rel="noopener"
-        :title="traceTitle"
-        >{{ t('panel.trace') }}</a
-      >
-
-      <p class="caption">{{ t('panel.caption') }}</p>
-
-      <section v-for="group in groups" :key="group.titleKey" class="task-panel__group">
-        <h3 class="group">{{ t(group.titleKey) }}</h3>
-        <div class="kv">
-          <template v-for="field in group.fields" :key="field.key">
-            <div class="k" :title="field.key">{{ field.label }}</div>
-            <div class="v" :class="field.cls" :title="field.title || undefined">
-              <span v-if="field.chip" class="chip" :class="'chip-' + field.chip.status">{{
-                field.chip.label
-              }}</span>
-              <template v-else>{{ field.text }}</template>
-            </div>
-          </template>
+  <!-- The drawer is mounted on `body`, not where the page sits: the shell's
+       view box carries the entry animation's transform, and a transformed
+       ancestor becomes the containing block of `position: fixed` - the panel
+       would scroll away with the table it is meant to float over. -->
+  <Teleport to="body">
+    <template v-if="row">
+      <div class="scrim" @click="emit('close')" />
+      <aside class="task-panel" data-task-panel :aria-label="t('panel.aria')">
+        <div class="panel-head">
+          <h2>{{ row.task }} <span class="mono dim">{{ row.repo }}</span></h2>
+          <button type="button" class="btn" @click="emit('close')">{{ t('panel.close') }}</button>
         </div>
-      </section>
-    </aside>
-  </template>
+
+        <div class="chips">
+          <span
+            v-for="chip in chips"
+            :key="chip.label"
+            class="chip"
+            :class="'chip-' + chip.status"
+            :title="chip.title || undefined"
+            >{{ chip.label }}</span
+          >
+        </div>
+
+        <p v-if="breaksText" class="revert-note">{{ breaksText }}</p>
+        <p v-else class="caption">{{ t('panel.noViolation') }}</p>
+        <p v-if="row.isPriced" class="caption dim">{{ t('money.overheadExcluded') }}</p>
+
+        <a
+          v-if="traceUrl"
+          class="task-trace"
+          :href="traceUrl"
+          target="_blank"
+          rel="noopener"
+          :title="traceTitle"
+          >{{ t('panel.trace') }}</a
+        >
+
+        <p class="caption">{{ t('panel.caption') }}</p>
+
+        <section v-for="group in groups" :key="group.titleKey" class="task-panel__group">
+          <h3 class="group">{{ t(group.titleKey) }}</h3>
+          <div class="kv">
+            <template v-for="field in group.fields" :key="field.key">
+              <div class="kv-row" :data-field="field.key">
+                <div class="k" :title="field.key">{{ field.label }}</div>
+                <div class="v" :class="field.cls" :title="field.title || undefined">
+                  <span v-if="field.chip" class="chip" :class="'chip-' + field.chip.status">{{
+                    field.chip.label
+                  }}</span>
+                  <template v-else>{{ field.text }}</template>
+                </div>
+              </div>
+            </template>
+          </div>
+        </section>
+      </aside>
+    </template>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
@@ -72,7 +80,7 @@ import { computed } from "vue";
 
 import { exploreUrl, traceQlByTask } from "@/entities/grafana-link";
 import type { DerivedTaskRow } from "@/entities/task";
-import { DASH, exactNum, int, moneyExact, num, shortTime } from "@/shared/lib";
+import { DASH, int, moneyExact, num, shortTime } from "@/shared/lib";
 import { t } from "@/shared/i18n";
 
 export interface TaskPanelProps {
@@ -183,7 +191,9 @@ function fieldValue(key: string, row: DerivedTaskRow): PanelValue {
   if (CREDIT_KEYS.has(key)) return { text: `${num(value, 3)} ${t("unit.credits")}`, cls: "", title: "", chip: null };
   if (TOKEN_KEYS.has(key)) {
     if (value === 0 && key !== "cacheRead") return missingValue(key);
-    return { text: exactNum(value), cls: "", title: "", chip: null };
+    /* Grouped with the catalogue's no-break space, like every other figure on
+       the page: the thin space the legacy `exactNum` used is gone (R6.7). */
+    return { text: int(value), cls: "", title: "", chip: null };
   }
   if (key === "createdAt") return { text: shortTime(value), cls: "", title: "", chip: null };
   if (key === "outcome") {
@@ -287,12 +297,15 @@ const groups = computed<PanelGroupView[]>(() => {
   bottom: 0;
   width: min(480px, 94vw);
   margin: 0;
-  border-radius: 0;
+  /* The right edge is the window's edge, so only the left side is a real
+     corner of the surface - and it is rounded like every other surface. */
+  border-radius: var(--r-md) 0 0 var(--r-md);
   border-left: 1px solid var(--line);
   z-index: 21;
   overflow-y: auto;
   background: var(--bg-soft);
   padding: 16px 18px 40px;
+  box-shadow: -24px 0 48px -28px #000;
   animation: task-panel-in 160ms var(--ease-out);
 }
 
@@ -361,16 +374,21 @@ const groups = computed<PanelGroupView[]>(() => {
   margin: 14px 0 4px;
 }
 
+/* The field pairs: one row each, its own hairline on top, so a `data-field`
+   anchor is exactly the label/value pair a reader sees. */
 .task-panel .kv {
+  display: block;
+}
+
+.task-panel .kv-row {
   display: grid;
   grid-template-columns: 132px minmax(0, 1fr);
   border-top: 1px solid var(--line-soft);
 }
 
-.task-panel .kv div {
+.task-panel .kv-row > div {
   padding: 5px 0;
-  border-bottom: 1px solid var(--line-soft);
-  font-size: 12px;
+  font-size: var(--type-small-size);
 }
 
 .task-panel .kv .k {
