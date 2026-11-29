@@ -5,6 +5,7 @@
   "obs.coverage.noData": "no data",
   "obs.coverage.notAttributable": "not attributable by runtime",
   "obs.coverage.unavailable": "metrics unavailable",
+  "obs.coverage.legend": "Cell state",
   "obs.coverage.loading": "loading…",
   "obs.coverage.field.cost": "cost",
   "obs.coverage.field.tokens": "tokens",

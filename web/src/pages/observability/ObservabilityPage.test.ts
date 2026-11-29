@@ -59,7 +59,7 @@ import { parseExploreUrl, resetGrafanaBase } from "@/entities/grafana-link";
 import { consoleExampleQuery, seriesMap } from "@/entities/otel";
 import type { SeriesMap } from "@/entities/otel";
 import { registerMessages, setLanguage } from "@/shared/i18n";
-import { instanceOf, type EChartsType } from "@/shared/ui/chart";
+import { type EChartsType } from "@/shared/ui/chart";
 import { OtelConsole } from "@/widgets/otel-console";
 import { OtelCost } from "@/widgets/otel-cost";
 import { OtelCoverage } from "@/widgets/otel-coverage";
@@ -138,11 +138,14 @@ const VIEWS: ReadonlyArray<Component> = [
 const TOOLS: ReadonlyArray<Component> = [OtelConsole, OtelTokens];
 
 /**
- * The six of them that draw a chart. «Список сессий» is a table - it owns a
- * request and four states, and no ECharts instance - so the instance
- * assertions walk this list and the round assertions walk `VIEWS`.
+ * The five of them that draw a chart. «Список сессий» is a table - it owns a
+ * request and four states, and no ECharts instance - and «Покрытие» is a matrix
+ * of marks (its four states are shapes in the DOM, not a canvas), so the
+ * instance assertions walk this list and the round assertions walk `VIEWS`.
  */
-const CHART_VIEWS: ReadonlyArray<Component> = VIEWS.filter((view) => view !== OtelSessionList);
+const CHART_VIEWS: ReadonlyArray<Component> = VIEWS.filter(
+  (view) => view !== OtelSessionList && view !== OtelCoverage,
+);
 
 /**
  * One ask per view, as a query marker and the calls that ask makes.
@@ -303,13 +306,11 @@ async function settle(): Promise<void> {
   await nextTick();
 }
 
-/** The live instance of one mounted view, five by their exposed accessor and
- *  «Покрытие» by its chart host (it exposes nothing, by design). */
+/** The live instance of one mounted chart view, by the accessor it exposes. */
 function chartOf(wrapper: VueWrapper, view: Component): EChartsType | null {
   const found = wrapper.findComponent(view);
   const exposed = found.vm as unknown as { getInstance?: () => EChartsType | null };
-  if (typeof exposed.getInstance === "function") return exposed.getInstance();
-  return instanceOf(found.find("[data-chart-host]").element as HTMLElement);
+  return typeof exposed.getInstance === "function" ? exposed.getInstance() : null;
 }
 
 /** How many range asks carry the marker so far. */
