@@ -88,13 +88,39 @@ describe("the header's mark", () => {
   it("is well-formed XML, because a tab parses the icon as XML and refuses the rest", () => {
     // The failure this pins is silent everywhere else: the file answers 200, the
     // page looks fine, and the tab is blank. An SVG is XML, so a double hyphen
-    // inside a comment - `--ink`, in the first draft of this very file - makes
-    // the whole document unparseable and the icon never appears.
+    // inside a comment - a note about the ink token, in the first draft of this
+    // very file - makes the whole document unparseable and the icon never
+    // appears.
     const doc = new DOMParser().parseFromString(FAVICON, "image/svg+xml");
 
     expect(doc.querySelector("parsererror")).toBeNull();
     expect(doc.documentElement.nodeName.toLowerCase()).toBe("svg");
     expect(doc.documentElement.getAttribute("viewBox")).toBe("0 0 32 32");
+  });
+
+  it("keeps the plate in the tab and out of the header", () => {
+    // The tab strip is the browser's surface, not ours. On a light one (Chrome's
+    // is #DEE1E6) the two ink steps fall to 1.18 : 1 and disappear, and only the
+    // acid step survives - measured on the rendered mark, not assumed. So the
+    // *icon* carries a plate of the page's background: on that strip the plate
+    // is 15.3 : 1, and against a dark strip it is 1.2 : 1, which is to say it is
+    // invisible exactly where it is not needed.
+    const doc = new DOMParser().parseFromString(FAVICON, "image/svg+xml");
+    const plate = doc.querySelector("rect");
+
+    expect(plate).not.toBeNull();
+    expect(plate?.getAttribute("width")).toBe("32");
+    expect(plate?.getAttribute("height")).toBe("32");
+    expect(plate?.getAttribute("rx")).toBe("7");
+    // Painted first, so both strokes sit on top of it.
+    expect(plate?.nextElementSibling?.nodeName.toLowerCase()).toBe("g");
+
+    // The header already sits on that same background: a plate there would be a
+    // dark rectangle drawn around a mark that needs none, so the component keeps
+    // the transparent drawing.
+    const wrapper = mount(TopBar, { props: { labelKey: "page.overview" } });
+    expect(wrapper.find(".brand-mark rect").exists()).toBe(false);
+    wrapper.unmount();
   });
 
 });
