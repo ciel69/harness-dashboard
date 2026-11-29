@@ -119,10 +119,10 @@ function hasSignal(series: readonly PromSeries[]): boolean {
  * zeros.
  *
  * `zerosAreData` is that "instead": a view whose query *is* the count of events
- * over the window (the sessions and retries panels, `growthOver` in
- * `entities/otel`) answers `0` when no event happened, and `0` there is a
- * measurement - "no retry in six hours" - not an absence. Such a view keeps its
- * zero and only an empty `result` stays empty.
+ * over the window (the sessions and retries panels, `sessionsInWindowQuery` and
+ * `retriesInWindowQuery` in `entities/otel`) answers `0` when no event
+ * happened, and `0` there is a measurement - "no retry in six hours" - not an
+ * absence. Such a view keeps its zero and only an empty `result` stays empty.
  */
 export function isRangeEmpty(answer: OtelQueryResult, zerosAreData = false): boolean {
   if (answer.status !== "success") return false;

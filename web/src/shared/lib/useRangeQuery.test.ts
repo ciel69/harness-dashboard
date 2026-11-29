@@ -318,8 +318,9 @@ describe("useRangeQuery: the predicates the widgets reuse", () => {
   });
 
   it("keeps a zero when the view counts events, and only then loses nothing", () => {
-    // «Ретраи» and «Сессии» ask for the counter's growth over the window
-    // (`growthOver`), so `0` is "no retry happened", a measurement. With
+    // «Ретраи» and «Сессии» ask for a count over the window
+    // (`retriesInWindowQuery`, `sessionsInWindowQuery`), so `0` is "no retry
+    // happened", a measurement. With
     // `zerosAreData` the same all-zero answer is data...
     const zero: OtelQueryResult = {
       status: "success",
