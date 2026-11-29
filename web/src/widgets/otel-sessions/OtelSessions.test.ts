@@ -28,6 +28,9 @@ import { toSessionsOption } from "./model/to-option";
 const RANGE_A: Range = { start: 1000, end: 4600, step: 60 };
 const RANGE_B: Range = { start: 1000, end: 8200, step: 120 };
 
+/** The window's own name, handed down by the page that owns the control. */
+const WINDOW = "1 ч";
+
 /** The measured catalog with `spanCalls` stripped of its runtime label. */
 const RUNTIMELESS_CATALOG: SeriesMap = {
   ...seriesMap,
@@ -83,7 +86,7 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
 
     const range = ref<Range>({ ...RANGE_A });
     const wrapper = mount(OtelSessions, {
-      props: { range, catalog: RUNTIMELESS_CATALOG },
+      props: { range, windowLabel: WINDOW, catalog: RUNTIMELESS_CATALOG },
     });
     await settle();
     // Even changing range must not produce a query for a labelless dimension.
@@ -112,7 +115,7 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     const spy = vi.spyOn(api, "otelQueryRange").mockResolvedValue(answer);
 
     const wrapper = mount(OtelSessions, {
-      props: { range: ref({ ...RANGE_A }), size: { width: 480, height: 220 } },
+      props: { range: ref({ ...RANGE_A }), windowLabel: WINDOW, size: { width: 480, height: 220 } },
     });
     await settle();
 
@@ -147,6 +150,7 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     const wrapper = mount(OtelSessions, {
       props: {
         range: ref({ ...RANGE_A }),
+        windowLabel: WINDOW,
         catalog: LABELED_SESSIONS_CATALOG,
         size: { width: 480, height: 220 },
       },
@@ -278,5 +282,51 @@ describe("OtelSessions: «Сессии» view (R8.5)", () => {
     // covered by `opencode`; only the top of `opencode` takes the radius.
     expect(typeof lower).toBe("number");
     expect(upper).toMatchObject({ value: 2, itemStyle: { borderRadius: BAR_TOP_RADIUS } });
+  });
+
+  it("keys an unlabelled part by a stable name and translates only the legend word", () => {
+    // The producer leaves `harness_runtime` off some spans. The legend says
+    // «без метки»; the key must not, or a language switch would rename the
+    // series and split one part into two.
+    const seriesList: PromSeries[] = [
+      { metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] },
+      { metric: {}, values: [[1000, "1"]] },
+    ];
+    type Bar = { id: string; name: string };
+    const barsOf = () => (toSessionsOption(seriesList, "harness_runtime")!.series as unknown as Bar[]);
+
+    setLanguage("ru");
+    const russian = barsOf();
+    const missing = russian.find((bar) => bar.id === "missing-label");
+    expect(missing).toBeDefined();
+    expect(missing!.name).toBe("без метки");
+    // Sorted by key, so the order is the same in both languages.
+    expect(russian.map((bar) => bar.id)).toEqual(["missing-label", "opencode"]);
+
+    setLanguage("en");
+    const english = barsOf();
+    expect(english.map((bar) => bar.id)).toEqual(["missing-label", "opencode"]);
+    expect(english.find((bar) => bar.id === "missing-label")!.name).toBe("unlabeled");
+  });
+
+  it("draws no separator border on a single-part stack, and one when there are parts to separate", () => {
+    // A 240-bucket window is ~1.5 px a column; a 1 px panel-coloured border on
+    // each side paints the column invisible (measured on the cost chart
+    // 2026-11-29). One runtime needs no separator.
+    type Bar = { itemStyle: { borderWidth: number } };
+    const single = toSessionsOption(
+      [{ metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] }],
+      "harness_runtime",
+    )!.series as unknown as Bar[];
+    expect(single[0].itemStyle.borderWidth).toBe(0);
+
+    const two = toSessionsOption(
+      [
+        { metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] },
+        { metric: { harness_runtime: "kiro-cli" }, values: [[1000, "1"]] },
+      ],
+      "harness_runtime",
+    )!.series as unknown as Bar[];
+    for (const bar of two) expect(bar.itemStyle.borderWidth).toBe(1);
   });
 });

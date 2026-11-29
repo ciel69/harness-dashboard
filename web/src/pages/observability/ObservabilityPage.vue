@@ -52,16 +52,20 @@
     </div>
 
     <div class="panel-grid">
-      <OtelCost :range="metricRange.range" :catalog="activeCatalog" />
-      <OtelToolLatency :range="metricRange.range" :catalog="activeCatalog" />
+      <OtelCost :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
+      <OtelToolLatency
+        :range="metricRange.range"
+        :catalog="activeCatalog"
+        :window-label="windowLabel"
+      />
     </div>
 
     <div class="panel-grid">
-      <OtelRetries :range="metricRange.range" :catalog="activeCatalog" />
-      <OtelTtft :range="metricRange.range" :catalog="activeCatalog" />
+      <OtelRetries :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
+      <OtelTtft :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
     </div>
 
-    <OtelSessions :range="metricRange.range" :catalog="activeCatalog" />
+    <OtelSessions :range="metricRange.range" :catalog="activeCatalog" :window-label="windowLabel" />
 
     <OtelSessionList
       :range="metricRange.range"
@@ -117,7 +121,7 @@ import { computed } from "vue";
 
 import { exploreUrl, tokensDashboardUrl, useGrafanaBase } from "@/entities/grafana-link";
 import { costQuery, seriesMap, type SeriesMap } from "@/entities/otel";
-import { MetricRange, stepOf, useMetricRange } from "@/features/metric-range";
+import { MetricRange, stepOf, useMetricRange, windowNameOf } from "@/features/metric-range";
 import { t } from "@/shared/i18n";
 import { OtelCost } from "@/widgets/otel-cost";
 import { OtelCoverage } from "@/widgets/otel-coverage";
@@ -146,10 +150,10 @@ const activeCatalog = computed<SeriesMap>(() => props.catalog ?? seriesMap);
 const metricRange = useMetricRange();
 
 // The window's own name, for the sentences that must name it instead of
-// printing a zero («Нет сессий за окно 6 ч»): the period catalogue already
-// spells `1 ч` / `6 ч` / `24 ч` / `7 д`, so the list borrows that spelling
-// rather than inventing a second one.
-const windowLabel = computed<string>(() => t(`obs.range.period.${metricRange.period.value}`));
+// printing a zero («Нет сессий за окно 6 ч»). One helper spells it for this
+// page and for every view under it (`windowNameOf`), so the control in the
+// band and a panel's empty sentence cannot name the same window two ways.
+const windowLabel = computed<string>(() => windowNameOf(metricRange.range.value));
 
 // The Grafana address, asked once; `null` reads "cards hidden, sentence
 // shown" and touches nothing else on the page.

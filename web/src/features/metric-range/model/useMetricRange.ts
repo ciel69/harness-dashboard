@@ -25,6 +25,8 @@ import { computed, ref } from "vue";
 import type { Ref } from "vue";
 
 import type { Range } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { int, num } from "@/shared/lib";
 
 /** The four windows the design names, in strip order. */
 export type MetricPeriod = "1h" | "6h" | "24h" | "7d";
@@ -52,6 +54,35 @@ export const MIN_STEP_SECONDS = 15;
 /** `max(15, ceil(range / 240))` - the step for one period's window. */
 export function stepOf(period: MetricPeriod): number {
   return Math.max(MIN_STEP_SECONDS, Math.ceil(PERIOD_SECONDS[period] / STEP_POINTS));
+}
+
+/** The period a window's length names, or `null` for a length it does not. */
+function periodOf(range: Range): MetricPeriod | null {
+  const seconds = range.end - range.start;
+  for (const period of PERIODS) {
+    if (PERIOD_SECONDS[period] === seconds) return period;
+  }
+  return null;
+}
+
+/**
+ * The reader's name for a window: «6 ч» for a length the control offers, and
+ * the same catalogue's hours spelling for any other length («3 ч», «1,5 ч»).
+ *
+ * This is what a view prints in a sentence that must name the window instead of
+ * a figure - «За окно 6 ч данных нет» - so a chart's empty state and the
+ * control above it cannot spell the same window two ways.
+ *
+ * The fallback exists for a window the control does not offer - a saved link, a
+ * period added later - and it is pinned by its own test rather than left as an
+ * unreachable branch. Whole hours drop the decimal (`3 ч`, never `3,0 ч`);
+ * anything else keeps the board's one-figure spelling.
+ */
+export function windowNameOf(range: Range): string {
+  const period = periodOf(range);
+  if (period !== null) return t(`obs.range.period.${period}`);
+  const hours = Math.max(0, range.end - range.start) / 3600;
+  return t("obs.range.hours", { n: Number.isInteger(hours) ? int(hours) : num(hours, 1) });
 }
 
 /** The window for one period ending at `nowSec`. A fresh object every call. */

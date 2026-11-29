@@ -2,8 +2,9 @@
 //
 // The states are the item's acceptance, one case each:
 //
-//   ok           a 2xx answer with series;
-//   empty        a **successful** answer with an empty `result` - and NOT `ok`
+//   ok           a 2xx answer with series that carry a non-zero point;
+//   empty        a **successful** answer with nothing to draw - an empty
+//                `result`, or a matrix whose every point is zero - and NOT `ok`
 //                with zeros, which is the mistake the item names;
 //   unavailable  a 502/504/network error and a `status: "error"` body - and
 //                NOT `empty`, which would read as "you spent nothing";
@@ -263,11 +264,51 @@ describe("useRangeQuery: the timer", () => {
 });
 
 describe("useRangeQuery: the predicates the widgets reuse", () => {
-  it("isRangeEmpty is success + no series, and nothing else", () => {
+  it("isRangeEmpty is success + nothing to draw, and nothing else", () => {
     expect(isRangeEmpty(EMPTY)).toBe(true);
     expect(isRangeEmpty({ status: "success" })).toBe(true);
     expect(isRangeEmpty(series(1))).toBe(false);
     expect(isRangeEmpty({ status: "error", error: "x" })).toBe(false);
+  });
+
+  it("calls a matrix of zeros empty: an all-zero window is nothing to draw", () => {
+    // Measured on the live stack 2026-11-29: `sum by (harness_runtime)
+    // (increase(...[90s]))` over six hours answered 121 zeros per runtime, and
+    // `sum(increase(claude_code_retry_count_total[90s]))` answered 241. Drawing
+    // those is a flat line over an empty grid, which reads as a broken chart.
+    const zeros: OtelQueryResult = {
+      status: "success",
+      data: {
+        resultType: "matrix",
+        result: [
+          { metric: { harness_runtime: "opencode" }, values: [[1, "0"], [2, "0"]] },
+          { metric: { harness_runtime: "kiro" }, values: [[1, "0"]] },
+        ],
+      },
+    };
+    expect(isRangeEmpty(zeros)).toBe(true);
+    expect(classifyAnswer(zeros).state).toBe("empty");
+    // One non-zero point is enough to make the window a measurement.
+    const one: OtelQueryResult = {
+      status: "success",
+      data: {
+        resultType: "matrix",
+        result: [
+          { metric: {}, values: [[1, "0"]] },
+          { metric: {}, values: [[1, "0.4"]] },
+        ],
+      },
+    };
+    expect(isRangeEmpty(one)).toBe(false);
+    // A hole and a NaN from `histogram_quantile` are not zeros and not signal.
+    const holes: OtelQueryResult = {
+      status: "success",
+      data: {
+        resultType: "matrix",
+        result: [{ metric: {}, values: [[1, "NaN"], [2, ""]] }],
+      },
+    };
+    expect(isRangeEmpty(holes)).toBe(true);
   });
 
   it("classifyAnswer maps every shape to one state", () => {

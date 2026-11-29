@@ -1,6 +1,7 @@
 {
   "obs.toolLatency.title": "Tool latency",
-  "obs.toolLatency.empty": "no data",
+  "obs.toolLatency.empty": "No data for {window}",
+  "obs.toolLatency.toolMissing": "tool not stated",
   "obs.toolLatency.unavailable": "metrics unavailable",
   "obs.toolLatency.loading": "loading…",
   "obs.toolLatency.p50": "p50",

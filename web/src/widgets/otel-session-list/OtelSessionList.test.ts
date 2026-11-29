@@ -108,6 +108,25 @@ describe("OtelSessionList: the five states", () => {
     expect(wrapper.find("table").exists()).toBe(false);
   });
 
+  it("empty: a list of sessions that all moved zero is not a table of zeros", async () => {
+    // Measured 2026-11-29 on the live stack: 67 sessions, every `increase()`
+    // over the window zero. The old table printed 67 rows with `0` in the
+    // events column, which reads as a measurement nobody made.
+    vi.spyOn(api, "otelQueryRange").mockResolvedValue(
+      matrix(
+        { metric: { session_id: "ses_a" }, values: [[1000, "0"], [1060, "0"]] },
+        { metric: { session_id: "ses_b" }, values: [[1000, "0"]] },
+      ),
+    );
+    const wrapper = mountList();
+    await settle();
+
+    expect(wrapper.attributes("data-session-state")).toBe("empty");
+    expect(wrapper.text()).toContain("Нет сессий за окно 6 ч");
+    expect(wrapper.find("table").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("ses_a");
+  });
+
   it("unavailable: says the metrics are unavailable, and never «нет данных»", async () => {
     vi.spyOn(api, "otelQueryRange").mockRejectedValue(
       new api.OtelUnavailableError("/api/otel/query_range answered 502", 502),
@@ -177,6 +196,19 @@ describe("OtelSessionList: the five states", () => {
 
 describe("OtelSessionList: the row contract", () => {
   const unlabeled = "без метки";
+
+  it("leaves a session that moved zero out of the table", () => {
+    // A row is a measurement of events in the window; a total of zero is the
+    // window saying nothing happened, not a session with an empty column.
+    const rows = sessionRowsOf(
+      [
+        { metric: { session_id: "quiet" }, values: [[1, "0"], [2, "0"]] },
+        { metric: { session_id: "loud" }, values: [[1, "3"]] },
+      ],
+      unlabeled,
+    );
+    expect(rows.map((row) => row.id)).toEqual(["loud"]);
+  });
 
   it("orders by events and then by id, so two reads of one window agree", () => {
     const rows = sessionRowsOf(

@@ -5,6 +5,12 @@
   gap (R7.2), never a zero, and an empty or unreachable stack gets its own
   sentence rather than a zero axis.
 
+  **An all-zero window is that same sentence.** `increase()` over six hours in
+  which nothing was spent answers a full matrix of zeros, not an empty result;
+  the chart used to draw flat columns over bare axes, which reads as a broken
+  panel (measured 2026-11-29). `useRangeQuery` now calls that answer `empty`,
+  and the sentence below names the window instead of printing a zero.
+
   The state is `useRangeQuery`'s four answers, mapped onto `BaseChart` one for
   one; an `ok` answer with no drawable point falls through to `empty`. The
   slice's sentences live in `i18n/{en,ru}.json` and are registered by the app's
@@ -43,6 +49,12 @@ import { toCostOption } from "./model/to-option";
 export interface OtelCostProps {
   /** The active range window (`useRangeQuery` contract). */
   range: Ref<Range> | Range;
+  /**
+   * The window's own name («6 ч», `6h`), for the sentence an empty chart
+   * prints. The page owns the window and its control, so it owns the spelling
+   * too - the same contract `otel-session-list` reads.
+   */
+  windowLabel: string;
   /** Optional catalog override for tests; defaults to the measured `seriesMap`. */
   catalog?: SeriesMap;
   /** Fixed chart dimensions for jsdom tests. */
@@ -70,7 +82,9 @@ function reducedMotion(): boolean {
   );
 }
 
-const chartOption = computed(() => toCostOption(query.data.value, reducedMotion()));
+const chartOption = computed(() =>
+  toCostOption(query.data.value, reducedMotion(), t("obs.cost.currencyMissing")),
+);
 
 const chartState = computed<ChartState>(() => {
   if (query.state.value === "ok" && chartOption.value === null) return "empty";
@@ -79,7 +93,7 @@ const chartState = computed<ChartState>(() => {
 
 const titleText = computed(() => t("obs.cost.title"));
 const captionText = computed(() => t("obs.cost.caption"));
-const emptyText = computed(() => t("obs.cost.empty"));
+const emptyText = computed(() => t("obs.cost.empty", { window: props.windowLabel }));
 const unavailableText = computed(() => t("obs.cost.unavailable"));
 const loadingText = computed(() => t("obs.cost.loading"));
 

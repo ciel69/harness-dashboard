@@ -1,6 +1,6 @@
 {
   "obs.retries.title": "Retries",
-  "obs.retries.noData": "no data — no series yet",
+  "obs.retries.noData": "No data for {window}",
   "obs.retries.unavailable": "metrics unavailable",
   "obs.retries.loading": "loading…",
   "obs.retries.series": "retries"

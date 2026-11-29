@@ -16,7 +16,13 @@
 // them would be testing something this slice never promised. The clock seam is
 // the `now` option the composable itself exposes for exactly this purpose.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type { Range } from "@/shared/api";
+import { registerMessages, setLanguage, t } from "@/shared/i18n";
+
+import en from "../i18n/en.json";
+import ru from "../i18n/ru.json";
 
 import {
   DEFAULT_PERIOD,
@@ -24,8 +30,14 @@ import {
   PERIOD_SECONDS,
   stepOf,
   useMetricRange,
+  windowNameOf,
   windowOf,
 } from "./useMetricRange";
+
+// This slice's catalogues, registered the way the app's single loader does: the
+// window's name is a sentence, so the test that judges it has to load it.
+registerMessages("en", en);
+registerMessages("ru", ru);
 
 /** A mutable clock, the whole of "time" for these tests. */
 let clock = 1_732_000_000;
@@ -120,5 +132,39 @@ describe("windowOf: the pure window builder", () => {
 
     expect(left).toEqual({ start: 400, end: 4000, step: 15 });
     expect(left).not.toBe(right);
+  });
+});
+
+describe("windowNameOf: what a sentence calls the window", () => {
+  // The page hands this name to five panels, so a wrong name is not a cosmetic
+  // bug: it is four panels disagreeing with the control above them. Both shapes
+  // are pinned - the four periods the control offers, and a length it does not,
+  // which is the branch a saved or custom window would take.
+  beforeEach(() => {
+    setLanguage("ru");
+  });
+
+  afterEach(() => {
+    setLanguage("en");
+  });
+
+  it("spells a period the way the control does", () => {
+    for (const period of PERIODS) {
+      const range: Range = { start: 1000, end: 1000 + PERIOD_SECONDS[period], step: 60 };
+      expect(windowNameOf(range), period).toBe(t(`obs.range.period.${period}`));
+    }
+    // And the four words are the catalogue's, not a second spelling.
+    expect(windowNameOf({ start: 0, end: PERIOD_SECONDS["6h"], step: 90 })).toBe("6 ч");
+  });
+
+  it("falls back to hours for a length the control does not offer", () => {
+    // A 3h window (a saved link, a future period) is still named, and named in
+    // the same catalogue: «3 ч», not a key and not a bare number.
+    expect(windowNameOf({ start: 0, end: 3 * 3600, step: 15 })).toBe("3 ч");
+    // A length between two whole hours keeps its one decimal, the way every
+    // figure on this board is formatted (`num`).
+    expect(windowNameOf({ start: 0, end: 1.5 * 3600, step: 15 })).toBe("1,5 ч");
+    // A window that ends before it starts cannot produce a negative name.
+    expect(windowNameOf({ start: 5000, end: 1000, step: 15 })).toBe("0 ч");
   });
 });

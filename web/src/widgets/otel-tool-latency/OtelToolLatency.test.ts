@@ -38,6 +38,9 @@ registerMessages("ru", ruMessages);
 const RANGE: Range = { start: 1732000000, end: 1732003600, step: 900 };
 const STEPS = [RANGE.start, RANGE.start + 900, RANGE.start + 1800];
 
+/** The window's own name, handed down by the page that owns the control. */
+const WINDOW = "1 ч";
+
 /** One quantile line's points, one answer each. */
 const P50: Array<[number, string]> = [[STEPS[0], "120"], [STEPS[1], "125"], [STEPS[2], "130"]];
 const P95: Array<[number, string]> = [[STEPS[0], "800"], [STEPS[1], "810"], [STEPS[2], "820"]];
@@ -104,7 +107,7 @@ const mounted: VueWrapper[] = [];
 
 function mountLatency(range: Ref<Range>, map: SeriesMap): VueWrapper {
   const wrapper = mount(OtelToolLatency, {
-    props: { range, catalog: map, size: { width: 640, height: 320 } },
+    props: { range, windowLabel: WINDOW, catalog: map, size: { width: 640, height: 320 } },
   });
   mounted.push(wrapper);
   return wrapper;
@@ -158,6 +161,34 @@ describe("otel-tool-latency", () => {
     expect(bars[0].name).toBe("tool-11 (p95)");
   });
 
+  it("keeps a tool's key stable and translates only its legend name", async () => {
+    // A tool the producer left unnamed (or spelled `unknown`) is keyed
+    // `missing-tool`; the legend reads the translated words. The translated
+    // sentence is never the identity, or a language switch would rename the
+    // column and restart its growth.
+    setLanguage("ru");
+    vi.mocked(otelQueryRange).mockImplementation(
+      answerWith([tool("unknown", [[STEPS[0], "810"]]), tool("grep", [[STEPS[0], "500"]])]),
+    );
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await settle();
+
+    const bars = seriesOf(wrapper).filter((s) => s.type === "bar");
+    const missing = bars.find((s) => s.id === "missing-tool");
+    expect(missing).toBeDefined();
+    expect(missing!.name).toBe("инструмент не указан (p95)");
+    // The named tool keeps its own key, so the two columns stay two columns.
+    expect(bars.find((s) => s.id === "grep")!.name).toBe("grep (p95)");
+
+    setLanguage("en");
+    await nextTick();
+
+    const after = seriesOf(wrapper).filter((s) => s.type === "bar");
+    expect(after.find((s) => s.id === "missing-tool")!.name).toBe("tool not stated (p95)");
+    expect(after).toHaveLength(bars.length);
+  });
+
   it("asks no per-tool query and draws no columns when the catalog knows no tool label", async () => {
     setLanguage("en");
     vi.mocked(otelQueryRange).mockImplementation(answerWith([]));
@@ -188,7 +219,7 @@ describe("otel-tool-latency", () => {
     const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
     await settle();
 
-    expect(wrapper.find(".empty-state--empty").text()).toBe("нет данных");
+    expect(wrapper.find(".empty-state--empty").text()).toBe("За окно 1 ч данных нет");
     // No fabricated zero anywhere the user can read.
     expect(wrapper.find("svg").exists()).toBe(false);
     expect(chartOf(wrapper)).toBeNull();
@@ -209,7 +240,7 @@ describe("otel-tool-latency", () => {
 
     // R7.3: the stack failing is its own sentence, never "no data".
     expect(wrapper.find(".empty-state--unavailable").text()).toBe("метрики недоступны");
-    expect(wrapper.find(".empty-state--unavailable").text()).not.toBe("нет данных");
+    expect(wrapper.find(".empty-state--unavailable").text()).not.toBe("За окно 1 ч данных нет");
     expect(wrapper.find(".empty-state--empty").exists()).toBe(false);
     expect(wrapper.find("svg").exists()).toBe(false);
   });

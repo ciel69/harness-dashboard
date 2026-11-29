@@ -215,8 +215,16 @@ onMounted(() => {
 
       <main class="shell__content">
         <RouterView v-slot="{ Component, route: view }">
+          <!-- The key is the **page**, not the address. Keying by `view.path`
+               re-created this element on every parameter change - selecting a
+               task (`/tasks` -> `/tasks/<key>`) tore the whole page down and
+               mounted it again, replaying the entrance fade over 498 rows: that
+               is the flash a reader sees when opening the detail drawer
+               (measured 2026-11-29). A page that must react to its own
+               parameters reads them from `useRoute()` (both `tasks` and
+               `session` do), so the component can stay. -->
           <div
-            :key="view.path"
+            :key="String(view.name ?? view.path)"
             :id="VIEW_ID"
             class="view"
             data-enter

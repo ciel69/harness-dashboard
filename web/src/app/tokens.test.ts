@@ -436,6 +436,8 @@ describe("tokens: the palette's shape", () => {
       "ease-in-out",
       "dur-fast",
       "dur-enter",
+      "dur-drawer",
+      "dur-overlay",
       "rail-wide",
       "rail-narrow",
       "top-bar-h",

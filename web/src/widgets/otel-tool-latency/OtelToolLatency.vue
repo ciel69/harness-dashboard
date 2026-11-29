@@ -46,6 +46,8 @@ import { toToolLatencyOption, type ToolLatencyInput } from "./model/to-option";
 export interface OtelToolLatencyProps {
   /** The active range window (`useRangeQuery` contract). */
   range: Ref<Range> | Range;
+  /** The window's own name («6 ч», `6h`), for the empty sentence. */
+  windowLabel: string;
   /** Optional catalog override for tests; defaults to the measured `seriesMap`. */
   catalog?: SeriesMap;
   /** Fixed chart dimensions for jsdom tests. */
@@ -118,7 +120,11 @@ function reducedMotion(): boolean {
 
 const chartOption = computed(() => {
   if (query.state.value !== "ok") return null;
-  return toToolLatencyOption(bucketInput.value, reducedMotion());
+  return toToolLatencyOption(
+    bucketInput.value,
+    reducedMotion(),
+    t("obs.toolLatency.toolMissing"),
+  );
 });
 
 const chartState = computed<ChartState>(() => {
@@ -127,7 +133,9 @@ const chartState = computed<ChartState>(() => {
 });
 
 const titleText = computed(() => t("obs.toolLatency.title"));
-const emptyText = computed(() => t("obs.toolLatency.empty"));
+const emptyText = computed(() =>
+  t("obs.toolLatency.empty", { window: props.windowLabel }),
+);
 const unavailableText = computed(() => t("obs.toolLatency.unavailable"));
 const loadingText = computed(() => t("obs.toolLatency.loading"));
 

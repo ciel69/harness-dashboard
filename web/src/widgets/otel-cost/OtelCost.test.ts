@@ -37,6 +37,9 @@ registerMessages("ru", ruMessages);
 /** The window the view is opened on; the range-change case moves its end. */
 const RANGE: Range = { start: 1732000000, end: 1732003600, step: 900 };
 
+/** The window's own name, handed down by the page that owns the control. */
+const WINDOW = "1 ч";
+
 /** Three steps every fixture shares, so a missing one is a visible gap. */
 const STEPS = [RANGE.start, RANGE.start + 900, RANGE.start + 1800];
 
@@ -62,7 +65,7 @@ const mounted: VueWrapper[] = [];
 
 function mountCost(range: Ref<Range>): VueWrapper {
   const wrapper = mount(OtelCost, {
-    props: { range, size: { width: 640, height: 320 } },
+    props: { range, windowLabel: WINDOW, size: { width: 640, height: 320 } },
   });
   mounted.push(wrapper);
   return wrapper;
@@ -179,14 +182,91 @@ describe("otel-cost", () => {
     setLanguage("ru");
 
     const wrapper = mountCost(ref({ ...RANGE }));
+
     await settle();
 
-    expect(wrapper.find(".empty-state--empty").text()).toBe("нет данных");
+    // RANGE is one hour: the sentence names the window instead of a figure.
+    expect(wrapper.find(".empty-state--empty").text()).toBe("За окно 1 ч данных нет");
     // No fabricated zero anywhere the user can read: no chart at all, and the
     // sentence itself carries no number.
     expect(wrapper.find("svg").exists()).toBe(false);
     expect(chartOf(wrapper)).toBeNull();
     expect(wrapper.find(".empty-state--empty").text()).not.toContain("0");
+  });
+
+  it("treats a window of zeros as empty, not as a chart of flat columns", async () => {
+    // Measured on the live stack 2026-11-29: `increase()` over a quiet window
+    // answers a full matrix of zeros rather than an empty result.
+    vi.mocked(otelQueryRange).mockResolvedValue(
+      matrix(series("USD", [[STEPS[0], "0"], [STEPS[1], "0"]])),
+    );
+    setLanguage("ru");
+
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    expect(wrapper.find(".empty-state--empty").text()).toBe("За окно 1 ч данных нет");
+    expect(wrapper.find("svg").exists()).toBe(false);
+    expect(chartOf(wrapper)).toBeNull();
+  });
+
+  it("names an unstated currency in words instead of «unknown»", async () => {
+    // The live producer reports `currency="unknown"` on its cost series; a
+    // legend entry spelled `unknown` is Prometheus's placeholder leaking into
+    // the interface.
+    vi.mocked(otelQueryRange).mockResolvedValue(
+      matrix(series("unknown", [[STEPS[0], "1.5"]]), series("", [[STEPS[0], "2"]])),
+    );
+    setLanguage("ru");
+
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    const names = seriesOf(wrapper).map((s) => s.name);
+    expect(names).toEqual(["валюта не указана"]);
+    expect(names).not.toContain("unknown");
+    // Both series were the same unstated currency, so they stack as one column.
+    const point = (seriesOf(wrapper)[0].data as Array<number | { value: number } | null>)[0];
+    expect(typeof point === "number" ? point : point!.value).toBe(3.5);
+  });
+
+  it("keeps the series key stable across a language switch, and translates only the label", async () => {
+    // The translated sentence is a *label*, not an identity: if it were the key,
+    // switching to English would rename the series, restart its growth and, on a
+    // merge, leave two entries for one sum of money.
+    vi.mocked(otelQueryRange).mockResolvedValue(matrix(series("unknown", [[STEPS[0], "1.5"]])));
+    setLanguage("ru");
+
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    const before = seriesOf(wrapper)[0];
+    expect(before.id).toBe("missing-currency");
+    expect(before.name).toBe("валюта не указана");
+
+    setLanguage("en");
+    await nextTick();
+
+    const after = seriesOf(wrapper)[0];
+    expect(after.id).toBe("missing-currency");
+    expect(after.name).toBe("currency not stated");
+    // One series either way: the same instance, the same single column.
+    expect(seriesOf(wrapper)).toHaveLength(1);
+  });
+
+  it("leaves a currency that moved nothing out of the stack and the legend", async () => {
+    vi.mocked(otelQueryRange).mockResolvedValue(
+      matrix(
+        series("USD", [[STEPS[0], "1.5"], [STEPS[1], "2"]]),
+        series("RUB", [[STEPS[0], "0"], [STEPS[1], "0"]]),
+      ),
+    );
+    setLanguage("ru");
+
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    expect(seriesOf(wrapper).map((s) => s.name)).toEqual(["USD"]);
   });
 
   it("says the unavailable sentence for a 502, which is not the empty one", async () => {

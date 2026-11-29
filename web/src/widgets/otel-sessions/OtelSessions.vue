@@ -60,6 +60,8 @@ import type { SessionDimension } from "./model/to-option";
 export interface OtelSessionsProps {
   /** Time window for the range query (`Ref<Range>` or plain `Range`). */
   range?: Range | Ref<Range>;
+  /** The window's own name («6 ч», `6h`), for the empty sentence. */
+  windowLabel: string;
   /** Initial dimension selection; defaults to the first enabled dimension. */
   initialDimension?: SessionDimension;
   /** Catalog override for deterministic testing. */
@@ -209,7 +211,7 @@ const emptyText = computed<string>(() => {
     const dimLabel = t(`obs.sessions.dim.${activeDim.value}`);
     return t("obs.sessions.dimDisabled", { dim: dimLabel });
   }
-  return t("obs.sessions.noData");
+  return t("obs.sessions.noData", { window: props.windowLabel });
 });
 
 /** The reader's motion preference: a polling board chart never has to grow. */

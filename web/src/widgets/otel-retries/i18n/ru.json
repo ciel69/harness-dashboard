@@ -1,6 +1,6 @@
 {
   "obs.retries.title": "Ретраи",
-  "obs.retries.noData": "нет данных — серии пока нет",
+  "obs.retries.noData": "За окно {window} данных нет",
   "obs.retries.unavailable": "метрики недоступны",
   "obs.retries.loading": "загрузка…",
   "obs.retries.series": "ретраи"

@@ -12,7 +12,12 @@
 //   * a row that broke rules shows the red chips and the note, and the
 //     verdict carries its own colour;
 //   * the close affordances (button, scrim) tell the page, which owns the
-//     URL; a `null` row renders nothing at all.
+//     URL; a `null` row renders nothing at all;
+//   * the page behind is locked while a drawer is open - `html` carries
+//     `overflow: hidden` plus the scrollbar's width as padding - and the lock
+//     is symmetric: it is given back on close and on unmount, a panel mounted
+//     closed never releases another panel's hold, and the release restores what
+//     `html`'s inline style said rather than blanking it.
 //
 // The rows are the golden's own, derived through the entity the same way the
 // page derives them, so the panel is judged on the document it will really
@@ -195,5 +200,102 @@ describe("the task panel", () => {
     expect(valueOf(wrapper, "minutesTotal").text()).toBe("44,0 мин");
     // The outcome is the server's own word, not a translated one.
     expect(wrapper.find(".task-panel .chips .chip").text()).toBe("closed");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The lock on the page behind the drawer.
+//
+// It is the one thing this widget changes outside itself, so it is pinned the
+// way a global side effect has to be: what it writes, when it gives it back,
+// and that it never gives back more than it took. jsdom has no layout, so the
+// two numbers the gutter is derived from are declared here: a 1440-wide window
+// whose document is 1430 wide is a page showing the 10 px scrollbar `base.css`
+// styles - the same measurement the browser run took.
+// ---------------------------------------------------------------------------
+
+/** The page's own inline style: what the lock reads, writes and restores. */
+function rootStyle(): { overflow: string; paddingRight: string } {
+  const root = document.documentElement;
+  return { overflow: root.style.overflow, paddingRight: root.style.paddingRight };
+}
+
+/** Mounts a panel the caller unmounts by hand, so it is tracked nowhere else. */
+function mountUntracked(row: DerivedTaskRow | null): VueWrapper {
+  return mount(TaskPanel, {
+    props: { row, grafanaBase: BASE },
+    global: { stubs: { teleport: true } },
+  });
+}
+
+/** The scrollbar the lock compensates for: 1440 window, 1430 document. */
+function declareScrollbar(): void {
+  Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
+  Object.defineProperty(document.documentElement, "clientWidth", {
+    value: 1430,
+    configurable: true,
+  });
+}
+
+/** Puts the far side of the DOM back the way a later test expects it. */
+function restoreScrollbar(): void {
+  Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true });
+  delete (document.documentElement as unknown as Record<string, unknown>)["clientWidth"];
+  const root = document.documentElement;
+  root.style.overflow = "";
+  root.style.paddingRight = "";
+}
+
+describe("the scroll lock on the page behind", () => {
+  afterEach(restoreScrollbar);
+
+  it("locks while a row is open and gives the page back on close and on unmount", async () => {
+    declareScrollbar();
+
+    const open = mountPanel(firstRow);
+    await flushPromises();
+    // Hidden, and the scrollbar's 10 px handed back as padding so the table
+    // does not shift (measured: 1158 -> 1168 without it).
+    expect(rootStyle()).toEqual({ overflow: "hidden", paddingRight: "10px" });
+
+    // Closing through the prop - the page's own path - releases at once.
+    await open.setProps({ row: null });
+    await flushPromises();
+    expect(rootStyle()).toEqual({ overflow: "", paddingRight: "" });
+
+    // A drawer that leaves with the panel open gives its own hold back.
+    const again = mountUntracked(firstRow);
+    await flushPromises();
+    expect(rootStyle().overflow).toBe("hidden");
+    again.unmount();
+    expect(rootStyle()).toEqual({ overflow: "", paddingRight: "" });
+  });
+
+  it("is symmetric: another drawer's hold survives, and the page keeps what it had", async () => {
+    declareScrollbar();
+    // The page's own inline style is not the lock's to clear.
+    document.documentElement.style.paddingRight = "3px";
+
+    const first = mountPanel(firstRow);
+    await flushPromises();
+    const second = mountPanel(violatingRow);
+    await flushPromises();
+    expect(rootStyle()).toEqual({ overflow: "hidden", paddingRight: "10px" });
+
+    // Two holds: closing one is not closing the page.
+    await first.setProps({ row: null });
+    await flushPromises();
+    expect(rootStyle().overflow).toBe("hidden");
+
+    // A panel mounted closed never releases a lock it never took.
+    const bystander = mountUntracked(null);
+    await flushPromises();
+    bystander.unmount();
+    expect(rootStyle()).toEqual({ overflow: "hidden", paddingRight: "10px" });
+
+    // The last holder restores what `html` said before it, not blank.
+    await second.setProps({ row: null });
+    await flushPromises();
+    expect(rootStyle()).toEqual({ overflow: "", paddingRight: "3px" });
   });
 });

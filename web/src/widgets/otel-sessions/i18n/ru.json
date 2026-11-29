@@ -4,7 +4,7 @@
   "obs.sessions.dim.model": "модель",
   "obs.sessions.dim.runtime": "рантайм",
   "obs.sessions.dimDisabled": "{dim}: продьюсер не записывает этот разрез",
-  "obs.sessions.noData": "нет данных",
+  "obs.sessions.noData": "За окно {window} данных нет",
   "obs.sessions.unavailable": "метрики недоступны",
   "obs.sessions.loading": "загрузка…",
   "obs.sessions.unlabeled": "без метки"

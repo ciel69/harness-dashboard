@@ -17,11 +17,24 @@
   <!-- The drawer is mounted on `body`, not where the page sits: the shell's
        view box carries the entry animation's transform, and a transformed
        ancestor becomes the containing block of `position: fixed` - the panel
-       would scroll away with the table it is meant to float over. -->
+       would scroll away with the table it is meant to float over.
+
+       Both surfaces enter and leave through a `<Transition>`, because a drawer
+       that fades away in one frame is a flash, not a dismissal: the scrim fades,
+       the panel slides from the window's right edge - its own width, so the
+       move is the same on a 1440 desktop and a 390 phone - and leaving runs the
+       same two paths in reverse, quicker (the reader has already decided). -->
   <Teleport to="body">
-    <template v-if="row">
-      <div class="scrim" @click="emit('close')" />
-      <aside class="task-panel" data-task-panel :aria-label="t('panel.aria')">
+    <Transition name="scrim">
+      <div v-if="row" class="scrim" @click="emit('close')" />
+    </Transition>
+    <Transition name="drawer">
+      <aside
+        v-if="row"
+        class="task-panel"
+        data-task-panel
+        :aria-label="t('panel.aria')"
+      >
         <div class="panel-head">
           <h2>{{ row.task }} <span class="mono dim">{{ row.repo }}</span></h2>
           <button type="button" class="btn" @click="emit('close')">{{ t('panel.close') }}</button>
@@ -71,17 +84,19 @@
           </div>
         </section>
       </aside>
-    </template>
+    </Transition>
   </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, watch } from "vue";
 
 import { exploreUrl, traceQlByTask } from "@/entities/grafana-link";
 import type { DerivedTaskRow } from "@/entities/task";
 import { DASH, int, moneyExact, num, shortTime } from "@/shared/lib";
 import { t } from "@/shared/i18n";
+
+import { acquireScrollLock, releaseScrollLock } from "./model/scroll-lock";
 
 export interface TaskPanelProps {
   /** The selected row, derived fields included; `null` renders nothing. */
@@ -92,6 +107,58 @@ export interface TaskPanelProps {
 
 const props = defineProps<TaskPanelProps>();
 const emit = defineEmits<{ close: [] }>();
+
+/* ------------------------------------------------------------------ */
+/* the page behind the drawer                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The page's scroll is stopped while a drawer is open, and the width the
+ * scrollbar held is given back as padding, so the table does not jump sideways
+ * the moment the panel opens or closes.
+ *
+ * The lock itself is `./model/scroll-lock`: one lock for the product, counted
+ * and restoring what `html` already said. It cannot live in this file - a
+ * `<script setup>` binding is created per instance, so a counter declared here
+ * would be one counter per drawer and two panels would each believe they held
+ * the page alone. What is per instance is the flag below: this panel pairs
+ * exactly one acquire with exactly one release, whatever the prop does.
+ */
+
+/**
+ * Whether **this** panel holds a share. The pair is per instance so a panel
+ * mounted closed never releases a lock a different panel took, and one that
+ * opens twice in a row cannot leave half a hold behind.
+ */
+let holdsLock = false;
+
+function holdScrollLock(): void {
+  if (holdsLock) return;
+  holdsLock = true;
+  acquireScrollLock();
+}
+
+function dropScrollLock(): void {
+  if (!holdsLock) return;
+  holdsLock = false;
+  releaseScrollLock();
+}
+
+// The row is the drawer: `null` means closed, and the page scrolls again. The
+// lock is released at once on close, not when the slide finishes - a reader
+// whose hand is already on the wheel should not be held for 180 ms.
+watch(
+  () => props.row !== null,
+  (open) => {
+    if (open) holdScrollLock();
+    else dropScrollLock();
+  },
+  { immediate: true },
+);
+
+// A page that navigates away with the drawer open must not leave the shell
+// unscrollable - its own hold is given back, and only its own.
+onBeforeUnmount(dropScrollLock);
 
 /** A field's row in the `kv` grid: the label's value, and how to read it. */
 interface PanelValue {
@@ -280,14 +347,32 @@ const groups = computed<PanelGroupView[]>(() => {
 </script>
 
 <style scoped>
-/* The drawer and its scrim, as the legacy styles carried them: the panel is a
-   fixed column, the scrim dims the table behind it, and the one motion is the
-   entry slide - a drawer's own vocabulary, 160ms on the shell's ease-out. */
+/* The drawer and its scrim. Two surfaces, two paths, one rule each:
+ *
+ *   * the scrim only fades. It is a dimmer, not a surface, and a dimmer that
+ *     snaps on in one frame is the flicker this drawer shipped with;
+ *   * the panel only slides, from its own right edge (`translateX(100%)` is its
+ *     width, 480 px or 94 vw), and never fades: a surface that is half
+ *     transparent while sliding reads as a flash, not as a panel arriving.
+ *
+ * Both run on `--ease-out`; the panel takes `--dur-drawer` (240 ms) coming in
+ * and `--dur-overlay` (180 ms) going out, and the scrim takes the shorter one
+ * both ways. `prefers-reduced-motion` keeps the states and drops the motion. */
 .scrim {
   position: fixed;
   inset: 0;
   background: rgba(4, 7, 11, 0.55);
   z-index: 20;
+}
+
+.scrim-enter-active,
+.scrim-leave-active {
+  transition: opacity var(--dur-overlay) var(--ease-out);
+}
+
+.scrim-enter-from,
+.scrim-leave-to {
+  opacity: 0;
 }
 
 .task-panel {
@@ -303,26 +388,31 @@ const groups = computed<PanelGroupView[]>(() => {
   border-left: 1px solid var(--line);
   z-index: 21;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--bg-soft);
   padding: 16px 18px 40px;
   box-shadow: -24px 0 48px -28px #000;
-  animation: task-panel-in 160ms var(--ease-out);
 }
 
-@keyframes task-panel-in {
-  from {
-    transform: translateX(24px);
-    opacity: 0.6;
-  }
-  to {
-    transform: none;
-    opacity: 1;
-  }
+.drawer-enter-active {
+  transition: transform var(--dur-drawer) var(--ease-out);
+}
+
+.drawer-leave-active {
+  transition: transform var(--dur-overlay) var(--ease-out);
+}
+
+.drawer-enter-from,
+.drawer-leave-to {
+  transform: translateX(100%);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .task-panel {
-    animation: none;
+  .scrim-enter-active,
+  .scrim-leave-active,
+  .drawer-enter-active,
+  .drawer-leave-active {
+    transition: none;
   }
 }
 

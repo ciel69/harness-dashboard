@@ -31,6 +31,17 @@ export type SessionDimension = "agent" | "model" | "runtime";
 export const SESSION_DIMENSIONS: readonly SessionDimension[] = ["agent", "model", "runtime"];
 
 /**
+ * The stable identity of a stack part the producer left unlabelled.
+ *
+ * The legend word («без метки» / "unlabeled") is a label drawn on top of this
+ * key, never the key itself: a translated sentence used as a series name
+ * renames the series the moment the reader switches language, which restarts
+ * its entry and splits one part into two (`otel-cost` carries the same split
+ * for currency).
+ */
+const MISSING_LABEL = "missing-label";
+
+/**
  * The label name on the returned `PromSeries.metric` for a given dimension,
  * or `null` when the catalog does not carry that label.
  */
@@ -60,6 +71,7 @@ export function isDimensionEnabled(map: SeriesMap, dim: SessionDimension): boole
 function stackData(
   parts: ReadonlyArray<ReadonlyArray<number | null>>,
   index: number,
+  separated: boolean,
 ): Array<number | { value: number; itemStyle: Record<string, unknown> } | null> {
   return parts[index].map((value, bucket) => {
     if (value === null) return null;
@@ -70,7 +82,7 @@ function stackData(
       itemStyle: {
         color: rampStep(index),
         borderColor: INK.panel,
-        borderWidth: 1,
+        borderWidth: separated ? 1 : 0,
         borderRadius: BAR_TOP_RADIUS,
       },
     };
@@ -94,18 +106,29 @@ export function toSessionsOption(
   const groups = new Map<string, Map<number, number>>();
 
   for (const s of seriesList) {
-    const groupName = s.metric?.[labelKey] || t("obs.sessions.unlabeled");
-    let byTs = groups.get(groupName);
+    // The key is the label value itself, never its translation: a reader
+    // switching language must rename a legend entry, not create a new series.
+    const rawName = (s.metric?.[labelKey] ?? "").trim();
+    const groupKey = rawName === "" ? MISSING_LABEL : rawName;
+    let byTs = groups.get(groupKey);
     if (byTs === undefined) {
       byTs = new Map<number, number>();
-      groups.set(groupName, byTs);
+      groups.set(groupKey, byTs);
     }
     for (const [ts, raw] of s.values ?? []) {
       const num = Number(raw);
       if (!Number.isFinite(num)) continue;
-      timestamps.add(ts);
       byTs.set(ts, (byTs.get(ts) ?? 0) + num);
     }
+  }
+
+  // A group that moved nothing in this window draws no segment: keeping it
+  // would put a name in the legend over a stack the reader cannot see.
+  for (const [name, byTs] of groups) {
+    if ([...byTs.values()].every((value) => value === 0)) groups.delete(name);
+  }
+  for (const byTs of groups.values()) {
+    for (const ts of byTs.keys()) timestamps.add(ts);
   }
 
   if (timestamps.size === 0 || groups.size === 0) return null;
@@ -114,9 +137,11 @@ export function toSessionsOption(
   // UTC, on the builder's input: `shortTime` reads an ISO string and is frozen;
   // the number it used to receive is what the axis printed verbatim.
   const categories = sortedTs.map((ts) => shortTime(new Date(ts * 1000).toISOString()));
-  const names = [...groups.keys()].sort();
+  // Sorted by key, so the stack's order does not move when the language does.
+  const keys = [...groups.keys()].sort();
+  const labels = keys.map((key) => (key === MISSING_LABEL ? t("obs.sessions.unlabeled") : key));
 
-  const parts = names.map((name) => {
+  const parts = keys.map((name) => {
     const byTs = groups.get(name)!;
     return sortedTs.map((ts) => {
       const val = byTs.get(ts);
@@ -124,12 +149,26 @@ export function toSessionsOption(
     });
   });
 
-  const series = names.map((name, index) => ({
-    name,
+  // A six-hour window at a 90 s step is 240 buckets - about 1.5 px a column in
+  // a 450 px panel - and a 1 px panel-coloured border on each side of such a
+  // column paints the whole column invisible (measured on the cost chart
+  // 2026-11-29, which drew nothing over a window that had money in it). The
+  // separator is drawn only when there are two parts to separate; one runtime
+  // needs no border.
+  const separated = parts.length > 1;
+
+  const series = keys.map((key, index) => ({
+    // `id` is the label value (or `MISSING_LABEL`); the legend word is `name`.
+    id: key,
+    name: labels[index],
     type: "bar" as const,
     stack: "sessions",
-    itemStyle: { color: rampStep(index), borderColor: INK.panel, borderWidth: 1 },
-    data: stackData(parts, index),
+    itemStyle: {
+      color: rampStep(index),
+      borderColor: INK.panel,
+      borderWidth: separated ? 1 : 0,
+    },
+    data: stackData(parts, index, separated),
   }));
 
   return {
@@ -147,7 +186,7 @@ export function toSessionsOption(
     // (W-24's second defect), at 44 they have a row of their own whatever the
     // window holds. The swatches are dots - nothing on this board is square.
     legend: {
-      data: names,
+      data: labels,
       icon: "circle",
       itemWidth: 8,
       itemHeight: 8,
@@ -156,7 +195,10 @@ export function toSessionsOption(
       left: 0,
       textStyle: { color: INK.axisLabel, fontSize: 11 },
     },
-    grid: { left: 44, right: 16, top: 44, bottom: 28 },
+    // `right` holds half of the last axis label, which ECharts centres on the
+    // plot's right edge: at 16 px the caption ran into the panel's border
+    // (measured at 1440 on «Стоимость»; this axis has the same rule).
+    grid: { left: 44, right: 52, top: 44, bottom: 28 },
     xAxis: {
       type: "category",
       data: categories,

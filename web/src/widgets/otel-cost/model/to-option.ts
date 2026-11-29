@@ -22,6 +22,36 @@ function parsePoint(raw: unknown): number | null {
 }
 
 /**
+ * The stable identity of a currency that was never named.
+ *
+ * A series is identified by this key **in every language**: the legend's word
+ * («валюта не указана» / "currency not stated") is a label drawn on top of it,
+ * never the key itself. Using the translated sentence as the key would rename
+ * the series the moment a reader switches language - a new series identity, a
+ * restarted entry animation and a second legend entry for one sum of money.
+ */
+const MISSING_CURRENCY = "missing-currency";
+
+/**
+ * The key a cost series is identified by, in any language.
+ *
+ * The producer writes `currency="unknown"` on series it could not attribute
+ * (measured 2026-11-29: the live cost series carries exactly that label), and a
+ * missing label is Prometheus's other spelling of the same nothing; both take
+ * `MISSING_CURRENCY`. Any real value - `USD`, `RUB` - is the key verbatim.
+ */
+function currencyKeyOf(raw: string | undefined): string {
+  const value = (raw ?? "").trim();
+  if (value === "" || value.toLowerCase() === "unknown") return MISSING_CURRENCY;
+  return value;
+}
+
+/** The word the legend prints for a key: the currency, or what it is not. */
+function currencyLabelOf(key: string, currencyMissing: string): string {
+  return key === MISSING_CURRENCY ? currencyMissing : key;
+}
+
+/**
  * One spelling of a moment on this page: `shortTime` of the UTC ISO string
  * ("2026-11-29 04:26"). The same conversion the sessions view makes on its own
  * input - `shortTime` reads ISO and escapes everything else, so a number here
@@ -36,12 +66,19 @@ function axisLabelOf(sec: number): string {
  * is the outermost drawn segment of its bucket.
  *
  * ECharts takes a radius per data item, and a radius on every segment would
- * read as a chain of pills; the panel-coloured 1 px border already separates
- * the parts, so only the top of the whole column is rounded.
+ * read as a chain of pills, so only the top of the whole column is rounded.
+ *
+ * The 1 px panel-coloured separator between two parts is drawn **only when
+ * there are two parts to separate**. A six-hour window at a 90 s step is 240
+ * buckets - about 1.5 px a column in a 450 px panel - and a 1 px border on each
+ * side of such a column paints the whole column in the panel's own colour: the
+ * cost chart drew nothing at all over a window that really had money in it
+ * (measured 2026-11-29). One part needs no separator, so it gets no border.
  */
 function stackData(
   parts: ReadonlyArray<ReadonlyArray<number | null>>,
   index: number,
+  separated: boolean,
 ): Array<number | { value: number; itemStyle: Record<string, unknown> } | null> {
   return parts[index].map((value, bucket) => {
     if (value === null) return null;
@@ -52,7 +89,7 @@ function stackData(
       itemStyle: {
         color: rampStep(index),
         borderColor: INK.panel,
-        borderWidth: 1,
+        borderWidth: separated ? 1 : 0,
         borderRadius: BAR_TOP_RADIUS,
       },
     };
@@ -66,25 +103,34 @@ function stackData(
  * Returns `null` when there are no series or no finite points, so the caller
  * falls through to the empty state block instead of drawing a zero axis.
  *
+ * Two label rules, measured on the live stack (2026-11-29):
+ *
+ *   * a series whose `currency` label is missing is **not** called `unknown` in
+ *     the legend - `unknown` is Prometheus's spelling of an absent value, not a
+ *     word a reader can use. It is keyed `MISSING_CURRENCY` and labelled
+ *     `currencyMissing` («валюта не указана»), and the series is kept: the money
+ *     was spent, only its unit was not named;
+ *   * a currency whose every point in the window is zero draws no column and
+ *     earns no legend entry, so its name is not listed for nothing.
+ *
  * `reducedMotion` turns the entry growth off; the caller reads the media query.
  */
 export function toCostOption(
   series: readonly PromSeries[] | null | undefined,
   reducedMotion = false,
+  currencyMissing = "unknown",
 ): EChartsOption | null {
   if (!series || series.length === 0) return null;
 
-  const timestamps = new Set<number>();
   const byCurrency = new Map<string, Map<number, number>>();
 
   for (const item of series) {
-    const currency = item.metric?.currency?.trim() || "unknown";
+    const currency = currencyKeyOf(item.metric?.currency);
     const points = item.values ?? (item.value ? [item.value] : []);
     let bucket = byCurrency.get(currency);
     for (const [ts, raw] of points) {
       const value = parsePoint(raw);
       if (value === null || !Number.isFinite(ts)) continue;
-      timestamps.add(ts);
       if (!bucket) {
         bucket = new Map<number, number>();
         byCurrency.set(currency, bucket);
@@ -93,11 +139,25 @@ export function toCostOption(
     }
   }
 
+  // A currency that moved nothing in this window is not a stack part: keeping
+  // it would put a name in the legend over a column the reader cannot see.
+  for (const [currency, bucket] of byCurrency) {
+    if ([...bucket.values()].every((value) => value === 0)) byCurrency.delete(currency);
+  }
+
+  // The axis is the buckets the surviving currencies were measured at, so a
+  // dropped currency leaves no empty slot behind it.
+  const timestamps = new Set<number>();
+  for (const bucket of byCurrency.values()) {
+    for (const ts of bucket.keys()) timestamps.add(ts);
+  }
+
   if (timestamps.size === 0 || byCurrency.size === 0) return null;
 
   const sortedTs = [...timestamps].sort((a, b) => a - b);
   const categories = sortedTs.map(axisLabelOf);
   const currencies = [...byCurrency.keys()];
+  const currencyLabels = currencies.map((key) => currencyLabelOf(key, currencyMissing));
 
   const parts = currencies.map((currency) => {
     const bucket = byCurrency.get(currency)!;
@@ -105,12 +165,19 @@ export function toCostOption(
   });
 
   const echartsSeries = currencies.map((currency, index) => ({
-    name: currency,
+    // The key ECharts matches a series by, and the word the legend prints:
+    // `id` never changes with the language, `name` is the reader's.
+    id: currency,
+    name: currencyLabels[index],
     type: "bar" as const,
     stack: "currency",
     connectNulls: false,
-    itemStyle: { color: rampStep(index), borderColor: INK.panel, borderWidth: 1 },
-    data: stackData(parts, index),
+    itemStyle: {
+      color: rampStep(index),
+      borderColor: INK.panel,
+      borderWidth: parts.length > 1 ? 1 : 0,
+    },
+    data: stackData(parts, index, parts.length > 1),
   }));
 
   return {
@@ -124,9 +191,11 @@ export function toCostOption(
       extraCssText: TOOLTIP_CSS,
     },
     // The legend keeps its own band above the plot (`grid.top`), and its
-    // swatches are dots: nothing on this board keeps a square corner.
+    // swatches are dots: nothing on this board keeps a square corner. Its
+    // entries are the labels - the same words the series carry - so a legend
+    // entry and its series can never spell one currency two ways.
     legend: {
-      data: currencies,
+      data: currencyLabels,
       icon: "circle",
       itemWidth: 8,
       itemHeight: 8,
@@ -135,7 +204,11 @@ export function toCostOption(
       left: 0,
       textStyle: { color: INK.axisLabel, fontSize: 11 },
     },
-    grid: { left: 48, right: 16, top: 44, bottom: 28 },
+    // `right` is the room the last axis label needs, not a taste: the last
+    // bucket's tick sits on the plot's right edge and its label («2026-11-29
+    // 11:11», ~100 px at 10.5 px) is centred on it, so 16 px cut the caption in
+    // half at the panel's edge (measured at 1440). Half a label plus air.
+    grid: { left: 48, right: 52, top: 44, bottom: 28 },
     xAxis: {
       type: "category",
       data: categories,
