@@ -170,8 +170,8 @@ describe("the golden board, from block frames", () => {
     expect(wrapper.find("th.run .run-date").text()).toContain("100% pass");
     const cell = wrapper.find('[data-task="1.1"] td.cell-pass');
     expect(cell.text()).toContain("pass");
-    expect(cell.find(".mins").text()).toBe("12.5m");
-    expect(cell.attributes("title")).toBe("1.1 @ run_demo: pass, 12.5 min");
+    expect(cell.find(".mins").text()).toBe("12,5m");
+    expect(cell.attributes("title")).toBe("1.1 @ run_demo: pass, 12,5 min");
 
     // `<volatile>` spaces: the page renders, the list is empty, no rows.
     expect(text).toContain("No Orca space for the fixture: nothing to clean up.");
@@ -268,9 +268,9 @@ describe("the matrix", () => {
     // The run_b cell is the regression: the pill, the minutes, the tooltip.
     const cell = wrapper.find('[data-task="1.1"] td.cell-regression');
     expect(cell.text()).toContain("▼ fail");
-    expect(cell.find(".mins").text()).toBe("30.0m");
+    expect(cell.find(".mins").text()).toBe("30,0m");
     expect(cell.attributes("title")).toBe(
-      "1.1 @ run_b: fail, 30.0 min, 0.500 ₽ — regression (pass then fail)",
+      "1.1 @ run_b: fail, 30,0 min, 0,500\u00a0\u20bd — regression (pass then fail)",
     );
 
     // The pass cell before it stays a plain pass.
@@ -279,7 +279,7 @@ describe("the matrix", () => {
     // The regressions table names the task, the run and the cost.
     expect(wrapper.findAll("tbody")[1].text()).toContain("1.1");
     expect(wrapper.findAll("tbody")[1].text()).toContain("run_b");
-    expect(wrapper.findAll("tbody")[1].text()).toContain("0.500");
+    expect(wrapper.findAll("tbody")[1].text()).toContain("0,500");
   });
 });
 

@@ -139,16 +139,16 @@ describe("the golden page, from block frames", () => {
     // The money headline: the confirmed part only, with the upper bound and
     // the estimate as their own marked lines, never folded into the hero.
     const hero = wrapper.find("[data-hero]");
-    expect(hero.find(".kpi-value").text()).toContain("862.48");
-    expect(hero.find(".kpi-recon").text()).toContain("862.48");
+    expect(hero.find(".kpi-value").text()).toContain("862,48");
+    expect(hero.find(".kpi-recon").text()).toContain("862,48");
     const heroLines = hero.findAll(".kpi-lines li").map((line) => line.text());
-    expect(heroLines.join(" | ")).toContain("7.31 \u20bd");
-    expect(heroLines.join(" | ")).toContain("upper bound 862.48 \u20bd");
+    expect(heroLines.join(" | ")).toContain("7,31\u00a0\u20bd");
+    expect(heroLines.join(" | ")).toContain("upper bound 862,48\u00a0\u20bd");
 
     // The four counting cards, each with the status the payload carried.
     expect(wrapper.find('[data-kpi="merged"]').find(".kpi-value").text()).toBe("1");
     const work = wrapper.find('[data-kpi="work"]');
-    expect(work.find(".kpi-value").text()).toContain("28.6");
+    expect(work.find(".kpi-value").text()).toContain("28,6");
     expect(work.attributes("data-status")).toBe("yellow");
     const violations = wrapper.find('[data-kpi="violations"]');
     expect(violations.find(".kpi-value").text()).toBe("2");
@@ -166,7 +166,7 @@ describe("the golden page, from block frames", () => {
     const panel = wrapper.find("[data-verdict]");
     expect(panel.find(".chip-red").text()).toBe("degrading: a limit is exceeded");
     const detail = panel.find("[data-verdict-detail]").text();
-    expect(detail).toContain("28.6 min vs a 30 min target");
+    expect(detail).toContain("28,6 min vs a 30 min target");
     expect(detail).toContain("2 violation(s) vs a target of 0");
   });
 
@@ -253,12 +253,12 @@ describe("the golden page, from block frames", () => {
     wrapper = await mountPage({ ...(golden as unknown as Board), summary: { ...summary, specBudget: { items: [item], totals } } });
 
     const card = wrapper.find('[data-kpi="perMerge"]');
-    expect(card.find(".kpi-value").text()).toBe("\u2248 3.00 \u20bd");
+    expect(card.find(".kpi-value").text()).toBe("\u2248 3,00 ₽");
     expect(card.find(".kpi-value").attributes("title")).toBe(
-      "tasks 6.00 \u20bd (ledger) \u00b7 credits 1.00 \u20bd (estimate) \u00b7 conductor 5.00 \u20bd (unmarked)",
+      "tasks 6,00\u00a0\u20bd (ledger) \u00b7 credits 1,00\u00a0\u20bd (estimate) \u00b7 conductor 5,00\u00a0\u20bd (unmarked)",
     );
     // The efficiency stat reads the same figure, not the old task-bill one.
-    expect(wrapper.findAll('[data-widget="efficiency"] .eff-stat .v')[3].text()).toBe("\u2248 3.00 \u20bd");
+    expect(wrapper.findAll('[data-widget="efficiency"] .eff-stat .v')[3].text()).toBe("\u2248 3,00\u00a0\u20bd");
   });
 });
 

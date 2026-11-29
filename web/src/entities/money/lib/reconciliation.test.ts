@@ -79,7 +79,7 @@ describe("reconciliationLine", () => {
   it("prefixes a finite estimate with the approximation sign", () => {
     use("en");
     const line = money.reconciliationLine({ confirmedRub: 100, estimatedRub: 25 });
-    expect(line).toContain("\u2248 25.00");
+    expect(line).toContain("\u2248 25,00");
   });
 
   it("names a no-counter provider and falls back to the raw id", () => {
@@ -118,7 +118,7 @@ describe("reconciliationLine", () => {
         warnings: ["no-counter:deepseek"],
       }),
     ).toBe(
-      "подтверждено счётчиками 31555.52 \u20bd \u00b7 оценка: \u2248 271.29 \u20bd \u00b7 нет счётчика: DeepSeek",
+      "подтверждено счётчиками 31\u00a0555,52\u00a0\u20bd \u00b7 оценка: \u2248 271,29\u00a0\u20bd \u00b7 нет счётчика: DeepSeek",
     );
   });
 });

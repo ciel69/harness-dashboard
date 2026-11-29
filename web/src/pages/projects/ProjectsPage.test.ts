@@ -186,21 +186,21 @@ describe("the index", () => {
     expect(card.attributes("href")).toBe("#/projects/demo-showcase");
     expect(card.text()).toContain("demo-showcase");
     // Total is a confirmed sum (≈), per-merge is unknown (the dash, not 0).
-    expect(card.find(".pc-spend").text()).toBe("\u2248 10.06 \u20bd");
+    expect(card.find(".pc-spend").text()).toBe("\u2248 10,06 ₽");
     expect(card.text()).toContain("\u2014");
-    expect(card.text()).not.toContain("0.00 \u20bd");
+    expect(card.text()).not.toContain("0,00 ₽");
     // Tasks, priced share, the overhead row, the spec note, tokens.
     expect(card.text()).toContain("6");
     expect(card.text()).toContain("0 / 6");
     expect(card.text()).toContain("outside tasks");
-    expect(card.text()).toContain("2.75 \u20bd");
+    expect(card.text()).toContain("2,75 ₽");
     // `specs: 1` is `projects.list`; the "(1 not dispatched)" note is
     // `overview.specs` - the card is cut from two blocks, as the registry has it.
     expect(card.text()).toContain("specs: 1 (1 not dispatched)");
-    expect(card.text()).toContain("25.9k");
+    expect(card.text()).toContain("25,9\u00a0тыс.");
     // The tooltip spells the parts the total was built from.
     expect(card.attributes("title")).toContain("OpenCode not measured");
-    expect(card.attributes("title")).toContain("Kiro \u2248 7.31 \u20bd");
+    expect(card.attributes("title")).toContain("Kiro \u2248 7,31 ₽");
   });
 
   it("says the ledger has no projects, without inventing a card", async () => {
@@ -225,21 +225,21 @@ describe("the detail route", () => {
     const cards = wrapper.find("[data-project-kpis]").findAll(".kpi");
     expect(cards).toHaveLength(4);
     expect(cards[0].text()).toContain("Spent in total");
-    expect(cards[0].text()).toContain("\u2248 10.06");
+    expect(cards[0].text()).toContain("\u2248 10,06");
     expect(cards[1].text()).toContain("\u2014"); // per-merge unknown: a dash
     expect(cards[2].text()).toContain("6");
     expect(cards[3].text()).toContain("0 of 6 task(s)");
 
     // The overhead line: rubles, credits and sessions, in the legacy order.
     expect(wrapper.find("[data-project-overhead]").text()).toBe(
-      "outside tasks: 2.75 \u20bd \u00b7 1.20 cr \u00b7 2 sessions",
+      "outside tasks: 2,75 ₽ \u00b7 1,20 cr \u00b7 2 sessions",
     );
 
     // The specs in the ledger: the golden's one spec, priced rubles unknown.
     expect(wrapper.find("[data-project-specs-count]").text()).toBe("specs: 1");
     const specRow = wrapper.find("[data-project-specs]").find("tbody tr");
     expect(specRow.text()).toContain("demo-green");
-    expect(specRow.text()).toContain("\u2248 5.09"); // total: cost + credits estimate
+    expect(specRow.text()).toContain("\u2248 5,09"); // total: cost + credits estimate
     expect(specRow.text()).toContain("\u2014"); // per-merge: a dash, never 0
     expect(specRow.find("td:nth-child(6)").text()).toBe("\u2014");
 
@@ -301,8 +301,8 @@ describe("the detail route", () => {
     const wrapper = await mountProjects(board, "/projects/demo-showcase");
     const row = wrapper.find("[data-project-specs]").find("tbody tr");
 
-    expect(row.find("[data-budget-total]").text()).toBe("\u2265 4.00 \u20bd");
-    expect(row.find("[data-budget-total]").attributes("title")).toContain("tasks 4.00 \u20bd (ledger)");
+    expect(row.find("[data-budget-total]").text()).toBe("\u2265 4,00 ₽");
+    expect(row.find("[data-budget-total]").attributes("title")).toContain("tasks 4,00 ₽ (ledger)");
     expect(row.find("[data-budget-conductor]").text()).toContain("conductor not marked");
     expect(row.find("[data-budget-loop]").attributes("title")).toContain("5");
     expect(row.find("[data-budget-credits]").text()).toBe("\u2014");
@@ -347,7 +347,7 @@ describe("the deep route", () => {
     expect(card.find(".spec-marker").exists()).toBe(false);
     // The ledger's money row for the same spec rides along.
     expect(card.find(".spec-card__money").text()).toContain("6");
-    expect(card.find(".spec-card__money").text()).toContain("25.9k");
+    expect(card.find(".spec-card__money").text()).toContain("25,9\u00a0тыс.");
     expect(card.find(".spec-card__money").text()).toContain("\u2014"); // spent: unknown, a dash
 
     // The page underneath is the ordinary detail view.
