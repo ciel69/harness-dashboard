@@ -26,18 +26,57 @@
 
 import { DASH } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
-
-/** The page tokens as hex (the same palette note as `otel-cost`'s model). */
-const WORK_COLOR = "#4db3ff"; // --accent, legacy `.bar-merged`
-const GATE_COLOR = "#f5a524"; // --warn, legacy `.bar-fix`
-const OVERHEAD_COLOR = "#9b87f5"; // --overhead, legacy `.bar-overhead`
-const LINE_COLOR = "#4db3ff"; // --blue, legacy `.cost-line`
-const AXIS_LINE_COLOR = "#31445a";
-const GRID_COLOR = "#223142";
-const LABEL_COLOR = "#93a4b8";
+import { BAR_TOP_RADIUS, chartMotion, DOT, INK, RAMP, TOOLTIP_CSS } from "@/shared/ui/chart";
 
 /** The legacy caption's "thin sample" threshold (`MIN_COST_SAMPLE` in `src/main.js`). */
 export const MIN_COST_SAMPLE = 8;
+
+/*
+ * The ink the chart draws with (foundation, "Чернила графиков"): the three parts
+ * of the stack take the ordered ramp from its first step, the per-merge line is
+ * the comparison series (`--series-2` at 75 %), and the chrome - axes, grid,
+ * labels, tooltip - is the panel's own scale. None of these values is spelled
+ * here: `shared/ui/chart/ink.ts` owns them, because a hex pasted into a slice is
+ * how a page keeps the palette of the previous direction.
+ */
+
+/** One part of the stack: its series name, its ramp step, its per-bucket figures. */
+interface StackPart {
+  name: string;
+  color: string;
+  values: Array<number | null>;
+}
+
+/**
+ * The data of one stack part, with the value end rounded only where this part is
+ * the outermost drawn segment of its bucket.
+ *
+ * ECharts takes a radius per data item, and a radius on every segment would read
+ * as a chain of pills; the panel-coloured 1 px border already separates the
+ * parts, so only the top of the whole column is rounded.
+ */
+function stackData(
+  parts: readonly StackPart[],
+  index: number,
+): Array<number | { value: number; itemStyle: Record<string, unknown> } | null> {
+  return parts[index].values.map((value, bucket) => {
+    if (value === null) return null;
+    const top = parts.reduce(
+      (last, part, partIndex) => (part.values[bucket] !== null ? partIndex : last),
+      -1,
+    );
+    if (top !== index) return value;
+    return {
+      value,
+      itemStyle: {
+        color: parts[index].color,
+        borderColor: INK.panel,
+        borderWidth: 1,
+        borderRadius: BAR_TOP_RADIUS,
+      },
+    };
+  });
+}
 
 /** One `summary.days` / `summary.weeks` bucket; every field optional on a wire payload. */
 export interface CostBucket {
@@ -167,8 +206,9 @@ function bucketLabel(bucket: Record<string, unknown>): string {
  * Builds the option, or reports there is nothing to draw.
  *
  * `null` means the caller shows the empty sentence - never an axis of zeros.
+ * `reducedMotion` turns the entry growth off; the caller reads the media query.
  */
-export function buildCostChart(inputs: CostChartInputs): CostChartView {
+export function buildCostChart(inputs: CostChartInputs, reducedMotion = false): CostChartView {
   const names = inputs.names;
   const buckets = trimEmptyBuckets(
     (Array.isArray(inputs.buckets) ? inputs.buckets : [])
@@ -200,41 +240,57 @@ export function buildCostChart(inputs: CostChartInputs): CostChartView {
   // One priced bucket is a number, not a trend: no line, no right axis.
   const showLine = perMerge.filter((value) => value !== null).length > 1;
 
-  const series: Array<Record<string, unknown>> = [
+  // The three parts of one total, on the foundation's ordered ramp: work is the
+  // accent itself, gates the next step, the unlinked overhead the third. The
+  // order never follows the biggest part of a bucket, so a colour means the same
+  // role on every column. No gradient, no fill on bars: the stack is flat colour,
+  // and the 1 px panel-coloured border is what separates two neighbouring steps.
+  const parts: StackPart[] = [
     {
       name: names.work,
-      type: "bar",
-      stack: "cost",
-      itemStyle: { color: WORK_COLOR },
-      data: priced.map(({ bucket }) => positivePart(bucket.costWork)),
+      color: RAMP[0],
+      values: priced.map(({ bucket }) => positivePart(bucket.costWork)),
     },
     {
       name: names.gate,
-      type: "bar",
-      stack: "cost",
-      itemStyle: { color: GATE_COLOR },
-      data: priced.map(({ bucket }) => positivePart(bucket.costGate)),
+      color: RAMP[1],
+      values: priced.map(({ bucket }) => positivePart(bucket.costGate)),
     },
   ];
   if (hasOverhead) {
-    series.push({
+    parts.push({
       name: names.overhead,
-      type: "bar",
-      stack: "cost",
-      itemStyle: { color: OVERHEAD_COLOR },
-      data: priced.map(({ overhead: sum }) => (sum > 0 ? sum : null)),
+      color: RAMP[2],
+      values: priced.map(({ overhead: sum }) => (sum > 0 ? sum : null)),
     });
   }
+
+  const series: Array<Record<string, unknown>> = parts.map((part, index) => ({
+    name: part.name,
+    type: "bar",
+    stack: "cost",
+    itemStyle: { color: part.color, borderColor: INK.panel, borderWidth: 1 },
+    data: stackData(parts, index),
+  }));
+
   if (showLine) {
     series.push({
       name: names.line,
       type: "line",
       yAxisIndex: 1,
       connectNulls: false,
+      // The per-merge figure is the second metric of this canvas, so it takes the
+      // comparison ink, not the accent: one lime per chart, and it belongs to the
+      // data the chart is about.
       symbol: "circle",
-      symbolSize: 5,
-      itemStyle: { color: LINE_COLOR },
-      lineStyle: { color: LINE_COLOR, width: 2 },
+      symbolSize: DOT,
+      itemStyle: { color: INK.series2 },
+      lineStyle: { color: INK.series2, width: 1.5, cap: "round", join: "round" },
+      // The smoothing rule of the foundation: a firm curve that never overshoots
+      // an extremum. `smoothMonotone: 'x'` is what keeps a run of equal values
+      // flat instead of drawing a bump above them.
+      smooth: 0.35,
+      smoothMonotone: "x",
       data: perMerge,
     });
   }
@@ -242,15 +298,15 @@ export function buildCostChart(inputs: CostChartInputs): CostChartView {
   const yAxes: Array<Record<string, unknown>> = [
     {
       type: "value",
-      splitLine: { lineStyle: { color: GRID_COLOR, type: "dashed" } },
-      axisLabel: { color: LABEL_COLOR },
+      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+      axisLabel: { color: INK.axisLabel },
     },
   ];
   if (showLine) {
     yAxes.push({
       type: "value",
       splitLine: { show: false },
-      axisLabel: { color: LABEL_COLOR },
+      axisLabel: { color: INK.axisLabel },
     });
   }
 
@@ -258,29 +314,39 @@ export function buildCostChart(inputs: CostChartInputs): CostChartView {
 
   return {
     option: {
-      tooltip: { trigger: "axis" },
+      ...chartMotion(reducedMotion),
+      tooltip: {
+        trigger: "axis",
+        backgroundColor: INK.tooltipBg,
+        borderColor: INK.tooltipBorder,
+        borderWidth: 1,
+        textStyle: { color: INK.tooltipInk, fontSize: 11 },
+        extraCssText: TOOLTIP_CSS,
+      },
       // The legend sits under the plot, not over it. Above, the legend is laid
       // over the plot area and lands on the x-axis labels of a short window -
       // measured at 1440 (the day numbers 16-29 ran through "work / gates /
       // overhead / ₽ per merged task"), and at 390 it wraps to a second row
       // that a fixed grid `top` cannot make room for. Below the plot it has a
-      // band of its own at every width.
+      // band of its own at every width. Its swatches are dots: nothing on this
+      // board keeps a square corner, a legend marker included.
       legend: {
         data: legendNames,
-        textStyle: { color: LABEL_COLOR },
+        icon: "circle",
+        itemWidth: 8,
+        itemHeight: 8,
+        textStyle: { color: INK.axisLabel },
         bottom: 0,
         left: 0,
         itemGap: 16,
-        itemWidth: 14,
-        itemHeight: 8,
       },
       // Room for the axis labels under the plot and the legend under them.
       grid: { left: 48, right: showLine ? 54 : 16, top: 24, bottom: 64 },
       xAxis: {
         type: "category",
         data: priced.map(({ bucket }) => bucketLabel(bucket)),
-        axisLine: { lineStyle: { color: AXIS_LINE_COLOR } },
-        axisLabel: { color: LABEL_COLOR },
+        axisLine: { lineStyle: { color: INK.axisLine } },
+        axisLabel: { color: INK.axisLabel },
       },
       yAxis: yAxes,
       series,

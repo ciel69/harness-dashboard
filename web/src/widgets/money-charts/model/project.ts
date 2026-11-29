@@ -24,12 +24,13 @@
 // data.
 
 import type { EChartsOption } from "@/shared/ui/chart";
+import { BAR_TOP_RADIUS, chartMotion, INK, TOOLTIP_CSS } from "@/shared/ui/chart";
 
-/** The page token as hex: the accent of the legacy `.bar-merged`. */
-const MERGED_COLOR = "#4db3ff";
-const AXIS_LINE_COLOR = "#31445a";
-const GRID_COLOR = "#223142";
-const LABEL_COLOR = "#93a4b8";
+/*
+ * The ink: the merge count is this chart's primary series, so it takes the
+ * accent at full strength (foundation, "Чернила графиков"); the chrome is the
+ * panel's own scale and comes from the same shared module.
+ */
 
 /** The legacy window: `days.slice(-14)` in `renderProjectChart`. */
 const SHOWN_DAYS = 14;
@@ -80,8 +81,9 @@ function dayKeyOf(row: Record<string, unknown>): string | null {
  * Builds the option, or reports there is nothing to draw.
  *
  * `null` means the caller shows the empty sentence - never an axis of zeros.
+ * `reducedMotion` turns the entry growth off; the caller reads the media query.
  */
-export function buildProjectChart(inputs: ProjectChartInputs): ProjectChartView {
+export function buildProjectChart(inputs: ProjectChartInputs, reducedMotion = false): ProjectChartView {
   const rows = (Array.isArray(inputs.rows) ? inputs.rows : [])
     .map(asRecord)
     .filter((row): row is Record<string, unknown> => row !== null);
@@ -109,27 +111,37 @@ export function buildProjectChart(inputs: ProjectChartInputs): ProjectChartView 
 
   return {
     option: {
-      tooltip: { trigger: "axis" },
+      ...chartMotion(reducedMotion),
+      tooltip: {
+        trigger: "axis",
+        backgroundColor: INK.tooltipBg,
+        borderColor: INK.tooltipBorder,
+        borderWidth: 1,
+        textStyle: { color: INK.tooltipInk, fontSize: 11 },
+        extraCssText: TOOLTIP_CSS,
+      },
       grid: { left: 34, right: 12, top: 24, bottom: 26 },
       xAxis: {
         type: "category",
         // The legacy label: the day of the month, `day.day.slice(8)`.
         data: days.map((bucket) => bucket.day.slice(8)),
-        axisLine: { lineStyle: { color: AXIS_LINE_COLOR } },
-        axisLabel: { color: LABEL_COLOR },
+        axisLine: { lineStyle: { color: INK.axisLine } },
+        axisLabel: { color: INK.axisLabel },
       },
       yAxis: {
         type: "value",
         // Counts are whole numbers: a fractional gridline would invent merges.
         minInterval: 1,
-        splitLine: { lineStyle: { color: GRID_COLOR, type: "dashed" } },
-        axisLabel: { color: LABEL_COLOR },
+        splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+        axisLabel: { color: INK.axisLabel },
       },
       series: [
         {
           name: inputs.names.merged,
           type: "bar",
-          itemStyle: { color: MERGED_COLOR },
+          // The value end of a vertical bar: rounded, because nothing on this
+          // board keeps a square corner.
+          itemStyle: { color: INK.accent, borderRadius: BAR_TOP_RADIUS },
           data: days.map((bucket) => ({
             value: bucket.merged,
             day: bucket.day,

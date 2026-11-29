@@ -21,5 +21,8 @@
   "money.providerScopeCounter": "счётчик текущего месяца провайдера",
   "money.providerScopeSessions": "сумма записанных сессий, {currency}",
   "money.providerUnmeasured": "Без цены: {providers}",
+  "money.projWeight.tokens": "по токенам",
+  "money.projWeight.ccusage": "по данным ccusage",
+  "money.projNote.kiro-credits-and-bills": "кредиты и счета Kiro",
   "money.tableScrollHint": "Таблица шире экрана — прокрутите по горизонтали, чтобы увидеть остальные колонки."
 }

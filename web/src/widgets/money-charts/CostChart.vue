@@ -134,6 +134,14 @@ const seriesNames = computed(() => ({
   line: t("eff.legendLine"),
 }));
 
+/** The reader's motion preference: a dashboard chart never has to grow. */
+function reducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 /**
  * The built chart.
  *
@@ -154,17 +162,25 @@ const view = computed(() => {
   const overheadPerDay = board.has([MONEY_BLOCK])
     ? board.asArray(asRecord(summaryBlock?.["overhead"])?.["perDay"])
     : [];
-  return buildCostChart({
-    buckets,
-    overheadPerDay,
-    names: seriesNames.value,
-  });
+  return buildCostChart(
+    {
+      buckets,
+      overheadPerDay,
+      names: seriesNames.value,
+    },
+    reducedMotion(),
+  );
 });
 
 /**
  * The tooltip: the bucket's key and one row per series, money through the
  * shared formatters, and the words for a part nobody measured - a `null`
  * segment printed as `0.00` would claim a measurement that was never made.
+ *
+ * The rows are HTML, not newline-separated text: ECharts writes a formatter's
+ * string into the tooltip as markup, where `\n` collapses and every series ran
+ * together on one line. The marker is a round dot in the series' own ink, so it
+ * matches the legend's dot rather than the square ECharts draws by default.
  */
 const tipFormatter = (params: unknown): string => {
   const list = Array.isArray(params) ? params : [params];
@@ -172,16 +188,28 @@ const tipFormatter = (params: unknown): string => {
   for (const item of list) {
     const entry = asRecord(item);
     if (entry === null) continue;
-    const value = entry.value;
+    // A rounded segment arrives as `{ value, itemStyle }` (that is how ECharts
+    // takes a per-segment radius): the number is one level in.
+    const raw = entry.value;
+    const value =
+      typeof raw === "object" && raw !== null
+        ? (raw as Record<string, unknown>)["value"]
+        : raw;
     const row = value === null || value === undefined
       ? t("spend.notMeasured")
       : `${money(value)}`;
-    rows.push(`${String(entry.marker ?? "")}${String(entry.seriesName ?? "")}: ${row}`);
+    const color = typeof entry.color === "string" ? entry.color : "transparent";
+    const dot = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${color};margin-right:6px"></span>`;
+    rows.push(
+      `<div>${dot}<span style="opacity:.75">${String(entry.seriesName ?? "")}</span>: ${row}</div>`,
+    );
   }
   const head = asRecord(list[0]);
-  return head !== null && typeof head.name === "string" && head.name !== ""
-    ? `${head.name}\n${rows.join("\n")}`
-    : rows.join("\n");
+  const headText =
+    head !== null && typeof head.name === "string" && head.name !== "" ? head.name : "";
+  return headText === ""
+    ? rows.join("")
+    : `<div style="font-weight:600;margin-bottom:4px">${headText}</div>${rows.join("")}`;
 };
 
 const chartOption = computed(() => {

@@ -71,7 +71,7 @@
           >{{ rubUnit }}</span>
         </div>
         <div class="money-hero__side">
-          <p v-if="heroCohout !== null" class="money-hero__cohout" :title="heroCohoutTitle">
+          <p v-if="heroCohout !== null && heroMeasured" class="money-hero__cohout" :title="heroCohoutTitle">
             {{ heroCohout }}
           </p>
           <p v-if="heroMissingLine !== null" class="money-hero__cohout is-missing">
@@ -130,13 +130,26 @@
           <p class="kpi-sub">{{ card.sub }}</p>
         </div>
       </template>
-      <div v-else class="empty-state money-page__cost-empty">
-        <h3>{{ moneyEmptyText }}</h3>
-        <p>{{ moneyEmptyBodyText }}</p>
+      <div v-else class="panel money-page__cost-empty">
+        <EmptyState kind="empty" for="overview.money">
+          <template #title>{{ moneyEmptyText }}</template>
+          <template #body>{{ moneyEmptyBodyText }}</template>
+        </EmptyState>
       </div>
     </div>
     <BlockError v-if="kpiFailure !== null" :code="kpiFailure">
       {{ t("page.money.blockError", { code: kpiFailure }) }}
+    </BlockError>
+
+    <!--
+      The spec total has no section to hang an error line on when its block
+      failed: the section exists only while the block has answered, so the code
+      is shown here in the page's flow, where the section would have been. The
+      cell belongs to task 7 and the requirements' table - "the section is
+      absent, the code shows in the page's own block error".
+    -->
+    <BlockError v-if="specTotalCards === null && specTotalFailure !== null" :code="specTotalFailure">
+      {{ t("page.money.blockError", { code: specTotalFailure }) }}
     </BlockError>
 
     <!-- 3. The secondary figure, and the sentence that keeps it secondary. -->
@@ -280,14 +293,17 @@
         </header>
         <template v-if="specRows.length">
           <p class="caption money__specs-note" data-specs-note>{{ specsNoteText }}</p>
-          <p class="money__specs-link-row">
-            <a class="btn" href="#/projects">{{ t("overview.specsLink") }}</a>
-          </p>
         </template>
         <p v-else class="empty-cell">{{ specsEmptyText }}</p>
         <BlockError v-if="specsFailure !== null" :code="specsFailure">
           {{ t("page.money.blockError", { code: specsFailure }) }}
         </BlockError>
+        <!-- The pointer stays at every row count (task 9): an empty summary is
+             still the place the seven columns are described, and the table is
+             one click away. -->
+        <p class="money__specs-link-row">
+          <a class="btn" href="#/projects">{{ t("overview.specsLink") }}</a>
+        </p>
       </section>
     </div>
   </div>
@@ -320,7 +336,7 @@ import {
 import { message, t } from "@/shared/i18n";
 import { compactNum, DASH, exactNum, int, money, moneyCell, moneyExact, num } from "@/shared/lib";
 import type { ChartSize } from "@/shared/ui/chart";
-import { BlockError } from "@/shared/ui/empty";
+import { BlockError, EmptyState } from "@/shared/ui/empty";
 import { Chip, type StatusKey } from "@/shared/ui/status";
 import { CostChart } from "@/widgets/money-charts";
 
@@ -434,6 +450,8 @@ function specTotalValue(
 
 const specTotalParts = computed(() => specTotalCards.value ?? []);
 const specTotalComplete = computed(() => specTotalView.value.complete);
+/** A block that answered with an error frame, while the section itself is absent. */
+const specTotalFailure = computed(() => board.blockError("budget.summary")?.code ?? null);
 /** The panel's own heading, shortened from `money.specTotalCaption`: the value
  *  of the key still names all three parts, and the panel says only its name. */
 const specTotalTitle = computed(() => t("money.specTotalShort"));
@@ -988,25 +1006,39 @@ const allocText = computed(() => {
   const allocation = asRecord(spendByProject.value["allocation"]);
   const bill = asNumber(allocation?.["billRub"]);
   if (allocation === null || bill === null) return null;
+  const source =
+    typeof allocation["weightSource"] === "string" && allocation["weightSource"] !== ""
+      ? allocation["weightSource"]
+      : DASH;
   return t("money.projAlloc", {
     bill: money(bill),
     window: typeof allocation["window"] === "string" && allocation["window"] !== "" ? allocation["window"] : DASH,
-    source:
-      typeof allocation["weightSource"] === "string" && allocation["weightSource"] !== ""
-        ? allocation["weightSource"]
-        : DASH,
+    source: projectVocable("weight", source),
   });
 });
+
+/**
+ * A payload id said in the interface's own words (R8.2).
+ *
+ * `weightSource` arrives as `tokens` / `ccusage` and the residual carries
+ * `kiro-credits-and-bills` - server identifiers, not sentences. The page's own
+ * catalogue translates the ones it knows and prints an unknown id as it came,
+ * so a new source shows up as itself rather than as nothing.
+ */
+function projectVocable(kind: "weight" | "note", id: string): string {
+  return message(`money.proj${kind === "weight" ? "Weight" : "Note"}.${id}`) ?? id;
+}
 
 const residualText = computed(() => {
   const residual = asRecord(spendByProject.value["residual"]);
   const unexplained = asNumber(residual?.["unexplainedRub"]);
   const confirmed = asNumber(residual?.["confirmedRub"]);
   if (residual === null || unexplained === null || confirmed === null) return null;
+  const note = typeof residual["note"] === "string" && residual["note"] !== "" ? residual["note"] : "";
   return t("money.projResidual", {
     value: money(unexplained),
     total: money(confirmed),
-    note: typeof residual["note"] === "string" && residual["note"] !== "" ? residual["note"] : DASH,
+    note: note === "" ? DASH : projectVocable("note", note),
   });
 });
 
@@ -1406,9 +1438,12 @@ const specsNoteText = computed(() => {
   overflow-wrap: anywhere;
 }
 
-/* The empty state spans the grid the cards would have filled. */
+/* The empty state spans the grid the cards would have filled, and carries the
+   card's own surface: a notice floating on the bare field read as a hole between
+   two panels (measured at 1440 in the zero-data state). */
 .money-page__cost-empty {
   grid-column: 1 / -1;
+  margin: 0;
 }
 
 /* ---------- 3. the spec total ---------- */
@@ -1661,5 +1696,76 @@ const specsNoteText = computed(() => {
     border-left: 0;
     border-top: 1px solid var(--line);
   }
+}
+
+/* ---------- the two tables: a header that stays put, a notice that collapses ---------- */
+
+/* The shared sheet pins the sticky header 64 px down (`top: var(--top-bar-h)`)
+ * inside the table's own scroll box, where nothing scrolls vertically - so the
+ * header floats over the first rows instead of under the app bar. Measured on
+ * this page at 1440: it covered the second row of both tables. Pinned back to
+ * the box's top, which is where an unscrolled header belongs; the shared sheet
+ * and the other pages are the sweep's business, not this page's. */
+.money__projects thead th,
+.money__top thead th {
+  top: 0;
+}
+
+/* An empty table is a sentence, not a hole: the notice sits under the panel's
+ * title, left-aligned with every other sentence on the page, and the panel
+ * keeps only the height its words need (the same shape the Overview panels
+ * take when their block has not arrived). */
+.money__projects > .empty-cell,
+.money__top > .empty-cell,
+.money__specs > .empty-cell {
+  padding: var(--space-2) 0 var(--space-1);
+  text-align: left;
+}
+
+/* ---------- radii: nothing on this page keeps a square corner ---------- */
+
+/* The owner's rule, applied to this page's own surfaces. It is written here,
+ scoped, rather than in `base.css` on purpose: the shared sheet is read by every
+ page, and restyling five other screens is the sweep's job, not this spec's.
+ `.panel` is a child component's root on two widgets too (the chart and the
+ tables' wrapper), and a parent's scope attribute reaches a child's root - so one
+ rule rounds every panel on the money page and nothing anywhere else. */
+.panel {
+  border-radius: var(--r-md);
+}
+
+/* A card is a surface like a panel: same radius, same step of the scale. */
+.kpi {
+  border-radius: var(--r-md);
+}
+
+/* A table is a framed surface; its frame rounds with the panels around it. */
+.table-wrap {
+  border-radius: var(--r-md);
+}
+
+/* The hover wash runs across the row's cells, so its corners are the first and
+ the last cell's outer corners - rounded, or the highlight reads as a rectangle
+ pasted over a rounded table. */
+@media (hover: hover) and (pointer: fine) {
+  .money__projects tbody tr:hover td:first-child,
+  .money__top tbody tr:hover td:first-child {
+    border-top-left-radius: var(--r-sm);
+    border-bottom-left-radius: var(--r-sm);
+  }
+
+  .money__projects tbody tr:hover td:last-child,
+  .money__top tbody tr:hover td:last-child {
+    border-top-right-radius: var(--r-sm);
+    border-bottom-right-radius: var(--r-sm);
+  }
+}
+
+/* The two inline buttons the page draws itself (the disclosure and the link to
+ `/projects`) read the shared `.btn` radius; restating it keeps the value on
+ this page's scale even if a page-local rule ever resets it. */
+.money-hero__detail,
+.money__specs-link-row .btn {
+  border-radius: var(--r-sm);
 }
 </style>

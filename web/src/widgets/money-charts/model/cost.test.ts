@@ -71,6 +71,18 @@ function seriesOf(option: NonNullable<ReturnType<typeof buildCostChart>["option"
   return (option as unknown as { series: Array<Record<string, unknown>> }).series;
 }
 
+/**
+ * A series' values with the per-item decoration dropped: the outermost segment
+ * of a stack arrives as `{ value, itemStyle }` because that is how ECharts takes
+ * a per-segment radius, and every reading rule is about the number.
+ */
+function valuesOf(entry: Record<string, unknown>): Array<number | null> {
+  return (entry.data as Array<unknown>).map((item) => {
+    if (item === null || typeof item === "number") return item as number | null;
+    return (item as { value: number }).value;
+  });
+}
+
 describe("buildCostChart", () => {
   it("stacks work, gates and overhead, keeping an unmeasured part null", () => {
     const { option, facts } = buildCostChart({ ...pricedWindow(), names: NAMES });
@@ -84,9 +96,9 @@ describe("buildCostChart", () => {
     }
 
     // The first bucket's parts, in stack order: work 6, gates 4, no overhead.
-    const work = series[0].data as Array<number | null>;
-    const gate = series[1].data as Array<number | null>;
-    const overhead = series[2].data as Array<number | null>;
+    const work = valuesOf(series[0]);
+    const gate = valuesOf(series[1]);
+    const overhead = valuesOf(series[2]);
     expect(work).toEqual([6, null]); // null, never 0: the split is unknown
     expect(gate).toEqual([4, 5]);
     expect(overhead).toEqual([null, 3]); // the per-day rows land in the window
@@ -135,7 +147,80 @@ describe("buildCostChart", () => {
     expect(line.type).toBe("line");
     expect(line.connectNulls).toBe(false);
     // The unpriced middle bucket has no per-merge figure: a gap, not a zero.
-    expect(line.data).toEqual([9, null, 2]);
+    expect(valuesOf(line)).toEqual([9, null, 2]);
+  });
+
+  it("takes the foundation's ink: one accent, the comparison series on the line", () => {
+    const { option } = buildCostChart({ ...pricedWindow(), names: NAMES });
+    const series = seriesOf(option!);
+    const stack = series.filter((entry) => entry.type === "bar");
+
+    // The stack is the ordered ramp from its first step - lime first, and the
+    // accent appears once per chart (it is the primary series, not a highlight).
+    expect(stack.map((entry) => (entry.itemStyle as { color: string }).color)).toEqual([
+      "#cdf564",
+      "#58dd8f",
+      "#2fb3a6",
+    ]);
+    // A neighbouring part is separated by the panel's own colour, not a stroke.
+    for (const entry of stack) {
+      const style = entry.itemStyle as { borderColor: string; borderWidth: number };
+      expect(style.borderColor).toBe("#131418");
+      expect(style.borderWidth).toBe(1);
+    }
+
+    // The per-merge line is the comparison series at 75 %, not a second lime.
+    const line = series.find((entry) => entry.type === "line")!;
+    expect(line.itemStyle).toEqual({ color: "rgba(124, 196, 255, 0.75)" });
+    expect((line.lineStyle as { color: string }).color).toBe("rgba(124, 196, 255, 0.75)");
+  });
+
+  it("rounds only the outermost segment of a stack, never every part", () => {
+    const { option } = buildCostChart({ ...pricedWindow(), names: NAMES });
+    const series = seriesOf(option!);
+    const styleOf = (entryIndex: number, bucket: number) => {
+      const item = (series[entryIndex].data as Array<unknown>)[bucket];
+      return item !== null && typeof item === "object"
+        ? (item as { itemStyle: { borderRadius: number[] } }).itemStyle
+        : null;
+    };
+
+    // Bucket 0: work 6 + gates 4, no overhead - the gates are the top, so they
+    // carry the radius and the work segment below them does not.
+    expect(styleOf(0, 0)).toBeNull();
+    expect(styleOf(1, 0)?.borderRadius).toEqual([4, 4, 0, 0]);
+    // Bucket 1: gates 5 + overhead 3 - the radius moves to the overhead.
+    expect(styleOf(1, 1)).toBeNull();
+    expect(styleOf(2, 1)?.borderRadius).toEqual([4, 4, 0, 0]);
+
+    // A single-part bucket still gets its rounded top: the outermost drawn part.
+    const onePart = buildCostChart({
+      buckets: [bucket({ key: "10", start: "2026-11-10", cost: 7, costWork: 7, costGate: 0 })],
+      overheadPerDay: [],
+      names: NAMES,
+    });
+    const bar = (seriesOf(onePart.option!)[0].data as Array<unknown>)[0] as {
+      itemStyle: { borderRadius: number[] };
+    };
+    expect(bar.itemStyle.borderRadius).toEqual([4, 4, 0, 0]);
+  });
+
+  it("smooths the per-merge line without overshoot and keeps round joins", () => {
+    const { option } = buildCostChart({ ...pricedWindow(), names: NAMES });
+    const line = seriesOf(option!).find((entry) => entry.type === "line")!;
+    expect(line.smooth).toBe(0.35);
+    expect(line.smoothMonotone).toBe("x");
+    expect(line.lineStyle).toMatchObject({ cap: "round", join: "round" });
+
+    const legend = (option as unknown as { legend: { icon: string } }).legend;
+    expect(legend.icon).toBe("circle");
+  });
+
+  it("keeps the entry motion short, and drops it under reduced motion", () => {
+    const moving = buildCostChart({ ...pricedWindow(), names: NAMES }).option!;
+    expect((moving as unknown as { animationDuration: number }).animationDuration).toBe(250);
+    const still = buildCostChart({ ...pricedWindow(), names: NAMES }, true).option!;
+    expect((still as unknown as { animation?: boolean }).animation).toBe(false);
   });
 
   it("sums overhead only from the per-day rows inside each bucket's window", () => {
@@ -152,7 +237,7 @@ describe("buildCostChart", () => {
     expect(option).not.toBeNull();
 
     const overhead = seriesOf(option!).find((entry) => entry.name === "overhead")!;
-    expect(overhead.data).toEqual([3, null]); // 2.5 + 0.5, and nothing invented
+    expect(valuesOf(overhead)).toEqual([3, null]); // 2.5 + 0.5, and nothing invented
   });
 
   it("trims rowless edge buckets beyond one neighbour, and a null count is not empty", () => {

@@ -21,5 +21,8 @@
   "money.providerScopeCounter": "the provider's current-month counter",
   "money.providerScopeSessions": "the sum of recorded sessions, {currency}",
   "money.providerUnmeasured": "Without a price: {providers}",
+  "money.projWeight.tokens": "by tokens",
+  "money.projWeight.ccusage": "by ccusage data",
+  "money.projNote.kiro-credits-and-bills": "Kiro credits and bills",
   "money.tableScrollHint": "The table is wider than the screen — scroll sideways to see the rest of the columns."
 }

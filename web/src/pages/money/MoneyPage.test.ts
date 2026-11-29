@@ -236,12 +236,13 @@ describe("the golden board, from block frames", () => {
     expect(cinderhold.text()).toContain("cinderhold");
     expect(cinderhold.text()).toContain("51,38");
     expect(cinderhold.text()).toContain("measured");
-    // The captions of the distribution, from the payload's own arithmetic.
+    // The captions of the distribution, from the payload's own arithmetic. The
+    // payload's identifiers are said in the interface's words (R8.2).
     expect(wrapper.find("[data-projects-alloc]").text()).toBe(
-      "PlusVibe bill 412,60\u00a0\u20bd \u00b7 window 2026-11 \u00b7 weights: tokens",
+      "PlusVibe bill 412,60\u00a0\u20bd \u00b7 window 2026-11 \u00b7 weights: by tokens",
     );
     expect(wrapper.find("[data-projects-residual]").text()).toBe(
-      "The store cannot see 387,64\u00a0\u20bd of 862,48\u00a0\u20bd confirmed (kiro-credits-and-bills)",
+      "The store cannot see 387,64\u00a0\u20bd of 862,48\u00a0\u20bd confirmed (Kiro credits and bills)",
     );
     expect(wrapper.find("[data-projects-unknown]").text()).toContain("3,50 in 1 session(s)");
 
@@ -342,10 +343,29 @@ describe("the acceptance negatives", () => {
     expect(hero.text()).toContain("No data: tasks, not linked to tasks");
     // No block, no disclosure to open.
     expect(hero.find(".money-hero__detail").exists()).toBe(false);
+    // A missing figure has nothing to cover: the coverage sentence would print
+    // "priced 0 of 0 rows" beside a dash, which is a zero nobody measured. The
+    // reason line keeps the same class for its type, so it is excluded here.
+    expect(hero.find(".money-hero__cohout:not(.is-missing)").exists()).toBe(false);
     expect(wrapper.find("[data-money-kpis]").text()).toContain("No prices collected yet");
     expect(wrapper.find("[data-widget=\"money-cost\"] .empty-state--empty").exists()).toBe(true);
     expect(wrapper.find("[data-projects-table]").exists()).toBe(true);
     expect(wrapper.find("[data-specs-count]").exists()).toBe(true);
+  });
+
+  it("keeps the way to the specs table when the summary is empty, and says the payload's ids in words", async () => {
+    const summary = { ...(golden.summary as Board), specs: [] };
+    const wrapper = mountMoney({ ...golden, summary });
+    await settle();
+
+    // Zero rows: the empty cell, no count, and the pointer still there (task 9).
+    expect(wrapper.find("[data-specs-count]").exists()).toBe(false);
+    expect(wrapper.find(".money__specs .empty-cell").text()).toBe("No spec in the ledger yet.");
+    expect(wrapper.find('a[href="#/projects"]').exists()).toBe(true);
+
+    // R8.2: the identifiers the payload carries are said in the interface's words.
+    expect(wrapper.find("[data-projects-residual]").text()).toContain("Kiro credits and bills");
+    expect(wrapper.find("[data-projects-alloc]").text()).toContain("weights: by tokens");
   });
 
   it("explains a dash in the hero and an error frame beside it", async () => {
@@ -363,6 +383,28 @@ describe("the acceptance negatives", () => {
     expect(wrapper.find("[data-money-hero] [data-block-error]").attributes("data-block-error")).toBe(
       "collector_failed",
     );
+  });
+
+  it("shows the budget error in the page flow when the spec total has no section", async () => {
+    const wrapper = mountMoney(golden, ["budget.summary"]);
+    await settle();
+    expect(wrapper.find("[data-spec-total]").exists()).toBe(false);
+
+    boardOf().applyError({
+      type: "error",
+      block: "budget.summary",
+      code: "collector_failed",
+      message: "boom",
+    });
+    await settle();
+
+    // Still no empty frame (the section does not exist without its block), and
+    // the code is not swallowed: it stands where the section would have been.
+    expect(wrapper.find("[data-spec-total]").exists()).toBe(false);
+    const codes = wrapper
+      .findAll("[data-block-error]")
+      .map((node) => node.attributes("data-block-error"));
+    expect(codes).toContain("collector_failed");
   });
 
   it("shows the four cards of the band when the cost block prices tasks", async () => {
@@ -533,7 +575,12 @@ describe("the informer rule over the store", () => {
     const series = (before!.getOption() as unknown as { series: Array<Record<string, unknown>> })
       .series;
     expect(series.map((entry) => entry.name)).toEqual(["work", "gates", "\u20bd per merged task"]);
-    expect(series[0].data).toEqual([10, 5]);
+    // A stack's outermost segment carries its radius as `{ value, itemStyle }`;
+    // the reading rule is about the number, so the decoration is dropped here.
+    const values = (series[0].data as Array<number | { value: number }>).map((item) =>
+      typeof item === "number" ? item : item.value,
+    );
+    expect(values).toEqual([10, 5]);
 
     // The patch the acceptance names, as the socket delivers it: one
     // `overview.money` frame carrying the moved cost block.
