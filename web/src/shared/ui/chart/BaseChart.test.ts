@@ -263,11 +263,38 @@ describe("BaseChart: the one road to ECharts", () => {
     const bare = mount(BaseChart, { props: { option: lineOption("tasks"), state: "ok" } });
     await nextTick();
     expect((bare.find(".chart").element as HTMLElement).style.width).toBe("100%");
-    expect((bare.find(".chart").element as HTMLElement).style.height).toBe("260px");
+    // The default box, handed through a custom property so a page can lower it
+    // without reaching into this component (--chart-height); 260 px is what an
+    // unstyled host falls back to.
+    expect((bare.find(".chart").element as HTMLElement).style.height).toBe("var(--chart-height, 260px)");
     expect(bare.find("svg").exists()).toBe(true);
 
     wrapper.unmount();
     bare.unmount();
+  });
+
+  it("drops the chart box and marks itself when it has no chart", async () => {
+    // The component owns this half of the rule: a chart's height is a promise
+    // of a chart, and holding it around one sentence leaves a void that pushes
+    // every sibling below down. The page that wraps a panel cannot reach in
+    // here, so the component says it in its own markup: `data-chart-empty`
+    // plus a root that is exactly as tall as its notice.
+    for (const state of ["empty", "unavailable", "loading"] as const) {
+      const wrapper = mount(BaseChart, { props: { option: null, state } });
+      await nextTick();
+      const root = wrapper.find(".chart");
+      expect(root.attributes("data-chart-empty"), state).toBe(state);
+      expect((root.element as HTMLElement).style.height, state).toBe("auto");
+      expect(root.text(), state).not.toBe("");
+      wrapper.unmount();
+    }
+
+    // A chart that is drawn keeps the height, and carries no marker.
+    const drawn = mount(BaseChart, { props: { option: lineOption("tasks"), state: "ok" } });
+    await nextTick();
+    expect(drawn.find(".chart").attributes("data-chart-empty")).toBeUndefined();
+    expect((drawn.find(".chart").element as HTMLElement).style.height).toBe("var(--chart-height, 260px)");
+    drawn.unmount();
   });
 
   it("feeds the caller's updateOptions when given, defaults otherwise", async () => {

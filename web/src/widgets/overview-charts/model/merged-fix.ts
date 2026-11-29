@@ -113,13 +113,22 @@ export function toMergedFixOption(
         )}${row(texts.fixLegend, String(numberOrZero(bucket.fix)))}</div>`;
       },
     },
+    // The legend sits in its own band above the plot. Without `top` ECharts
+    // centres it vertically over the grid, which lands the labels on the
+    // x-axis row and on top of the category tick (measured: "W46" under
+    // "слито"). `top: 0` plus a `grid.top` that clears it keep the two apart
+    // at any width; an overflowing legend wraps onto a second row inside the
+    // band instead of being clipped.
     legend: {
       data: [texts.mergedLegend, texts.fixLegend],
+      top: 0,
+      left: 0,
+      itemGap: 14,
       textStyle: { color: AXIS_COLOR, fontSize: 11 },
       itemWidth: 9,
       itemHeight: 9,
     },
-    grid: { left: 34, right: 8, top: 30, bottom: 26 },
+    grid: { left: 34, right: 8, top: 48, bottom: 26 },
     xAxis: {
       type: "category",
       data: shown.map((bucket) => bucket.key),

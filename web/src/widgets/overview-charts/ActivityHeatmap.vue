@@ -35,12 +35,14 @@
         </button>
       </div>
     </header>
-    <BaseChart
-      :option="chartOption"
-      :empty-text="emptyText"
-      :size="size"
-      :group="DAY_CURSOR_GROUP"
-    />
+    <div ref="chartHost" class="heatmap-chart">
+      <BaseChart
+        :option="chartOption"
+        :empty-text="emptyText"
+        :size="size"
+        :group="DAY_CURSOR_GROUP"
+      />
+    </div>
     <p v-if="chartOption !== null" class="heat-legend" data-heat-legend>
       <span class="heat-legend-label">{{ t("heat.legendLess") }}</span>
       <span class="heat-legend-cells" aria-hidden="true">
@@ -55,7 +57,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import { useAppState } from "@/entities/app-state";
 import { lang, t } from "@/shared/i18n";
@@ -63,6 +65,7 @@ import { BaseChart, type ChartSize } from "@/shared/ui/chart";
 
 import {
   activityTitleOf,
+  DEFAULT_MONTH_LABEL_PX,
   toActivityOption,
   type ActivityMetric,
   type ActivityTexts,
@@ -144,8 +147,61 @@ const texts = computed<ActivityTexts>(() => ({
   weekdayFri: t("heat.fri"),
 }));
 
+/**
+ * The month row's font size, from the panel's own width.
+ *
+ * A month name is ~3.4 px per point of font size wide, and neighbouring months
+ * sit about `usableWidth / 13` apart. The row therefore fits when the font is
+ * sized to that spacing instead of to a fixed 10 px - which is what a phone
+ * panel gets and a full-width one does not need. The floor keeps the row
+ * legible; below it the labels would be dots.
+ */
+const chartHost = ref<HTMLElement | null>(null);
+const monthLabelSize = ref(DEFAULT_MONTH_LABEL_PX);
+
+/** The weekday column plus the right gutter the option itself reserves. */
+const CALENDAR_CHROME_PX = 34 + 8;
+/** px of text width one point of the month font occupies, measured. */
+const MONTH_PX_PER_POINT = 3.9;
+/** Twelve month anchors a year, so one name per `usable / 12` px. */
+const MONTHS_PER_YEAR = 12;
+
+function fitMonthLabels(): void {
+  const host = chartHost.value;
+  if (host === null) return;
+  const usable = host.clientWidth - CALENDAR_CHROME_PX;
+  if (usable <= 0) return;
+  const spacing = usable / MONTHS_PER_YEAR;
+  const fitted = Math.floor(spacing / MONTH_PX_PER_POINT);
+  // 6 px is the smallest size at which "нояб." is still a word rather than a
+  // smudge; the row keeps every month name at every width we ship.
+  monthLabelSize.value = Math.max(6, Math.min(DEFAULT_MONTH_LABEL_PX, fitted));
+}
+
+let labelObserver: ResizeObserver | null = null;
+
+onMounted(() => {
+  fitMonthLabels();
+  if (typeof ResizeObserver !== "function" || chartHost.value === null) return;
+  labelObserver = new ResizeObserver(fitMonthLabels);
+  labelObserver.observe(chartHost.value);
+});
+
+onBeforeUnmount(() => {
+  labelObserver?.disconnect();
+  labelObserver = null;
+});
+
 const chartOption = computed(() =>
-  toActivityOption(activity.value, spend.value, metric.value, texts.value, lang.value, reducedMotion()),
+  toActivityOption(
+    activity.value,
+    spend.value,
+    metric.value,
+    texts.value,
+    lang.value,
+    reducedMotion(),
+    monthLabelSize.value,
+  ),
 );
 
 /** The panel's own headline: the year's counts, or the plain title without data. */

@@ -31,7 +31,7 @@
   refresh keeps drawing the previous data, which is what "same instance" means).
 -->
 <template>
-  <div class="chart" :style="hostStyle">
+  <div class="chart" :style="rootStyle" :data-chart-empty="blockKind ?? undefined">
     <p v-if="informer !== null" class="chart__informer">{{ informer }}</p>
     <!-- The host stays while a chart is live: a loading refresh must not pull
          the element out from under an instance that is meant to keep drawing
@@ -94,14 +94,12 @@ const failed = ref(false);
  * host needs a real height or ECharts has nothing to draw into: a chart box
  * with `height: 0` renders an empty panel, which is exactly how the whole
  * overview shipped once. 260 px is the one default; a page that needs another
- * height sets it on its own wrapper. */
+ * height sets `--chart-height` on its own wrapper, which this component
+ * inherits, so it never has to reach into a widget it does not own. */
 const DEFAULT_HEIGHT_PX = 260;
 
-const hostStyle = computed(() =>
-  props.size === undefined
-    ? { width: "100%", height: `${DEFAULT_HEIGHT_PX}px` }
-    : { width: `${props.size.width}px`, height: `${props.size.height}px` },
-);
+/** The default box as the inline style spells it: the token above, plus `px`. */
+const DEFAULT_HEIGHT = `${DEFAULT_HEIGHT_PX}px`;
 
 /* `instance` is a plain binding, so whether a chart exists is mirrored in a ref:
  * the template has to re-render when the chart appears or is torn down. */
@@ -122,6 +120,29 @@ const blockKind = computed<"empty" | "unavailable" | "loading" | null>(() => {
   if (props.state === "ok") return props.option === null ? "empty" : null;
   if (props.state === "loading" && live.value) return null;
   return props.state;
+});
+
+/**
+ * The box this component occupies.
+ *
+ * While there is a chart, its height is the promise of the plot: the default,
+ * or whatever a page hands down as `--chart-height`. Once there is no chart
+ * (`empty`, `unavailable`, `loading` with nothing to keep drawing), holding a
+ * chart's worth of empty space leaves a void with one sentence floating in the
+ * middle of it, and pushes every sibling below down by a height that means
+ * nothing. So the root keeps its height only while `blockKind` is null and is
+ * otherwise exactly as tall as its notice.
+ *
+ * `size` is a test's fixed box and always wins: a test asserts the box, not the
+ * state. */
+const rootStyle = computed(() => {
+  if (props.size !== undefined) {
+    return { width: `${props.size.width}px`, height: `${props.size.height}px` };
+  }
+  return {
+    width: "100%",
+    height: blockKind.value === null ? `var(--chart-height, ${DEFAULT_HEIGHT})` : "auto",
+  };
 });
 
 function canMount(): boolean {
@@ -257,12 +278,24 @@ defineExpose({
 </script>
 
 <style scoped>
-/* The host fills the box ECharts is told about: without a width and height a
- * chart mounts into a 0x0 element and draws nothing at all. */
+/* A chart's height is a promise of a chart. `.chart` takes its box from
+ * `rootStyle` (set inline); this rule is only the zero-state guarantee for an
+ * element with neither. */
 .chart {
   position: relative;
   width: 100%;
   min-width: 0;
+}
+
+/* The notice a chart shows instead of itself is a `:deep` target because it is
+ * a child component's root: `.empty-state` in `shared/ui/empty` is 96 px tall
+ * with 32 px of padding, sized for a whole section that says "nothing here".
+ * Every chart panel on a page is a panel the page continues below, so inside
+ * a chart the notice is one row. `EmptyState` itself keeps its roomy default
+ * for the sections that do want a hole's worth of space to say it. */
+.chart :deep(.empty-state) {
+  min-height: 0;
+  padding: var(--space-3) var(--space-4);
 }
 
 .chart__host {

@@ -39,10 +39,18 @@ export interface ReconciliationBlock {
  * The one line under the hero: what the providers' counters confirm, what is
  * only an estimate, and who publishes no counter. A payload with no
  * `confirmedRub` prints dashes, never numbers - absence must not read as zero.
+ *
+ * `dash` is the word for a part the payload does not carry. The default is the
+ * em dash the money page prints in a table cell; the Overview page passes a
+ * phrase instead, because a lone `—` between two bullets reads as a missing
+ * field of this sentence rather than as "this part is absent".
  */
-export function reconciliationLine(block: ReconciliationBlock | null | undefined): string {
+export function reconciliationLine(
+  block: ReconciliationBlock | null | undefined,
+  dash: string = DASH,
+): string {
   if (!block || finiteRub(block.confirmedRub) === null) {
-    return t("money.reconConfirmed", { value: DASH });
+    return t("money.reconConfirmed", { value: dash });
   }
   const estimate =
     finiteRub(block.estimatedRub) !== null

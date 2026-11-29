@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { toActivityOption, activityTitleOf, type ActivityTexts } from "./activity";
+import { toActivityOption, activityTitleOf, DEFAULT_MONTH_LABEL_PX, type ActivityTexts } from "./activity";
 
 const TEXTS: ActivityTexts = {
   total: "Total",
@@ -167,5 +167,22 @@ describe("toActivityOption", () => {
     const dayLabel = (en!.calendar as { dayLabel: { nameMap: string[]; firstDay: number } }).dayLabel;
     expect(dayLabel.firstDay).toBe(1);
     expect(dayLabel.nameMap).toEqual(["", "Mon", "", "Wed", "", "Fri", ""]);
+  });
+
+  it("sizes the month row to the width it was given", () => {
+    // The labels are drawn from their first column and are wider than the gap
+    // between two months, so a narrow panel needs a smaller row or the twelve
+    // names run together ("нояб.янв.февр.март…"). The builder takes the size
+    // it should use, and falls back to the readable default when not told.
+    const sizeOf = (option: NonNullable<ReturnType<typeof toActivityOption>>) =>
+      (option.calendar as { monthLabel: { fontSize: number } }).monthLabel.fontSize;
+
+    const wide = toActivityOption(activity(), null, "spend", TEXTS, "ru");
+    expect(sizeOf(wide!)).toBe(DEFAULT_MONTH_LABEL_PX);
+
+    const narrow = toActivityOption(activity(), null, "spend", TEXTS, "ru", false, 7);
+    expect(sizeOf(narrow!)).toBe(7);
+    // The names themselves are never shortened to make them fit.
+    expect((narrow!.calendar as { monthLabel: { nameMap: string[] } }).monthLabel.nameMap[10]).toBe("нояб.");
   });
 });

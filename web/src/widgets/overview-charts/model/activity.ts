@@ -203,6 +203,12 @@ export function monthNames(locale: string): string[] {
   );
 }
 
+/** One week column, in px: big enough that 53 of them plus the weekday column fit a phone. */
+const DEFAULT_CELL_SIZE = 12;
+
+/** The month row's size where there is room for all twelve names. */
+export const DEFAULT_MONTH_LABEL_PX = 10;
+
 /**
  * The calendar option over the activity days.
  *
@@ -216,6 +222,8 @@ export function toActivityOption(
   texts: ActivityTexts,
   locale: string,
   reducedMotion = false,
+  /** The month row's font size, in px. See the `calendar` note in the body. */
+  monthLabelSize = DEFAULT_MONTH_LABEL_PX,
 ): EChartsOption | null {
   if (activity === null || typeof activity !== "object") return null;
   const block = activity as Record<string, unknown>;
@@ -318,9 +326,16 @@ export function toActivityOption(
     },
     calendar: {
       range: [from, to],
+      // The grid is laid out from the panel's left edge, one 12 px cell per
+      // week: a year is 53 cells, so the box has to end inside the panel or
+      // the last months paint past the right edge (measured at 1440: "июль"
+      // ran into "ию…" at the boundary, five month labels outside the host).
+      // `left: 34` clears the weekday column; `right: 8` keeps the final month
+      // label inside the panel. `top: 26` clears the month row.
       left: 34,
+      right: 8,
       top: 26,
-      cellSize: 12,
+      cellSize: DEFAULT_CELL_SIZE,
       splitLine: { show: false },
       itemStyle: { color: "rgba(0, 0, 0, 0)", borderColor: CELL_BORDER, borderWidth: 1 },
       // The border in the page's own background color is the gap the legacy
@@ -332,7 +347,18 @@ export function toActivityOption(
         color: LABEL_COLOR,
         fontSize: 9,
       },
-      monthLabel: { nameMap: monthNames(locale), color: LABEL_COLOR, fontSize: 10 },
+      // A month label is drawn from its first column and is wider than the gap
+      // between two months, so at a phone width every label ran into its
+      // neighbour and the row read as one word, "нояб.янв.февр.март…". The
+      // calendar has no `interval`, and with `left`/`right` pinned the cell
+      // size cannot change the column spacing either - so the label is sized to
+      // the space it actually gets, by the component (`monthFontSize`).
+      monthLabel: {
+        nameMap: monthNames(locale),
+        color: LABEL_COLOR,
+        fontSize: monthLabelSize,
+        margin: 3,
+      },
       yearLabel: { show: false },
     },
     series: [

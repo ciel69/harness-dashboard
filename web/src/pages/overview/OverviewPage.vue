@@ -1,121 +1,180 @@
 <!--
-  The "Обзор" page (frontend-vue item 19): the KPI row with the one money
-  headline first, the verdict strip that names the limit it is talking about,
-  and the five charts the `overview-charts` widget owns - spend, efficiency,
-  activity, merged-vs-fix, violations.
+  The "Обзор" page, rebuilt to `redesign-overview`: the conclusion
+  first, then the facts it is drawn from, then the charts.
 
-  Every read goes through the store's board and its guards, so a golden
-  payload whose blocks are `<volatile>` - or absent, or of the wrong type -
-  renders dashes and empty states instead of throwing (Requirement 4.5). The
-  numbers print through `shared/lib/format`, byte-identical to the legacy
-  board; the sentences are the legacy keys, carried by the legacy catalogue
-  the app's single loader registers.
+  Six sections, in this order and no other (design.md "Порядок
+  секций и пролёты"):
 
-  The verdict's own addition over the legacy strip: a board with no measured
-  status at all says "no data" instead of falling through to a green "healthy"
-  chip it never earned - a missing block is an absence, not a pass.
+    1. `.overview__summary`  - the money hero (5 columns) beside the verdict (7);
+    2. `.overview__kpi-row`  - four process cards, no money among them;
+    3. `.overview__meta`     - the window, the specs line and the one money
+                               rate that is not the hero, as links rather than
+                               figures;
+    4. the efficiency panel  - the first chart, deliberately below the verdict;
+    5. spend + activity;
+    6. merged-vs-fix + violations.
+
+  Three rules decide most of the markup:
+
+  * **One figure per screen.** `summary.workP90.value`, `fixShare.value` and
+    `violations.total` are printed by their own card and by nothing else; the
+    verdict names the checks that failed, never their numbers (R5.2). A limit
+    may repeat - a limit is not a measurement.
+  * **The hero states one number.** The confirmed part, one coverage caption
+    and one details disclosure; no prose, no upper bound that merely restates
+    the figure, no Kiro estimate in the body (R4.1-R4.3, D-8).
+  * **Severity is a word in a chip.** The six `data-status` values from the
+    foundation; no coloured edge on a card, no second legend (W-10).
+
+  Every read still goes through the store's blocks and its guards, so a board
+  whose blocks are absent or of the wrong type renders dashes and empty states
+  instead of throwing.
 -->
 <template>
   <div class="overview">
-    <div class="kpi-grid">
-      <!-- The one money headline spans the row: an estimate never enters a
-           sum with a measured figure, and the per-merge average stays a small
-           card because it is a rate, not a second total. -->
-      <section class="kpi kpi-hero" data-status="neutral" data-hero>
-        <div class="kpi-head">
-          <span class="kpi-label" :title="t('money.heroTitle')">{{ t("money.heroLabel") }}</span>
+    <!-- 1. The conclusion, and the one money figure it rests on. -->
+    <div class="overview__summary">
+      <section class="panel money-hero" :data-status="heroStatus" data-hero>
+        <p class="money-hero__caption">{{ t("money.heroLabel") }}</p>
+        <div class="money-hero__figure mono">
+          <span class="money-hero__number">{{ heroValue }}</span><span
+            v-if="heroMeasured"
+            class="unit"
+          >{{ t("unit.rub") }}</span>
         </div>
-        <div class="kpi-hero-body">
-          <div class="kpi-value">
-            {{ heroValue }}
-            <small v-if="heroValue !== DASH">{{ t("unit.rub") }}</small>
-          </div>
-          <ul class="kpi-lines">
-            <li
-              v-for="(line, index) in heroLines"
-              :key="index"
-              :class="line.cls"
-              :title="line.title ?? undefined"
-            >
-              {{ line.text }}
-            </li>
-          </ul>
-        </div>
-        <p class="kpi-recon" data-hero-recon>{{ heroRecon }}</p>
-        <details v-if="heroDetails.length > 0" class="kpi-detail">
-          <summary>{{ t("money.detailSummary") }}</summary>
+        <p v-if="heroCohout !== null" class="money-hero__cohout" :title="heroCohoutTitle">
+          {{ heroCohout }}
+        </p>
+        <p v-else-if="heroMissing !== null" class="money-hero__cohout is-missing">
+          {{ heroMissing }}
+        </p>
+        <BlockError v-if="heroFailure !== null" :code="heroFailure">
+          {{ t("overview.blockError", { code: heroFailure }) }}
+        </BlockError>
+        <button
+          v-if="heroDetails.length > 0"
+          type="button"
+          class="btn money-hero__detail"
+          :aria-expanded="heroOpen"
+          aria-controls="overview-hero-detail"
+          @click="heroOpen = !heroOpen"
+        >
+          {{ t("money.detailSummary") }}
+        </button>
+        <div v-if="heroOpen && heroDetails.length > 0" id="overview-hero-detail" class="money-hero__more">
           <p v-for="(detail, index) in heroDetails" :key="index">{{ detail }}</p>
-        </details>
+          <p v-if="heroRecon !== ''" class="money-hero__recon" data-hero-recon>{{ heroRecon }}</p>
+        </div>
       </section>
 
-      <section
-        v-for="card in cards"
-        :key="card.name"
-        class="kpi"
-        :data-status="card.status"
-        :data-kpi="card.name"
-      >
-        <div class="kpi-head">
-          <span class="kpi-label" :title="card.title">{{ card.label }}</span>
-          <span
-            v-if="card.statusLabel !== null"
-            class="chip"
-            :class="`chip-${card.status}`"
-          >{{ card.statusLabel }}</span>
-        </div>
-        <div class="kpi-value" :title="card.valueTitle">
-          {{ card.value }}
-          <small v-if="card.unit !== null">{{ card.unit }}</small>
-        </div>
-        <div class="kpi-sub">
-          <template v-for="(part, index) in card.sub" :key="index">
-            <span v-if="index > 0">&nbsp;·&nbsp;</span>
-            <span v-if="part.mono" class="mono">{{ part.text }}</span>
-            <span v-else>{{ part.text }}</span>
-          </template>
-          <span v-if="card.sub.length === 0">{{ card.plainSub }}</span>
-        </div>
+      <section class="panel verdict" data-verdict>
+        <header class="panel__head">
+          <h2 class="panel__title">{{ t("overview.verdict") }}</h2>
+          <Chip :status="verdict.worst" />
+        </header>
+        <p class="verdict__detail" data-verdict-detail>{{ verdict.detail }}</p>
+        <p class="verdict__limits" data-verdict-limits :title="verdict.limitsSource">
+          {{ verdict.limitsNote }}
+        </p>
+        <BlockError v-if="verdictFailure !== null" :code="verdictFailure">
+          {{ t("overview.blockError", { code: verdictFailure }) }}
+        </BlockError>
       </section>
     </div>
 
-    <p class="caption kpi-period" data-period>{{ periodText }}</p>
-    <p v-if="specsLine !== null" class="overview-specs-line" data-specs>
-      <span :class="{ warn: specsStale }">{{ specsLine }}</span>
-      <a href="#/projects">{{ t("overview.specsLink") }}</a>
+    <!-- 2. The four process counters. A zero here is a real count. -->
+    <div class="overview__kpi-row">
+      <section
+        v-for="card in cards"
+        :key="card.name"
+        class="panel kpi-card"
+        :data-status="card.status"
+        :data-kpi="card.name"
+      >
+        <header class="kpi-card__head">
+          <span class="kpi-card__label" :title="card.title">{{ card.label }}</span>
+          <Chip v-if="card.statusLabel !== null" :status="card.status">{{ card.statusLabel }}</Chip>
+        </header>
+        <div class="kpi-card__value mono" :title="card.valueTitle">
+          <span class="kpi-card__number">{{ card.value }}</span><span
+            v-if="card.unit !== null && card.measured"
+            class="unit"
+          >{{ card.unit }}</span>
+        </div>
+        <p class="kpi-card__sub">{{ card.sub }}</p>
+        <BlockError v-if="card.failure !== null" :code="card.failure">
+          {{ t("overview.blockError", { code: card.failure }) }}
+        </BlockError>
+      </section>
+    </div>
+
+    <!-- 3. What the numbers above cover, and the two pointers off the page. -->
+    <p class="overview__meta">
+      <span class="overview__meta-item" data-period>{{ periodText }}</span>
+      <span v-if="specsLine !== null" class="overview__meta-item" data-specs>
+        <span :class="{ 'is-stale': specsStale }">{{ specsLine }}</span>
+        <a class="overview__meta-link" href="#/projects">{{ t("overview.specsLink") }}</a>
+      </span>
+      <span class="overview__meta-item" data-per-merge :title="perMergeTitle">
+        <span>{{ perMergeText }}</span>
+        <a class="overview__meta-link" href="#/money">{{ t("overview.perMergeLink") }}</a>
+      </span>
+      <span v-if="metaFailure !== null" class="overview__meta-failure">
+        <BlockError :code="metaFailure">{{ t("overview.blockError", { code: metaFailure }) }}</BlockError>
+      </span>
     </p>
 
-    <section class="panel panel-verdict" data-verdict>
-      <div class="panel-head">
-        <h2>{{ t("overview.verdict") }}</h2>
-        <span class="chip" :class="`chip-${verdict.worst}`">{{ t(`verdict.${verdict.worst}`) }}</span>
-      </div>
-      <p class="verdict-detail" data-verdict-detail>{{ verdict.detail }}</p>
-      <div class="chip-legend">
-        <span v-for="status in LEGEND" :key="status" class="legend-item">
-          <i class="swatch" :class="`swatch-${status}`" />{{ t(`legend.${status}`) }}
-        </span>
-      </div>
-      <p class="caption" data-verdict-limits :title="verdict.limitsSource">{{ verdict.limitsNote }}</p>
-    </section>
+    <!-- 4. The first chart: below the verdict, by design (R5.1). -->
+    <div class="overview__chart" data-overview-panel="efficiency">
+      <EfficiencyTrend />
+      <EmptyState v-if="panelFailures.efficiency" kind="unavailable" for="overview.trend">
+        <template #body>{{ t("chart.unavailable") }}</template>
+      </EmptyState>
+    </div>
 
-    <EfficiencyTrend />
-    <SpendChart />
-    <ActivityHeatmap />
+    <!-- 5. Spend and activity. -->
+    <div class="overview__split">
+      <div class="overview__chart" data-overview-panel="spend">
+        <SpendChart />
+        <EmptyState v-if="panelFailures.spend" kind="unavailable" for="overview.trend">
+          <template #body>{{ t("chart.unavailable") }}</template>
+        </EmptyState>
+      </div>
+      <div class="overview__chart" data-overview-panel="activity">
+        <ActivityHeatmap />
+        <EmptyState v-if="panelFailures.activity" kind="unavailable" for="overview.activity">
+          <template #body>{{ t("chart.unavailable") }}</template>
+        </EmptyState>
+      </div>
+    </div>
 
-    <div class="panel-grid">
-      <MergedFixChart />
-      <ViolationsChart />
+    <!-- 6. Quality: merged against rework, and the rules broken. -->
+    <div class="overview__pair">
+      <div class="overview__chart" data-overview-panel="merged-fix">
+        <MergedFixChart />
+        <EmptyState v-if="panelFailures.mergedFix" kind="unavailable" for="overview.trend">
+          <template #body>{{ t("chart.unavailable") }}</template>
+        </EmptyState>
+      </div>
+      <div class="overview__chart" data-overview-panel="violations">
+        <ViolationsChart />
+        <EmptyState v-if="panelFailures.violations" kind="unavailable" for="overview.violations">
+          <template #body>{{ t("chart.unavailable") }}</template>
+        </EmptyState>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 
 import { useAppState } from "@/entities/app-state";
 import { finiteRub, reconciliationLine, specBudgetView, type ReconciliationBlock } from "@/entities/money";
 import { DASH, dayRange, int, money, moneyCell, num } from "@/shared/lib";
 import { t } from "@/shared/i18n";
+import { BlockError, EmptyState } from "@/shared/ui/empty";
+import { Chip, type StatusKey } from "@/shared/ui/status";
 import {
   ActivityHeatmap,
   EfficiencyTrend,
@@ -124,8 +183,14 @@ import {
   ViolationsChart,
 } from "@/widgets/overview-charts";
 
-/** The legend's three words, in the order the strip always showed them. */
-const LEGEND = ["red", "yellow", "green"] as const;
+/**
+ * The sample size below which a `yellow` is not "near the limit" but "we have
+ * not seen enough to say" - the client's copy of `MIN_SAMPLE`
+ * (`harness/domain/limits.py:14`). The server assigns `yellow` for two
+ * different reasons (`limits.py:17-27`: `sample < min_sample` *and*
+ * `value >= 0.8 * limit`), and only the figure's own `n` tells them apart.
+ */
+const MIN_SAMPLE = 5;
 
 /** The pricing file the hero names when the block is missing (legacy hint). */
 const PRICING_FILE_HINT = "%USERPROFILE%\\.config\\opencode\\state\\harness-credits-pricing.json";
@@ -151,20 +216,16 @@ function figure(value: unknown): number | null {
 }
 
 const summary = computed(summaryOf);
-/** The warnings the opened page's blocks carry (the shell's union, requirement 5.4). */
-const blockWarnings = computed<string[]>(() => store.warnings(Object.keys(store.blockStates)));
+/** The hero block's warnings, which may name a broken pricing file. */
+const moneyWarnings = computed<string[]>(() => store.warnings(["overview.money"]));
 
 /**
- * A `summary` path only when the block whose `carries` names it has arrived
- * (requirement 5.9). Every figure on this page comes from exactly one block -
- * the registry's own table - so a block that has not delivered leaves its paths
- * `null` and the card, the hero or the verdict prints the dash the empty state
- * always printed (`DASH`), never a sibling block's number standing in for a
- * figure the golden payload does not carry.
- *
- * `summary.limits` is carried by `overview.kpi` too; the verdict reads the two
- * numbers straight off `workP90`/`fixShare` (same block, same values), so the
- * limit sentence names the block that measured it.
+ * A `summary` path only when the block whose `carries` names it has arrived.
+ * Every figure on this page comes from exactly one block - the registry's own
+ * table - so a block that has not delivered leaves its paths `null` and the
+ * card, the hero or the verdict prints the dash the empty state always printed
+ * (`DASH`), never a sibling block's number standing in for a figure the golden
+ * payload does not carry.
  */
 function carriedBy(blockId: string, path: string): Record<string, unknown> | null {
   return store.has([blockId]) ? blockOf(summary.value?.[path]) : null;
@@ -185,11 +246,9 @@ const specBudget = computed(() => specBudgetView(carriedBy("budget.summary", "sp
 /** `sources` is carried whole by `meta.shell`, which the shell always subscribes. */
 const sources = computed(() => (store.has(["meta.shell"]) ? blockOf(store.data?.["sources"]) : null));
 
-/** The status word the legacy chip carried; an unknown status says so. */
-function statusWord(status: unknown): string {
-  const key = typeof status === "string" && status !== "" ? status : "unknown";
-  const word = t(`status.${key}`);
-  return word === `status.${key}` ? t("status.unknown") : word;
+/** The error code of a block that failed, for `BlockError`; `null` when it is fine. */
+function failureOf(blockId: string): string | null {
+  return store.blockError(blockId)?.code ?? null;
 }
 
 /** The kind's display name: the catalogue's `kind.<kind>`, the raw id as fallback. */
@@ -340,85 +399,109 @@ function valuationView(creditsBlock: Record<string, unknown> | null, warnings: u
   return view;
 }
 
-/** The estimate as the headline shows it, or the dash when no estimate exists. */
-const heroValue = computed(() => {
-  const confirmed = moneyBlock.value === null ? null : finiteRub(moneyBlock.value["confirmedRub"]);
-  return confirmed === null ? DASH : moneyCell(confirmed);
-});
-
-/** The hero's own lines: the two parts of the measured total, the missing
- *  parts, the upper bound apart, and the estimate marked as one. */
-const heroLines = computed(() => {
-  const taskRub = cost.value === null ? null : finiteRub(cost.value["totalRub"]);
-  const unlinkedRub = overhead.value === null ? null : finiteRub(overhead.value["totalRub"]);
-  const measuredTotal = taskRub === null && unlinkedRub === null ? null : (taskRub ?? 0) + (unlinkedRub ?? 0);
-
-  const overheadSessions = overhead.value === null ? null : figure(overhead.value["sessions"]);
-  const coveredSessions = overhead.value === null ? null : figure(overhead.value["coveredSessions"]);
-  const pricedSessions = overhead.value === null ? null : figure(overhead.value["pricedSessions"]);
-  const measured = overheadSessions !== null && coveredSessions !== null ? overheadSessions - coveredSessions : null;
-  const sessions = measured !== null && measured > 0 ? `${pricedSessions ?? 0}/${measured}` : DASH;
-  const sharePct =
-    measuredTotal !== null && measuredTotal > 0 && unlinkedRub !== null
-      ? `${num((100 * unlinkedRub) / measuredTotal, 1)}%`
-      : DASH;
-
-  const lines: Array<{ cls: string; text: string; title?: string }> = [
-    {
-      cls: "",
-      text:
-        t("money.heroTasks", {
-          label: t("money.heroPartTasks"),
-          value: money(taskRub),
-          priced: int(overhead.value?.["taskPricedRows"]),
-          rows: int(overhead.value?.["taskRows"]),
-        }) + ` \u2014 ${t("money.recordedVsSpend")}`,
-    },
-    {
-      cls: "",
-      text: t("money.heroOverhead", {
-        label: t("money.unlinked"),
-        value: money(unlinkedRub),
-        sessions,
-        share: sharePct,
-      }),
-    },
-  ];
-
-  const missing: string[] = [];
-  if (taskRub === null) missing.push(t("money.heroPartTasks"));
-  if (unlinkedRub === null) missing.push(t("money.unlinked"));
-  if (missing.length > 0) {
-    lines.push({ cls: "is-missing", text: t("money.heroMissing", { parts: missing.join(", ") }) });
-  }
-
-  const moneyRow = moneyBlock.value;
-  const upperBoundRub = moneyRow === null ? null : finiteRub(moneyRow["upperBoundRub"]);
-  if (upperBoundRub !== null) {
-    lines.push({ cls: "is-estimate", text: t("money.heroUpper", { value: money(upperBoundRub) }) });
-  }
-
-  const view = valuationView(credits.value, blockWarnings.value);
-  if (view.line !== null) {
-    lines.push({
-      cls: view.kind === "problem" ? "is-problem" : "is-estimate",
-      text: view.line,
-      title: view.title,
-    });
-  }
-  return lines;
-});
-
-/** The one line under the hero: confirmed, estimate, and who publishes no counter. */
-const heroRecon = computed(() =>
-  reconciliationLine(moneyBlock.value as ReconciliationBlock | null),
+/** The hero's figure: the part the providers' own counters confirm, or the dash. */
+const heroRub = computed<number | null>(() =>
+  moneyBlock.value === null ? null : finiteRub(moneyBlock.value["confirmedRub"]),
 );
 
-/** The expandable part: the overhead title when there is one, then the rates. */
-const heroDetails = computed(() => {
+/**
+ * The figure as the hero prints it. R4.1: one number, and a dash when there is
+ * no measured figure - a zero would be a claim nobody made.
+ */
+const heroValue = computed(() => (heroRub.value === null ? DASH : moneyCell(heroRub.value)));
+
+/** Whether the figure is a real one, so the unit is only printed beside a number. */
+const heroMeasured = computed(() => heroRub.value !== null);
+
+/** The hero's own severity: a measured figure is `neutral`, an absent one `unknown`. */
+const heroStatus = computed<StatusKey>(() => (heroMeasured.value ? "neutral" : "unknown"));
+
+/** A block that answered with an error frame still owns the code the line prints. */
+const heroFailure = computed(() => failureOf("overview.money"));
+
+/** The "How it is counted" (Как считается) disclosure, closed until the visitor asks (D-8, R4.2). */
+const heroOpen = ref(false);
+
+/**
+ * The hero's one coverage caption (R4.1, R4.4): the task part of the bill and
+ * how many of its rows carry a price - the sentence that says what the figure
+ * above actually covers. It never repeats the figure itself (R4.3) and never
+ * grows the currency caveat, which now lives behind the details button.
+ *
+ * The part is read from `overhead.taskRub`, the billed side of the same ledger
+ * rows: `cost.totalRub` is null whenever any row's price is unknown, and a null
+ * there would silence the caption for a board that does have a coverage to
+ * report - which is exactly the golden fixture.
+ */
+const heroCohout = computed<string | null>(() => {
+  if (overhead.value === null) return null;
+  const taskRub = finiteRub(overhead.value["taskRub"]);
+  const priced = figure(overhead.value["taskPricedRows"]);
+  const rows = figure(overhead.value["taskRows"]);
+  // Nothing to sign: no measured part and no coverage count either.
+  if (taskRub === null && (priced === null || rows === null)) return null;
+  return t("money.heroTasks", {
+    label: t("money.heroPartTasks"),
+    value: money(taskRub),
+    priced: int(priced),
+    rows: int(rows),
+  });
+});
+
+/** The caption's tooltip: where the row counts come from, not a second sentence. */
+const heroCohoutTitle = computed(() => t("money.recordedVsSpend"));
+
+/**
+ * The parts the hero cannot name when their block never arrived (R4.1, the
+ * empty table): the figure is a dash and the sentence says which parts are
+ * missing, instead of a silent em dash.
+ */
+const heroMissing = computed<string | null>(() => {
+  const missing: string[] = [];
+  if (cost.value === null) missing.push(t("money.heroPartTasks"));
+  if (overhead.value === null) missing.push(t("money.unlinked"));
+  if (missing.length === 0) return null;
+  return t("money.heroMissing", { parts: missing.join(", ") });
+});
+
+/** The one line of reconciliation, kept for the disclosure where it belongs. */
+const heroRecon = computed(() =>
+  reconciliationLine(moneyBlock.value as ReconciliationBlock | null, t("money.reconConfirmedNone")),
+);
+
+/**
+ * Everything the body of the card is not allowed to say, gathered behind the
+ * explicit "How it is counted" (Как считается): the unlinked part of the bill, the upper bound, the
+ * Kiro estimate and the provider rates (D-8, R4.2, R4.3).
+ */
+const heroDetails = computed<string[]>(() => {
+  const details: string[] = [];
+
   const unlinkedRub = overhead.value === null ? null : finiteRub(overhead.value["totalRub"]);
-  const details = unlinkedRub !== null ? [t("money.overheadTitle")] : [];
-  return [...details, ...valuationView(credits.value, blockWarnings.value).details];
+  if (unlinkedRub !== null) {
+    const sessions = overhead.value === null ? null : figure(overhead.value["sessions"]);
+    details.push(
+      t("money.heroOverhead", {
+        label: t("money.unlinked"),
+        value: money(unlinkedRub),
+        sessions: int(sessions),
+        share: `${num(overhead.value?.["shareOfBillPct"], 1)}%`,
+      }),
+    );
+  }
+
+  // R4.3: an upper bound equal to the figure only restates it, so it is not
+  // printed at all - not in the body, not in the disclosure.
+  const upperBoundRub = moneyBlock.value === null ? null : finiteRub(moneyBlock.value["upperBoundRub"]);
+  if (upperBoundRub !== null && upperBoundRub !== heroRub.value) {
+    details.push(t("money.heroUpper", { value: money(upperBoundRub) }));
+  }
+
+  const estimate = valuationView(credits.value, moneyWarnings.value);
+  if (estimate.line !== null) details.push(estimate.line);
+  details.push(...estimate.details);
+
+  return details;
 });
 
 /* ------------------------------------------------------------------ *
@@ -430,14 +513,27 @@ interface KpiCard {
   label: string;
   value: string;
   unit: string | null;
-  status: string;
+  /**
+   * Whether `value` is a figure this card actually measured.
+   *
+   * A card whose block never arrived prints the dash, and a unit glued to a
+   * dash reads as a measurement that did not happen ("— мин" claims a time).
+   * The unit is therefore drawn only when the value is real - the same rule
+   * the hero applies through `heroMeasured`.
+   */
+  measured: boolean;
+  status: StatusKey;
+  /** The word beside the figure; `null` for a card that carries no limit. */
   statusLabel: string | null;
-  /** The sub line as parts; a mono part keeps the figure in the tabular face. */
-  sub: Array<{ text: string; mono?: boolean }>;
-  plainSub: string;
+  /** The coverage sentence under the figure - where the number applies to. */
+  sub: string;
   title: string;
+  /** The block that has to arrive for the figure to mean anything. */
+  block: string;
   /** The breakdown the figure itself carries as a tooltip. */
   valueTitle?: string;
+  /** The block's error code, when it answered with a failure. */
+  failure: string | null;
 }
 
 /** A part of the spec price: the figure or the dash, with where it came from. */
@@ -462,7 +558,31 @@ function budgetBreakdown(): string {
   return view.perMergeRub === null ? `${t("overview.perMergeSpecUnknown")}\n${parts}` : parts;
 }
 
-/** The four counting cards plus the per-merge rate, in the legacy order. */
+/**
+ * The one place the page turns a server status into a chip value (R5.3, R5.4).
+ *
+ * `red`, `green` and `neutral` are what the server said. `yellow` is not: the
+ * server raises it both for "near the limit" and for "too few samples to say"
+ * (`harness/domain/limits.py:17-27`), so the figure's own `n` decides between
+ * them. A `yellow` whose `n` is absent or `null` proves neither reading, and a
+ * card that guessed "near the limit" would be claiming a measurement it does
+ * not have - it says `unknown` and still prints the number it did measure.
+ */
+function classify(status: unknown, n: number | null): StatusKey {
+  const word = typeof status === "string" && status !== "" ? status : "unknown";
+  if (word !== "yellow") {
+    return (["red", "green", "neutral"] as const).find((known) => known === word) ?? "unknown";
+  }
+  if (n === null) return "unknown";
+  return n < MIN_SAMPLE ? "sparse" : "yellow";
+}
+
+/** The chip's word beside a figure: the figure's own status, nothing else. */
+function statusWord(status: StatusKey): string {
+  return t(`status.${status}`);
+}
+
+/** The four process cards. A zero here is a real count, so it prints as one. */
 const cards = computed<KpiCard[]>(() => {
   const rows = figure(counts.value?.["rows"]);
   const merged = figure(counts.value?.["merged"]);
@@ -471,84 +591,93 @@ const cards = computed<KpiCard[]>(() => {
 
   const workValue = figure(work.value?.["value"]);
   const workLimit = figure(work.value?.["limit"]);
-  const workStatus = typeof work.value?.["status"] === "string" ? work.value["status"] : "unknown";
+  const workStatus = classify(work.value?.["status"], figure(work.value?.["n"]));
 
   const fixValue = figure(fix.value?.["value"]);
   const fixLimit = figure(fix.value?.["limit"]);
-  const fixStatus = typeof fix.value?.["status"] === "string" ? fix.value["status"] : "unknown";
+  const fixStatus = classify(fix.value?.["status"], figure(fix.value?.["merged"]));
 
   const violTotal = figure(violations.value?.["total"]);
-  const violStatus = typeof violations.value?.["status"] === "string" ? violations.value["status"] : "unknown";
+  // A zero is good news for this card, and says so in its own word: the chip
+  // shows `status.none` ("none") rather than a limit's verdict.
+  const violStatus: StatusKey =
+    violTotal === 0 ? "neutral" : classify(violations.value?.["status"], null);
 
-  const perMergeRub = specBudget.value.perMergeRub;
-
-  const list: KpiCard[] = [
+  return [
     {
       name: "merged",
+      block: "overview.kpi",
       label: t("overview.merged"),
       value: int(merged),
       unit: null,
+      // A count is measured when the block sent it; a dash is not a zero.
+      measured: merged !== null,
       status: "neutral",
       statusLabel: null,
-      sub: [],
-      plainSub: t("overview.mergedSub", { rows: int(rows), merged: int(merged), active: int(active), closed: int(closed) }),
+      sub: t("overview.mergedSub", {
+        rows: int(rows),
+        merged: int(merged),
+        active: int(active),
+        closed: int(closed),
+      }),
       title: t("overview.mergedTitle"),
+      failure: failureOf("overview.kpi"),
     },
     {
       name: "work",
+      block: "overview.kpi",
       label: t("overview.workP90"),
       value: num(workValue, 1),
       unit: t("unit.min"),
+      measured: workValue !== null,
       status: workStatus,
-      statusLabel: null,
-      sub: [],
-      plainSub: t("overview.workSub", { limit: num(workLimit, 0), n: int(work.value?.["n"]), rows: int(rows) }),
+      statusLabel: statusWord(workStatus),
+      // R4.4: the coverage is signed at the figure, not in a paragraph below.
+      sub: t("overview.workSub", {
+        limit: num(workLimit, 0),
+        n: int(work.value?.["n"]),
+        rows: int(rows),
+      }),
       title: t("overview.workTitle"),
+      failure: failureOf("overview.kpi"),
     },
     {
       name: "fix",
+      block: "overview.kpi",
       label: t("overview.fixShare"),
       value: num(fixValue, 1),
       unit: "%",
+      measured: fixValue !== null,
       status: fixStatus,
-      statusLabel: null,
-      sub: [],
-      plainSub: t("overview.fixSub", {
+      statusLabel: statusWord(fixStatus),
+      sub: t("overview.fixSub", {
         withFix: int(fix.value?.["withFix"]),
         merged: int(fix.value?.["merged"]),
         limit: num(fixLimit, 0),
       }),
       title: t("overview.fixTitle"),
+      failure: failureOf("overview.kpi"),
     },
     {
       name: "violations",
+      block: "overview.violations",
       label: t("overview.violations"),
       value: int(violTotal),
       unit: null,
+      // A zero here is a real count, so it is measured; a dash is not.
+      measured: violTotal !== null,
       status: violStatus,
       statusLabel: violTotal === 0 ? t("status.none") : statusWord(violStatus),
+      // The breakdown, heaviest first; a real zero says nothing was recorded.
       sub: violationSub(),
-      plainSub: t("viol.none"),
       title: t("overview.violTitle"),
-    },
-    {
-      name: "perMerge",
-      label: t("overview.perMerge"),
-      value: perMergeRub === null ? DASH : `\u2248 ${moneyCell(perMergeRub)}`,
-      unit: perMergeRub === null ? null : t("unit.rub"),
-      status: "neutral",
-      statusLabel: null,
-      sub: [],
-      plainSub: t("overview.perMergeSpecSub", { n: int(specBudget.value.merged) }),
-      title: t("overview.perMergeSpecTitle"),
-      valueTitle: budgetBreakdown(),
+      failure: failureOf("overview.violations"),
     },
   ];
-  return list;
 });
 
-/** The kinds the ledger counted, heaviest first, each with its figure in mono. */
-function violationSub(): Array<{ text: string; mono?: boolean }> {
+/** The kinds the ledger counted, heaviest first: "rule name 2" per kind. */
+function violationSub(): string {
   const byKind = Array.isArray(violations.value?.["byKind"])
     ? (violations.value!["byKind"] as unknown[])
     : [];
@@ -561,12 +690,8 @@ function violationSub(): Array<{ text: string; mono?: boolean }> {
     }))
     .filter((entry) => entry.kind !== "" && entry.count !== null && entry.count > 0)
     .sort((left, right) => (right.count ?? 0) - (left.count ?? 0));
-  return counted.map((entry) => ({
-    // The label is catalogue text, the count is the figure; interpolation
-    // escapes both, so the parts stay plain strings.
-    text: `${kindLabel(entry.kind)} ${entry.count}`,
-    mono: true,
-  }));
+  if (counted.length === 0) return t("viol.none");
+  return counted.map((entry) => `${kindLabel(entry.kind)} \u00b7 ${int(entry.count)}`).join(" \u2014 ");
 }
 
 /** The window line: what the numbers above cover, not what today did. */
@@ -599,48 +724,62 @@ const specsLine = computed<string | null>(() => {
 /** The stale word colors the line only when the figure is a real one. */
 const specsStale = computed(() => (figure(specsOnDisk.value?.["stale"]) ?? 0) > 0);
 
+/** The meta line's failure, from the block that feeds its specs part. */
+const metaFailure = computed(() => failureOf("overview.specs"));
+
+/**
+ * The per-merge rate, in the meta line rather than in a fifth card: one money
+ * figure belongs to the hero, and a second one beside it competes. With no
+ * honest rate the line states the reason instead of a bare dash (R4.4, D-4a).
+ */
+const perMergeText = computed(() => {
+  const rub = specBudget.value.perMergeRub;
+  if (rub === null) return t("overview.perMergeSpecUnknown");
+  return t("overview.perMergeMeta", { value: `\u2248 ${money(rub)}` });
+});
+
+/** The rate's own tooltip: the three parts it is divided from. */
+const perMergeTitle = computed(() => budgetBreakdown());
+
 /* ------------------------------------------------------------------ *
  * The verdict: the worst measured limit, the checks that failed it, and
  * where the limits come from.
  * ------------------------------------------------------------------ */
 
 interface VerdictView {
-  worst: "red" | "yellow" | "green" | "unknown";
+  worst: StatusKey;
+  /** The names of the checks that are not green - never their measurements. */
   detail: string;
   limitsNote: string;
   limitsSource: string;
 }
 
 const verdict = computed<VerdictView>(() => {
-  const workStatus = typeof work.value?.["status"] === "string" ? work.value["status"] : null;
-  const fixStatus = typeof fix.value?.["status"] === "string" ? fix.value["status"] : null;
-  const violStatus = typeof violations.value?.["status"] === "string" ? violations.value["status"] : null;
-  const statuses = [workStatus, fixStatus, violStatus];
-  const measured = statuses.filter((status): status is string => status !== null);
+  // The verdict reads the statuses the cards already classified (R5.6): it
+  // never re-derives them, and it never prints the figures they cover (R5.2).
+  const byName = new Map(cards.value.map((card) => [card.name, card.status]));
+  const workStatus = byName.get("work") ?? "unknown";
+  const fixStatus = byName.get("fix") ?? "unknown";
+  const violStatus = byName.get("violations") ?? "unknown";
+  const measured = [workStatus, fixStatus, violStatus].filter((status) => status !== "unknown");
 
   // The worst limit that was actually measured; a board with no measured
   // status at all says "no data" rather than a green chip it never earned.
-  let worst: VerdictView["worst"] = "unknown";
+  let worst: StatusKey = "unknown";
   if (measured.some((status) => status === "red")) worst = "red";
-  else if (measured.some((status) => status === "yellow")) worst = "yellow";
+  else if (measured.some((status) => status === "yellow" || status === "sparse")) worst = "yellow";
   else if (measured.length > 0) worst = "green";
 
   const checks = [
-    {
-      status: workStatus,
-      text: t("verdict.listWork", { value: num(work.value?.["value"], 1), limit: num(work.value?.["limit"], 0) }),
-    },
-    {
-      status: fixStatus,
-      text: t("verdict.listFix", { value: num(fix.value?.["value"], 1), limit: num(fix.value?.["limit"], 0) }),
-    },
-    {
-      status: violStatus,
-      text: t("verdict.listViol", { value: int(violations.value?.["total"]) }),
-    },
+    { status: workStatus, name: t("overview.workP90") },
+    { status: fixStatus, name: t("overview.fixShare") },
+    { status: violStatus, name: t("overview.violations") },
   ];
-  const flagged = checks.filter((check) => check.status !== "green");
-  const detail = flagged.length > 0 ? flagged.map((check) => check.text).join(" \u00b7 ") : t("verdict.allOk");
+  const flagged = checks
+    .filter((check) => check.status !== "green" && check.status !== "neutral")
+    .map((check) => check.name);
+  const allGreen = checks.every((check) => check.status === "green" || check.status === "neutral");
+  const detail = flagged.length > 0 ? flagged.join(" \u00b7 ") : allGreen ? t("verdict.allOk") : t("verdict.unknown");
 
   return {
     worst,
@@ -655,222 +794,457 @@ const verdict = computed<VerdictView>(() => {
     }),
   };
 });
+
+/** A card or the verdict that answered with an error frame. */
+const verdictFailure = computed(() => failureOf("overview.violations"));
+
+/**
+ * Which chart panels' blocks answered with an error frame (R17.3, the
+ * "unavailable" row of the states table). The widgets own their `empty` state;
+ * the failure line is the page's, because a panel that still holds its last
+ * good series must say the source is down without blanking the chart.
+ *
+ * The key is the panel, the value says whether the block behind it failed:
+ * `efficiency`, `spend` and `merged-fix` read `overview.trend`, `activity` reads
+ * `overview.activity`, `violations` reads `overview.violations`.
+ */
+const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mergedFix" | "violations", string | null>>(() => {
+  const trend = failureOf("overview.trend");
+  return {
+    efficiency: trend,
+    spend: trend,
+    activity: failureOf("overview.activity"),
+    mergedFix: trend,
+    violations: failureOf("overview.violations"),
+  };
+});
 </script>
 
 <style scoped>
-/* The KPI row and the verdict strip, ported from the legacy page stylesheet:
-   the incumbent look is the authority here, restated scoped so the page owns
-   its own pieces. */
+/* The page's own pieces: the twelve-column skeleton and the four blocks inside
+   it (hero, verdict, cards, meta). Everything visual below reads a foundation
+   token - no hex, no hand-tuned shadow - and every state comes from the shared
+   chip and empty-state layers rather than a page-local copy of them.
 
-.kpi-grid {
+   Vertical rhythm is one value: 16 px between sections (--space-4) and 12 px
+   within one (--space-3). A grid gap carries the horizontal rhythm, section
+   margins the vertical one, so no block adds its own stray margin. */
+
+.overview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* The twelve-column skeleton. The panels inside never restate `gap`: they are
+   grid items, and their spans are the design's (design.md, "Layout by width"). */
+.overview__summary,
+.overview__kpi-row,
+.overview__split,
+.overview__pair {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin: 14px 0 0;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-4);
+  align-items: stretch;
 }
 
-.kpi {
-  background: var(--panel);
-  border: 1px solid var(--line-soft);
-  border-left: 3px solid var(--line-2);
-  border-radius: var(--radius);
-  padding: 10px 12px 9px;
-  min-width: 0;
-}
-
-/* The severity of a card is its dot and its chip, both from the shared status
-   layer; the left edge stays a hairline for every value, so a card does not
-   look alarmed just because it has a tone (W-10). */
-
-.kpi-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.kpi-label {
-  color: var(--muted);
-  font-size: 11.5px;
-  letter-spacing: 0.02em;
-}
-
-.kpi-value {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 26px;
-  margin: 4px 0 2px;
-  letter-spacing: -0.01em;
-}
-
-.kpi-value small {
-  font-size: 0.55em;
-  color: inherit;
-  opacity: 0.75;
-  margin-left: 0.25em;
-  letter-spacing: 0;
-  vertical-align: baseline;
-}
-
-.kpi-sub {
-  color: var(--muted);
-  font-size: 11.5px;
-  min-height: 16px;
-  overflow-wrap: anywhere;
-}
-
-.kpi-hero {
-  grid-column: 1 / -1;
-  padding: 16px 18px 14px;
-}
-
-.kpi-hero .kpi-label {
-  font-size: 12.5px;
-}
-
-.kpi-hero .kpi-value {
-  font-size: 38px;
-  margin: 4px 0 0;
-  flex: 0 0 auto;
-}
-
-.kpi-hero-body {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 36px;
-}
-
-.kpi-lines {
-  list-style: none;
+/* A section that holds panels must not stack their `.panel` bottom margins on
+   top of the gap - the gap is the only vertical rhythm here. */
+.overview__summary > .panel,
+.overview__split > .panel,
+.overview__pair > .panel {
   margin: 0;
-  padding: 0;
-  flex: 1 1 340px;
   min-width: 0;
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.5;
 }
 
-.kpi-lines li {
+/* ---------- 1. hero + verdict ---------- */
+
+.money-hero {
+  grid-column: span 5;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-height: 200px;
+}
+
+.money-hero__caption {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* One figure, the only one of this size on the page. The unit rides the
+   baseline at a third of the size: it is a label on the number, not a word. */
+/* The figure is a row of two boxes, not one run of text: a gap between flex
+   items is layout, so nothing can collapse it. As inline text the unit's
+   `margin-left` collapsed against the number and printed `38 209,03₽` as one
+   token (measured: unit box starting exactly on the figure's right edge). */
+.money-hero__figure {
+  display: flex;
+  align-items: baseline;
+  gap: 0.12em;
+  color: var(--ink);
+  font-size: var(--type-display-size);
+  font-weight: 600;
+  line-height: var(--type-display-line);
+  letter-spacing: -0.02em;
+  margin-top: var(--space-1);
+}
+
+/* The unit belongs to the figure, not to the page: a third of its size, on the
+   same baseline, in the muted ink so the digits still lead. `align-items:
+   baseline` is what puts it *on* the number's baseline instead of floating
+   above it. */
+.money-hero__figure .unit {
+  color: var(--muted);
+  font-size: 0.36em;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1;
+}
+
+/* The one coverage sentence under the figure: muted, never louder than the
+   caption, and allowed to wrap to a second line but no further (R4.1). Its
+   bottom margin is `auto`: that keeps it against the figure it explains and
+   pushes the disclosure to the card's foot. */
+.money-hero__cohout {
+  margin: 0 0 auto;
+  max-width: 46ch;
+  color: var(--muted);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
   overflow-wrap: anywhere;
 }
 
-.kpi-lines .is-estimate {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--line-2);
-}
-
-.kpi-lines .is-missing,
-.kpi-lines .is-problem {
-  color: var(--yellow);
-}
-
-.kpi-recon {
-  margin: 8px 0 0;
-  padding-top: 8px;
-  border-top: 1px dashed var(--line-2);
-  color: var(--muted);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-.kpi-detail {
-  margin-top: 10px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.kpi-detail summary {
-  cursor: pointer;
-  width: fit-content;
-}
-
-.kpi-detail summary:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 2px;
-  border-radius: 3px;
-}
-
-.kpi-detail p {
-  margin: 6px 0 0;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.kpi-period {
-  margin: -4px 0 14px;
-  color: var(--muted);
-}
-
-.overview-specs-line {
-  margin: -10px 0 14px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.overview-specs-line .warn {
+.money-hero__cohout.is-missing {
   color: var(--warn);
 }
 
-.overview-specs-line a {
-  color: var(--accent);
-  text-decoration: none;
+.money-hero__detail {
+  margin-top: auto;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .overview-specs-line a:hover {
-    text-decoration: underline;
-  }
+.money-hero__detail[aria-expanded="true"] {
+  background: var(--raised);
+  border-color: var(--line-2);
 }
 
-.panel-verdict .panel-head {
-  margin-bottom: 6px;
-}
-
-.verdict-detail {
-  margin: 0 0 8px;
-  color: var(--text);
-  font-size: 12.5px;
+/* The disclosure body: the prose the card no longer carries, on its own
+   surface so it reads as an appendix and not as a second headline (D-8). */
+.money-hero__more {
+  width: 100%;
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--line-2);
+  color: var(--muted);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
   overflow-wrap: anywhere;
 }
 
-.chip-legend {
+.money-hero__more p {
+  margin: 0 0 var(--space-1);
+}
+
+.money-hero__more p:last-child {
+  margin-bottom: 0;
+}
+
+.money-hero__recon {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.verdict {
+  grid-column: span 7;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 200px;
+}
+
+.verdict .panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+}
+
+.panel__title {
+  margin: 0;
+  font-size: var(--type-panel-size);
+  font-weight: 600;
+  line-height: var(--type-panel-line);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* The names of the checks that are not green: the page's most important
+   sentence, so body size and full ink - but no measurement inside it (R5.2).
+   It is pushed away from the title on purpose: the gap between the two is what
+   says "headline, then the sentence it leads to". */
+.verdict__detail {
+  margin: var(--space-3) 0 0;
+  color: var(--ink);
+  font-size: var(--type-body-size);
+  line-height: 1.45;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.verdict__limits {
+  margin: auto 0 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 2. the four cards ---------- */
+
+.kpi-card {
+  grid-column: span 3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-height: 120px;
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-2);
+}
+
+.kpi-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 20px;
+}
+
+/* Two lines at most, so the chip sits beside a title it does not squeeze:
+   "Tasks that came back for rework" is a real name, and truncating it would
+   cost the reader the only word that tells the cards apart. */
+.kpi-card__label {
+  color: var(--muted);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* The figure and its unit are two boxes in a row, for the same reason as the
+   hero: an inline unit's gap collapses and `109,3мин` reads as one word.
+   `align-items: baseline` keeps «мин» and «%» on the number's baseline, where
+   the type scale puts them, instead of letting them sit as a separate line. */
+.kpi-card__value {
+  display: flex;
+  align-items: baseline;
+  gap: 0.18em;
+  color: var(--ink);
+  font-size: var(--type-figure-lg-size);
+  font-weight: 600;
+  line-height: var(--type-figure-lg-line);
+  letter-spacing: -0.01em;
+  margin-top: var(--space-2);
+}
+
+.kpi-card__value .unit {
+  color: var(--muted);
+  font-size: 0.38em;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.kpi-card__sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 3. the meta line ---------- */
+
+.overview__meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 18px;
-  color: var(--dim);
-  font-size: 11.5px;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-6);
+  margin: 0;
+  min-height: 20px;
+  color: var(--muted);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
 }
 
-.legend-item {
+.overview__meta-item {
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
 }
 
-.swatch {
-  width: 9px;
-  height: 9px;
-  border-radius: 2px;
-  display: inline-block;
+.overview__meta-item .is-stale {
+  color: var(--warn);
 }
 
-.swatch-red {
-  background: var(--red);
-}
-.swatch-yellow {
-  background: var(--yellow);
-}
-.swatch-green {
-  background: var(--green);
+/* The pointer off the page: a link, not a figure beside the hero's figure. */
+.overview__meta-link {
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
 }
 
-@media (max-width: 1100px) {
-  .kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+.overview__meta-failure {
+  flex: 1 1 100%;
+}
+
+/* ---------- 4-6. the charts ---------- */
+
+/* The panels keep their own heights on their own BaseChart (260 / 220 / 200 px,
+   design.md "Sections 4-6"); the page's wrapper decides how wide each one is,
+   and where it cannot reach inside a widget it sets the height on the panel's
+   own chart host. Nothing here sets a height on a container that already has
+   one - a nested 0 px box is how a chart stops drawing. */
+.overview__chart {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.overview__chart > .panel {
+  margin: 0;
+}
+
+/* A panel with no chart shrinks to its notice. The height is not the page's to
+ * remove - `BaseChart` owns its own box and drops it as soon as it has no
+ * chart (`empty`/`unavailable`/`loading`) - so the page only sets the width it
+ * wants and lets the notice size itself. The collapse is a one-frame layout
+ * change on a state the reader did not cause, so it is not animated: a height
+ * tween here would be motion for its own sake. */
+
+/* Section 5 is 220 px, section 6 is 200 px (design.md); the efficiency panel
+   keeps the BaseChart default of 260 px the design names for it.
+ *
+ * The height is handed to the chart as a custom property rather than set on
+ * `[data-chart-host]`: that element belongs to the widget, and a page's scoped
+ * attribute never reaches inside a child component. `BaseChart` reads
+ * `--chart-height` when it has one and keeps its 260 px default when it does
+ * not, so no page that says nothing changes. */
+.overview__split .overview__chart {
+  --chart-height: 220px;
+}
+
+.overview__pair .overview__chart {
+  --chart-height: 200px;
+}
+.overview__split > .overview__chart:first-child {
+  grid-column: span 7;
+}
+
+.overview__split > .overview__chart:last-child {
+  grid-column: span 5;
+}
+
+.overview__pair > .overview__chart {
+  grid-column: span 6;
+}
+
+/* ---------- widths (design.md, "Layout by width") ---------- */
+
+/* 1080-1279 px still has twelve columns, but the four cards no longer fit on
+   one row of threes: they go two and two, and the hero/verdict row keeps its
+   5 + 7 split because the numbers still do. */
+@media (max-width: 1279px) {
+  .kpi-card {
+    grid-column: span 6;
+  }
+}
+
+/* 640-1079 px: six columns. The hero takes a row of its own, the verdict the
+   next, the cards two per row, and every panel the full width. */
+@media (max-width: 1079px) {
+  .overview__summary,
+  .overview__kpi-row,
+  .overview__split,
+  .overview__pair {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .money-hero,
+  .verdict {
+    grid-column: span 6;
+    min-height: 0;
+  }
+
+  .kpi-card {
+    grid-column: span 3;
+  }
+
+  .overview__split > .overview__chart,
+  .overview__pair > .overview__chart {
+    grid-column: span 6;
+  }
+
+  .overview__meta {
+    gap: var(--space-1) var(--space-4);
+  }
+}
+
+/* < 640 px: one column, and every card its own row. The gap drops to the
+   foundation's 12 px at this width so the page keeps its side margin. */
+@media (max-width: 639px) {
+  .overview {
+    gap: var(--space-3);
+  }
+
+  .overview__summary,
+  .overview__kpi-row,
+  .overview__split,
+  .overview__pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  .money-hero,
+  .verdict,
+  .kpi-card,
+  .overview__chart {
+    grid-column: 1 / -1;
+  }
+
+  /* The hero figure steps down one notch on a phone: 48 px fits, but it eats
+     the card. The type scale's next stop is the large figure. */
+  .money-hero__figure {
+    font-size: var(--type-figure-lg-size);
+    line-height: var(--type-figure-lg-line);
+  }
+
+  .money-hero__cohout {
+    max-width: none;
+  }
+
+  .overview__meta {
+    gap: var(--space-1) 0;
+  }
+
+  .overview__meta-item {
+    flex: 1 1 100%;
   }
 }
 </style>

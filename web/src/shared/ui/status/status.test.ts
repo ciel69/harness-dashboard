@@ -79,4 +79,31 @@ describe("severity: six values, four tones", () => {
     expect(wrapper.attributes("data-tone")).toBe("red");
     wrapper.unmount();
   });
+
+  it("replaces the caption with the slot, with the default label on", () => {
+    // The contract the header states: the slot wins over `label`, so a caller
+    // that supplies its own word gets that word alone. `label: false` cannot
+    // see this - it suppresses the caption regardless - which is why this case
+    // leaves `label` at its default.
+    const wrapper = mount(Chip, { props: { status: "sparse" }, slots: { default: "none" } });
+
+    expect(wrapper.text()).toBe("none");
+    // The catalogue word for this status is NOT printed beside it.
+    expect(wrapper.text()).not.toContain(EN["status.sparse"]);
+    expect(wrapper.text()).not.toContain("few samples");
+    expect(wrapper.find(".chip__slot").text()).toBe("none");
+    expect(wrapper.find(".chip__text").exists()).toBe(false);
+    // The tone still comes from the status, not from the caller's word.
+    expect(wrapper.attributes("data-status")).toBe("sparse");
+    expect(wrapper.attributes("data-tone")).toBe("gray");
+    wrapper.unmount();
+  });
+
+  it("prints the caption alone when no slot is passed", () => {
+    const wrapper = mount(Chip, { props: { status: "sparse" } });
+    expect(wrapper.text()).toBe(EN["status.sparse"]);
+    expect(wrapper.find(".chip__text").exists()).toBe(true);
+    expect(wrapper.find(".chip__slot").exists()).toBe(false);
+    wrapper.unmount();
+  });
 });
