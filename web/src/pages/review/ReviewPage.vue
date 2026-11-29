@@ -24,6 +24,16 @@
 
   While no block of this page has arrived the page renders nothing at all: the
   shell owns the loading chrome, and an empty view beats a lying one.
+
+  A block that answered with an `error` frame is named where its data would be
+  (requirement 17.3, the rule `redesign-foundation` writes): the empty report
+  and the latest report print `BlockError` for `review.list`, the evals caption
+  for `evals.runs`, each bucket repeats the report's code under its own
+  "nothing" phrase, the empty report also names `meta.shell` because the
+  command comes from it, and "What next" names `rules.list`, `evals.runs` and
+  `overview.kpi` and drops the derived list rather than claiming an action from
+  a block that did not answer. The report's own markdown list stays: it is the
+  report's content, not a derivation.
 -->
 <template>
   <template v-if="started">
@@ -36,6 +46,8 @@
           {{ t("app.copy") }}
         </button>
       </div>
+      <BlockError v-if="reviewsError !== null" :code="reviewsError" />
+      <BlockError v-if="shellError !== null" :code="shellError" />
       <p class="caption">{{ t("review.emptyFoot", { dir: reviewsDir }) }}</p>
     </section>
 
@@ -46,6 +58,7 @@
           <span v-if="reviewAgeDays !== null" class="review-age mono" data-review-age>{{ t("review.age", { days: reviewAgeDays }) }}</span>
           <span class="muted mono">{{ fileLine }}</span>
         </header>
+        <BlockError v-if="reviewsError !== null" :code="reviewsError" />
         <div class="review-grid">
           <div v-for="stat in stats" :key="stat.label" class="stat">
             <div class="k">{{ stat.label }}</div>
@@ -54,6 +67,7 @@
         </div>
         <p class="caption">{{ historyCaption }}</p>
         <p class="caption">{{ evalsCaption }}</p>
+        <BlockError v-if="evalsError !== null" :code="evalsError" />
       </section>
 
       <section class="panel bucket" :class="{ 'bucket--empty': propose.length === 0 }">
@@ -65,6 +79,7 @@
           </li>
         </ul>
         <p v-else class="nothing">{{ t("review.nothingUncovered") }}</p>
+        <BlockError v-if="reviewsError !== null" :code="reviewsError" />
       </section>
 
       <section class="panel bucket" :class="{ 'bucket--empty': decide.length === 0 }">
@@ -94,6 +109,7 @@
           </table>
         </div>
         <p v-else class="nothing">{{ t("review.noDecisions") }}</p>
+        <BlockError v-if="reviewsError !== null" :code="reviewsError" />
       </section>
 
       <section class="panel bucket" :class="{ 'bucket--empty': revert.length === 0 }">
@@ -114,6 +130,7 @@
           </li>
         </ul>
         <p v-else class="nothing">{{ t("review.nothingToRevert") }}</p>
+        <BlockError v-if="reviewsError !== null" :code="reviewsError" />
       </section>
 
       <section class="panel bucket" :class="{ 'bucket--empty': regressions.length === 0 }">
@@ -126,10 +143,14 @@
           <span class="dim" aria-hidden="true">→</span>
           <a class="bucket__link" href="#/evals">{{ t("tab.evals") }}</a>
         </p>
+        <BlockError v-if="reviewsError !== null" :code="reviewsError" />
       </section>
 
       <section class="panel bucket bucket--wide">
         <h3>{{ t("review.actions") }} <span class="chip chip-neutral">{{ actionsSource }}</span></h3>
+        <BlockError v-if="rulesError !== null" :code="rulesError" />
+        <BlockError v-if="evalsError !== null" :code="evalsError" />
+        <BlockError v-if="kpiError !== null" :code="kpiError" />
         <ol>
           <li v-for="action in actions" :key="action">{{ action }}</li>
         </ol>
@@ -145,6 +166,7 @@ import { computed } from "vue";
 import { useAppState } from "@/entities/app-state";
 import { t } from "@/shared/i18n";
 import { DASH, int, moneyCell, num } from "@/shared/lib";
+import { BlockError } from "@/shared/ui/empty";
 
 /** A payload block as a record, or `{}` for anything that is not one. */
 function record(value: unknown): Record<string, unknown> {
@@ -183,6 +205,9 @@ const board = useAppState();
 /** The four blocks this page renders from (`route.blocks` in `./index.ts`). */
 const REVIEW_BLOCKS = ["review.list", "rules.list", "evals.runs", "overview.kpi"] as const;
 
+/** The shell's block: it carries `sources`, hence the empty state's command. */
+const SHELL_BLOCK = "meta.shell";
+
 /** Whether a block has arrived (boot or live) - the guard of requirement 5.9. */
 function arrived(id: string): boolean {
   return board.has([id]);
@@ -200,8 +225,23 @@ function summaryPath(blockId: string, path: string): Record<string, unknown> {
 /** The live half of the page, once at least one of its blocks has arrived. */
 const started = computed(() => REVIEW_BLOCKS.some((id) => arrived(id)));
 
+/**
+ * The failure code of a block, or `null` while it is fine - the one-liner the
+ * sibling pages use, so `BlockError` receives exactly what `data-block-error`
+ * holds (requirement 17.3).
+ */
+function failureCode(id: string): string | null {
+  return board.blockError(id)?.code ?? null;
+}
+
+const reviewsError = computed(() => failureCode("review.list"));
+const shellError = computed(() => failureCode(SHELL_BLOCK));
+const evalsError = computed(() => failureCode("evals.runs"));
+const rulesError = computed(() => failureCode("rules.list"));
+const kpiError = computed(() => failureCode("overview.kpi"));
+
 /** `sources` is carried whole by `meta.shell`, which the shell always subscribes. */
-const sources = computed(() => (arrived("meta.shell") ? record(board.data?.sources) : {}));
+const sources = computed(() => (arrived(SHELL_BLOCK) ? record(board.data?.sources) : {}));
 
 /** Every review file, oldest first; the newest one is the report. */
 const reviews = computed(() =>
@@ -399,10 +439,21 @@ function derivedActions(): string[] {
   return actions;
 }
 
-/** The next actions: the report's own list when it has one, else the derived one. */
+/** Whether a block the derived list reads has failed; it silences the fallback. */
+const derivedBlocked = computed(
+  () => rulesError.value !== null || evalsError.value !== null || kpiError.value !== null,
+);
+
+/**
+ * The next actions: the report's own list when it has one, else the derived one
+ * - and no derivation at all while a block it reads has failed, because an
+ * action invented over an absent answer reads as a fact (R17.3: the list stays
+ * empty and the section prints the code instead).
+ */
 const actions = computed<string[]>(() => {
   const next = board.asArray(parsed.value.nextActions).map((action) => String(action));
-  return next.length > 0 ? next : derivedActions();
+  if (next.length > 0) return next;
+  return derivedBlocked.value ? [] : derivedActions();
 });
 
 /** Which of the two sources the list came from - the chip beside the head. */
