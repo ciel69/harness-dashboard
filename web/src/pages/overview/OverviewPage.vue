@@ -117,6 +117,7 @@
       </span>
       <span class="overview__meta-item" data-per-merge :title="perMergeTitle">
         <span>{{ perMergeText }}</span>
+        <span v-if="perMergeSub !== null" class="overview__meta-sub">{{ perMergeSub }}</span>
         <a class="overview__meta-link" href="#/money">{{ t("overview.perMergeLink") }}</a>
       </span>
       <span v-if="metaFailure !== null" class="overview__meta-failure">
@@ -740,6 +741,17 @@ const perMergeText = computed(() => {
   return t("overview.perMergeMeta", { value: `\u2248 ${money(rub)}` });
 });
 
+/**
+ * The coverage the rate is divided by, signed at the figure and not in a
+ * paragraph below (R4.4, W-13): the number of merged tasks that carried a
+ * price. It exists only beside a real rate - with no honest rate the line
+ * states the reason, and the caption never stands in for it.
+ */
+const perMergeSub = computed<string | null>(() => {
+  if (specBudget.value.perMergeRub === null) return null;
+  return t("overview.perMergeSub", { n: int(specBudget.value.merged) });
+});
+
 /** The rate's own tooltip: the three parts it is divided from. */
 const perMergeTitle = computed(() => budgetBreakdown());
 
@@ -1115,6 +1127,16 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
 
 .overview__meta-item .is-stale {
   color: var(--warn);
+}
+
+/* The coverage caption rides beside the figure it explains, one voice below
+ * it: the same micro size the cards sign their figures with, and `--dim` so
+ * the rate still leads its own sentence (R4.4, W-13). Not a second line. */
+.overview__meta-sub {
+  min-width: 0;
+  color: var(--dim);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
 }
 
 /* The pointer off the page: a link, not a figure beside the hero's figure.

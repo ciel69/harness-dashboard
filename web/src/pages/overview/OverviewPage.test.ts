@@ -9,6 +9,8 @@
 //     once before the efficiency panel;
 //   * a `yellow` on a thin sample reads `sparse`, a `yellow` with no sample at
 //     all reads `unknown` while still printing the figure (requirement 5.4);
+//   * the per-merge rate is signed by the count of priced merged tasks it is
+//     divided by, and the caption never stands in for the reason (4.4);
 //   * a block that never arrived leaves its widget in its own empty state and
 //     never crashes the page;
 //   * a board with nothing at all stays upright: dashes and empty states.
@@ -401,6 +403,39 @@ describe("the golden page, from block frames", () => {
     );
     // The efficiency stat reads the same figure, not the old task-bill one.
     expect(wrapper.findAll('[data-widget="efficiency"] .eff-stat .v')[3].text()).toBe("\u2248 3,00\u00a0\u20bd");
+  });
+
+  it("signs the per-merge rate with the number of priced merged tasks", async () => {
+    // R4.4, W-13: the coverage is signed at the figure, not in a paragraph
+    // below it - and only beside a rate that was actually computed.
+    const summary = summaryOf(golden as unknown as Board);
+    const item = {
+      ...((summary["specBudget"] as Board)["items"] as Board[])[0],
+      merged: 4,
+      totalComplete: true,
+      tasksRub: 6,
+      tasksCreditsRub: 1,
+      conductorRub: 5,
+      totalRub: 12,
+    };
+    const totals = { tasksRub: 6, tasksCreditsRub: 1, conductorRub: 5, totalRub: 12 };
+    wrapper = await mountPage({
+      ...(golden as unknown as Board),
+      summary: { ...summary, specBudget: { items: [item], totals } },
+    });
+
+    const perMerge = wrapper.find("[data-per-merge]");
+    expect(perMerge.text()).toContain("Per merged task \u2248 3,00\u00a0\u20bd");
+    expect(perMerge.find(".overview__meta-sub").text()).toBe(
+      "task bill over 4 merged task(s) with a price \u00b7 spend outside tasks excluded",
+    );
+    wrapper.unmount();
+
+    // Without an honest rate the caption is absent: the reason stands alone.
+    wrapper = await mountPage(golden as unknown as Board);
+    const unknown = wrapper.find("[data-per-merge]");
+    expect(unknown.text()).toContain("Not computed");
+    expect(unknown.find(".overview__meta-sub").exists()).toBe(false);
   });
 
   it("gives a figure and its unit two boxes, so no gap can collapse", async () => {
