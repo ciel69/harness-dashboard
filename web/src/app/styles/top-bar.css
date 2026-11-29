@@ -1,0 +1,114 @@
+/* The header and the data-freshness indicator.
+ *
+ * Sizes from design.md "Шапка" and "Свежесть данных": 64 px tall, three zones
+ * in one grid row, and an indicator that is a dot, a word and a moment - the
+ * word is what carries the meaning, the dot only reinforces it.
+ *
+ * The dot's colour is the state's own token (`--pos`, `--warn`, `--neg`,
+ * `--dim`) and nothing else here is coloured: the header must not compete with
+ * the page below it.
+ */
+
+.top-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--space-4);
+  align-items: center;
+  height: var(--top-bar-h);
+  padding: 0 var(--space-6);
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.top-bar__title { min-width: 0; }
+
+.top-bar__name {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--type-title-size);
+  line-height: var(--type-title-line);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-transform: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.top-bar__state { min-width: 0; }
+.top-bar__actions { display: flex; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
+
+/* ---------- the indicator ---------- */
+
+.freshness {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--panel);
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.freshness__dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+
+.freshness__text {
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.freshness__moment {
+  margin-left: var(--space-1);
+  color: var(--dim);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+  font-variant-numeric: tabular-nums;
+}
+
+/* live: a filled dot in the "ok" colour */
+.freshness[data-freshness="live"] .freshness__dot { background: var(--pos); }
+.freshness[data-freshness="live"] .freshness__text { color: var(--muted); }
+
+/* cache: the warning colour, and the age is the thing to read */
+.freshness[data-freshness="cache"] { border-color: rgba(245, 165, 36, .34); }
+.freshness[data-freshness="cache"] .freshness__dot { background: var(--warn); }
+.freshness[data-freshness="cache"] .freshness__text { color: var(--ink); }
+
+/* offline: the failure colour, said in words as well */
+.freshness[data-freshness="offline"] { border-color: rgba(255, 123, 123, .38); }
+.freshness[data-freshness="offline"] .freshness__dot { background: var(--neg); }
+.freshness[data-freshness="offline"] .freshness__text { color: var(--ink); }
+
+/* connecting: a hollow ring - the socket is not open, but nothing is wrong */
+.freshness[data-freshness="connecting"] .freshness__dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--dim);
+}
+
+@media (max-width: 1079px) {
+  .top-bar { padding: 0 var(--space-4); gap: var(--space-3); }
+}
+
+/* Below 640 px the moment goes: the state is the message, and the header has
+   one line to give. It stays in the element's `title`. */
+@media (max-width: 639px) {
+  .top-bar { padding: 0 var(--space-3); }
+  .freshness { padding: 0 var(--space-2); }
+  .freshness__moment { display: none; }
+}

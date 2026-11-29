@@ -1,23 +1,51 @@
-/* Palette and motion follow the trading-desk dashboard (traider-bot tokens.css,
-   motion.css): one accent, explicit pos/neg, hairlines instead of borders, and
-   a single duration scale so every state change reads the same. */
+/* Palette, type, spacing, radii and elevation - the redesign foundation.
+ *
+ * One accent, explicit pos/neg, hairlines instead of borders, and a single
+ * duration scale, so every state change reads the same. The rules the values
+ * follow (redesign-foundation, design.md "Токены"):
+ *
+ *   * an element has either a 1 px hairline or a shadow, never both - which is
+ *     why the old soft lift (a hairline plus a wide shadow) was retired and
+ *     cards carry a border only;
+ *   * the three "no estimate" statuses (neutral, unknown, sparse) share one
+ *     grey and differ by their caption, never by a shade;
+ *   * every text pair on `--bg`, `--panel` and `--panel-2` is >= 4.5 : 1
+ *     (WCAG 2.1); `tokens.test.ts` re-computes the pairs from this file.
+ *
+ * Aliases (`--text`, `--red`, `--yellow`, `--green`, `--blue`, `--amber`, ...)
+ * stay: pages and widgets spell the old names, and a rename here would be a
+ * second edit in thirty files for no reader's benefit.
+ */
 :root {
   color-scheme: dark;
+
+  /* surfaces */
   --bg: #0b121a;
   --bg-soft: #101a25;
+  --bg-rail: #0d151f;
   --panel: #121c28;
-  --panel-2: #1a2634;
+  --panel-2: #18232f;
+  --raised: #1a2634;
+
+  /* lines */
   --line: #223142;
   --line-soft: #1b2735;
   --line-2: #31445a;
-  --text: #e8eef4;
+
+  /* ink */
+  --ink: #e8eef4;
+  --text: var(--ink);
   --muted: #93a4b8;
-  --dim: #7d8fa3;
+  --dim: #7f91a5;
+  --gray: #a8b6c6;
+
+  /* semantics */
   --accent: #4db3ff;
   --pos: #5fd38d;
-  --neg: #ff7b7b;
   --warn: #f5a524;
-  /* status aliases: chips and KPI borders read from these */
+  --neg: #ff7b7b;
+
+  /* status aliases: chips and KPI dots read from these */
   --green: var(--pos);
   --yellow: var(--warn);
   --red: var(--neg);
@@ -25,12 +53,60 @@
   --teal: #3cc4b5;
   --amber: var(--warn);
   --overhead: #9b87f5;
+
+  /* chip inks: the saturated status colours do not carry 11 px text */
+  --chip-red-ink: #ffd2d2;
+  --chip-yellow-ink: #fbdda8;
+  --chip-green-ink: #b9f0ce;
+  --chip-gray-ink: #d3dfeb;
+
+  /* type */
+  --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --type-display-size: 48px;
+  --type-display-line: 1.05;
+  --type-figure-lg-size: 32px;
+  --type-figure-lg-line: 1.1;
+  --type-figure-size: 22px;
+  --type-figure-line: 1.2;
+  --type-title-size: 20px;
+  --type-title-line: 1.25;
+  --type-panel-size: 13px;
+  --type-panel-line: 1.35;
+  --type-body-size: 13.5px;
+  --type-body-line: 1.5;
+  --type-small-size: 12px;
+  --type-small-line: 1.45;
+  --type-micro-size: 11px;
+  --type-micro-line: 1.4;
+
+  /* spacing: 4 / 8 / 12 / 16 / 24 / 32 / 48 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  /* radii */
   --radius: 10px;
   --radius-sm: 6px;
-  --lift: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 10px 30px rgba(0, 0, 0, .28);
+  --radius-pill: 999px;
+
+  /* elevation: a border with no shadow, or a shadow with no border */
+  --elevation-0: none;
+  --elevation-1: 0 16px 40px rgba(0, 0, 0, 0.45);
+
+  /* motion */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --dur-fast: 150ms;
   --dur-enter: 200ms;
+
+  /* layout: the shell's own numbers, named once */
+  --rail-wide: 224px;
+  --rail-narrow: 56px;
+  --top-bar-h: 64px;
+  --content-max: 1240px;
 }

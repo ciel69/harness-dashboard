@@ -23,13 +23,17 @@
 // The stylesheets ride with the entry as they did in task 1: Vite extracts
 // them into `dist/app.css`, the third artefact of the server contract next
 // to `app.js` and its map. The order is the cascade - tokens define what the
-// base layout and the table rules consume - and `app.css` keeps the
-// mount-point box task 1 promised.
+// base layout consumes, and the three shell sheets (navigation, header,
+// status strip with the empty state) follow the base atoms they refine - and
+// `app.css` keeps the mount-point box task 1 promised.
 
 import { createApp } from "vue";
 
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/nav.css";
+import "./styles/top-bar.css";
+import "./styles/status.css";
 import "./styles/tables.css";
 import "./app.css";
 

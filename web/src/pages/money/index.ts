@@ -32,8 +32,9 @@ export const MONEY_BLOCKS = [
 export const route = {
   path: "/money",
   name: "money",
-  /** Tab position: the legacy strip order is overview, tasks, money, ... */
-  order: 30,
+  /** Tab position: "Work" reads tasks, projects, money. */
+  order: 40,
+  group: "work",
   labelKey: "tab.money",
   blocks: [...MONEY_BLOCKS],
 };

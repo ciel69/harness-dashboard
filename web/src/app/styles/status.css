@@ -1,0 +1,188 @@
+/* The severity scale, the status strip and the chip.
+ *
+ * Everything here is the same rule seen from three sides: a severity is a word
+ * first and a colour second. The six `[data-status]` values therefore carry no
+ * styling of their own beyond where the colour is *allowed* (the design's
+ * "Серьёзность" table); the chip's `data-tone` decides the pill, and the
+ * caption says which of six it is.
+ *
+ * The chip inks are separate tokens from `--neg` / `--warn` / `--pos`: those
+ * saturated hues reach only 4.2 : 1 on their own tinted background, which is
+ * not enough for 11 px text. `tokens.test.ts` reads the tints below - not a
+ * copy of them - composites each one over the surface the chip sits on, and
+ * holds the result to the design's numbers; change a tint's alpha here and the
+ * contrast test moves with it.
+ */
+
+/* ---------- the chip ---------- */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 20px;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  font-size: var(--type-micro-size);
+  line-height: 1.6;
+  white-space: nowrap;
+  text-transform: lowercase;
+}
+
+.chip[data-tone="red"] {
+  color: var(--chip-red-ink);
+  background: rgba(255, 123, 123, .12);
+  border-color: rgba(128, 48, 56, .55);
+}
+.chip[data-tone="yellow"] {
+  color: var(--chip-yellow-ink);
+  background: rgba(245, 165, 36, .12);
+  border-color: rgba(122, 83, 16, .55);
+}
+.chip[data-tone="green"] {
+  color: var(--chip-green-ink);
+  background: rgba(95, 211, 141, .12);
+  border-color: rgba(44, 107, 73, .55);
+}
+.chip[data-tone="gray"] {
+  color: var(--chip-gray-ink);
+  background: rgba(168, 182, 198, .10);
+  border-color: rgba(58, 74, 92, .55);
+}
+
+/* ---------- the six values: where the colour may sit ---------- */
+
+/* A card, a cell or a row states its severity with a 6 px dot, never with a
+   coloured edge: the edge was the second channel of one signal and made every
+   card look alarmed. Pages that print `[data-status]` get the dot from here. */
+[data-status] > .status-dot,
+.status-dot[data-status] {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gray);
+}
+.status-dot[data-status="red"] { background: var(--neg); }
+.status-dot[data-status="yellow"] { background: var(--warn); }
+.status-dot[data-status="green"] { background: var(--pos); }
+
+/* ---------- the status strip ---------- */
+
+.status-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-6) 0;
+}
+
+.banner {
+  padding: 9px 12px;
+  border: 1px solid;
+  border-radius: var(--radius);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+  white-space: pre-wrap;
+}
+
+.banner-warn {
+  border-color: rgba(245, 165, 36, .34);
+  background: rgba(245, 165, 36, .08);
+  color: #f2d19a;
+}
+.banner-error {
+  border-color: rgba(255, 123, 123, .38);
+  background: rgba(255, 123, 123, .09);
+  color: #ffc9c9;
+}
+
+.status-banner {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.status-banner__text { margin: 0; min-width: 0; }
+
+/* The level is also a word, for a reader who cannot see the tone: the leading
+   dash of a `data-level` before the message is deliberately absent - the
+   sentences themselves already start with what happened ("client bundle is
+   not built", "Source warnings (2):"). */
+
+@media (max-width: 1079px) {
+  .status-strip { padding: var(--space-3) var(--space-4) 0; }
+}
+
+@media (max-width: 639px) {
+  .status-strip { padding: var(--space-3) var(--space-3) 0; }
+  .status-banner { flex-direction: column; gap: var(--space-1); }
+}
+
+/* ---------- the empty section ---------- */
+
+/* One box for three states. `min-height` keeps "loading -> empty" from moving
+   the page, and the dot is the only thing that changes colour: `empty` is the
+   neutral grey of "nothing to show", `unavailable` is the failure's red,
+   `loading` is the amber that says "still coming". */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 96px;
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+  color: var(--muted);
+}
+
+.empty-state__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.empty-state__dot[data-kind="unavailable"] { background: var(--neg); }
+.empty-state__dot[data-kind="loading"] {
+  background: var(--warn);
+  animation: empty-pulse 1200ms var(--ease-in-out) infinite;
+}
+
+.empty-state__title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.empty-state__body {
+  margin: 0;
+  max-width: 62ch;
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+  color: var(--muted);
+}
+
+.empty-state__action { margin-top: var(--space-1); }
+
+@keyframes empty-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .35; }
+}
+
+/* The failure line: the code is the contract, the sentence is the caller's. */
+.block-error {
+  margin: var(--space-2) 0 0;
+  color: var(--dim);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .empty-state__dot[data-kind="loading"] { animation: none; }
+}

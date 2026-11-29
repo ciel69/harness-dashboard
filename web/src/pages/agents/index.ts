@@ -4,10 +4,12 @@
 // `pages/*/index.ts`), which is why the record lives here and not in a table
 // somewhere above.
 //
-// `order` 40 is the position the legacy tab strip carried while the agents
-// screen existed: after Money, before Projects. `tab.agents` is the legacy
-// dictionary's own label - the same word, the same place, so the tab the
-// rebuild re-adds is the tab the reader remembers.
+// `redirect` (redesign-foundation R11.6, decision D-4) makes this a forward,
+// not a view: `#/agents` shows "Observability", and `collectTabs` gives the
+// page no tab at all. The component export below stays because deleting it is
+// `redesign-observability`'s job - the router already ignores it for a
+// redirect record. `order` 90 and `labelKey` are kept so the record reads as
+// the page it used to be.
 //
 // `blocks: []` (live-dashboard task 17): nothing on this page reads the board -
 // the sessions view, the Grafana link and the retired-list banner come from
@@ -17,7 +19,8 @@
 export const route = {
   path: "/agents",
   name: "agents",
-  order: 40,
+  order: 90,
+  redirect: "/observability",
   labelKey: "tab.agents",
   blocks: [],
 };

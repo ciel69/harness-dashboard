@@ -5,11 +5,12 @@
 // key optional so the same record serves the bare tab `/tasks`. The tab link
 // drops the param, so the strip addresses `/tasks`, never one task.
 //
-// `order` is the tab position on the ten-point scale the legacy view strip
-// implies: tasks sat second, between `overview` and `money`, and each
-// following page takes the next ten, so a page that lands later never needs
-// renumbering. `labelKey` is the tab's own sentence, from the shared
-// dictionary the app's single loader registers.
+// `order` is the tab position on the ten-point scale the navigation implies:
+// Tasks sits second, between `overview` and `projects`, and each following
+// page takes the next ten, so a page that lands later never needs renumbering.
+// `group` files it under "Work" (redesign-foundation R1.2), and `labelKey` is
+// the tab's own sentence, from the shared dictionary the app's single loader
+// registers.
 //
 // `blocks` (live-dashboard task 11) is the page's declaration that it reads
 // `/api/live`: the shell subscribes `meta.shell` plus this block, and makes no
@@ -28,6 +29,7 @@ export const route = {
   path: "/tasks/:key?",
   name: "tasks",
   order: 20,
+  group: "work",
   labelKey: "tab.tasks",
   blocks: [...TASKS_BLOCKS],
 } as const;

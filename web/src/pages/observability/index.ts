@@ -3,12 +3,12 @@
 // through its glob - quoted here, never imported, because a page may not
 // reach up into the `app` layer for a type it can satisfy by spelling.
 //
-// `order` is the tab position. The design's page list ends with this view -
-// «Наблюдаемость» after «evals» - and the strip sorts by this number, so it
-// takes the last decade of the list: overview 10, tasks 20, money 30, agents
-// 40, projects 50, rules 60, evals 70, review 80, session 90, observability
-// 100. Neighbours keep a decade of room; a page that must sit between two of
-// them lands on a free number without renumbering anyone.
+// `order` is the tab position, and `group` files it under "Telemetry"
+// (redesign-foundation R1.2) - the group with one page in it. The orders are
+// the design's own list: overview 10, tasks 20, projects 30, money 40, rules
+// 50, review 60, evals 70, observability 80, agents 90, session 100.
+// Neighbours keep a decade of room; a page that must sit between two of them
+// lands on a free number without renumbering anyone.
 //
 // `blocks: []` (live-dashboard task 17) declares that the page reads no board
 // block: its numbers come from `/api/otel/*` (query, query_range, config), not
@@ -20,7 +20,8 @@
 export const route = {
   path: "/observability",
   name: "observability",
-  order: 100,
+  order: 80,
+  group: "telemetry",
   labelKey: "obs.tab",
   blocks: [],
 };
