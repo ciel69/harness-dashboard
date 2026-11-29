@@ -117,7 +117,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 5.5_
   - _Tests: mvp_
 
-- [ ] 9. Мета-строка: подпись охвата у «За слитую задачу» (R4.4, W-13)
+- [x] 9. Мета-строка: подпись охвата у «За слитую задачу» (R4.4, W-13)
   - `web/src/pages/overview/OverviewPage.vue`, `perMergeText`: рядом со значением печатать подпись `overview.perMergeSub` с `n = specBudget.merged`, как это уже делает `EfficiencyTrend.vue:231`; ключ уже стоит в `shared/i18n/legacy.ru.json:432` / `en.json:430` и сейчас не используется.
   - Приёмка: `npm test -- src/pages/overview` зелёный; элемент `[data-per-merge]` содержит подпись с числом слитых задач с ценой; при `perMergeRub === null` подпись не подменяет причину (`overview.perMergeSpecUnknown`).
   - _Type: ui_
