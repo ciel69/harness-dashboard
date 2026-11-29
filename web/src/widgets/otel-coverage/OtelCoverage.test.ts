@@ -185,6 +185,7 @@ describe("OtelCoverage: the matrix", () => {
     const headers = wrapper.findAll("th.otel-coverage__colhead");
     expect(headers.map((header) => header.text())).toEqual([
       "стоимость",
+      "токены",
       "задержка инструментов",
       "сессии",
       "ретраи",

@@ -1,0 +1,11 @@
+{
+  "obs.tokens.title": "Токены по типам",
+  "obs.tokens.colType": "тип",
+  "obs.tokens.colTokens": "токенов",
+  "obs.tokens.colShare": "доля",
+  "obs.tokens.noType": "(без типа)",
+  "obs.tokens.loading": "загрузка…",
+  "obs.tokens.empty": "стек не насчитал ни одного токена",
+  "obs.tokens.unavailable": "метрики недоступны",
+  "obs.tokens.caption": "нарастающий счётчик по типам; окно к нему не применяется"
+}

@@ -1,8 +1,8 @@
 <!--
   «Наблюдаемость» (frontend-vue task 17, R8.6 + R11.4; redesign-observability
   R11-R12): the six OTel views over one shared window, the session list that
-  leads into a single session, the coverage matrix, and the door into Grafana -
-  the console this page deliberately does not rebuild.
+  leads into a single session, the coverage matrix, the PromQL console and the
+  one door that is still a door.
 
   The page absorbed «Агенты» (D-4): that page is now a redirect here, its
   sessions view is the one instance on the board (R11.5), and its developer
@@ -12,7 +12,7 @@
   and 30 s auto-refresh (`useRangeQuery`'s poller, paused on a hidden tab);
   this page owns exactly the things they cannot - the one window they all read
   (`useMetricRange`, fed to every view through the same ref), the order the
-  seven panels appear in, and the sentences of the Grafana block.
+  panels appear in, and the sentence of the one remaining Grafana card.
 
   **The window is a band, not a section.** `MetricRange` is a control built from
   local state: it has no request, so it has none of the four states a section
@@ -28,17 +28,26 @@
   would never hear a period change again. Nested access passes the computed
   ref as-is - the same object identity every view's watcher holds.
 
-  Grafana: the base arrives from `GET /api/otel/config` once per load
-  (`useGrafanaBase`); while it is `null` the cards are hidden and the block
-  says «Grafana недоступна» - the views are untouched by any of it. The
-  Explore: Prometheus card opens on the ground this page already draws: the
-  cost series at the active step, over the active window in Grafana's own
-  relative spelling, so the door opens on familiar numbers rather than an
-  empty pane. The Tempo card opens `{}` - every trace - because inventing a
-  span attribute the catalog never measured would be a link that lies.
+  **What used to be three Grafana cards, and is not any more.** The owner asked
+  why the page sent him away to read data this server already proxies, and the
+  answer was that the interface was missing, not the data. So two of the three
+  cards became panels: the tokens dashboard is «Токены по типам» (the same
+  `sum by (type)` over the same counter, which `ops/otel/series-map.json` has
+  carried all along), and Explore: Prometheus is «PromQL» - the console that
+  asks `/api/otel/query` and `/api/otel/query_range` directly. The caption that
+  said «произвольные запросы живут в Grafana, а не на этой странице» went with
+  them: it stopped being true the moment the console existed.
 
-  The cards are `grafana-card` from `app/styles/link-cards.css`, the same three
-  doors `#/session/:id` draws: one shape for one destination, on every page
+  What is left is Explore: Tempo, and it is a door for a real reason: a trace is
+  a tree of spans, not a time series, and this page draws no trace. The card
+  says so in one sentence instead of pretending otherwise.
+
+  Grafana's base still arrives from `GET /api/otel/config` once per load
+  (`useGrafanaBase`); while it is `null` the card is hidden and the block says
+  «Grafana недоступна» - the views are untouched by any of it.
+
+  The card is `grafana-card` from `app/styles/link-cards.css`, the same door
+  `#/session/:id` draws: one shape for one destination, on every page
   (W-26, W-27).
 -->
 <template>
@@ -86,6 +95,21 @@
       <OtelCoverage :range="metricRange.range" />
     </section>
 
+    <!-- The two things this page took back from Grafana. The console takes the
+         wide track because a PromQL expression is long and its answer is a
+         table or a chart, never a number; the token panel is five rows and
+         reads at 440 px. They are a pair on purpose: one is arbitrary queries,
+         the other is the one query that used to be a door. -->
+    <div class="panel-grid">
+      <OtelConsole
+        :range="metricRange.range"
+        :catalog="activeCatalog"
+        :window-label="windowLabel"
+      />
+      <OtelTokens :range="metricRange.range" :catalog="activeCatalog" />
+    </div>
+
+    <!-- One door is left, and it opens on the thing this page cannot draw. -->
     <section class="panel obs-grafana" data-grafana>
       <header class="panel-head">
         <h2>{{ t("obs.grafana.title") }}</h2>
@@ -94,25 +118,12 @@
       <template v-if="base !== null">
         <ul class="grafana-cards">
           <li class="grafana-card grafana-card--link">
-            <a :href="tokensHref" data-grafana-link="tokens" target="_blank" rel="noopener">
-              <span class="grafana-card__title">{{ t("obs.grafana.tokens") }}</span>
-              <span class="grafana-card__note">{{ t("obs.grafana.tokensNote") }}</span>
-            </a>
-          </li>
-          <li class="grafana-card grafana-card--link">
-            <a :href="promHref" data-grafana-link="prom" target="_blank" rel="noopener">
-              <span class="grafana-card__title">{{ t("obs.grafana.prom") }}</span>
-              <span class="grafana-card__note">{{ t("obs.grafana.promNote") }}</span>
-            </a>
-          </li>
-          <li class="grafana-card grafana-card--link">
             <a :href="tempoHref" data-grafana-link="tempo" target="_blank" rel="noopener">
               <span class="grafana-card__title">{{ t("obs.grafana.tempo") }}</span>
               <span class="grafana-card__note">{{ t("obs.grafana.tempoNote") }}</span>
             </a>
           </li>
         </ul>
-        <p class="grafana-card--note" data-grafana-note>{{ t("obs.grafana.adhoc") }}</p>
       </template>
 
       <p v-else class="empty-state obs-grafana__down" data-grafana-down>
@@ -125,15 +136,17 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import { exploreUrl, tokensDashboardUrl, useGrafanaBase } from "@/entities/grafana-link";
-import { costQuery, seriesMap, type SeriesMap } from "@/entities/otel";
-import { MetricRange, stepOf, useMetricRange, windowNameOf } from "@/features/metric-range";
+import { exploreUrl, useGrafanaBase } from "@/entities/grafana-link";
+import { seriesMap, type SeriesMap } from "@/entities/otel";
+import { MetricRange, useMetricRange, windowNameOf } from "@/features/metric-range";
 import { t } from "@/shared/i18n";
+import { OtelConsole } from "@/widgets/otel-console";
 import { OtelCost } from "@/widgets/otel-cost";
 import { OtelCoverage } from "@/widgets/otel-coverage";
 import { OtelRetries } from "@/widgets/otel-retries";
 import { OtelSessionList } from "@/widgets/otel-session-list";
 import { OtelSessions } from "@/widgets/otel-sessions";
+import { OtelTokens } from "@/widgets/otel-tokens";
 import { OtelToolLatency } from "@/widgets/otel-tool-latency";
 import { OtelTtft } from "@/widgets/otel-ttft";
 
@@ -161,28 +174,17 @@ const metricRange = useMetricRange();
 // band and a panel's empty sentence cannot name the same window two ways.
 const windowLabel = computed<string>(() => windowNameOf(metricRange.range.value));
 
-// The Grafana address, asked once; `null` reads "cards hidden, sentence
-// shown" and touches nothing else on the page.
+// The Grafana address, asked once; `null` reads "the card is hidden, the
+// sentence shown" and touches nothing else on the page.
 const base = useGrafanaBase();
 
-/** The tokens card: the dashboard, no session bound. */
-const tokensHref = computed<string | undefined>(() =>
-  base.value === null ? undefined : tokensDashboardUrl(base.value),
-);
-
-/** Explore over Prometheus, preloaded with the cost query this page draws. */
-const promHref = computed<string | undefined>(() => {
-  if (base.value === null) return undefined;
-  return exploreUrl(base.value, {
-    datasource: "prom",
-    expr: costQuery(activeCatalog.value, stepOf(metricRange.period.value)),
-    // Grafana's relative spelling of the active window, so the pane opens on
-    // the same "last N hours" the charts above it are drawing.
-    from: `now-${metricRange.period.value}`,
-  });
-});
-
-/** Explore over Tempo, every trace - no span attribute is invented here. */
+/**
+ * Explore over Tempo, every trace - no span attribute is invented here.
+ *
+ * This is the one card left. A trace is a tree of spans and this page draws time
+ * series, so the door is honest; the note says what it opens and why it is not
+ * here, and it stays until a trace search exists.
+ */
 const tempoHref = computed<string | undefined>(() =>
   base.value === null ? undefined : exploreUrl(base.value, { datasource: "tempo", expr: "{}" }),
 );
@@ -230,5 +232,12 @@ const tempoHref = computed<string | undefined>(() =>
 
 .obs-grafana__down {
   margin: 0;
+}
+
+/* One door fills the row, so its note would otherwise run the panel's whole
+   width - a 130-character line, which is half again the readable measure. The
+   card keeps its own shape; only the sentence is capped. */
+.obs-grafana .grafana-card__note {
+  max-width: 62ch;
 }
 </style>

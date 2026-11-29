@@ -24,7 +24,7 @@
     "",
     "A histogram is stored WITHOUT its unit suffix; queries add `_bucket`/`_sum`/`_count`."
   ],
-  "measuredAt": "2026-11-24T20:46:50+00:00",
+  "measuredAt": "2026-11-29T12:51:12+00:00",
   "runtimes": [
     "opencode",
     "claude-code",
@@ -43,6 +43,20 @@
         "model",
         "project_id",
         "session_id"
+      ],
+      "runtimeLabel": null,
+      "state": "present"
+    },
+    "tokens": {
+      "name": "claude_code_token_usage_tokens_total",
+      "type": "counter",
+      "labels": [
+        "agent",
+        "currency",
+        "model",
+        "project_id",
+        "session_id",
+        "type"
       ],
       "runtimeLabel": null,
       "state": "present"

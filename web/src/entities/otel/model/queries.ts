@@ -46,6 +46,43 @@ export function costQuery(map: SeriesMap, stepSec: number): string {
   return `sum by (currency) (increase(${name(map, "cost")}[${stepSec}s]))`;
 }
 
+/**
+ * The tokens-by-type panel: the running counter, summed by `type`.
+ *
+ * **Not `increase()`.** This counter is re-registered by the producer often
+ * enough that Prometheus sees a reset at nearly every scrape, and `increase`
+ * counts the value before each reset again: measured 2026-11-29 on the live
+ * stack, `sum by (type) (increase(...[90s]))` answered ~5·10⁸ cache tokens per
+ * 90 s against a counter whose total is 7·10⁸ - a rate of 5.4 million tokens a
+ * second, which is a fiction. The bare counter is what the stack actually
+ * holds: a monotone staircase that only grows, one step per finished turn.
+ *
+ * `type` is the label the producer splits the counter by (`input`, `output`,
+ * `reasoning`, `cacheRead`, `cacheCreation` - docs/otel-stack.md, the token
+ * series' row), and it is a label name, not a metric name, so it is written
+ * here rather than read from the catalogue (R6.4 is about names).
+ */
+export function tokensByTypeQuery(map: SeriesMap): string {
+  return `sum by (type) (${name(map, "tokens")})`;
+}
+
+/**
+ * The expression the console opens with.
+ *
+ * Tokens per agent: the same counter the panel beside it splits by type, split
+ * by the other label a reader can act on, so the two readings complement each
+ * other instead of repeating. It is short enough to read in the field, it
+ * answers something real at the instant (a vector: one row per agent) and it
+ * answers something else over a window (one line per agent) - which is exactly
+ * the lesson the mode switch teaches: the same expression is both questions.
+ *
+ * Built from the catalogue, never spelled out: a renamed counter changes the
+ * prefill with it (R6.4).
+ */
+export function consoleExampleQuery(map: SeriesMap): string {
+  return `sum by (agent) (${name(map, "tokens")})`;
+}
+
 /** R8.2: one latency quantile of the tool-duration histogram. */
 export function toolLatencyQuery(map: SeriesMap, q: 0.5 | 0.95 | 0.99): string {
   return `histogram_quantile(${q}, sum by (le) (rate(${bucket(map, "toolDuration")}[5m])))`;

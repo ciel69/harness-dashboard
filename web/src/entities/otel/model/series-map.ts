@@ -20,6 +20,7 @@ export const seriesMap: SeriesMap = raw as SeriesMap;
 /** Every field the catalog knows, in display order. */
 export const seriesKeys: readonly SeriesKey[] = [
   "cost",
+  "tokens",
   "toolDuration",
   "sessionCount",
   "retryCount",

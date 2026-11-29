@@ -7,17 +7,20 @@
 //   * `success` with series    - draw them;
 //   * `success` with no series - **empty**: the stack is up and has nothing to
 //     say, which is a state with its own sentence;
-//   * "cannot answer"          - **unavailable**: 502/504 from the proxy (the
-//     upstream is unreachable or silent), or no connection at all. An
-//     unreachable Prometheus reported as "empty" would read as "you spent
-//     nothing", which is a lie about money.
+//   * "cannot answer"          - **unavailable**: **any 5xx** - 502/504 from the
+//     proxy (the upstream is unreachable or silent) and a producer's own 500,
+//     503 or 501, which this proxy passes through verbatim - or no connection
+//     at all. An unreachable Prometheus reported as "empty" would read as "you
+//     spent nothing", which is a lie about money, and reported as "your query
+//     is wrong" it is a lie about the reader.
 //
 // Only `OtelUnavailableError` exists for that third case, and every transport
-// failure is raised as it. A 4xx from Prometheus itself (a bad PromQL) is the
-// stack answering, so it is *not* unavailable: it comes back as the parsed
-// `status: "error"` body, which the caller may or may not branch on.
+// failure is raised as it. A **4xx** is the only class that is about the query:
+// a bad PromQL from Prometheus itself, or the proxy's own validation, comes
+// back as the parsed `status: "error"` body, which the caller may or may not
+// branch on.
 
-import type { OtelConfig, OtelQueryResult } from "./contracts";
+import type { OtelConfig, OtelQueryOutcome, OtelQueryResult } from "./contracts";
 
 import { apiUrl, query, readJson, request } from "./http";
 
@@ -45,7 +48,14 @@ export function isOtelUnavailable(error: unknown): error is OtelUnavailableError
   return error instanceof OtelUnavailableError;
 }
 
-/** A 502/504 is the proxy saying the stack is down; a 4xx is Prometheus talking. */
+/**
+ * A 502/504 is the proxy saying the stack is down; a 4xx is Prometheus talking.
+ *
+ * These two statuses are the proxy's own statement and are handled for every
+ * caller. The rest of the 5xx class is the producer's, verbatim: the console
+ * reads it as the same "the stack cannot answer" in `otelQueryOutcome`, which
+ * is where a typed query needs the distinction.
+ */
 function assertAnswered(status: number, path: string): void {
   if ((UNAVAILABLE_STATUSES as readonly number[]).includes(status)) {
     throw new OtelUnavailableError(`${path} answered ${status}: the metric stack is unavailable`, status);
@@ -97,6 +107,63 @@ export async function otelQueryRange(
     withParams(RANGE_PATH, { query: expr, start: range.start, end: range.end, step: range.step }),
   );
   return body;
+}
+
+/**
+ * One console query: an instant answer by default, a range one when a window is
+ * given.
+ *
+ * The two functions above return the body alone, which is right for a view that
+ * draws curated queries: their `empty` and their `unavailable` are the only two
+ * readings, and a refused query is a bug in a builder, not a state. The console
+ * is the opposite case - a human types the expression, so a refusal is a normal
+ * outcome and its *sentence* is the most valuable thing on the screen. This
+ * keeps it: the proxy's validation message or Prometheus's own parse error comes
+ * back as a value instead of disappearing into a body nobody reads.
+ *
+ * 502/504 and a dead transport stay `OtelUnavailableError`: "the stack is not
+ * there" is a different sentence from "your query is wrong", and only the first
+ * one is about the stack. **So is any other 5xx.** The proxy forwards the
+ * upstream's status verbatim (`harness/app/handlers/otel.py`), so a Prometheus
+ * 500/503/501 reaches this function looking like an answer with a refused
+ * shape; it is still the stack failing, so it is raised, never parsed into a
+ * refusal.
+ */
+export async function otelQueryOutcome(
+  expr: string,
+  range?: { start: number; end: number; step: number },
+): Promise<OtelQueryOutcome> {
+  const path =
+    range === undefined
+      ? withParams(QUERY_PATH, { query: expr })
+      : withParams(RANGE_PATH, {
+          query: expr,
+          start: range.start,
+          end: range.end,
+          step: range.step,
+        });
+  const { status, body } = await ask(path);
+  // The status, not the body, decides who is speaking. 5xx is the stack: the
+  // proxy's own 502/504 (already raised by `ask`), and the producer's verbatim
+  // 500/503/501 - the second is easy to mistake for a refusal because it
+  // carries an `error` text, and that mistake tells a reader their query is
+  // wrong when nothing about it was.
+  if (status >= 500) {
+    const detail = typeof body.error === "string" ? body.error.trim() : "";
+    throw new OtelUnavailableError(
+      detail === "" ? `${path} answered ${status}` : `${path} answered ${status}: ${detail}`,
+      status,
+    );
+  }
+  // A 4xx status and a `status: "error"` body are the same statement - the
+  // query was refused - and `error` is the producer's own words in both shapes.
+  if (status >= 200 && status <= 299 && body.status !== "error") {
+    return { kind: "answer", result: body };
+  }
+  return {
+    kind: "refused",
+    refusal: { status, message: typeof body.error === "string" ? body.error.trim() : "" },
+  };
 }
 
 /**

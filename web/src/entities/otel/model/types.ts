@@ -21,9 +21,10 @@ export interface SeriesEntry {
   note?: string;
 }
 
-/** The six fields the catalog carries. */
+/** The seven fields the catalog carries. */
 export type SeriesKey =
   | "cost"
+  | "tokens"
   | "toolDuration"
   | "sessionCount"
   | "retryCount"

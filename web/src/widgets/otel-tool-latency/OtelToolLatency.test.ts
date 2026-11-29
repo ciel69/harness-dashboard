@@ -78,6 +78,7 @@ function catalog(toolLabel: string | null): SeriesMap {
     runtimes: [],
     series: {
       cost: plain("cost"),
+      tokens: plain("tokens"),
       toolDuration: {
         name: "claude_code_tool_duration_milliseconds",
         type: "histogram",
