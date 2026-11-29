@@ -142,7 +142,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 13.1, 14.1_
   - _Tests: mvp_
 
-- [ ] 8. «Отчёт»: кадр `error` по секциям — `BlockError[data-block-error]`
+- [x] 8. «Отчёт»: кадр `error` по секциям — `BlockError[data-block-error]`
   - В `web/src/pages/review/ReviewPage.vue` подписаться на `board.blockError(id)` для блоков `review.list`, `rules.list`, `evals.runs`, `overview.kpi`, `meta.shell` и напечатать `BlockError` из `@/shared/ui/empty`: в пустом отчёте — под командой; в «Последнем отчёте» и во всех четырёх корзинах — та же фраза «nothing» + `data-block-error`; в «Что делать» — пустой список + код.
   - Приёмка: `rg -n "BlockError|blockError" web/src/pages/review` даёт импорт и не менее пяти вхождений в шаблоне; новый кейс в `ReviewPage.test.ts` подаёт `board.applyError({ type: "error", block: "review.list", code: "collector_failed", message: "boom" })` и ждёт `[data-block-error="collector_failed"]` в секции; `npm test -- src/pages/review` зелёный; ожидания `ReviewPage.test.ts:99-152,197-230` не правятся.
   - _Type: ui_
