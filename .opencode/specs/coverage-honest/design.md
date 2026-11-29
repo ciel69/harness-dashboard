@@ -77,7 +77,7 @@ section.panel.obs-page__coverage[data-coverage]            (страница, б
 
 Столбцы матрицы — `fieldsOf(map)`: пересечение `seriesKeys` с ключами каталога, сегодня все семь полей. Строк на измеренном каталоге восемь (шесть объявленных, `kiro` из ответа и «без метки»), то есть 56 клеток и 48 штриховок. Число клеток — произведение строк (R5.4) и столбцов (R3 спеки `ttft-measured`, пока не влитой), а не константа: оно меняется вместе с ответом стека. `seriesKeys` (`entities/otel/model/series-map.ts:21`) не меняется — это список полей каталога, а не список столбцов, и блок ответа по-прежнему считает семь.
 
-**Комментарии, которые станут ложью.** `widgets/otel-coverage/model/grid.ts:65,75` (объяснения к `strengthOf` и к полю значения клетки) и `entities/otel/model/coverage.ts:20-28` (расчёт клетки) описывают **число серий** — после смены семантики это неверное описание кода. Задача 1 переписывает их под величину группы одной строкой каждый; оставлять комментарий, противоречащий коду, нельзя, потому что следующий читатель поверит комментарию, а не `git log`.
+**Комментарии, которые станут ложью.** `widgets/otel-coverage/model/grid.ts:64-65` (объяснение к `strengthOf`: «more series, stronger»), `entities/otel/model/types.ts:49-50` (комментарий поля значения клетки: «Points the answer carried…»), `entities/otel/model/coverage.ts:20-28` (расчёт клетки) и `:33-35` (вектор описан как `count by (runtime)`) описывают **число серий** — после смены семантики это неверное описание кода. Задача 1 переписывает их под величину группы одной строкой каждый; оставлять комментарий, противоречащий коду, нельзя, потому что следующий читатель поверит комментарию, а не `git log`.
 
 ### Разрез: правила строк
 
@@ -92,7 +92,7 @@ section.panel.obs-page__coverage[data-coverage]            (страница, б
 | Вне каталога | `!declared.includes(value)` у непустой группы → `outsideCatalog: true` |
 | Число | печатается всегда, включая `0` (R2.6) |
 | Ноль групп | одна фраза `obs.coverage.cutEmpty` с именем метки (R2.7) |
-| Атрибуты строки | `data-cut-unlabeled` — только у строки «без метки», значение `""`; `data-cut-outside` — только у строки вне каталога, значение `""`. Безусловных `data-cut-unlabeled`/`data-cut-outside` не бывает: на каждой строке они матчили бы весь `<tbody>` и R2.3/R2.4 стали бы непроверяемыми. Других атрибутов у строки нет — значение метки печатает `th[scope="row"]`, и хук, которого не требует ни один критерий, не заводится |
+| Атрибуты строки | `data-cut-unlabeled` — только у строки «без метки», значение `""`; `data-cut-outside` — только у строки вне каталога, значение `""`. Безусловных `data-cut-unlabeled`/`data-cut-outside` не бывает: на каждой строке они матчили бы весь `<tbody>` и R2.3/R2.4 стали бы непроверяемыми. Других `data-*` атрибутов у строки нет; значение метки и `title` печатает `th[scope="row"]` (R2.4), а не `tr` и не пометка — хук, которого не требует ни один критерий, не заводится |
 | Мгновение подписи | `receivedAt` — epoch-миллисекунды из `Date.now()` в `refresh()` на пути к `phase = "ready"`; печать — `localClock(new Date(receivedAt).toISOString())`, потому что `localClock` принимает только ISO-текст (`format.ts:226-238,272-277`) и голое число вернуло бы `1764…`; `shared/**` не правится (Non-Goal 4). Печатается только там, где нарисован разрез: при успешном ответе поля, включая пустой; при отказе единственного поля (`status: "error"`, R6.3) подписи нет — разрез показывает фразу, а не мгновение. Не `value[0]` и не `range.end` (R6.4). Дату здесь не печатаем намеренно: разрез — ответ, полученный сейчас, а дата нужна там, где число живёт днями (`ttft-measured`, D-5 там) |
 | Отказ единственного поля (`status: "error"`) | таблицы нет, `[data-coverage-cut]` остаётся и печатает фразу `obs.coverage.unavailable` (R6.3); `cutEmpty` здесь не печатается |
 | Два раскладываемых поля (сегодня невозможно) | у каждого своя таблица; хука на поле не заводится, потому что второго поля в этой сборке нет, а хук, которого не требует ни один критерий и не проверяет ни один тест, — это хук, которого может не быть |
@@ -118,7 +118,7 @@ section.panel.obs-page__coverage[data-coverage]            (страница, б
 
 ### Data Models
 
-Контракты меняются в двух модулях `entities/otel` и одном модели виджета. Всё — клиент, публичного API и сериализации нет.
+Контракты меняются в двух модулях `entities/otel` и одном модели виджета. Всё — клиент, публичного API и сериализации нет. У каждого имени один дом, названный один раз: `CoverageCell`/`CoverageCellState` — `types.ts`, `CoverageCutRow` — `coverage.ts` (вместе с `cutRows`), `CoverageAnswer` — `answer.ts`, `rowsOf`/`fieldsOf`/`cellText`/`strengthOf` — `grid.ts`.
 
 ```ts
 // web/src/entities/otel/model/types.ts
@@ -135,13 +135,7 @@ export interface CoverageCell {
                               // coverageCell у `data` всегда пишет сумму группы, у остальных состояний — null
 }
 
-// новое
-export type CoverageCutRow = {
-  runtime: string;            // сырое значение метки, "" для группы без метки
-  value: number;              // сумма группы
-  unlabeled: boolean;         // runtime === ""
-  outsideCatalog: boolean;    // значение есть в ответе, но не в каталоге
-};
+// `CoverageCutRow` этот модуль НЕ объявляет: его дом — `coverage.ts`, рядом с `cutRows` (ниже).
 ```
 
 ```ts
@@ -153,6 +147,14 @@ export function coverageQueries(map: SeriesMap): { field: string; runtime: strin
 // web/src/entities/otel/model/coverage.ts — сигнатуры cellState/coverageCell не меняются
 export function cellState(field: SeriesEntry, runtime: string, answer: OtelQueryResult | null): CoverageCellState;
 export function coverageCell(field: SeriesEntry, fieldKey: SeriesKey, runtime: string, answer: OtelQueryResult | null): CoverageCell;
+
+// новое: дом типа — этот модуль, объявлен один раз, рядом с функцией, которая его возвращает
+export type CoverageCutRow = {
+  runtime: string;            // сырое значение метки, "" для группы без метки
+  value: number;              // сумма группы
+  unlabeled: boolean;         // runtime === ""
+  outsideCatalog: boolean;    // значение есть в ответе, но не в каталоге
+};
 export function cutRows(field: SeriesEntry, answer: OtelQueryResult | null, declared: readonly string[]): CoverageCutRow[]; // новое
 
 // Два предиката, которые R2.3 требует как «одну проверку, а не три похожие»: имена — часть
@@ -310,28 +312,36 @@ export function strengthOf(value: number): number;                              
 | разрез: порядок и ноль | `cutRows`: `41535 · 781 · 2 · ""`; группа `0` печатается `0` | R2.5, R2.6 |
 | разрез: пустой ответ — одна фраза | `OtelCoverage.test.ts`: `data.result` пуст → `obs.coverage.cutEmpty`, `table` нет | R2.7 |
 | матрица: строки — объединение | `OtelCoverage.test.ts`: каталог с четырьмя объявленными без данных + ответ с `kiro` + без метки → строки `opencode`, `hermes`, `kiro`, четыре объявленных, «без метки» | R5.4 |
-| матрица: строка вне каталога помечена | `OtelCoverage.test.ts`: подпись строки `kiro` содержит `span.otel-coverage__outside` с `obs.coverage.outsideCatalog` и `title` == `obs.coverage.outsideCatalogTitle` с `{runtime}` = `kiro`; у четырёх объявленных строк ни `span.otel-coverage__outside`, ни `title` нет (иначе пометка была бы у всех и не говорила ничего) | R4.6 |
+| матрица: строка вне каталога помечена | `OtelCoverage.test.ts`: подпись строки `kiro` содержит `span.otel-coverage__outside` с `obs.coverage.outsideCatalog`, а `title` стоит на `th[scope="row"]` этой строки и равен `obs.coverage.outsideCatalogTitle` с `{runtime}` = `kiro`; у четырёх объявленных строк ни `span.otel-coverage__outside`, ни `title` нет (иначе пометка была бы у всех и не говорила ничего) | R4.6 |
 | порядок поверхностей | `OtelCoverage.test.ts`: в DOM `[data-coverage-answer]` идёт раньше `[data-coverage-cut]`, разрез раньше `details[data-coverage-matrix]`, матрица раньше `[data-coverage-caption]` — проверка по позиции узлов, а не по их наличию | R5.1 |
 | матрица свёрнута по умолчанию | `OtelCoverage.test.ts`: `details` без атрибута `open`, `summary` печатает `obs.coverage.matrixSummary` | R5.1, R5.2 |
 | клетка `data` печатает значение, `0` не печатается | `coverage.test.ts` + `OtelCoverage.test.ts`: `value: 3` → текст `3`; `value: 0` → видимого текста нет, а `cellText` даёт `obs.coverage.dataNoCount` («данные», без нуля в `title` и в доступном имени) | R4.4 |
 | `title` нераскладываемого поля называет метки | `OtelCoverage.test.ts`: пара «имя поля → точная строка title» — `span[data-field-title]` поля `sessionCount` несёт `title` == `obs.coverage.labelsTitle` с `{labels}` = `currency, is_subagent, project_id, session_id` и `{label}` = `harness_runtime`; у `p[data-coverage-not-attrib]` атрибута `title` нет | R3.2 |
 | `agent` не делает поле раскладываемым | `answer.test.ts`: каталог, где единственная метка — `agent`, даёт `attributable: []`; `cutRows` не принимает `agent` и не строит по нему строк | R3.4, R3.5 |
 | колонки разреза подписаны «рантайм» / «вызовов» | `OtelCoverage.test.ts`: текст заголовков равен `obs.coverage.cutRuntime` и `obs.coverage.cutCalls` — этого достаточно, потому что эти два ключа и есть подпись; `rg "серий" web/src/widgets/otel-coverage` как проверка не годится: тексты в коде английские, и русский шаблон был бы зелёным всегда | R2.8 |
-| опрос — тот же общий хук | `usePolling(refresh, 30000)` и `onBeforeUnmount` не переписываются; повтор и пауза на скрытой вкладке утверждены для того же хука в `web/src/shared/lib/useRangeQuery.test.ts:181-250`, `polling.stop()` своего теста не имеет (см. ниже) | R6.6 |
-| `title` строки вне каталога | `OtelCoverage.test.ts`: `title` строки `[data-cut-outside]` содержит `obs.coverage.outsideCatalogTitle` с значением `kiro` | R2.4 |
+| опрос — тот же общий хук | `usePolling(refresh, 30000)` и `onBeforeUnmount(() => polling.stop())` (`OtelCoverage.vue:235`) не переписываются; повтор и пауза на скрытой вкладке утверждены для того же хука в `web/src/shared/lib/useRangeQuery.test.ts:181-250`, `polling.stop()` своего теста не имеет (см. ниже) | R6.6 |
+| место секции на странице (владелец уже есть) | **существующий** `web/src/pages/observability/ObservabilityPage.test.ts:454-468`: `compareDocumentPosition` утверждает порядок `sessions → retries → tokens → list → coverage → grafana`; задача 1 его не правит и обязана оставить зелёным | R5.6 |
+| смена периода — ровно один перезапрос (владелец уже есть) | **существующий** `OtelCoverage.test.ts:515-540` («re-asks every field exactly once on a period change»): после смены `range` число вызовов растёт ровно на `ATTRIBUTABLE.length`, и новые числа встают в клетки; задача 1 его не правит и обязана оставить зелёным | R6.5 |
+| `title` строки вне каталога | `OtelCoverage.test.ts`: `title` на `th[scope="row"]` строки `[data-cut-outside]` содержит `obs.coverage.outsideCatalogTitle` с значением `kiro`; у `tr` атрибута `title` нет | R2.4 |
 | отказ единственного поля — фраза, а не `cutEmpty` | `OtelCoverage.test.ts`: ответ `status: "error"` → `[data-coverage-cut]` на месте с `obs.coverage.unavailable`, `obs.coverage.cutEmpty` не встречается | R6.3 |
 | группа без метки — клетка `data` | `coverage.test.ts`: `cellState(entry, "", answer)` при серии без метки → `data`, `value` — сумма | R4.5 |
 | слова состояния один раз в легенде | `OtelCoverage.test.ts`: внутри клетки видимого текста состояния нет, легенда печатает четыре слова | R4.3 |
 | отказ: блок ответа остаётся, таблиц нет | `OtelCoverage.test.ts`: 502 → `[data-coverage-answer]` есть, `[data-coverage-cut]` нет, `.empty-state` один; до первого ответа (`loading`) блок ответа тоже на месте, а вместо разреза и матрицы — `obs.coverage.loading` и ни одного `[data-coverage-cut]`/`details` | R6.1, R6.2, R1.7 |
 | подпись называет мгновение получения ответа | `OtelCoverage.test.ts` с закреплёнными часами — `process.env.TZ = "Europe/Moscow"` (как в `OtelSessions.test.ts:54`), `vi.useFakeTimers({ toFake: ["Date"] })`, `vi.setSystemTime(new Date("2026-11-29T12:55:00Z"))` и `vi.useRealTimers()` в `afterEach` (`toFake` только `Date`: панель на монтировании заводит настоящий 30-секундный таймер `usePolling`, и полная подмена таймеров оставила бы его неисполнимым): обработчик берёт `receivedAt = Date.now()`, поэтому текст `p[data-coverage-caption]` **равен** `t("obs.coverage.caption", { at: "15:55" })` — «15:55 · окно к разрезу не применяется» и ничего сверх; сравнение идёт с вызовом `t()`, а не поиском запрещённого слова: «окно» в подписи есть, и эта фраза его отрицает (R6.4). Тот же ответ без групп даёт `cutEmpty` и ту же подпись; при `loading`, при отказе всей панели и при `status: "error"` единственного поля подписи нет | R6.4 |
-| комментарии, описывавшие число серий, переписаны | `rg "more series|How many points the answer holds|count by \(runtime\)" web/src/entities/otel/model/coverage.ts web/src/widgets/otel-coverage/model/grid.ts` — 0 совпадений (`grid.ts:65,75`, `coverage.ts:20-28,34`). Проверка ищет **английские** формулировки, а не слово «серий»: устаревшие комментарии написаны по-английски, и русский шаблон не покраснел бы ни до правки, ни после | R2.1 |
-| повтор не возвращает в `loading` | `OtelCoverage.test.ts`, **новое утверждение** (сегодня его нет): после успешного ответа второй запрос в полёте → строки разреза на месте, `.empty-state--loading` нет; поведение уже в базе (`phase` меняется только на `ready`/`unavailable`), но ни один тест его не утверждает, поэтому оно пишется здесь, а не выдаётся за заморозку | R6.7 |
+| комментарии, описывавшие число серий, переписаны | `rg "more series|How many points the answer holds|Points the answer carried|count by \(runtime\)" web/src/entities/otel/model/coverage.ts web/src/entities/otel/model/types.ts web/src/widgets/otel-coverage/model/grid.ts` — 0 совпадений (до правки шаблон попадает в `grid.ts:65`, `types.ts:49`, `coverage.ts:20` и `coverage.ts:34`). Проверка ищет **английские** формулировки, а не слово «серий»: устаревшие комментарии написаны по-английски, и русский шаблон не покраснел бы ни до правки, ни после | R2.1 |
+| повтор не возвращает в `loading` | `OtelCoverage.test.ts`, **новое утверждение**: `rg "empty-state--loading" web/src/widgets/otel-coverage/OtelCoverage.test.ts` находит только тест первого ответа (`:485-498`), утверждения о повторе нет; поведение уже в базе (`phase` меняется только на `ready`/`unavailable`), поэтому утверждение пишется здесь, а не выдаётся за заморозку | R6.7 |
 | страница: четыре мгновенных запроса | `ObservabilityPage.test.ts`: фикстура отвечает на маркер `sum by (harness_runtime)`, `otelQuery` вызван 4 раза | R7.5 |
 | паритет ключей | `web/tests/i18n-keys.test.ts`, `web/tests/i18n-parity.test.ts` | R7.1, R7.3 |
 | строка `absent` говорит о OTel, `note` не печатается | `OtelCoverage.test.ts`: текст `[data-coverage-absent]` содержит «в OTel», подстроки «TTFT отсутствует» нет нигде на панели | R3.3 |
 | столбцов семь, `ttft` в сетке | `OtelCoverage.test.ts`: в `thead` семь `th.otel-coverage__colhead`, и список их **текстов** равен семи локализованным подписям каталога, включая `TTFT` (`fact`: заголовки печатают значения ключей `obs.coverage.field.*`, а не их имена, `OtelCoverage.test.ts:212-220`) — утверждение вида «в заголовках есть литерал `obs.coverage.field.ttft`» было бы ложно всегда, а «нет литерала» — зелено всегда; ширину вьюпорта и `sticky` держит человек глазами | R5.3, Non-Goal 9 |
 
-Не тестируется, и это названо поштучно, чтобы исполнитель не заводил тестов «на всякий случай» и чтобы никто не прочитал отсутствие теста как отсутствие требования: пиксельная высота панели, ширина колонок разреза, открытое состояние `details` после взаимодействия (проверяется глазами), поведение при 20+ значениях метки; **R5.5** (прокрутка и `position: sticky` при 390 px) и **R5.6** (место секции на странице) владеющего теста не имеют — их держит человек глазами; **R6.6** держится общим хуком: повтор каждые 30 000 мс, пауза на скрытой вкладке и возобновление утверждены для того же `usePolling` в `web/src/shared/lib/useRangeQuery.test.ts:181-250`, а `polling.stop()` при размонтировании собственного теста не имеет (поведение хука, здесь не переписывается); **R6.5** (смена периода — ровно один перезапрос) сегодня не утверждён ни одним тестом: `watch` по `props.range` в панели уже есть в базе, но утверждения у него нет, и это записано как долг, а не как покрытие.
+Не тестируется, и это проверено **поиском по тестам**, а не по памяти: пиксельная высота панели, ширина колонок разреза, открытое состояние `details` после взаимодействия (проверяется глазами), поведение при 20+ значениях метки; **R5.5** (прокрутка и `position: sticky` при 390 px) владеющего теста не имеет: `rg "sticky" web/src/widgets/otel-coverage` находит только само правило в стилях компонента (`OtelCoverage.vue:282,337`) и ни одного утверждения в `OtelCoverage.test.ts` — её держит человек глазами.
+
+**R6.6** держится общим хуком: повтор каждые 30 000 мс, пауза на скрытой вкладке и возобновление утверждены для того же `usePolling` в `web/src/shared/lib/useRangeQuery.test.ts:181-250`; собственного теста у `polling.stop()` нет: `rg "stop\(\)"` не находит его ни в `web/src/widgets/otel-coverage/OtelCoverage.test.ts`, ни в `web/src/shared/lib/useRangeQuery.test.ts`, а тестового файла `usePolling.test.ts` в `shared/lib` нет. Это объявленный долг, а не покрытие.
+
+**R5.6 и R6.5, наоборот, покрыты существующими тестами** (см. две строки таблицы выше): `ObservabilityPage.test.ts:454-468` держит порядок панелей, `OtelCoverage.test.ts:515-540` — ровно один перезапрос по смене периода. Эта спека их не переписывает: меняется строка запроса и число колонок, а не порядок панелей и не правило перезапроса, поэтому оба обязаны остаться зелёными, и `rg` здесь не нужен — тест уже есть.
+
+**Пустая ветка `title` (R3.2)** и **пустая ветка строки `missingLabel` (R1.6)** отсутствием атрибута/строки в разметке не утверждаются ни одним тестом: каталог в виджете модульный, `runtimeLabels` непуст всегда, и в это состояние компонент не поставить. Модель доказывает только данные (`answer.test.ts`, `runtimeLabels: []`); правило остаётся требованием без владеющего ассерта — это долг, названный здесь, а не покрытие.
 
 ## Риски и что их держит
 
