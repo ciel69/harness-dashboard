@@ -31,11 +31,11 @@
  *
  * The mark is one `--type-title-size` (20 px) square, and that size is a
  * measurement rather than a preference: the drawing's ink is 21 of 32 units
- * tall, so a 20 px box carries 13.1 px of ink that starts 0.94 px above the
- * box's bottom edge - and Segoe UI's cap height at 20 px is 14.0 px. With
- * `align-items: baseline` (a replaced element's baseline is its bottom edge)
- * the mark's lowest stroke lands on the text's baseline and its highest lands
- * on the cap line: mark and wordmarks share one optical height, no nudge.
+ * tall, so a 20 px box carries 13.1 px of ink against a 14.0 px cap height in
+ * Segoe UI at 20 px. That is the size at which the mark and the capitals are
+ * the same optical height. The box, though, is not the ink: 5.5 of its units
+ * are empty under the lowest stroke, and the `transform` on `.brand-mark` below
+ * is what puts the ink - rather than the box - on the baseline.
  *
  * The gap is one spacing step. It does not shrink: `flex: none` on the mark
  * keeps it whole while a long page name ellipsises instead. */
@@ -50,13 +50,13 @@
   flex: none;
   width: var(--type-title-size);
   height: var(--type-title-size);
-  /* The drawing keeps 5.5 of its 32 units empty under its lowest stroke (the
-   * tip of a round cap), so a box aligned on the baseline leaves its ink 3.4 px
-   * in the air. Dropping the mark by exactly that share of its own height puts
-   * the **ink** - not the box - on the text's baseline. Measured in the browser
-   * at 20 px: the lowest stroke then sits on the baseline and the highest lands
-   * 0.9 px under the cap line, so the mark and the capitals share one band
-   * instead of the mark floating above it. */
+  /* `align-items: baseline` puts the **box's** bottom edge on the text's
+   * baseline, and the drawing keeps 5.5 of its 32 units empty under its lowest
+   * stroke (the tip of a round cap) - so the ink would sit 3.4 px in the air.
+   * Dropping the mark by exactly that share of its own height puts the ink on
+   * the baseline instead. Measured in the browser at 20 px: the lowest stroke
+   * then sits on the baseline and the highest lands 0.9 px under the cap line,
+   * so the mark and the capitals share one band. */
   transform: translateY(calc(5.5 / 32 * 100%));
 }
 .brand-mark__ink { stroke: currentColor; }

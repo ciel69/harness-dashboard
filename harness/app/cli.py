@@ -61,10 +61,15 @@ PATH_GROUPS = ("pricing", "reconcile", "kiro", "agents", "stall", "kiro-section"
 #
 # The three icon routes are the page's brand assets: the shell's `<link
 # rel="icon">` names them, and the table is the only way a file reaches the
-# browser here. They live under `web/public/` - the directory a Vite *page*
-# build would copy by itself, kept spelled out because this build is a library
-# and copies nothing. A missing icon is an honest 404: unlike `/app.js` it is
-# not a build step, the page still works.
+# browser here. They are served from `web/public/`, where they are committed -
+# not from `dist/`. The client is a library build, and Vite's default
+# `copyPublicDir` would copy that directory into `dist/` as well, giving every
+# icon a second home: a copy `dist/build.json` does not list and `build_status`
+# never compares, so it could go stale without anything noticing.
+# `web/vite.config.ts` turns that copy off (`copyPublicDir: false`), which
+# leaves one home per icon - the source file, served before the first build and
+# after every one. A missing icon is an honest 404: unlike `/app.js` it is not a
+# build step, and the page still works without it.
 STATIC_FILES = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/favicon.svg": (os.path.join("web", "public", "favicon.svg"), "image/svg+xml"),
