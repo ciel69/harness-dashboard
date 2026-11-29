@@ -164,7 +164,7 @@ header.obs__head
 | кнопка | `obs.console.run` («Выполнить»), в полёте — `obs.console.running` («Выполняю…») | `data-console-run` |
 | ответ «мгновенно» | таблица «метки · значение» (`obs.console.colLabels`, `obs.console.colValue`), метки — mono, переносятся внутри клетки | `data-console-table` |
 | ответ «за окно» | `BaseChart` — одна линия на ряд | `data-console-chart` |
-| отказ | `EmptyState kind="unavailable"` с `obs.console.refused` («запрос отклонён») и дословным текстом производителя; пустое тело — `obs.console.refusedBare` с кодом | `data-console-refusal` |
+| отказ (под полем) | `EmptyState kind="unavailable"` с `obs.console.refused` («запрос отклонён») и дословным текстом производителя; пустое тело — `obs.console.refusedBare` с кодом | `data-console-refusal` |
 | пусто | `obs.console.emptyInstant` («запрос ничего не выбрал в это мгновение») либо `obs.console.emptyRange` («за окно {window} запрос не выбрал ни одного ряда») | — |
 | стек мёртв | `obs.console.unavailable` («метрики недоступны: стек не отвечает») | — |
 | подпись | `obs.console.captionInstant` («мгновенный срез {at} · рядов: {rows}») либо `obs.console.captionRange` («за окно {window} · шаг {step} с · рядов: {rows}») | `data-console-caption` |
@@ -238,7 +238,7 @@ header.obs__head
 | сессии | `sessionsQuery(map, "agent"|"model"|"runtime", step)` | R11.1, R11.4 |
 | список сессий | новый `sum by (session_id)(increase(sessionCount[step]))` в `entities/otel/model/queries.ts` | R12.5 |
 | покрытие | `OtelCoverage` → `coverage.ts` | R12.4 |
-| консоль | `otelQueryOutcome` (`shared/api/otel-client.ts`) → `/api/otel/query?query=` (мгновенно) или `/api/otel/query_range?query=&start=&end=&step=` (за окно); отказ (`4xx`/`3xx`) приходит значением, **любой `5xx`** — исключением `OtelUnavailableError` (`otel-client.ts:151-157`, правка 29.11.2026) | R12.2 |
+| консоль | `otelQueryOutcome` (`shared/api/otel-client.ts`) → `/api/otel/query?query=` (мгновенно) или `/api/otel/query_range?query=&start=&end=&step=` (за окно); отказ (`4xx`/`3xx`, а также `2xx` с телом `status: "error"`) приходит значением, **любой `5xx`** — исключением `OtelUnavailableError` (`otel-client.ts:151-157`, правка 29.11.2026) | R12.2 |
 | токены по типам | `tokensByTypeQuery(map)` → `sum by (type) (claude_code_token_usage_tokens_total)` | R12.2 |
 | Grafana | `useGrafanaBase()` → `/api/otel/config` → `grafanaBase` (одна дверь, Tempo) | R12.2 |
 
