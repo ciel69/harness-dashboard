@@ -37,7 +37,10 @@
       <section class="panel money-hero" :data-status="heroStatus" data-hero>
         <p class="money-hero__caption">{{ t("money.heroLabel") }}</p>
         <div class="money-hero__figure mono">
-          {{ heroValue }}<span v-if="heroMeasured" class="unit">{{ t("unit.rub") }}</span>
+          <span class="money-hero__number">{{ heroValue }}</span><span
+            v-if="heroMeasured"
+            class="unit"
+          >{{ t("unit.rub") }}</span>
         </div>
         <p v-if="heroCohout !== null" class="money-hero__cohout" :title="heroCohoutTitle">
           {{ heroCohout }}
@@ -93,7 +96,10 @@
           <Chip v-if="card.statusLabel !== null" :status="card.status">{{ card.statusLabel }}</Chip>
         </header>
         <div class="kpi-card__value mono" :title="card.valueTitle">
-          {{ card.value }}<span v-if="card.unit !== null" class="unit">{{ card.unit }}</span>
+          <span class="kpi-card__number">{{ card.value }}</span><span
+            v-if="card.unit !== null"
+            class="unit"
+          >{{ card.unit }}</span>
         </div>
         <p class="kpi-card__sub">{{ card.sub }}</p>
         <BlockError v-if="card.failure !== null" :code="card.failure">
@@ -858,7 +864,14 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
 
 /* One figure, the only one of this size on the page. The unit rides the
    baseline at a third of the size: it is a label on the number, not a word. */
+/* The figure is a row of two boxes, not one run of text: a gap between flex
+   items is layout, so nothing can collapse it. As inline text the unit's
+   `margin-left` collapsed against the number and printed `38 209,03₽` as one
+   token (measured: unit box starting exactly on the figure's right edge). */
 .money-hero__figure {
+  display: flex;
+  align-items: baseline;
+  gap: 0.12em;
   color: var(--ink);
   font-size: var(--type-display-size);
   font-weight: 600;
@@ -867,16 +880,16 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
   margin-top: var(--space-1);
 }
 
-/* The unit is a label on the number, not a word in it: a third of the figure's
-   size on the same baseline, and far enough away that the digits never touch
-   the sign (0.10 em: the space a grouped number already has between groups). */
+/* The unit belongs to the figure, not to the page: a third of its size, on the
+   same baseline, in the muted ink so the digits still lead. `align-items:
+   baseline` is what puts it *on* the number's baseline instead of floating
+   above it. */
 .money-hero__figure .unit {
   color: var(--muted);
-  font-size: 0.42em;
+  font-size: 0.36em;
   font-weight: 400;
   letter-spacing: 0;
-  vertical-align: baseline;
-  margin-left: 0.1em;
+  line-height: 1;
 }
 
 /* The one coverage sentence under the figure: muted, never louder than the
@@ -1015,9 +1028,14 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
   overflow: hidden;
 }
 
-/* 32 px, the large figure of the type scale: the card is a fact, the hero is
-   the headline, and the two sizes say which is which without a loud colour. */
+/* The figure and its unit are two boxes in a row, for the same reason as the
+   hero: an inline unit's gap collapses and `109,3мин` reads as one word.
+   `align-items: baseline` keeps «мин» and «%» on the number's baseline, where
+   the type scale puts them, instead of letting them sit as a separate line. */
 .kpi-card__value {
+  display: flex;
+  align-items: baseline;
+  gap: 0.18em;
   color: var(--ink);
   font-size: var(--type-figure-lg-size);
   font-weight: 600;
@@ -1028,11 +1046,11 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
 
 .kpi-card__value .unit {
   color: var(--muted);
-  font-size: 0.45em;
+  font-size: 0.38em;
   font-weight: 400;
   letter-spacing: 0;
-  margin-left: 0.28em;
-  vertical-align: baseline;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .kpi-card__sub {
@@ -1097,6 +1115,13 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
 .overview__chart > .panel {
   margin: 0;
 }
+
+/* A panel with no chart shrinks to its notice. The height is not the page's to
+ * remove - `BaseChart` owns its own box and drops it as soon as it has no
+ * chart (`empty`/`unavailable`/`loading`) - so the page only sets the width it
+ * wants and lets the notice size itself. The collapse is a one-frame layout
+ * change on a state the reader did not cause, so it is not animated: a height
+ * tween here would be motion for its own sake. */
 
 /* Section 5 is 220 px, section 6 is 200 px (design.md); the efficiency panel
    keeps the BaseChart default of 260 px the design names for it.

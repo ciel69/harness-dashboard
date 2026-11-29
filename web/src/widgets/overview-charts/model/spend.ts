@@ -251,13 +251,20 @@ export function toSpendOption(
         return day === undefined ? "" : tipOf(day);
       },
     },
+    // Legend in its own band above the plot (see `merged-fix.ts`): the default
+    // vertical centring puts the labels on the x-axis row, over the dates.
+    // Wrapping is on, so a long label list takes a second band row rather than
+    // running past the panel edge at 390 px.
     legend: {
       data: stacked.map((entry) => entry.name),
+      top: 0,
+      left: 0,
+      itemGap: 12,
       textStyle: { color: AXIS_COLOR, fontSize: 11 },
       itemWidth: 9,
       itemHeight: 9,
     },
-    grid: { left: 52, right: 16, top: 30, bottom: 24 },
+    grid: { left: 52, right: 16, top: 48, bottom: 24 },
     xAxis: {
       type: "category",
       data: dates,

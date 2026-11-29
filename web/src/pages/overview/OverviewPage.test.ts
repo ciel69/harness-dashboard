@@ -358,6 +358,42 @@ describe("the golden page, from block frames", () => {
     expect(wrapper.findAll('[data-widget="efficiency"] .eff-stat .v')[3].text()).toBe("\u2248 3,00\u00a0\u20bd");
   });
 
+  it("gives a figure and its unit two boxes, so no gap can collapse", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    // As one run of inline text the unit's margin collapsed and the page read
+    // "38 209,03₽" as a single token. The number and the unit are now siblings
+    // in a flex row: the gap between them is layout, not decoration.
+    const hero = wrapper.find("[data-hero]");
+    const heroNumber = hero.find(".money-hero__number");
+    const heroUnit = hero.find(".money-hero__figure .unit");
+    expect(heroNumber.text()).toContain("862,48");
+    expect(heroUnit.text()).toBe("\u20bd");
+    expect(heroNumber.element.nextElementSibling).toBe(heroUnit.element);
+
+    // The same shape on every card that carries a unit.
+    for (const name of ["work", "fix"]) {
+      const card = wrapper.find(`[data-kpi="${name}"]`);
+      const number = card.find(".kpi-card__number");
+      const unit = card.find(".kpi-card__value .unit");
+      expect(number.exists()).toBe(true);
+      expect(unit.exists()).toBe(true);
+      expect(number.element.nextElementSibling).toBe(unit.element);
+    }
+  });
+
+  it("lets a panel shrink to its notice when it has no chart", async () => {
+    // The trend block is absent, so the efficiency panel has no series.
+    wrapper = await mountPage(golden as unknown as Board, ["overview.trend"]);
+
+    const chart = wrapper.find('[data-widget="efficiency"] .chart');
+    // `BaseChart` marks its own root and drops the chart's height: a panel that
+    // kept 260 px around one sentence pushed every panel below it down.
+    expect(chart.attributes("data-chart-empty")).toBe("empty");
+    expect(chart.attributes("style")).toContain("height: auto");
+    expect(chart.attributes("style")).not.toContain("var(--chart-height");
+  });
+
   it("says a chart's source is unavailable when its block answered with an error", async () => {
     wrapper = await mountPage(golden as unknown as Board);
     const store = useAppState();

@@ -390,13 +390,18 @@ export function toTrendOption(
         return tipOf(date, point, fact);
       },
     },
+    // Legend in its own band above the plot (see `merged-fix.ts`): the default
+    // vertical centring drops the version labels onto the x-axis row.
     legend: {
       data: reading.segments.map((segment) => segment.version),
+      top: 0,
+      left: 0,
+      itemGap: 14,
       textStyle: { color: AXIS_COLOR, fontSize: 11 },
       itemWidth: 14,
       itemHeight: 2,
     },
-    grid: { left: 42, right: 16, top: 30, bottom: 24 },
+    grid: { left: 42, right: 16, top: 44, bottom: 24 },
     xAxis: {
       type: "category",
       data: [...axis],
