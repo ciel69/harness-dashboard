@@ -167,7 +167,7 @@
       <p class="money-spec-total__why" data-spec-total-why>{{ t("money.specTotalWhySmaller") }}</p>
       <div class="money-spec-total__parts">
         <div
-          v-for="part in specTotalParts"
+          v-for="part in specTotalRows"
           :key="part.name"
           class="money-spec-total__part"
           :class="{ 'is-total': part.name === 'total' }"
@@ -406,15 +406,14 @@ const spendByProject = computed(
 );
 
 /**
- * "Только спеки": `summary.specBudget` as three parts and their total -
- * the spec tasks, the conductor and the sum (design.md "Секция 3"). The credit
- * estimate left this group for the KPI band (R7.4), so three parts remain, and
- * they are three columns in one row rather than a KPI grid: this surface is
- * secondary and must not read as a second band of cards.
+ * "Только спеки": `summary.specBudget` as the addends of one total - the spec
+ * tasks, the credit estimate when the payload states one, the conductor - and
+ * the sum (design.md "Секция 3"). The raw credit count keeps its own unit in the
+ * KPI band (R7.4); this row carries only the rubles the total was summed from,
+ * because a total whose addends cannot all be seen cannot be sized.
  *
  * `null` until `budget.summary` arrives, so the section is absent rather than a
- * row of invented zeros; inside it a part the payload calls unknown prints the
- * dash, and an incomplete total keeps its `≈` and says so in the header.
+ * row of invented zeros; a part the payload leaves unknown prints the dash.
  */
 interface SpecTotalPart {
   name: "tasks" | "credits" | "conductor" | "total";
@@ -429,30 +428,63 @@ interface SpecTotalPart {
 const specTotalView = computed(() => specBudgetView(carried("budget.summary", "specBudget")));
 
 /**
- * Whether the section is drawn at all: its own block, nothing else.
+ * The addends the payload actually carries, in the order it sums them.
  *
- * The row is the sum the payload states, part by part: the spec tasks, the
- * credit estimate **in rubles** (the payload already converted it and added it
- * to `totalRub`), the conductor, then the total. The credit addend is shown
- * because it is inside the total: a reader who sees a total and only two of its
- * three addends cannot size the rest. The raw credit count keeps its own unit in
- * the band above; this part is the ruble figure the total was summed from.
+ * The credit part is left out when `tasksCreditsRub` is `null`: the server keeps
+ * "no Kiro work" as `null` (never `0`) and adds nothing to the total for it
+ * (`harness/views/spec_budget.py`), so a dash labelled "not measured" would
+ * invent an unknown addend where there is none - and it would sit beside a total
+ * that calls itself complete. Nothing printed, nothing claimed.
  */
-const specTotalCards = computed<SpecTotalPart[] | null>(() =>
-  arrived("budget.summary")
-    ? [
-        { name: "tasks", label: t("money.specTasks"), ...specTotalValue(specTotalView.value.tasksRub, false) },
-        { name: "credits", label: t("money.specTotal.creditsRub"), ...specTotalValue(specTotalView.value.creditsRub, false) },
-        { name: "conductor", label: t("money.specTotal.conductor"), ...specTotalValue(specTotalView.value.conductorRub, false) },
-        {
-          name: "total",
-          label: t("money.specTotal.total"),
-          ...specTotalValue(specTotalView.value.totalRub, !specTotalView.value.complete),
-          note: t("money.specTotalIncludes"),
-        },
-      ]
-    : null,
+const specTotalParts = computed<SpecTotalPart[]>(() => {
+  const view = specTotalView.value;
+  const parts: SpecTotalPart[] = [
+    { name: "tasks", label: t("money.specTasks"), ...specTotalValue(view.tasksRub, false) },
+  ];
+  if (view.creditsRub !== null) {
+    parts.push({
+      name: "credits",
+      label: t("money.specTotal.credits"),
+      ...specTotalValue(view.creditsRub, false),
+    });
+  }
+  parts.push({
+    name: "conductor",
+    label: t("money.specTotal.conductor"),
+    ...specTotalValue(view.conductorRub, false),
+  });
+  return parts;
+});
+
+/**
+ * Whether the row may call itself complete.
+ *
+ * Both sides decide: the payload's `totalComplete` (a running or partially
+ * measured conductor keeps a known figure while the sum is still a lower bound)
+ * **and** the printed row - no dash may sit under a "every part is known". The
+ * payload's flag alone is not enough, because it calls a total complete while
+ * its credit part is absent.
+ */
+const specTotalComplete = computed(
+  () => specTotalView.value.complete && specTotalParts.value.every((part) => part.unit !== null),
 );
+
+/** Whether the section is drawn at all: its own block, nothing else. */
+const specTotalCards = computed<SpecTotalPart[] | null>(() => {
+  if (!arrived("budget.summary")) return null;
+  const hasCredits = specTotalParts.value.some((part) => part.name === "credits");
+  return [
+    ...specTotalParts.value,
+    {
+      name: "total",
+      label: t("money.specTotal.total"),
+      ...specTotalValue(specTotalView.value.totalRub, !specTotalComplete.value),
+      // The composition sentence follows the row: it names the credit estimate
+      // only when that addend is printed.
+      note: t(hasCredits ? "money.specTotalIncludes" : "money.specTotalIncludesNoCredits"),
+    },
+  ];
+});
 
 /** One part's figure: the dash, or the number with its ruble sign and `≈`. */
 function specTotalValue(
@@ -466,13 +498,14 @@ function specTotalValue(
   };
 }
 
-const specTotalParts = computed(() => specTotalCards.value ?? []);
-const specTotalComplete = computed(() => specTotalView.value.complete);
 /** A block that answered with an error frame, while the section itself is absent. */
 const specTotalFailure = computed(() => board.blockError("budget.summary")?.code ?? null);
 /** The panel's own heading, shortened from `money.specTotalCaption`: the value
- *  of the key still names all three parts, and the panel says only its name. */
+ *  of the key still names the parts, and the panel says only its name. */
 const specTotalTitle = computed(() => t("money.specTotalShort"));
+
+/** The row as it is printed: the addends that exist plus the total. */
+const specTotalRows = computed(() => specTotalCards.value ?? []);
 
 /** The task rows: `tasks.rows` carries the document's top-level `ledger`. */
 const ledgerRows = computed<unknown[]>(() =>
@@ -518,11 +551,25 @@ const heroOpen = ref(false);
 const taskRub = computed(() => asNumber(cost.value["totalRub"]));
 const unlinkedRub = computed(() => asNumber(overhead.value["totalRub"]));
 
-const measuredTotal = computed<number | null>(() => {
+/**
+ * The base of the unlinked share: the task bill plus the unlinked part - the sum
+ * the fraction is actually over. It is not the hero figure (that one is the
+ * providers' counter total), so the sentence prints it; with either addend
+ * unknown the fraction would collapse to 100 %, which is not a measurement, and
+ * the share is left out instead.
+ */
+const shareBase = computed<number | null>(() => {
   const task = taskRub.value;
   const unlinked = unlinkedRub.value;
-  if (task === null && unlinked === null) return null;
-  return (task ?? 0) + (unlinked ?? 0);
+  return task !== null && unlinked !== null ? task + unlinked : null;
+});
+
+const sharePct = computed<string | null>(() => {
+  const base = shareBase.value;
+  const unlinked = unlinkedRub.value;
+  return base !== null && base > 0 && unlinked !== null
+    ? `${num((100 * unlinked) / base, 1)}%`
+    : null;
 });
 
 /** Priced overhead sessions over all measured ones, as the disclosure spells it. */
@@ -531,15 +578,6 @@ const sessionsText = computed(() => {
   const covered = asNumber(overhead.value["coveredSessions"]) ?? 0;
   const measured = total - covered;
   return measured > 0 ? `${int(asNumber(overhead.value["pricedSessions"]))}/${int(measured)}` : DASH;
-});
-
-/** The share is computed from the two numbers printed beside it. */
-const sharePct = computed(() => {
-  const total = measuredTotal.value;
-  const unlinked = unlinkedRub.value;
-  return total !== null && total > 0 && unlinked !== null
-    ? `${num((100 * unlinked) / total, 1)}%`
-    : DASH;
 });
 
 /**
@@ -759,13 +797,22 @@ const heroDetailRows = computed<string[]>(() => {
 
   const unlinked = unlinkedRub.value;
   if (unlinked !== null) {
+    const share = sharePct.value;
+    const base = shareBase.value;
     details.push(
-      t("money.heroOverhead", {
-        label: t("money.unlinked"),
-        value: money(unlinked),
-        sessions: sessionsText.value,
-        share: sharePct.value,
-      }),
+      share !== null && base !== null
+        ? t("money.heroOverheadBase", {
+            label: t("money.unlinked"),
+            value: money(unlinked),
+            sessions: sessionsText.value,
+            share,
+            base: money(base),
+          })
+        : t("money.heroOverheadNoShare", {
+            label: t("money.unlinked"),
+            value: money(unlinked),
+            sessions: sessionsText.value,
+          }),
     );
   }
 
@@ -805,9 +852,16 @@ function providerRowText(
   counted: boolean,
   row: Record<string, unknown>,
 ): string {
-  const scope = t(counted ? "money.providerScopeCounter" : "money.providerScopeSessions", {
-    currency: String(row["currency"] ?? DASH),
-  });
+  const currency = String(row["currency"] ?? DASH);
+  // Both readings say what the printed figure is denominated in: the counter is
+  // already rubles, the sessions are converted from their own currency - and a
+  // session bill that was recorded in rubles says so instead of "converted from
+  // RUB".
+  const scope = counted
+    ? t("money.providerScopeCounter")
+    : currency === "RUB"
+      ? t("money.providerScopeSessionsRub")
+      : t("money.providerScopeSessions", { currency });
   return `${providerName(provider)}: ${money(amount)} \u00b7 ${scope}`;
 }
 
@@ -1189,10 +1243,22 @@ const specsTitleText = computed(() => t("money.specsTitle"));
 const specsEmptyText = computed(() => t("money.specsEmpty"));
 /** A block that answered with an error frame says so under the panel title. */
 const specsFailure = computed(() => board.blockError("projects.list")?.code ?? null);
-const specsCountText = computed(() => {
-  const tasks = specRows.value.reduce((sum, row) => sum + (row.tasks ?? 0), 0);
-  return t("money.specsCount", { tasks: int(tasks), specs: int(specRows.value.length) });
+
+/**
+ * The task count over all specs: a spec that does not say how many tasks it has
+ * makes the sum unknown, and the sentence prints the dash - a missing count
+ * silently summed as zero would understate the total and look measured.
+ */
+const specsTasksTotal = computed<number | null>(() => {
+  const counts = specRows.value.map((row) => row.tasks);
+  return counts.length > 0 && counts.every((count) => count !== null)
+    ? counts.reduce<number>((sum, count) => sum + (count as number), 0)
+    : null;
 });
+
+const specsCountText = computed(() =>
+  t("money.specsCount", { tasks: int(specsTasksTotal.value), specs: int(specRows.value.length) }),
+);
 /** The average over the specs that have a price; the rest are named, not zeroed. */
 const specsNoteText = computed(() => {
   const priced = specRows.value.filter((row) => row.costRub !== null);

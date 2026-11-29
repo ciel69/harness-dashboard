@@ -213,14 +213,42 @@ describe("the golden board, from block frames", () => {
     // estimate and the reconciliation line, byte for byte.
     const detail = wrapper.find("[data-hero-detail]");
     expect(detail.exists()).toBe(true);
+    // The unlinked part, with the base of its share and the sessions it covers.
+    // With no task bill the share has no honest denominator, so it is not printed
+    // (the old page said "100,0% of the whole bill" beside a figure of another sum).
     expect(detail.text()).toContain("not linked to tasks 1,50\u00a0\u20bd");
-    expect(detail.text()).toContain("100,0% of the whole bill");
     expect(detail.text()).toContain("sessions 1/2");
+    expect(detail.text()).toContain("not linked to tasks 1,50\u00a0\u20bd \u00b7 sessions 1/2");
+    expect(detail.text()).not.toContain("100,0%");
     expect(detail.text()).toContain("Kiro \u2248 7,31\u00a0\u20bd");
     // R7.7: one row per provider, each saying how its figure was arrived at.
     expect(detail.text()).toContain("DeepSeek: 254,38\u00a0\u20bd");
     expect(detail.text()).toContain("PlusVibe: 412,60\u00a0\u20bd");
-    expect(detail.text()).toContain("the provider's current-month counter");
+    // Both readings say the printed figure is in rubles: the counter is already
+    // one, the sessions are converted from their own currency.
+    expect(detail.text()).toContain("the provider's current-month counter, in rubles");
+    expect(detail.text()).toContain(
+      "the sum of recorded sessions, converted to rubles from USD",
+    );
+
+    // A session bill recorded in rubles says that, instead of "converted from RUB".
+    const moneyBlock = (golden.summary as Board)["money"] as Board;
+    const rubBoard = mountMoney({
+      ...golden,
+      summary: {
+        ...(golden.summary as Board),
+        money: {
+          ...moneyBlock,
+          rows: [...(moneyBlock["rows"] as Board[]), { provider: "lmstudio", amountRub: 1, currency: "RUB" }],
+        },
+      },
+    });
+    await settle();
+    await rubBoard.find(".money-hero__detail").trigger("click");
+    await settle();
+    expect(rubBoard.find("[data-hero-detail]").text()).toContain(
+      "LM Studio: 1,00\u00a0\u20bd \u00b7 the sum of recorded sessions, in rubles",
+    );
     expect(wrapper.find("[data-money-recon]").text()).toBe(
       "confirmed by counters 862,48\u00a0\u20bd \u00b7 estimate: no data \u00b7 no counter: DeepSeek",
     );
@@ -431,6 +459,43 @@ describe("the acceptance negatives", () => {
     expect(panel.find('[data-block-error="ledger_failed"]').exists()).toBe(true);
   });
 
+  it("prints the base of the unlinked share, and drops the share when the base collapses", async () => {
+    const summary = golden.summary as Board;
+    const wrapper = mountMoney({
+      ...golden,
+      summary: {
+        ...summary,
+        cost: { ...(summary.cost as Board), totalRub: 100 },
+        overhead: { ...(summary.overhead as Board), totalRub: 25 },
+      },
+    });
+    await settle();
+    await wrapper.find(".money-hero__detail").trigger("click");
+    await settle();
+
+    // 25 of 100 + 25 is 20 % - and the sentence names that 125, because it is
+    // neither the hero figure nor any other number on the page.
+    expect(wrapper.find("[data-hero-detail]").text()).toContain(
+      "not linked to tasks 25,00\u00a0\u20bd \u00b7 20,0% of the tasks-plus-unlinked bill (125,00\u00a0\u20bd) \u00b7 sessions 1/2",
+    );
+  });
+
+  it("prints the specs task count as unknown when one spec hides its own", async () => {
+    const summary = golden.summary as Board;
+    const specs = (summary.specs as Board[]).map((spec, index) =>
+      index === 0 ? { ...spec, tasks: null } : spec,
+    );
+    const wrapper = mountMoney({ ...golden, summary: { ...summary, specs } });
+    await settle();
+
+    // An unknown count is not a smaller count: the sentence prints the dash.
+    expect(wrapper.find("[data-specs-count]").text()).toBe("\u2014 task(s) in 1 spec(s)");
+
+    const known = mountMoney(golden);
+    await settle();
+    expect(known.find("[data-specs-count]").text()).toBe("6 task(s) in 1 spec(s)");
+  });
+
   it("explains a dash in the hero and an error frame beside it", async () => {
     const wrapper = mountMoney(golden, ["overview.money"]);
     await settle();
@@ -543,19 +608,74 @@ describe("the acceptance negatives", () => {
     await settle();
     expect(full.findAll("[data-spec-total-part]")).toHaveLength(4);
     expect(full.find('[data-spec-total-part="credits"]').find(".money-spec-total__label").text()).toBe(
-      "Credits, in rubles",
+      "Credits (estimate)",
     );
     expect(full.find('[data-spec-total-part="credits"] .money-spec-total__value').text()).toBe("1,00\u20bd");
     expect(full.find('[data-spec-total-part="total"] .money-spec-total__value').text()).toBe("6,00\u20bd");
     // The honest caption: what the total includes, without a completeness claim.
     expect(full.find('[data-spec-total-part="total"] .money-spec-total__note').text()).toBe(
-      "Includes spec tasks, credits in rubles and the conductor.",
+      "Includes spec tasks, the credit estimate and the conductor.",
     );
     const addends = ["tasks", "credits", "conductor"].map((name) =>
       full.find(`[data-spec-total-part="${name}"] .money-spec-total__value`).text(),
     );
     expect(addends).toEqual(["3,00\u20bd", "1,00\u20bd", "2,00\u20bd"]);
     expect(mountMoney(golden, ["budget.summary"]).find("[data-spec-total]").exists()).toBe(false);
+  });
+
+  it("prints no credit addend when the payload has none, and keeps the row's claims consistent", async () => {
+    // The ordinary provider-only spec: the server keeps "no Kiro work" as
+    // `null` - never `0` - and adds nothing for it, while the row is complete.
+    // A dash with "not measured" beside a total that calls every part known is
+    // the contradiction this case forbids.
+    const base = (golden.summary as Board)["specBudget"] as Board;
+    const item = { ...((base["items"] as Board[])[0]), tasksRub: 20, tasksCreditsRub: null, conductorRub: 0, totalRub: 20, totalComplete: true };
+    const wrapper = mountMoney({
+      ...golden,
+      summary: {
+        ...(golden.summary as Board),
+        specBudget: {
+          items: [item],
+          totals: { tasksRub: 20, tasksCreditsRub: null, conductorRub: 0, totalRub: 20 },
+        },
+      },
+    });
+    await settle();
+
+    // Three parts: the missing addend is not printed at all - no dash, no "not
+    // measured", and no "≈" on a total whose every printed part is known.
+    const panel = wrapper.find("[data-spec-total]");
+    expect(wrapper.find('[data-spec-total-part="credits"]').exists()).toBe(false);
+    expect(wrapper.findAll("[data-spec-total-part]")).toHaveLength(3);
+    expect(panel.find('[data-spec-total-part="total"] .money-spec-total__value').text()).toBe("20,00\u20bd");
+    expect(panel.find(".money-spec-total__meta").text()).toBe("every part of the total is known");
+    expect(panel.find('[data-spec-total-part="total"] .money-spec-total__note').text()).toBe(
+      "Includes spec tasks and the conductor.",
+    );
+    expect(panel.text()).not.toContain("Credits");
+    expect(panel.text()).not.toContain("\u2248");
+
+    // The same numbers with the payload's flag down: a running or partially
+    // measured conductor keeps a figure while the sum is still a lower bound, so
+    // the row keeps its `≈` and the caption says a part is not known. Printed
+    // numbers alone are not a complete total.
+    const running = mountMoney({
+      ...golden,
+      summary: {
+        ...(golden.summary as Board),
+        specBudget: {
+          items: [{ ...item, totalComplete: false }],
+          totals: { tasksRub: 20, tasksCreditsRub: null, conductorRub: 0, totalRub: 20 },
+        },
+      },
+    });
+    await settle();
+    expect(
+      running.find('[data-spec-total-part="total"] .money-spec-total__value').text(),
+    ).toBe("\u2248 20,00\u20bd");
+    expect(running.find("[data-spec-total] .money-spec-total__meta").text()).toBe(
+      "at least: a part is not known yet",
+    );
   });
 
   it("names the two task figures differently, so the page never prints one bare «tasks»", async () => {
