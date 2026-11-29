@@ -151,6 +151,23 @@ function nameOf(cell: ReturnType<typeof cellOf>): string {
   return cell.find(".otel-coverage__sr").text();
 }
 
+/**
+ * The fill strength a mark was *rendered* with: the `--strength` custom
+ * property the component writes into the mark's own `style` attribute.
+ *
+ * Read from the rendered attribute and not from `strengthOf`, so the assertion
+ * follows the number the browser is actually handed: a model that ramps and a
+ * template that drops the value would fail here even though the model's own
+ * test passed. `NaN` when the mark carries no value - every comparison below
+ * is false against it, so a missing property fails the case instead of passing
+ * it vacuously.
+ */
+function strengthShown(cell: ReturnType<typeof cellOf>): number {
+  const style = cell.find(".otel-coverage__mark").attributes("style") ?? "";
+  const match = /--strength:\s*(-?[0-9.]+)/.exec(style);
+  return match === null ? Number.NaN : Number(match[1]);
+}
+
 /** Lets the doubled query, the computeds and the render settle. */
 async function settle(): Promise<void> {
   await nextTick();
@@ -337,6 +354,37 @@ describe("OtelCoverage: the marks", () => {
 
     expect(cellOf(wrapper, FIELD, "opencode").find(".otel-coverage__count").text()).toBe("3");
     expect(cellOf(wrapper, FIELD, "codex").find(".otel-coverage__count").text()).toBe("1");
+
+    wrapper.unmount();
+  });
+
+  it("ramps a data mark's fill with its series count, above the quiet state and below opaque", async () => {
+    // 40 series for `opencode` (enough to reach the clamp), 1 for `codex` (the
+    // floor), none for `hermes` (the quiet state the floor must stay above).
+    // On live data every runtime carries a single series, so this ramp is
+    // invisible in the browser: the test is the only place it can be proven.
+    const many = Array.from({ length: 40 }, () => "opencode");
+    mockAnswers(() => vector([...many, "codex"]));
+    const wrapper = mountCoverage();
+    await settle();
+
+    const strongest = strengthShown(cellOf(wrapper, FIELD, "opencode"));
+    const weakest = strengthShown(cellOf(wrapper, FIELD, "codex"));
+    const quiet = strengthShown(cellOf(wrapper, FIELD, "hermes"));
+
+    // (1) More series reads stronger - strictly, not merely different.
+    expect(strongest).toBeGreaterThan(weakest);
+
+    // (2) The ceiling leaves the cell translucent: the count sits *inside* the
+    // fill in `--bg` ink, so a fully opaque mark would swallow the one place it
+    // prints. 0.96 is the documented maximum (`strengthOf`, design.md).
+    expect(strongest).toBeLessThanOrEqual(0.96);
+    expect(strongest).toBeLessThan(1);
+
+    // (3) The floor is above the quiet state's own strength: a cell with one
+    // series must never read like a cell with none.
+    expect(weakest).toBeGreaterThanOrEqual(0.6);
+    expect(weakest).toBeGreaterThan(quiet);
 
     wrapper.unmount();
   });
