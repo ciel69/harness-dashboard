@@ -62,7 +62,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
 
 ## Tasks
 
-- [ ] 1. Каркас страницы: секции, порядок, единая сетка
+- [x] 1. Каркас страницы: секции, порядок, единая сетка
   - Файлы: `web/src/pages/money/MoneyPage.vue` (шаблон и `<style scoped>`, строки `909-926`).
   - Что сделать: разложить страницу на шесть секций из `design.md` («Сетка страницы на 1440×900»): `.money__hero` (12), `.money__kpi-band` (4 × 3), `.money__spec-total` (12), `CostChart` (12), `.money__projects` (12), `.money__bottom` (7 + 5). Задать 12-колоночную сетку, gap 16 px. Класс `kpi-grid` становится `repeat(4, minmax(0, 1fr))` с двумя `@media` (`max-width: 1279px` → 2, `max-width: 639px` → 1); модификаторы `kpi-grid-3` и `kpi-grid-4` удаляются из CSS (`:924-925`) и из шаблона (`:72, 79, 90` — там остаётся `class="kpi-grid"`), `kpi-grid-hero` (`:926`) сохраняется. Содержимое секций на этом шаге не меняется — только обёртки, порядок и сетка. Ветка `v-if="pending"` с `data-money-pending` сохраняется без изменений.
   - Контракт: в `MoneyPage.vue` не остаётся ни одного `kpi-grid-3` / `kpi-grid-4`; порядок секций — ровно как в таблице; при 640–1279 px карточки идут 2 + 2, при < 640 px — по одной; хуки `data-money-hero`, `data-money-kpis`, `data-spec-total`, `data-spec-total-caption`, `data-projects-table`, `data-top-table`, `data-money-pending` на своих местах.
@@ -73,7 +73,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 7.3_
   - _Tests: mvp_
 
-- [ ] 2. Перенос `exactNum` → `int` в подписи провайдеров
+- [x] 2. Перенос `exactNum` → `int` в подписи провайдеров
   - Файлы: `web/src/entities/money/lib/provider-spend.ts:204` (и импорт `:8`), `web/src/entities/money/lib/provider-spend.test.ts:210-222`.
   - Что сделать: в строке `tokens: exactNum(figure(entry.tokens))` заменить `exactNum` на `int`; убрать `exactNum` из импорта `:8`, если иного использования в файле нет (`rg exactNum web/src/entities/money` — проверить до правки). Обновить ожидания `provider-spend.test.ts:210-222` под новый вывод: число токенов теперь группируется U+00A0, как все остальные числа страницы, а не U+2009. Строка `MoneyPage.vue:717` (`tokensTitle: exactNum(tokens)`) **не меняется** — `title` остаётся на замороженном `exactNum`.
   - Контракт: видимый текст токенов в подписях провайдеров — `int(...)`; `exactNum` не удаляется из `shared/lib` и не правится; правки `shared/lib/format.ts` и `format.test.ts` нет.
@@ -84,7 +84,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 7.4_
   - _Tests: mvp_
 
-- [ ] 3. Hero: одна цифра, подпись охвата, причина при `DASH`
+- [x] 3. Hero: одна цифра, подпись охвата, причина при `DASH`
   - Файлы: `web/src/pages/money/MoneyPage.vue` (секция `.money__hero`, функции hero в `<script setup>`: `heroLabelText`, `heroTasksLine`, `heroMissingLine`, `heroUpperLine`), `web/src/shared/i18n/legacy.ru.json`, `legacy.en.json` (значение одного ключа `money.heroLabel`).
   - Что сделать: собрать `section.panel.money-hero[data-money-hero]` из `design.md` («Секция 1 — hero»): `p.money-hero__caption` с `money.heroLabel`; `div.money-hero__figure.mono` с `moneyCell(confirmedRub)` и `span.unit` (`unit.rub`) в `--type-display`; `p.money-hero__cohout` с `money.heroTasks` — одна строка ≤ 80 знаков, без хвоста «может отличаться…», с «цена у N из M строк» по строкам ledger; `button.money-hero__detail` с `money.detailSummary` и `aria-expanded` (содержимое раскрытия делает задача 5, здесь кнопка и пустая область `div[data-hero-detail]`, скрытая). Строка «верхняя граница» не показывается, когда равна главной цифре (R4.3 родителя). Значение `money.heroLabel` в обоих каталогах — по D-7a: ru «Всего по данным провайдеров», en «Total across the providers' data»; вернуть решение — правка одного значения, остальное не меняется. Строка сверки `data-money-recon` остаётся под цифрой.
   - Контракт: при `confirmedRub === null` — `DASH` 48 px, чип `money.notMeasured` и подпись причины `money.heroMissing` с перечнем отсутствующих частей, ноль не печатается и число из соседнего блока не подставляется (R7.5); подпись охвата по ролям (`money.rolesCaption`, «Счёт задач по ролям») — отдельной фразой, знаменатели не согласуются числом (R7.2); `money.heroLabel` — единственное место, где живёт название охвата.
@@ -95,7 +95,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 7.1, 7.2, 7.5_
   - _Tests: mvp_
 
-- [ ] 4. График интервалов: `money.costEmpty`, `chart.unavailable`, кадр `error`
+- [x] 4. График интервалов: `money.costEmpty`, `chart.unavailable`, кадр `error`
   - Файлы: `web/src/widgets/money-charts/CostChart.vue` (`chartState`, `emptyText` на `:187, 234`, шаблон), `web/src/shared/i18n/legacy.ru.json`, `legacy.en.json` (два новых ключа), `web/src/widgets/money-charts/` (его собственный тест, если есть).
   - Что сделать: завести два ключа в **обоих** каталогах: `chart.unavailable` (**владелец: эта спека**; overview, harness и observability его только цитируют; ru «График недоступен», en «Chart unavailable» — взять существующую формулировку `BaseChart.vue:65`, если она уже есть в каталоге слайса, иначе эти значения), `money.costEmpty` (ru «Нет оценённых задач: costReported равен 0 везде, рисовать нечего», en «No priced task yet: costReported is 0 everywhere, so there is nothing to plot.»). `emptyText` читает `money.costEmpty` вместо `eff.noCost`; для кадра `error` на `overview.trend` или `overview.money` (`store.blockError(id)`) `chartState` становится `unavailable`, `BaseChart` получает `unavailable-text = t("chart.unavailable")`, а `BlockError[data-block-error]` с кодом стоит под заголовком панели. Подпись провайдеров остаётся: при кадре `error` — та же фраза «провайдер: не измерено» + `data-block-error`. `Segmented`-вид «Дни / Недели» (`.seg`, 24 px) и хуки `data-grain`, `data-widget="money-cost"`, `data-cost-caption`, `data-provider-block` сохраняются; ключи `chart.weekly` / `chart.daily` не меняются.
   - Контракт: `chart.unavailable` объявляется ровно в `legacy.ru.json` и `legacy.en.json` и нигде больше; `eff.noCost` не удаляется (его читает другой код — проверить `rg "eff.noCost" web/src`, удалять только при 0 других читателей); при нуле оценённых задач рисуется `.empty-state--empty`, а не пустая ось; одна оценённая задача — рисуется один столбик.
@@ -106,7 +106,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 8.1, 8.3_
   - _Tests: mvp_
 
-- [ ] 5. «Как считается»: раскрытие hero, строки провайдеров, метки словами
+- [x] 5. «Как считается»: раскрытие hero, строки провайдеров, метки словами
   - Файлы: `web/src/pages/money/MoneyPage.vue` (область `div.money-hero__detail[data-hero-detail]` и ее скрипт: `valuation`, `heroOverheadLine`, `heroUpperLine`, `noteText`), `web/src/shared/i18n/legacy.ru.json`, `legacy.en.json` (только значения существующих ключей подписей, где остались сырые метки).
   - Что сделать: наполнить раскрытие из `design.md` («Секция 1»): строки `summary.money.rows[]` по провайдерам — имя, слагаемое, «счётчик месяца» или «сумма записанных сессий» по строке (R7.7); в раскрытие переезжают «не привязано к задачам N ₽», «Kiro ≈ N ₽» (через `money.heroEstimate`, кредиты с единицей «кр.»), «верхняя граница» (только когда она отличается от главной цифры), `valuation.details`, текст `noteText` (бывший `data-money-note`), «Хранилище не видит …». Закрытое раскрытие — не в DOM (`v-if` по `aria-expanded`), анимации высоты нет. Служебные метки в подписях («ledger», «estimate», «unmarked, spec-run», «kiro-credits-and-bills») заменить словами интерфейсного языка в **обоих** каталогах; оговорки «может отличаться от трат там, где строка смешала валюты» (две на странице) остаются только в раскрытии. Хук раскрытия — `data-hero-detail`, **не** `data-provider-block` (он остаётся на подписи графика, `CostChart.vue:66`).
   - Контракт: сообщение о неполноте, которое меняет решение («часть спек без цены»), остаётся видимым **без** раскрытия (R8.3) — оно живёт в «Только спеки» (задача 7), здесь его не прячут; в `[data-money-hero]` до раскрытия нет слов «ledger», «estimate», «unmarked»; кредиты — только `num(…, 2)` + «кр.», никогда с «₽».
@@ -117,7 +117,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 7.7, 8.1, 8.2, 8.3_
   - _Tests: mvp_
 
-- [ ] 6. Полоса из четырёх карточек: роли и кредиты отдельно
+- [x] 6. Полоса из четырёх карточек: роли и кредиты отдельно
   - Файлы: `web/src/pages/money/MoneyPage.vue` (секция `.money__kpi-band`, `roleCards`, `data-roles-caption`, `data-money-kpis`), `web/src/entities/money` (только если `specBudgetView` отдаёт кредиты внутри `specTotalCards` — карточка «Кредиты (оценка)» из группы «Только спеки» переезжает сюда).
   - Что сделать: четыре карточки в одну линию, `data-kpi="work|gate-routine|gate-deep|credits"`: «Работа воркеров» `moneyCell(summary.cost.workRub)` + «₽» (`eff.legendWork` в подписи), «Рутинные гейты» (`eff.legendGate`), «Глубокие гейты» (`money.deepSub`), «Кредиты (оценка)» — `num(summary.credits.total, 2)` + `span.unit` `unit.credits` («кр.»), подпись `money.creditsNote` без числа («отдельная единица, с рублями не складываются»). Правило рядом с кредитами стоит всегда (R7.4); у `$` (баланс DeepSeek) своя подпись «$», с рублями не складывается. `data-status="neutral"` у всех четырёх; значения цифр в `--type-figure-lg`. Подпись `money.rolesCaption` («Счёт задач по ролям») — отдельной фразой над полосой. Слова «задачи» без охвата в карточках нет (R7.6: «задачи (ledger)» и «задачи спек» разведены).
   - Контракт: кредиты не проходят через `money()`/`moneyCell()`; в `[data-kpi="credits"]` нет «₽»; ни одна карточка полосы не печатает «задачи» голым словом; из группы «Только спеки» карточка кредитов уходит (задача 7 это видит).
@@ -128,7 +128,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 7.2, 7.3, 7.4, 7.6, 8.2_
   - _Tests: mvp_
 
-- [ ] 7. «Только спеки»: вторичная поверхность и строка «почему меньше»
+- [x] 7. «Только спеки»: вторичная поверхность и строка «почему меньше»
   - Файлы: `web/src/pages/money/MoneyPage.vue` (секция `.money__spec-total`, `specTotalCards`, `data-spec-total*`), `web/src/shared/i18n/legacy.ru.json`, `legacy.en.json` (два новых ключа).
   - Что сделать: собрать `section.panel.money-spec-total[data-spec-total]` из `design.md` («Секция 3»): `h2.panel__title` «Только спеки» (значение `money.specTotalCaption` в ключе не меняется, заголовок панели сокращается в разметке), `span.panel__meta` — `money.specTotalComplete` или `money.specTotalIncomplete`, `p.money-spec-total__why` с `money.specTotalWhySmaller` (одна строка, 24 px), три части в одну строку через 32 px: «Задачи спек» (`money.specTasks`) `moneyCell(summary.specBudget.tasksRub)`, «Кондуктор» (`money.specTotal.conductor`), «Итого» (`money.specTotal.total`) с «≈» при `!complete`. Ключи **в обоих каталогах**: `money.specTotalWhySmaller` ru «Меньше главной цифры: здесь только траты, привязанные к спекам — задачи спек, оценка кредитов, кондуктор.», en «Smaller than the main figure: only spend tied to specs — spec tasks, the credit estimate, the conductor.»; `money.specTasks` ru «Задачи спек», en «Spec tasks». Карточка кредитов из этой группы удалена (переехала в задачу 6). Хуки `data-spec-total`, `data-spec-total-part="tasks|conductor|total"`, `data-spec-total-caption` сохраняются.
   - Контракт: `Задачи спек` (`specBudget.tasksRub`, 2527,72 ₽) и «задачи» из hero-подписи (`summary.cost.totalRub`, 3432,59 ₽) — разные имена на одном экране (R7.6); `chart.unavailable` здесь не используется; секция не рисуется вовсе при `specTotalCards === null` (пустой рамки нет); при нескольких пропущенных частях неполнота видна без раскрытия (R8.3).
@@ -139,7 +139,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 7.1, 7.6, 8.3_
   - _Tests: mvp_
 
-- [ ] 8. Таблицы «Траты по проектам» и «Самые дорогие задачи»
+- [x] 8. Таблицы «Траты по проектам» и «Самые дорогие задачи»
   - Файлы: `web/src/pages/money/MoneyPage.vue` (секции `.money__projects`, `.money__bottom`, левая часть; `projectRows`, `topRows`).
   - Что сделать: «Траты по проектам» — на 12 колонок, 8 колонок таблицы (Проект 260 · Сессии 80 · Токены 110 · ₽ 110 · $ 90 · Руб 110 · Доля 90 · Сорт 80, `design.md` секции 5–6); «Самые дорогие задачи» — на 7 колонок (Задача 200 · Репо 140 · Итог 90 · Всего ₽ 100 · Работа 90 · Гейты 90) в `.money__bottom` слева, справа остаётся место под сводку спек (задача 9). Сырые подписи под таблицей проектов (`data-projects-alloc|residual|unknown`) остаются, пока они меняют чтение числа; оговорки о смешанных валютах переходят за «Как считается» (задача 5), здесь — только то, что меняет чтение. Токены в таблице проектов — `compactNum` (как сейчас); `title` с точным значением остаётся на `exactNum` (`MoneyPage.vue:717`, не трогать). Пустота — `.empty-cell`, не `EmptyState`, как в таблице состояний.
   - Контракт: заголовки колонок обеих таблиц и их хуки (`data-projects-table`, `data-projects-count`, `data-top-table`, `data-top-count`) сохраняются; счётчик «проектов 0» при нуле строк не печатается; `exactNum` не удаляется и не заменяется.
@@ -150,7 +150,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 9.1, 8.2_
   - _Tests: mvp_
 
-- [ ] 9. Сводка спек и ссылка вместо таблицы
+- [x] 9. Сводка спек и ссылка вместо таблицы
   - Файлы: `web/src/pages/money/MoneyPage.vue` (секция `.money__bottom`, правая панель «Стоимость по спекам»; `specRows`, `specsCountText`, `specsNoteText`; из шаблона удаляется `data-specs-table`), `web/src/pages/money/MoneyPage.test.ts`.
   - Что сделать: заменить таблицу семи колонок (спека/задач/слито/с ценой/потрачено/за слитую/токены) на сводку из `design.md` («Секции 5–6»): `p[data-specs-count]` с `money.specsCount` («задач 41 в 41 спеках»), средняя цена на спеку, кнопка-ссылка `a.btn` на `#/projects` с существующим ключом `overview.specsLink` («см. Проекты»), названием места назначения словами (R9.2). Читает `projects.list` → `summary.specs` (для счётчика). Таблица спек на `/money` не рисуется — её единственный дом `/projects/:repo` (`redesign-projects`, не эта спека); хук `data-specs-table` на `/money` не воссоздаётся, `data-specs-note` удаляется вместе с таблицей. Ссылка на `/projects` отделена от числа (отдельный элемент, не склейка «41см. Проекты»).
   - Контракт: `[data-specs-table]` на странице отсутствует; блок `projects.list` не заводится заново и не заменяется (`MONEY_BLOCKS` не меняется); при нуле строк ссылка на `/projects` остаётся.
@@ -161,7 +161,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 9.1, 9.2_
   - _Tests: mvp_
 
-- [ ] 10. Приёмка страницы: сплошной прогон, `pending`-состояние, чек-лист состояний
+- [x] 10. Приёмка страницы: сплошной прогон, `pending`-состояние, чек-лист состояний
   - Файлы: отчёт задачи; правки — только найденные расхождения в `web/src/pages/money/MoneyPage.vue` и `MoneyPage.test.ts`.
   - Что сделать: прогнать `npx vitest run` в `web/` целиком (страница читает `overview.money`, `budget.summary`, `projects.list` — форматтеры меняет `redesign-format`, подпись провайдеров — задача 2); пройти по таблице «Пустота и отказ по секциям» из `requirements.md` строкой на клетку и отметить, что видно; проверить строку «Страница целиком»: пока ни один блок страницы не пришёл (`store.has` пуст и `blockError` нулевой) — `data-money-pending` и `page.money.pending` («Читаем доску…»), ни одной секции; тот же `pending` — если у всех блоков кадр `error`; проверить, что новых id блоков нет, `data-status` берётся только из шести значений foundation, нет `kpi-grid-3`/`kpi-grid-4`.
   - Контракт: `MONEY_BLOCKS` не изменился (`meta.shell`, `overview.money`, `overview.trend`, `projects.list`, `money.by-project`, `tasks.rows`, `budget.summary`); ключи этой спеки — `chart.unavailable`, `money.costEmpty`, `money.specTotalWhySmaller`, `money.specTasks` — есть в обоих каталогах; `money.heroLabel` — один ключ, значение «Всего по данным провайдеров» (ru) / «Total across the providers' data» (en) в обоих каталогах; `exactNum` вызывается только на `MoneyPage.vue:717` (`title`).

@@ -8,7 +8,8 @@ Mode: строгая последовательность · Tests: mvp у ка�
   {"id": 0, "tasks": ["1", "2", "3"], "dependsOn": []},
   {"id": 1, "tasks": ["4"], "dependsOn": [0]},
   {"id": 2, "tasks": ["5", "6"], "dependsOn": [1]},
-  {"id": 3, "tasks": ["7"], "dependsOn": [2]}
+  {"id": 3, "tasks": ["7"], "dependsOn": [2]},
+  {"id": 4, "tasks": ["8"], "dependsOn": [3]}
  ],
  "after": {"6": ["5"]}
 }
@@ -65,7 +66,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
 
 ## Tasks
 
-- [ ] 1. «Правила»: корень `data-rules-root`, отказ по секциям, `DASH` в столбце ledger
+- [x] 1. «Правила»: корень `data-rules-root`, отказ по секциям, `DASH` в столбце ledger
   - Файлы: `web/src/pages/rules/RulesPage.vue` (корень `:33`, пустой реестр `:40-42`, строки `:56-57`, `measured` `:279-285`), `web/src/pages/rules/RulesPage.test.ts`.
   - Что сделать: (а) `section.panel` (`:33`) получает `data-rules-root` и `data-section="data"`. (б) Кадр отказа: при `store.blockError("rules.list")` под `h2` в `.panel-head` рисуется `<BlockError :code>` из `@/shared/ui/empty` — но только вместе с пришедшим `rules.list`, потому что страница до него не рисует ничего (`hasRules`, `:186`): пока блок не пришёл и пришёл кадр ошибки, `[data-rules-root]` не существует и ошибку вешать некуда. (в) Ячейка «Счётчик в ledger»: при `store.blockError("overview.violations")` в ячейке печатается `DASH` и на ней же `data-block-error="<code>"`; пришедший блок с нулём печатает `rules.inLedger` с настоящим `0` (сегодняшняя логика `:279-285` сохраняется). (г) Пустой реестр — `p.empty-cell` с `rules.empty` и без таблицы (`:41` уже так). (д) Колонки, чипы, `rules-table` и копирование команды отката не меняются.
   - Контракт: `[data-rules-root]` существует только при пришедшем `rules.list`; `data-block-error` никогда не висит без него; в реестре ноль строк — `.empty-cell` + `rules.empty`, таблицы нет; `DASH` в столбце ledger печатается и при отсутствии блока, и при кадре ошибки, `0` — только от настоящего счётчика.
@@ -76,7 +77,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 13.1_
   - _Tests: mvp_
 
-- [ ] 2. «Отчёт»: корзины строкой, регрессии ссылкой, возраст отчёта
+- [x] 2. «Отчёт»: корзины строкой, регрессии ссылкой, возраст отчёта
   - Файлы: `web/src/pages/review/ReviewPage.vue` (обёртка `:29`, пустой отчёт `:30-40`, «Последний отчёт» `:43-56`, «Предложить» `:58-67`, «Решить» `:69-96`, «Откатить» `:98-116`, «Регрессии» `:118-144`, «Что делать» `:146-152`, `started` `:216`, `latestTitle` `:260-262`, `regressions` `:359-370`), `web/src/pages/review/i18n/ru.json`, `en.json` (новый `review.age`), `web/src/pages/review/ReviewPage.test.ts`.
   - Что сделать: (а) Шесть секций внутри `<template v-else>` оборачиваются в `div.harness__data[data-section="data"]`; ветка `v-if="review === null"` (`:30-40`) остаётся снаружи обёртки. (б) Пустая корзина — `section.panel.bucket.bucket--empty` высотой 44 px: тот же `h3` с чипом `0` и одна строка текста (`review.nothingUncovered`, `review.noDecisions`, `review.nothingToRevert`, `review.noRegressions`); непустая — прежняя панель с `ul`/таблицей. Класс `bucket` сохраняется на обоих видах (индексный поиск `findAll(".bucket")` в тесте). (в) Корзина «Регрессии»: таблица (`:123-142`) удаляется. При ненулевых регрессиях тело корзины — одна строка со ссылкой `a.bucket__link[href="#/evals"]` с текстом `t("tab.evals")` и стрелкой `→` перед ним; при нуле — одна строка `review.noRegressions`. Чип с числом остаётся в `h3`; `regressions` computed (`:359-370`) остаётся ради счётчика, таблица из него не строится. (г) Возраст: `reviewAge` computed — `days = Math.floor((Date.parse(today) - Date.parse(date)) / 86400000)`, `today = new Date().toISOString().slice(0, 10)`, `date = text(review.value?.date)`; при `days > 7` в `.panel-head` сразу после `h2` и до `fileLine` стоит `span.review-age.mono[data-review-age]` с `t("review.age", { days })` (ru «{days} дн. назад», en «{days} d ago»), `font-size: 11px`, `color: var(--dim)`, `margin-left: 8px`; отчёт без даты (`review.undated`) возраста не получает, сегодняшний — тоже. (д) Карточки «Последнего отчёта» остаются `div.stat` с `.k`/`.v`; заголовок `review.latest` не меняется.
   - Контракт: на «Отчёте» нет ни одной таблицы регрессий — в корзине «Регрессии» либо одна строка текста, либо ссылка `#/evals`; `review.age` печатается ровно при `days > 7`; обе даты в UTC, поэтому порог не качается на границе суток; `review.undated` возраста не даёт; фразы `review.nothing*` печатаются в пустой корзине ровно один раз и остаются теми же строками каталога; `data-decision` на строке решения (`:84`) и `data-block-error` не конфликтуют.
@@ -87,7 +88,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 13.2, 13.3, 13.4_
   - _Tests: mvp_
 
-- [ ] 3. «Прогоны»: панель «Данные» — матрица, регрессии единственным местом, цвета из токенов
+- [x] 3. «Прогоны»: панель «Данные» — матрица, регрессии единственным местом, цвета из токенов
   - Файлы: `web/src/pages/evals/EvalsPage.vue` (матрица и регрессии `:118-213`, легенда `:185-189`, `<style scoped>` `:712-930`), `web/src/pages/evals/EvalsPage.test.ts`.
   - Что сделать: (а) Регрессии выносятся из панели матрицы (`:191-211`) в свою панель `section.panel[data-panel="evals-regressions"]` сразу после матрицы: `h2` `evals.regressionsHead`, таблица четырёх колонок (`evals.colTask` 260 · `evals.colRun` 220 · `evals.colMinutes` 100 · `evals.colCredits` 100). (б) Панель рисуется, только когда `evals.runs` пришёл: есть регрессии — таблица; ноль — `p.empty-cell` с `evals.noRegressions` и таблицы нет; блок не пришёл — панели нет (ошибку носит матрица). (в) Матрица: панель помечена `data-panel="evals-matrix"` (уже есть, `:118`), ячейка 24 px, заголовок колонки остаётся `column.id` + `shortTime(column.at)` + `evals.passRate` (`:145`), легенда из трёх `span` со `swatch-pass|fail|regression` (`:185-189`) — имя `.legend-item` из `design.md` не вводится. (г) Кадр `error` на `evals.runs` → `BlockError[data-block-error]` в панели матрицы. (д) Литеральные hex в scoped CSS заменяются токенами: `#b3ecc9` → `var(--pos)`, `#ffc9c9`/`#ffbaba`/`#ff9a9a` → `var(--neg)`, `#f4d8a3` → `var(--warn)`, `#3fbf8f` → `var(--pos)`, `#e35b5f`/`#6b333b` → `var(--neg)`; ячейки матрицы (`cell-pass`, `cell-fail`, `cell-regression`) и `swatch-*` берут те же токены. Пустое состояние матрицы (`:125-136`: `evals.emptyTitle`, `evals.emptyBody`, `evals.emptyStep`, команда `evals.emptyFoot`) не меняется.
   - Контракт: таблица регрессий существует ровно в одном месте — `[data-panel="evals-regressions"]` на «Прогонах»; на «Отчёте» её нет (задача 2); `data-task` на строке матрицы и `title` ячейки (`:174`, `:272-274`) не меняются — формат `title` принадлежит `redesign-format`; порядок `<tbody>` — матрица первая, регрессии вторая; ячейка `credits` таблицы регрессий печатает `moneyCell`-значение и добавляет `<small>{{ t("unit.rub") }}</small>` (`:207`), при `null` — `DASH`, не `0`; в `<style scoped>` не остаётся ни одного цветового hex.
@@ -98,7 +99,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 13.2_
   - _Tests: mvp_
 
-- [ ] 4. Скелет «Данные → Действия» на «Прогонах»: обёртки, разделители, два ключа
+- [x] 4. Скелет «Данные → Действия» на «Прогонах»: обёртки, разделители, два ключа
   - Файлы: `web/src/pages/evals/EvalsPage.vue` (шаблон `:40-215`, `<style scoped>`), `web/src/pages/evals/i18n/ru.json`, `en.json` (два новых ключа), `web/src/pages/evals/EvalsPage.test.ts`.
   - Что сделать: (а) Панели данных (матрица — задача 3, регрессии — задача 3) оборачиваются в `div.harness__data[data-section="data"]`; панель запуска (`:42-116`) и панель пространств (задача 6) — в `div.harness__actions[data-section="actions"]`. (б) Над данными — `h3.harness__divider[data-divider="data"]` с новым ключом `evals.sectionData` (ru «Данные», en «Data»); между данными и действиями — `h3.harness__divider[data-divider="actions"]` с новым ключом `evals.sectionActions` (ru «Действия», en «Actions»). Оба ключа — в оба каталога слайса. (в) `<style scoped>`: `.harness__data`, `.harness__actions` — `display: grid; gap: 16px;`; `.harness__divider` — `margin: 24px 0 0; height: 40px; border-top: 1px solid var(--line); font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);`; при `< 640px` обе обёртки — одна колонка. (г) Порядок в разметке: разделитель «Данные» → данные → разделитель «Действия» → действия.
   - Контракт: `[data-section="data"]` идёт раньше `[data-section="actions"]` (проверяется `compareDocumentPosition`); `[data-divider="actions"]` лежит между ними; в `[data-section="data"]` нет ни `.run-main`, ни `.space-close`, ни `.run-result` — кнопка, которая тратит деньги, в данных не стоит; обёртки рисуются всегда, даже когда ни один блок не пришёл (страница остаётся пустой по `arrived`, `:268-270`); `base.css` не правится.
@@ -109,7 +110,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 14.1_
   - _Tests: mvp_
 
-- [ ] 5. Платный запуск: подтверждение вторым шагом и фактическая сумма после прогона
+- [x] 5. Платный запуск: подтверждение вторым шагом и фактическая сумма после прогона
   - Файлы: `web/src/pages/evals/EvalsPage.vue` (блок запуска `:42-71`, `canStart` `:300`, `arrived` `:268-270`, `resultText` `:610`, `resultState` `:628`, `startRun` `:634`, `onCancel` `:663`, `cancelAsked` `:531`; `<style scoped>` `.run-main` `:726-735`), `web/src/pages/evals/i18n/ru.json`, `en.json` (новый `evals.runCostAfter`), `web/src/pages/evals/EvalsPage.test.ts`.
   - Что сделать: (а) `armed = ref(false)`. `.run-main` (`:53-61`) получает `:data-step="armed ? 'confirm' : 'idle'"`: первый клик ставит `armed = true` и **ничего не отправляет**, второй вызывает `startRun()`; подпись кнопки — `evals.runOne` в покое и `evals.runStart` в подтверждении; `armed` сбрасывается на смене `picked`, при `running`, при отмене. (б) В подтверждении рядом стоят `p.run-confirm` с `evals.runConfirm` и `p.run-cost-hint` с новым `evals.runCostAfter` (ru «Сумма появится в матрице после прогона: колонка «Кредиты»», en «The amount appears in the matrix after the run: the “Credits” column»), плюс `button.run-cancel` с `evals.runStop` («Остановить»), который только снимает `armed`. Кнопка подтверждения получает фон `rgba(255,123,123,.14)` и текст `#ffd2d2`; `window.confirm()` не используется. «Остановить» во время прогона остаётся `.run-live .btn` (`:66-70`). (в) После прогона: в `pre.run-result` (`:71`) под `resultText`, когда `result` ненулевой, печатается сумма — строка `evals[]` ищется по `text(record(row).jobId) === result.jobId`; найдена и `credits !== null` → `{{ moneyCell(cell.credits) }}<small>{{ t("unit.rub") }}</small>`; иначе `DASH` + `evals.runCostAfter`. Вычисление — отдельный `computed` на уже собранном `evals.value`, без второго форматтера. (г) `allowRun` остаётся единственным выключателем: `canStart` (`:300`) не меняется, `.run-main` по-прежнему под `v-if="canStart"`, причина отказа — `evals.runOff` (`:63`).
   - Контракт: `POST /api/eval-run` уходит **только после второго клика**, тело остаётся `{ mode: "run", task, record: true }`; первый клик не делает запроса; `window.confirm` в `web/src` — 0 вхождений; сумма печатается `moneyCell` + `<small>` с `unit.rub`, никогда `money()` и никогда голым числом; `credits === null` или нет `jobId` — `DASH` + `evals.runCostAfter`, «последний прогон этой задачи» не подставляется; `.run-live .btn` остаётся кнопкой остановки прогона и не совпадает с `.run-cancel`.
@@ -120,7 +121,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 14.2_
   - _Tests: mvp_
 
-- [ ] 6. Пространства Orca: панель, три заголовка, ноль и одна строка
+- [x] 6. Пространства Orca: панель, три заголовка, ноль и одна строка
   - Файлы: `web/src/pages/evals/EvalsPage.vue` (`<details class="run-more">` `:73-115`, пространства `:84-114`, `<style scoped>` `.spaces-table` `:821-835`), `web/src/pages/evals/EvalsPage.test.ts`.
   - Что сделать: (а) Список пространств выходит из `<details class="run-more">` в свою панель `section.panel[data-panel="evals-spaces"]` внутри `[data-section="actions"]`, сразу после панели запуска: `h2` `evals.spacesHead` («Пространства Orca»), `p.caption` `evals.spacesHint`. (б) `table.spaces-table` получает `thead` из трёх `th` — `evals.spaceTask` (200 px), `evals.spaceStatus` (120 px), `evals.spacePath` (`1fr`); строка 36 px, в конце строки `button.space-close` с `evals.spaceClose` под `v-if="allowRun && space.status !== 'closed'"` (сегодняшнее условие `:103`). (в) Ноль строк — `p.empty-cell` с `evals.spacesEmpty`, таблицы нет; не массив и не `<volatile>` — `p.caption.warn-line` с `evals.spacesStale` и таблицы нет (поведение `:85` сохраняется). (г) `<details class="run-more">` остаётся только ради команд терминала (`evals.more`, `:75-83`); `.spaces-table` в нём больше нет. Класс `.spaces-table` и `.space-close` сохраняются — на них стоят тесты.
   - Контракт: у таблицы ровно три `<th>`, ни одного «нулевого заголовка»; ноль строк даёт `evals.spacesEmpty` одной строкой и не даёт `.spaces-table`; одна строка — обычная строка с кнопкой закрытия; `POST /api/eval-run` с телом `{ mode: "close", task, record: false }` не меняется; чип статуса (`chip-neutral` для `closed`, `chip-blue` иначе, `:254`) остаётся тем же классом.
@@ -131,7 +132,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 14.3_
   - _Tests: mvp_
 
-- [ ] 7. Приёмка контура: сплошной прогон, группа маршрутов, чек-лист состояний
+- [x] 7. Приёмка контура: сплошной прогон, группа маршрутов, чек-лист состояний
   - Файлы: отчёт задачи; правки — только найденные расхождения в трёх страницах и их тестах.
   - Что сделать: прогнать `npx vitest run` в `web/` целиком (`redesign-format` держит форматтеры, `redesign-foundation` — оболочку; красный тест сначала проверяется в worktree и на базе). Пройти таблицу «Пустота и отказ по секциям» из `requirements.md` строкой на клетку и отметить, что видно на странице: 9 строк требований плюс две строки «вся страница». Проверить R13.1 по коду, а не по описанию: `group` у `rules`/`review`/`evals` равен `"harness"`, `order` — 50/60/70, поэтому три вкладки стоят рядом в навигации (`pages/*/index.ts`); снять навигацию и три страницы на 1440 и 390 px после загрузки, убедиться, что разделители «Данные»/«Действия» видны и что на 390 px таблицы прокручиваются внутри `.table-wrap`, а не рвут страницу. Проверить, что `.run-main` и `.space-close` не оказались в `[data-section="data"]`, что `<small>` с `unit.rub` стоит рядом с суммой, и что на «Отчёте» нет ни одной таблицы регрессий.
   - Контракт: новых id блоков нет — `RULES_BLOCKS`, `REVIEW_BLOCKS`, `EVALS_BLOCKS` совпадают с базой; ключи этой спеки — `review.age`, `evals.sectionData`, `evals.sectionActions`, `evals.runCostAfter` — есть в обоих каталогах своих слайсов и больше нигде; `evals.runConfirm` объявлен ровно один раз (`legacy.*.json`); таблица регрессий существует только на «Прогонах»; три маршрута остаются тремя (Non-Goal 1), `harness/**` не изменён (Non-Goal 2).
@@ -140,3 +141,10 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Type: ui_
   - _Requirements: 13.1, 14.1_
   - _Tests: mvp_
+
+- [ ] 8. «Отчёт»: кадр `error` по секциям — `BlockError[data-block-error]`
+  - В `web/src/pages/review/ReviewPage.vue` подписаться на `board.blockError(id)` для блоков `review.list`, `rules.list`, `evals.runs`, `overview.kpi`, `meta.shell` и напечатать `BlockError` из `@/shared/ui/empty`: в пустом отчёте — под командой; в «Последнем отчёте» и во всех четырёх корзинах — та же фраза «nothing» + `data-block-error`; в «Что делать» — пустой список + код.
+  - Приёмка: `rg -n "BlockError|blockError" web/src/pages/review` даёт импорт и не менее пяти вхождений в шаблоне; новый кейс в `ReviewPage.test.ts` подаёт `board.applyError({ type: "error", block: "review.list", code: "collector_failed", message: "boom" })` и ждёт `[data-block-error="collector_failed"]` в секции; `npm test -- src/pages/review` зелёный; ожидания `ReviewPage.test.ts:99-152,197-230` не правятся.
+  - _Type: ui_
+  - _Tests: mvp_
+  - _Requirements: 13.2, 13.3_
