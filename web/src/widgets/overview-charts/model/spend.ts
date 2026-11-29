@@ -5,25 +5,76 @@
 // The port keeps the legacy reading rules (`src/charts/spend.js`): only a
 // measured day gets solid parts, a part counts when it is finite and above
 // zero, and an unmeasured day is an outline at its total height when the
-// server carried one - a marker, not a claim. The colors are the app tokens,
-// spelled as hex because an ECharts series is drawn by the chart, not styled
-// by the page's CSS variables.
+// server carried one - a marker, not a claim.
 //
-// The sentences are the caller's (`SpendTexts`), so the model stays pure data
-// shaping and the i18n keys live in the component - same split as task 13's
-// `to-option.ts`.
+// The colours are the foundation's chart ink system ("Чёрнила графиков"): the
+// four parts of one total take the ordered ramp (`RAMP`: lime -> mint -> teal ->
+// steel blue), adjacent parts are separated by a 1 px gap in the panel's own
+// colour, and the unmeasured day is a frame in `INK.gray` - a marker, never a
+// column of zeros. This file is also where the whole slice's ink lives, because
+// all five builders need the same fourteen values and a second copy would drift.
 
 import { moneyCell } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 
-/** The page tokens the four parts and the outline draw with, as hex. */
-const RUB_COLOR = "#4db3ff"; // var(--accent)
-const USD_COLOR = "#3cc4b5"; // var(--teal)
-const CREDITS_COLOR = "#5fd38d"; // var(--pos)
-const SUBS_COLOR = "#f5a524"; // var(--warn)
-const OUTLINE_COLOR = "#31445a"; // var(--line-2)
-const AXIS_COLOR = "#93a4b8"; // var(--muted)
-const GRID_COLOR = "#223142"; // var(--line)
+/**
+ * The ink system, as hex and rgba - an ECharts series is drawn by the chart,
+ * not styled by the page's custom properties.
+ *
+ * Roles, not colours: `accent` is a chart's primary series, `series2` its
+ * second, `gray` any reference line (median, target, limit - always dashed,
+ * always neutral), and `pos`/`warn`/`neg` are reserved for a value's status.
+ * The three chrome values come from the same table: labels `--muted`, the grid
+ * `rgba(255,255,255,.07)`, the axis line `rgba(255,255,255,.14)`.
+ */
+export const INK = {
+  accent: "#cdf564", // var(--accent) at full strength
+  series2: "rgba(124, 196, 255, 0.75)", // var(--series-2): #7CC4FF at 75 %
+  gray: "#9ba1a8", // var(--gray): every reference line (median, target, limit)
+  pos: "#5be49b", // var(--pos)
+  warn: "#ff9f45", // var(--warn)
+  neg: "#ff6b6b", // var(--neg)
+  axisLabel: "#9aa1a6", // var(--muted)
+  /** The field's darkest colour: the last point's plate text sits on the accent. */
+  bg: "#08080a", // var(--bg)
+  splitLine: "rgba(255, 255, 255, 0.07)",
+  axisLine: "rgba(255, 255, 255, 0.14)",
+  /** The cross-hair the cursor draws: the accent at 45 %, never a fill. */
+  pointer: "rgba(205, 245, 100, 0.45)",
+  /** The glow a primary line carries: `shadowBlur` plus this colour. */
+  glow: "rgba(205, 245, 100, 0.45)",
+  tooltipBg: "#1c1e23", // var(--raised), level 2
+  tooltipBorder: "rgba(255, 255, 255, 0.14)",
+  tooltipInk: "#f2f3ee", // var(--ink)
+  /** The panel's own fill, for the 1 px gap a stack draws between its parts. */
+  panel: "#131418", // var(--panel)
+} as const;
+
+/** The tooltip's level-2 box: the shadow and the radius its CSS cannot take. */
+export const TOOLTIP_CSS = "box-shadow: 0 24px 48px -20px #000; border-radius: 10px;";
+
+/**
+ * The parts-of-a-total ramp (foundation, "Чернила графиков"): four ordered steps
+ * of one family, lime -> mint -> teal -> steel blue, so a stack reads as one
+ * object made of ordered parts instead of four unrelated series.
+ *
+ * It replaced a grey ladder, which failed exactly here: four near-identical
+ * neutrals in one stack read as a greyscale photo, the legend explained nothing
+ * and the largest chart on the page lost its subject. The steps are spaced in
+ * lightness so each boundary is visible without a stroke - every neighbour pair
+ * is at least 1.39 : 1 against the panel, and the stack still draws a 1 px
+ * separator of panel colour between parts.
+ *
+ * The order is by role, never re-sorted per day: rubles are the provider's own
+ * billed money (the largest part by construction and the figure the hero
+ * states), then the converted dollars, then the Kiro credits estimate, then the
+ * monthly subscription share. A colour must mean one provider on every day.
+ *
+ * Ownership: these four hexes are the only chromatic this chart may use, and
+ * they live on the panel - no text sits on a fill, so the ramp carries no
+ * contrast obligation beyond its own visibility.
+ */
+export const RAMP = ["#cdf564", "#58dd8f", "#2fb3a6", "#4b82b4"] as const;
 
 /** One day of `summary.spend.days`, every figure optional on a wire payload. */
 export interface SpendDay {
@@ -156,38 +207,27 @@ export function toSpendOption(
     day.measured && value !== null && value > 0 ? value : null;
 
   const stacked = [
-    { name: texts.rub, color: RUB_COLOR, values: days.map((d) => part(d, d.rub)) },
-    { name: texts.usd, color: USD_COLOR, values: days.map((d) => part(d, d.usdRub)) },
-    { name: texts.credits, color: CREDITS_COLOR, values: days.map((d) => part(d, d.creditsRub)) },
-    {
-      name: texts.subs,
-      color: SUBS_COLOR,
-      values: days.map((d) => part(d, d.subscriptionsRub)),
-      // The subscriptions share prints hatched, as the legacy swatch did: a
-      // flat color would read as one more measured part instead of the
-      // monthly slice the tooltip names.
-      decal: {
-        symbol: "line",
-        rotation: Math.PI / 4,
-        dashArrayX: [2, 4],
-        dashArrayY: [2, 4],
-        color: "rgba(11, 18, 26, 0.5)",
-      },
-    },
+    { name: texts.rub, color: RAMP[0], values: days.map((d) => part(d, d.rub)) },
+    { name: texts.usd, color: RAMP[1], values: days.map((d) => part(d, d.usdRub)) },
+    { name: texts.credits, color: RAMP[2], values: days.map((d) => part(d, d.creditsRub)) },
+    { name: texts.subs, color: RAMP[3], values: days.map((d) => part(d, d.subscriptionsRub)) },
   ];
 
-  const series: Array<Record<string, unknown>> = stacked.map((entry) => {
-    const itemStyle: Record<string, unknown> = { color: entry.color };
-    if (entry.decal !== undefined) itemStyle["decal"] = entry.decal;
-    return {
-      name: entry.name,
-      type: "bar",
-      stack: "spend",
-      barWidth: "55%",
-      itemStyle,
-      data: entry.values,
-    };
-  });
+  const series: Array<Record<string, unknown>> = stacked.map((entry) => ({
+    name: entry.name,
+    type: "bar",
+    stack: "spend",
+    barWidth: "55%",
+    // At a full-width band the category pitch is ~80 px; a percentage width
+    // alone would turn each day into a slab, so the bar keeps its own cap and
+    // the gaps grow instead.
+    barMaxWidth: 30,
+    // The 1 px gap between neighbouring parts is the panel showing through, so
+    // the boundary reads even where two ramp steps come close. No gradient on a
+    // bar: the area gradient belongs to line charts only.
+    itemStyle: { color: entry.color, borderColor: INK.panel, borderWidth: 1 },
+    data: entry.values,
+  }));
 
   // The unmeasured day: an outline at its true height when the total is
   // known, a 2 px marker when it is not - `barMinHeight` draws the marker, the
@@ -196,11 +236,12 @@ export function toSpendOption(
     name: texts.notMeasured,
     type: "bar",
     barWidth: "55%",
+    barMaxWidth: 30,
     barMinHeight: 2,
     silent: false,
     itemStyle: {
       color: "rgba(0, 0, 0, 0)",
-      borderColor: OUTLINE_COLOR,
+      borderColor: INK.gray,
       borderWidth: 1,
     },
     data: days.map((day) =>
@@ -240,9 +281,11 @@ export function toSpendOption(
     ...chartMotion(reducedMotion),
     tooltip: {
       trigger: "axis",
-      backgroundColor: "rgba(18, 28, 40, 0.96)",
-      borderColor: OUTLINE_COLOR,
-      textStyle: { color: "#e8eef4", fontSize: 11 },
+      backgroundColor: INK.tooltipBg,
+      borderColor: INK.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: INK.tooltipInk, fontSize: 11 },
+      extraCssText: TOOLTIP_CSS,
       formatter: (params: unknown): string => {
         const list = Array.isArray(params) ? params : [params];
         const first = list[0] as { dataIndex?: number } | undefined;
@@ -251,30 +294,21 @@ export function toSpendOption(
         return day === undefined ? "" : tipOf(day);
       },
     },
-    // Legend in its own band above the plot (see `merged-fix.ts`): the default
-    // vertical centring puts the labels on the x-axis row, over the dates.
-    // Wrapping is on, so a long label list takes a second band row rather than
-    // running past the panel edge at 390 px.
-    legend: {
-      data: stacked.map((entry) => entry.name),
-      top: 0,
-      left: 0,
-      itemGap: 12,
-      textStyle: { color: AXIS_COLOR, fontSize: 11 },
-      itemWidth: 9,
-      itemHeight: 9,
-    },
-    grid: { left: 52, right: 16, top: 48, bottom: 24 },
+    // The four-square legend is gone: four small swatches cannot carry the
+    // ramp's order, and at 390 they were crowding the plot. The component
+    // prints the order as one caption under the chart instead, with the same
+    // four colours in the same order.
+    grid: { left: 52, right: 16, top: 16, bottom: 24 },
     xAxis: {
       type: "category",
       data: dates,
-      axisLine: { lineStyle: { color: OUTLINE_COLOR } },
-      axisLabel: { color: AXIS_COLOR, fontSize: 10.5, formatter: (value: string) => axisDate(value) },
+      axisLine: { lineStyle: { color: INK.axisLine } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: string) => axisDate(value) },
     },
     yAxis: {
       type: "value",
-      splitLine: { lineStyle: { color: GRID_COLOR, type: "dashed" } },
-      axisLabel: { color: AXIS_COLOR, fontSize: 10.5, formatter: (value: number) => axisRubles(value) },
+      splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => axisRubles(value) },
     },
     series: series as EChartsOption["series"],
   };

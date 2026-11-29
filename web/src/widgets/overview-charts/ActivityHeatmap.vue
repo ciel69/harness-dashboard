@@ -11,7 +11,7 @@
   same as a data change does.
 -->
 <template>
-  <section class="panel heatmap-panel" data-widget="activity">
+  <section class="panel heatmap-panel" data-widget="activity" :style="{ '--chart-height': `${chartHeight}px` }">
     <header class="panel-head">
       <h2>{{ titleText }}</h2>
       <div class="seg" role="group" :aria-label="t('heat.toggleMetric')">
@@ -42,17 +42,24 @@
         :size="size"
         :group="DAY_CURSOR_GROUP"
       />
+      <!-- The legend is pinned under the grid by the geometry the calendar was
+           built with, not parked at the bottom of a 220 px box: a legend that
+           floats 100 px below its cells explains nothing. It sits on the panel,
+           below the last row, so no word can land on a cell. -->
+      <p
+        v-if="chartOption !== null"
+        class="heat-legend"
+        :style="{ top: `${legendTop}px`, left: `${geometry.left}px` }"
+        data-heat-legend
+      >
+        <span class="heat-legend-label">{{ t("heat.legendLess") }}</span>
+        <span class="heat-legend-cells" aria-hidden="true">
+          <i v-for="(step, index) in HEAT_STEPS" :key="index" class="heat-swatch" :style="{ background: step }" />
+        </span>
+        <span class="heat-legend-label">{{ t("heat.legendMore") }}</span>
+        <span class="heat-legend-metric">· {{ metricText }}</span>
+      </p>
     </div>
-    <p v-if="chartOption !== null" class="heat-legend" data-heat-legend>
-      <span class="heat-legend-label">{{ t("heat.legendLess") }}</span>
-      <span class="heat-legend-cells" aria-hidden="true">
-        <i class="heat-swatch heat-swatch--1" /><i class="heat-swatch heat-swatch--2" /><i
-          class="heat-swatch heat-swatch--3"
-        /><i class="heat-swatch heat-swatch--4" /><i class="heat-swatch heat-swatch--5" />
-      </span>
-      <span class="heat-legend-label">{{ t("heat.legendMore") }}</span>
-      <span class="heat-legend-metric">· {{ metricText }}</span>
-    </p>
   </section>
 </template>
 
@@ -65,8 +72,13 @@ import { BaseChart, type ChartSize } from "@/shared/ui/chart";
 
 import {
   activityTitleOf,
-  DEFAULT_MONTH_LABEL_PX,
+  calendarChartHeight,
+  calendarGeometryOf,
+  calendarLegendTop,
+  DEFAULT_GEOMETRY,
+  HEAT_STEPS,
   toActivityOption,
+  type ActivityGeometry,
   type ActivityMetric,
   type ActivityTexts,
 } from "./model/activity";
@@ -148,42 +160,30 @@ const texts = computed<ActivityTexts>(() => ({
 }));
 
 /**
- * The month row's font size, from the panel's own width.
+ * The calendar's geometry, measured here and computed in the model.
  *
- * A month name is ~3.4 px per point of font size wide, and neighbouring months
- * sit about `usableWidth / 13` apart. The row therefore fits when the font is
- * sized to that spacing instead of to a fixed 10 px - which is what a phone
- * panel gets and a full-width one does not need. The floor keeps the row
- * legible; below it the labels would be dots.
+ * A year is fifty-three week columns, so the cell is whatever the row can give,
+ * capped at 16 px: at the full-width band that is 16 px with a 3 px gap, at 390
+ * it is 4 px with a 1 px gap. `calendarGeometryOf` owns that arithmetic (and its
+ * tests); this file only measures the box and applies the result.
  */
 const chartHost = ref<HTMLElement | null>(null);
-const monthLabelSize = ref(DEFAULT_MONTH_LABEL_PX);
+const geometry = ref<ActivityGeometry>(DEFAULT_GEOMETRY);
 
-/** The weekday column plus the right gutter the option itself reserves. */
-const CALENDAR_CHROME_PX = 34 + 8;
-/** px of text width one point of the month font occupies, measured. */
-const MONTH_PX_PER_POINT = 3.9;
-/** Twelve month anchors a year, so one name per `usable / 12` px. */
-const MONTHS_PER_YEAR = 12;
-
-function fitMonthLabels(): void {
+function fitCalendar(): void {
   const host = chartHost.value;
   if (host === null) return;
-  const usable = host.clientWidth - CALENDAR_CHROME_PX;
-  if (usable <= 0) return;
-  const spacing = usable / MONTHS_PER_YEAR;
-  const fitted = Math.floor(spacing / MONTH_PX_PER_POINT);
-  // 6 px is the smallest size at which "нояб." is still a word rather than a
-  // smudge; the row keeps every month name at every width we ship.
-  monthLabelSize.value = Math.max(6, Math.min(DEFAULT_MONTH_LABEL_PX, fitted));
+  const width = host.clientWidth;
+  if (width <= 0) return;
+  geometry.value = calendarGeometryOf(width);
 }
 
 let labelObserver: ResizeObserver | null = null;
 
 onMounted(() => {
-  fitMonthLabels();
+  fitCalendar();
   if (typeof ResizeObserver !== "function" || chartHost.value === null) return;
-  labelObserver = new ResizeObserver(fitMonthLabels);
+  labelObserver = new ResizeObserver(fitCalendar);
   labelObserver.observe(chartHost.value);
 });
 
@@ -200,9 +200,13 @@ const chartOption = computed(() =>
     texts.value,
     lang.value,
     reducedMotion(),
-    monthLabelSize.value,
+    geometry.value,
   ),
 );
+
+/** The legend's top, and the box's height: both come from the same geometry. */
+const legendTop = computed(() => calendarLegendTop(geometry.value));
+const chartHeight = computed(() => calendarChartHeight(geometry.value));
 
 /** The panel's own headline: the year's counts, or the plain title without data. */
 const titleText = computed(() => {
@@ -238,12 +242,25 @@ const metricText = computed(() => (metric.value === "spend" ? t("heat.metricSpen
   }
 }
 
+/* The chart host is the box the calendar was measured in, and the legend's
+   position is defined against it. */
+.heatmap-chart {
+  position: relative;
+}
+
+/* The legend sits under the grid at the geometry's own offset, aligned with the
+   grid's left edge (clearing the weekday column), on the panel rather than on a
+   cell. Wrapping keeps it inside the panel at 390. */
 .heat-legend {
+  position: absolute;
+  right: 4px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  margin: 8px 0 0;
+  margin: 0;
   font-size: 11px;
+  line-height: 1.4;
   color: var(--muted);
 }
 
@@ -261,27 +278,12 @@ const metricText = computed(() => (metric.value === "spend" ? t("heat.metricSpen
   color: var(--dim);
 }
 
-/* The legend's own five steps of the one hue the cells heat through. */
+/* The legend's own five steps come from the model (`HEAT_STEPS`), so the swatch
+ * and the cell can never disagree about the ramp. */
 .heat-swatch {
   width: 10px;
   height: 10px;
   border-radius: 2px;
   border: 1px solid var(--line);
-}
-
-.heat-swatch--1 {
-  background: rgba(95, 211, 141, 0.2);
-}
-.heat-swatch--2 {
-  background: rgba(95, 211, 141, 0.4);
-}
-.heat-swatch--3 {
-  background: rgba(95, 211, 141, 0.6);
-}
-.heat-swatch--4 {
-  background: rgba(95, 211, 141, 0.8);
-}
-.heat-swatch--5 {
-  background: rgba(95, 211, 141, 1);
 }
 </style>

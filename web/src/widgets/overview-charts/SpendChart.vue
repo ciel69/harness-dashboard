@@ -21,6 +21,16 @@
       :size="size"
       :group="DAY_CURSOR_GROUP"
     />
+    <!-- The ramp's order, as one line with the four colours in front of it. A
+         four-square legend above the plot could not say which way the ramp
+         runs; this line names the provider behind each step, in order, and
+         wraps at 390 instead of shrinking the plot. -->
+    <p v-if="chartOption !== null" class="spend-chart__ramp" data-spend-ramp>
+      <span class="spend-chart__ramp-cells" aria-hidden="true">
+        <i v-for="(cell, index) in RAMP" :key="index" :style="{ background: cell }" />
+      </span>
+      <span class="spend-chart__ramp-text">{{ t("spend.rampOrder") }}</span>
+    </p>
     <p class="caption spend-chart__caption" data-spend-caption>{{ captionText }}</p>
     <p
       v-if="providerLines.length > 0"
@@ -45,7 +55,7 @@ import { providerBlockView, type ProviderSpend } from "@/entities/money";
 import { t } from "@/shared/i18n";
 import { BaseChart, type ChartSize } from "@/shared/ui/chart";
 
-import { DAY_CURSOR_GROUP, spendDaysOf, toSpendOption, type SpendTexts } from "./model/spend";
+import { DAY_CURSOR_GROUP, RAMP, spendDaysOf, toSpendOption, type SpendTexts } from "./model/spend";
 
 /** Fixed chart dimensions for jsdom tests; production follows the layout. */
 export interface SpendChartProps {
@@ -146,5 +156,37 @@ const providerTitle = computed(() => providerView.value.title);
   /* The page's global `.caption` carries color and size; inside the flex panel
      the gap owns the rhythm, so only the margin is restated. */
   margin: 0;
+}
+
+/* The ramp's order: four 8 px cells in the chart's own colours, then one line
+   of words. Left-aligned and wrapping, so 390 px gets two lines rather than a
+   narrower plot. */
+.spend-chart__ramp {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+}
+
+.spend-chart__ramp-cells {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  transform: translateY(1px);
+}
+
+.spend-chart__ramp-cells i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.spend-chart__ramp-text {
+  min-width: 0;
+  text-wrap: pretty;
 }
 </style>

@@ -4,9 +4,10 @@
  * in one grid row, and an indicator that is a dot, a word and a moment - the
  * word is what carries the meaning, the dot only reinforces it.
  *
- * The dot's colour is the state's own token (`--pos`, `--warn`, `--neg`,
- * `--dim`) and nothing else here is coloured: the header must not compete with
- * the page below it.
+ * The bar sits at elevation 0,5: `--bg-rail`, a 1 px bottom hairline and no
+ * shadow at all, because the field's light comes from above and a floating
+ * header would block it. The dot's colour is the state's own token (`--pos`,
+ * `--warn`, `--neg`, `--dim`) and nothing else here is coloured.
  */
 
 .top-bar {
@@ -19,11 +20,31 @@
   align-items: center;
   height: var(--top-bar-h);
   padding: 0 var(--space-6);
-  background: var(--bg);
+  background: var(--bg-rail);
   border-bottom: 1px solid var(--line);
+  box-shadow: none;
 }
 
 .top-bar__title { min-width: 0; }
+
+/* The page's name carries one hair of the accent: a 1 px rule whose first
+ * 120 px run from a pale lime into the ordinary hairline. It is light, not a
+ * lime spot - a 1 px gradient at 45 % of one channel is the width of a
+ * text-decoration, and it marks the one place the eye starts on every screen.
+ * It sits below the text, so it never touches a text/background pair. */
+.top-bar__title::after {
+  content: "";
+  display: block;
+  width: 120px;
+  height: 1px;
+  margin-top: 4px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 45%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 8%, transparent) 55%,
+    var(--line) 100%
+  );
+}
 
 .top-bar__name {
   margin: 0;
@@ -86,12 +107,12 @@
 .freshness[data-freshness="live"] .freshness__text { color: var(--muted); }
 
 /* cache: the warning colour, and the age is the thing to read */
-.freshness[data-freshness="cache"] { border-color: rgba(245, 165, 36, .34); }
+.freshness[data-freshness="cache"] { border-color: color-mix(in srgb, var(--warn) 34%, transparent); }
 .freshness[data-freshness="cache"] .freshness__dot { background: var(--warn); }
 .freshness[data-freshness="cache"] .freshness__text { color: var(--ink); }
 
 /* offline: the failure colour, said in words as well */
-.freshness[data-freshness="offline"] { border-color: rgba(255, 123, 123, .38); }
+.freshness[data-freshness="offline"] { border-color: color-mix(in srgb, var(--neg) 38%, transparent); }
 .freshness[data-freshness="offline"] .freshness__dot { background: var(--neg); }
 .freshness[data-freshness="offline"] .freshness__text { color: var(--ink); }
 

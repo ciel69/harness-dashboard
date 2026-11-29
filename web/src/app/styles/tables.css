@@ -5,6 +5,11 @@
  * sticky header sits under the 64 px application bar, not under zero. The
  * wrapper has no `max-height` on purpose (requirement 17.4, and the Tasks page's
  * own 6.1): a table scrolls with the page, not inside a second scroll box.
+ *
+ * Hover, zebra and selection are neutral washes of white, not tints of the
+ * accent: a row under the pointer is not data and may not borrow the ink the
+ * charts use. Only the rule-violation row keeps a hue, because there the hue is
+ * the meaning.
  */
 
 .table-wrap { overflow: auto; border: 1px solid var(--line-soft); border-radius: var(--radius); }
@@ -39,21 +44,21 @@ tbody td {
 }
 tbody tr:last-child td { border-bottom: 0; }
 @media (hover: hover) and (pointer: fine) {
-  tbody tr:hover td { background: rgba(77, 179, 255, .05); }
+  tbody tr:hover td { background: rgba(255, 255, 255, .035); }
 }
 tbody tr[data-key] { cursor: pointer; }
-tbody tr.selected td { background: rgba(77, 179, 255, .1); box-shadow: inset 2px 0 0 var(--accent); }
+tbody tr.selected td { background: var(--raised); box-shadow: inset 2px 0 0 var(--line-2); }
 td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
-td.viol { color: var(--chip-red-ink); }
+td.viol { color: var(--neg); }
 td.strong { color: var(--text); }
-tr.row-revert td { background: rgba(255, 123, 123, .07); }
+tr.row-revert td { background: color-mix(in srgb, var(--neg) 7%, var(--panel)); }
 @media (hover: hover) and (pointer: fine) {
-  tr.row-revert:hover td { background: rgba(255, 123, 123, .12); }
+  tr.row-revert:hover td { background: color-mix(in srgb, var(--neg) 12%, var(--panel)); }
 }
 .empty-cell { padding: 18px; text-align: center; color: var(--dim); }
 
 /* Zebra keeps the eye on one row across a wide table. */
 tbody tr:nth-child(even) td { background: rgba(255, 255, 255, .017); }
 @media (hover: hover) and (pointer: fine) {
-  tbody tr:nth-child(even):hover td { background: rgba(77, 179, 255, .06); }
+  tbody tr:nth-child(even):hover td { background: rgba(255, 255, 255, .05); }
 }

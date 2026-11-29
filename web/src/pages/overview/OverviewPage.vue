@@ -132,7 +132,9 @@
       </EmptyState>
     </div>
 
-    <!-- 5. Spend and activity. -->
+    <!-- 5. Spend, then the year. Both take the full twelve columns: a year is
+         fifty-three week columns, and a five-column slot squeezed them to 7 px,
+         which read as a strip rather than a calendar. -->
     <div class="overview__split">
       <div class="overview__chart" data-overview-panel="spend">
         <SpendChart />
@@ -866,6 +868,19 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
   align-items: flex-start;
   gap: var(--space-2);
   min-height: 200px;
+  /* One low-alpha accent glow behind the figure: light falling on the panel,
+   * not a second lime spot - it is 7 % of one hue under an opaque fill, it sits
+   * behind the number rather than beside it, and the largest number on the page
+   * is the one thing it lights. Text contrast is unaffected: --ink reads 14.1 : 1
+   * on the lit part of the fill. */
+  background-image:
+    radial-gradient(
+      520px 260px at 18% 64%,
+      color-mix(in srgb, var(--accent) 7%, transparent) 0%,
+      color-mix(in srgb, var(--accent) 3%, transparent) 45%,
+      transparent 72%
+    ),
+    var(--panel-gradient);
 }
 
 .money-hero__caption {
@@ -1102,10 +1117,15 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
   color: var(--warn);
 }
 
-/* The pointer off the page: a link, not a figure beside the hero's figure. */
+/* The pointer off the page: a link, not a figure beside the hero's figure.
+ * No accent: readability of "this is clickable" is the 1 px underline, and the
+ * page's lime belongs to the trend line (design.md, "Чернила: лайм у данных"). */
 .overview__meta-link {
-  color: var(--accent);
-  text-decoration: none;
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
   white-space: nowrap;
 }
 
@@ -1153,12 +1173,12 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
 .overview__pair .overview__chart {
   --chart-height: 200px;
 }
-.overview__split > .overview__chart:first-child {
-  grid-column: span 7;
-}
 
-.overview__split > .overview__chart:last-child {
-  grid-column: span 5;
+/* Both bands take the whole row: the spend chart first, the year under it. The
+ * activity panel computes its own box height from its cells (see the widget), so
+ * it overrides the 220 px above on its own root. */
+.overview__split > .overview__chart {
+  grid-column: span 12;
 }
 
 .overview__pair > .overview__chart {

@@ -268,11 +268,24 @@ describe("the golden page, from block frames", () => {
     expect(perMerge.text()).toContain("Not computed: a spec's total is incomplete");
   });
 
-  it("leaves the trend empty without summary.efficiency while the other charts live", async () => {
+  it("draws the trend from the daily series when summary.efficiency is absent", async () => {
+    // The golden board carries no `summary.efficiency` (nothing produces it),
+    // so the panel falls back to `summary.days[].eff`: five measured days of
+    // fourteen. The curve, the median line and the direction chip therefore
+    // exist today rather than waiting for a block that never arrives.
     wrapper = await mountPage(golden as unknown as Board);
 
     const efficiency = wrapper.find('[data-widget="efficiency"]');
-    expect(efficiency.find(".empty-state--empty").exists()).toBe(true);
+    expect(efficiency.find(".empty-state--empty").exists()).toBe(false);
+    expect(chartOf(wrapper, '[data-widget="efficiency"]')).not.toBeNull();
+
+    const chip = efficiency.find("[data-dir]");
+    expect(chip.exists()).toBe(true);
+    expect(chip.attributes("data-dir")).toBe("up");
+    expect(chip.text()).toContain("p./day");
+    // The chip names the window it describes: five days carried a value.
+    expect(chip.text()).toContain("over 5 d.");
+
     for (const selector of ["spend", "activity", "merged-fix", "violations"]) {
       expect(chartOf(wrapper!, `[data-widget="${selector}"]`)).not.toBeNull();
     }

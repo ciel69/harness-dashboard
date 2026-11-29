@@ -6,12 +6,12 @@
  * "Серьёзность" table); the chip's `data-tone` decides the pill, and the
  * caption says which of six it is.
  *
- * The chip inks are separate tokens from `--neg` / `--warn` / `--pos`: those
- * saturated hues reach only 4.2 : 1 on their own tinted background, which is
- * not enough for 11 px text. `tokens.test.ts` reads the tints below - not a
- * copy of them - composites each one over the surface the chip sits on, and
- * holds the result to the design's numbers; change a tint's alpha here and the
- * contrast test moves with it.
+ * The chip has no ink tokens of its own any more: the tone paints the word, a
+ * 15 % wash of itself over `--panel` and a 28 % ring, and the tone on its own
+ * wash reads from 5,41 : 1 up (design.md "Серьёзность"). `tokens.test.ts` reads
+ * the tone, the wash and the surface out of these rules - not a copy of them -
+ * and holds the four pairs to the design's numbers, so moving an alpha here
+ * moves the test with it.
  */
 
 /* ---------- the chip ---------- */
@@ -22,34 +22,34 @@
   gap: var(--space-1);
   height: 20px;
   padding: 1px 8px;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--radius-pill);
   font-size: var(--type-micro-size);
   line-height: 1.6;
   white-space: nowrap;
   text-transform: lowercase;
+  /* One custom property is the whole recipe: the word, the wash and the ring
+   * are all derived from the tone, so a tone is added in one line. */
+  color: var(--c, var(--gray));
+  background: color-mix(in srgb, var(--c, var(--gray)) 15%, var(--panel));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c, var(--gray)) 28%, transparent);
 }
 
-.chip[data-tone="red"] {
-  color: var(--chip-red-ink);
-  background: rgba(255, 123, 123, .12);
-  border-color: rgba(128, 48, 56, .55);
+/* The dot carries the tone at full strength: at a glance it is the only thing
+ * that reads before the word does, and it is never the only channel. */
+.chip::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--c, var(--gray));
 }
-.chip[data-tone="yellow"] {
-  color: var(--chip-yellow-ink);
-  background: rgba(245, 165, 36, .12);
-  border-color: rgba(122, 83, 16, .55);
-}
-.chip[data-tone="green"] {
-  color: var(--chip-green-ink);
-  background: rgba(95, 211, 141, .12);
-  border-color: rgba(44, 107, 73, .55);
-}
-.chip[data-tone="gray"] {
-  color: var(--chip-gray-ink);
-  background: rgba(168, 182, 198, .10);
-  border-color: rgba(58, 74, 92, .55);
-}
+
+.chip[data-tone="red"] { --c: var(--neg); }
+.chip[data-tone="yellow"] { --c: var(--caution); }
+.chip[data-tone="green"] { --c: var(--pos); }
+.chip[data-tone="gray"] { --c: var(--gray); }
 
 /* ---------- the six values: where the colour may sit ---------- */
 
@@ -65,7 +65,7 @@
   background: var(--gray);
 }
 .status-dot[data-status="red"] { background: var(--neg); }
-.status-dot[data-status="yellow"] { background: var(--warn); }
+.status-dot[data-status="yellow"] { background: var(--caution); }
 .status-dot[data-status="green"] { background: var(--pos); }
 
 /* ---------- the status strip ---------- */
@@ -86,15 +86,18 @@
   white-space: pre-wrap;
 }
 
+/* A banner is opaque `--panel` under a 10 % wash of its own level: the field
+ * never shows through a strip that carries words, and the words stay at `--ink`
+ * - grey text on a coloured ground is the one combination rule 7 forbids. */
 .banner-warn {
-  border-color: rgba(245, 165, 36, .34);
-  background: rgba(245, 165, 36, .08);
-  color: #f2d19a;
+  border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+  color: var(--ink);
 }
 .banner-error {
-  border-color: rgba(255, 123, 123, .38);
-  background: rgba(255, 123, 123, .09);
-  color: #ffc9c9;
+  border-color: color-mix(in srgb, var(--neg) 38%, transparent);
+  background: color-mix(in srgb, var(--neg) 10%, var(--panel));
+  color: var(--ink);
 }
 
 .status-banner {

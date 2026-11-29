@@ -1,64 +1,101 @@
-/* Palette, type, spacing, radii and elevation - the redesign foundation.
+/* Palette, type, spacing, radii, elevation and the two gradients - the redesign
+ * foundation, visual direction B ("РЅРѕС‡СЊ СЃ РѕРґРЅРѕР№ Р»Р°РјРїРѕР№").
  *
- * One accent, explicit pos/neg, hairlines instead of borders, and a single
- * duration scale, so every state change reads the same. The rules the values
- * follow (redesign-foundation, design.md "Токены"):
+ * The rules the values follow (redesign-foundation, design.md "РўРѕРєРµРЅС‹"):
  *
- *   * an element has either a 1 px hairline or a shadow, never both - which is
- *     why the old soft lift (a hairline plus a wide shadow) was retired and
- *     cards carry a border only;
+ *   * the field is a gradient, not a colour: two fixed light spots over a
+ *     vertical fade, and the whole of it lives in `--field-gradient`
+ *     (design.md "Р¤РѕРЅ РїСЂРёР»РѕР¶РµРЅРёСЏ - РіСЂР°РґРёРµРЅС‚ РїРѕР»СЏ");
+ *   * a surface is raised, not outlined: a panel carries a fill plus a shadow
+ *     and no border, the rail and the header carry a hairline and no shadow.
+ *     Never both - which is why the old `--lift` is gone for good;
+ *   * lime is data: `--accent` belongs to the leading chart's series, to links,
+ *     to the focus ring and to the active nav bar - and to a status never. A
+ *     status takes `--pos` / `--caution` / `--warn` / `--neg`;
  *   * the three "no estimate" statuses (neutral, unknown, sparse) share one
  *     grey and differ by their caption, never by a shade;
- *   * every text pair on `--bg`, `--panel` and `--panel-2` is >= 4.5 : 1
- *     (WCAG 2.1); `tokens.test.ts` re-computes the pairs from this file.
+ *   * every text pair on the field's dark edge, its light edge, the panel's
+ *     top stop, the panel and `--raised` is >= 4.5 : 1 (WCAG 2.1);
+ *     `tokens.test.ts` re-computes all fifty pairs from this file, and derives
+ *     both edges from the gradients above rather than from a copy of the
+ *     table.
  *
  * Aliases (`--text`, `--red`, `--yellow`, `--green`, `--blue`, `--amber`, ...)
  * stay: pages and widgets spell the old names, and a rename here would be a
- * second edit in thirty files for no reader's benefit.
+ * second edit in thirty files for no reader's benefit. `--teal` and
+ * `--overhead` stay declared for the two slices that still draw with them; the
+ * overview's charts may not - a third chromatic colour on a screen does not
+ * exist in this direction (design.md "Р§РµСЂРЅРёР»Р° РіСЂР°С„РёРєРѕРІ").
  */
 :root {
   color-scheme: dark;
 
   /* surfaces */
-  --bg: #0b121a;
-  --bg-soft: #101a25;
-  --bg-rail: #0d151f;
-  --panel: #121c28;
-  --panel-2: #18232f;
-  --raised: #1a2634;
+  --bg: #08080a;
+  --bg-rail: #0c0d10;
+  --panel: #131418;
+  --raised: #1c1e23;
+  --panel-2: var(--raised);
+  /* The one token the design does not name, kept because three slices paint a
+   * recessed box with it. It aliases the rail rather than inventing a hex. */
+  --bg-soft: var(--bg-rail);
 
-  /* lines */
-  --line: #223142;
-  --line-soft: #1b2735;
-  --line-2: #31445a;
+  /* lines: rings and hairlines, all below 3 : 1 on purpose (decorative) */
+  --line: rgba(255, 255, 255, 0.08);
+  --line-soft: rgba(255, 255, 255, 0.05);
+  --line-2: rgba(255, 255, 255, 0.14);
 
   /* ink */
-  --ink: #e8eef4;
+  --ink: #f2f3ee;
   --text: var(--ink);
-  --muted: #93a4b8;
-  --dim: #7f91a5;
-  --gray: #a8b6c6;
+  --muted: #9aa1a6;
+  --dim: #82888c;
+  --gray: #9ba1a8;
 
   /* semantics */
-  --accent: #4db3ff;
-  --pos: #5fd38d;
-  --warn: #f5a524;
-  --neg: #ff7b7b;
+  --accent: #cdf564;
+  --pos: #5be49b;
+  --info: #7cc4ff;
+  --caution: #ffd166;
+  --warn: #ff9f45;
+  --neg: #ff6b6b;
 
-  /* status aliases: chips and KPI dots read from these */
+  /* status aliases: chips, dots and banners read from these */
   --green: var(--pos);
-  --yellow: var(--warn);
+  --yellow: var(--caution);
   --red: var(--neg);
   --blue: var(--accent);
+  --amber: var(--caution);
   --teal: #3cc4b5;
-  --amber: var(--warn);
   --overhead: #9b87f5;
+  /* The comparison series: every second metric, and the main series of a chart
+   * that is not its screen's leader (drawn at 75 %, see the chart models). */
+  --series-2: var(--info);
 
-  /* chip inks: the saturated status colours do not carry 11 px text */
-  --chip-red-ink: #ffd2d2;
-  --chip-yellow-ink: #fbdda8;
-  --chip-green-ink: #b9f0ce;
-  --chip-gray-ink: #d3dfeb;
+  /* the field: a lamp top-right, a warm reflection on the floor, and a vertical
+   * fade between them. Fixed, never scrolled, never tracking the pointer -
+   * `body::before` paints this once (base.css).
+   *
+   * The fade is wide on purpose: `#12151d` at the top against `#070709` at the
+   * bottom is a ten-unit run, so the top of the page reads as lit and the floor
+   * as dark even in a screenshot - the first draft's five-unit run did not.
+   *
+   * The warm floor lamp doubles (0.05 -> 0.09): it sits on the darkest part of
+   * the field, where nothing suffers. The lime lamp does **not** double, and the
+   * number is a measured ceiling rather than a taste: at 0.14 the lightest
+   * visible point of a 1440x900 window is `#212722`, where `--dim` falls to
+   * 4.24 : 1; at 0.08 it is `#1b2020`, where `--dim` holds 4.59 and `--muted`
+   * 6.30. The field's light comes from the fade and the floor glow, and the lime
+   * lamp stays the accent the data already owns. `tokens.test.ts` derives that
+   * point from this declaration. */
+  --field-gradient:
+    radial-gradient(1200px 700px at 88% -8%, rgba(205, 245, 100, 0.08) 0%, rgba(205, 245, 100, 0.03) 38%, rgba(205, 245, 100, 0) 66%),
+    radial-gradient(900px 560px at 8% 106%, rgba(255, 159, 69, 0.09) 0%, rgba(255, 159, 69, 0) 58%),
+    linear-gradient(180deg, #12151d 0%, #0e1117 30%, #0a0b0f 58%, #08080b 82%, #070709 100%);
+
+  /* every text-bearing surface is opaque: the field never shines through a
+   * panel, so "text on the gradient through a panel" is not a case. */
+  --panel-gradient: linear-gradient(180deg, #17181e, #111216);
 
   /* type */
   --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -94,9 +131,10 @@
   --radius-sm: 6px;
   --radius-pill: 999px;
 
-  /* elevation: a border with no shadow, or a shadow with no border */
+  /* elevation: field, rail, panel, overlay - never a border and a shadow */
   --elevation-0: none;
-  --elevation-1: 0 16px 40px rgba(0, 0, 0, 0.45);
+  --elevation-1: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 34px 66px -46px #000;
+  --elevation-2: 0 24px 48px -20px #000;
 
   /* motion */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);

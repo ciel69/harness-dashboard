@@ -5,7 +5,19 @@
 
 import { describe, expect, it } from "vitest";
 
-import { toActivityOption, activityTitleOf, DEFAULT_MONTH_LABEL_PX, type ActivityTexts } from "./activity";
+import {
+  CALENDAR_LEFT,
+  CALENDAR_RIGHT,
+  calendarChartHeight,
+  calendarGeometryOf,
+  calendarLegendTop,
+  DEFAULT_GEOMETRY,
+  DEFAULT_MONTH_LABEL_PX,
+  EMPTY_FILL,
+  toActivityOption,
+  activityTitleOf,
+  type ActivityTexts,
+} from "./activity";
 
 const TEXTS: ActivityTexts = {
   total: "Total",
@@ -93,6 +105,37 @@ describe("activityTitleOf", () => {
   });
 });
 
+describe("calendarGeometryOf", () => {
+  it("caps the cell at 16 px and centres what the row leaves", () => {
+    // The full-width band: 1126 px of host, 32 px of gutter, 53 weeks.
+    const wide = calendarGeometryOf(1126);
+    expect(wide.cellSize).toBe(16);
+    // 3 px between cells (the border is drawn outside `cellSize`).
+    expect(wide.cellGap).toBe(1.5);
+    // 53 x (16 + 3) = 1007 px of grid, so 43 px of slack on each side.
+    expect(wide.left).toBe(CALENDAR_LEFT + 44);
+    // All twelve month names fit 240 px apart.
+    expect(wide.monthStep).toBe(1);
+    expect(wide.monthLabelSize).toBe(DEFAULT_MONTH_LABEL_PX);
+  });
+
+  it("shrinks the gap and the cell in a 390 px row, and steps the months", () => {
+    const narrow = calendarGeometryOf(324);
+    expect(narrow.cellSize).toBe(4);
+    expect(narrow.cellGap).toBe(0.5);
+    // 53 x 5 = 265 px - still inside the 292 px the row gives.
+    expect(53 * (narrow.cellSize + narrow.cellGap * 2)).toBeLessThanOrEqual(324 - CALENDAR_LEFT - CALENDAR_RIGHT);
+    expect(narrow.monthStep).toBe(2);
+  });
+
+  it("derives the box height from the cells, so the band never holds a void", () => {
+    expect(calendarChartHeight(calendarGeometryOf(1126))).toBe(183);
+    expect(calendarChartHeight(calendarGeometryOf(324))).toBe(85);
+    // The legend sits just under the last row of the same geometry.
+    expect(calendarLegendTop(calendarGeometryOf(1126))).toBe(163);
+  });
+});
+
 describe("toActivityOption", () => {
   it("returns null for an absent block, a block without days, or one without a range", () => {
     expect(toActivityOption(undefined, null, "spend", TEXTS, "en")).toBeNull();
@@ -101,18 +144,54 @@ describe("toActivityOption", () => {
     expect(toActivityOption({ days: [{ date: "2026-11-05" }] }, null, "spend", TEXTS, "en")).toBeNull();
   });
 
+  it("draws the whole declared window, not the extent of the days it carried", () => {
+    // The payload names a four-day year and four days; the grid is the year.
+    const option = toActivityOption(activity(), spend(), "spend", TEXTS, "en");
+    const cells = cellsOf(option!);
+    expect((option!.calendar as { range: unknown[] }).range).toEqual(["2026-11-05", "2026-11-08"]);
+    expect(cells).toHaveLength(4);
+
+    // A year-wide window with only two active days: 365 cells (2026 is not a
+    // leap year), the other 363 quiet. This is the regression the owner saw - a
+    // grid that only appeared where the data was, at the right end of the panel.
+    const sparse = {
+      year: {
+        from: "2026-01-01",
+        to: "2026-12-31",
+        days: [
+          { date: "2026-03-04", actions: 3, spendRub: 12, measured: true },
+          { date: "2026-11-20", actions: 5, spendRub: 30, measured: true },
+        ],
+      },
+    };
+    const yearCells = cellsOf(toActivityOption(sparse, null, "spend", TEXTS, "en")!);
+    expect(yearCells).toHaveLength(365);
+    expect(yearCells[0].value[0]).toBe("2026-01-01");
+    expect(yearCells[yearCells.length - 1].value[0]).toBe("2026-12-31");
+    // Every day is a cell: the quiet fill, not a hole in the grid.
+    expect(yearCells.filter((cell) => cell.itemStyle.color === EMPTY_FILL)).toHaveLength(363);
+  });
+
+  it("gives an empty day a visible cell of its own, quieter than any active one", () => {
+    const option = toActivityOption(activity(), spend(), "spend", TEXTS, "en");
+    const cells = cellsOf(option!);
+
+    // The measured day carries heat; both unmeasured days carry the quiet fill
+    // rather than a transparent box.
+    expect(cells[0].itemStyle.color).not.toBe(EMPTY_FILL);
+    expect(cells[1].itemStyle.color).toBe(EMPTY_FILL);
+    expect(cells[3].itemStyle.color).toBe(EMPTY_FILL);
+    expect(EMPTY_FILL).not.toBe("rgba(0, 0, 0, 0)");
+  });
+
   it("heats the spend metric only where the day was measured", () => {
     const option = toActivityOption(activity(), spend(), "spend", TEXTS, "en");
     const cells = cellsOf(option!);
 
-    // A cell exists for every day the payload named - zeros included, so the
-    // day keeps its tooltip - but only the measured ones carry heat.
-    expect(cells).toHaveLength(4);
+    // A cell exists for every day of the window - zeros included, so the day
+    // keeps its tooltip - but only the measured ones carry heat.
     expect(cells[0].value[1]).toBeCloseTo(316.0417, 3);
-    expect(cells[1].itemStyle.color).toBe("rgba(0, 0, 0, 0)");
-    expect(cells[3].itemStyle.color).toBe("rgba(0, 0, 0, 0)");
-    // The calendar addresses the year the payload named.
-    expect((option!.calendar as { range: unknown[] }).range).toEqual(["2026-11-05", "2026-11-08"]);
+    expect(cells[1].value[1]).toBe(0);
   });
 
   it("heats the actions metric from the day's own count, measured or not", () => {
@@ -122,7 +201,7 @@ describe("toActivityOption", () => {
     expect(cells[0].value[1]).toBe(2);
     expect(cells[1].value[1]).toBe(2);
     expect(cells[3].value[1]).toBe(0);
-    expect(cells[3].itemStyle.color).toBe("rgba(0, 0, 0, 0)");
+    expect(cells[3].itemStyle.color).toBe(EMPTY_FILL);
   });
 
   it("grades the colors by the five quantile steps of the active metric", () => {
@@ -131,12 +210,12 @@ describe("toActivityOption", () => {
     const colors = cells.map((cell) => cell.itemStyle.color);
 
     // Three spend values (316.04, 61.67 and one null): the strongest day gets
-    // the deepest green, the smallest measured one a lighter one, and the
-    // unmeasured stay empty rather than zero-green.
+    // the deepest step of the ramp, the smallest measured one a lighter one,
+    // and the unmeasured stay quiet rather than zero-hot.
     expect(new Set(colors).size).toBeGreaterThan(1);
-    expect(colors[0]).not.toBe("rgba(0, 0, 0, 0)");
-    expect(colors[2]).not.toBe("rgba(0, 0, 0, 0)");
-    expect(colors[1]).toBe("rgba(0, 0, 0, 0)");
+    expect(colors[0]).not.toBe(EMPTY_FILL);
+    expect(colors[2]).not.toBe(EMPTY_FILL);
+    expect(colors[1]).toBe(EMPTY_FILL);
   });
 
   it("merges the spend parts into the day for the tooltip, with the estimate mark", () => {
@@ -169,20 +248,38 @@ describe("toActivityOption", () => {
     expect(dayLabel.nameMap).toEqual(["", "Mon", "", "Wed", "", "Fri", ""]);
   });
 
-  it("sizes the month row to the width it was given", () => {
-    // The labels are drawn from their first column and are wider than the gap
-    // between two months, so a narrow panel needs a smaller row or the twelve
-    // names run together ("нояб.янв.февр.март…"). The builder takes the size
-    // it should use, and falls back to the readable default when not told.
-    const sizeOf = (option: NonNullable<ReturnType<typeof toActivityOption>>) =>
-      (option.calendar as { monthLabel: { fontSize: number } }).monthLabel.fontSize;
+  it("steps the month row instead of shrinking it, keeping each name on its own column", () => {
+    const monthLabels = (option: NonNullable<ReturnType<typeof toActivityOption>>) =>
+      (option.calendar as { monthLabel: { nameMap: string[]; fontSize: number } }).monthLabel;
 
+    // Wide: every month fits over its own column.
     const wide = toActivityOption(activity(), null, "spend", TEXTS, "ru");
-    expect(sizeOf(wide!)).toBe(DEFAULT_MONTH_LABEL_PX);
+    expect(monthLabels(wide!).fontSize).toBe(DEFAULT_MONTH_LABEL_PX);
+    expect(monthLabels(wide!).nameMap.filter((name) => name !== "")).toHaveLength(12);
 
-    const narrow = toActivityOption(activity(), null, "spend", TEXTS, "ru", false, 7);
-    expect(sizeOf(narrow!)).toBe(7);
-    // The names themselves are never shortened to make them fit.
-    expect((narrow!.calendar as { monthLabel: { nameMap: string[] } }).monthLabel.nameMap[10]).toBe("нояб.");
+    // Narrow: every second name, and the font stays readable instead of
+    // collapsing to 6 px - which is what made the row one grey word.
+    const narrow = toActivityOption(activity(), null, "spend", TEXTS, "ru", false, {
+      ...DEFAULT_GEOMETRY,
+      cellSize: 5,
+      monthStep: 2,
+    });
+    const labels = monthLabels(narrow!).nameMap;
+    expect(labels.filter((name) => name !== "")).toHaveLength(6);
+    expect(labels[0]).toBe("янв.");
+    expect(labels[1]).toBe("");
+    expect(labels[2]).toBe("март");
+    expect(monthLabels(narrow!).fontSize).toBe(DEFAULT_MONTH_LABEL_PX);
+  });
+
+  it("takes the cell size and the grid's top from the geometry it is given", () => {
+    const option = toActivityOption(activity(), null, "spend", TEXTS, "en", false, {
+      ...DEFAULT_GEOMETRY,
+      cellSize: 9,
+      top: 78,
+    });
+    const calendar = option!.calendar as { cellSize: number; top: number };
+    expect(calendar.cellSize).toBe(9);
+    expect(calendar.top).toBe(78);
   });
 });
