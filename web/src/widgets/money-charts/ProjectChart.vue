@@ -58,7 +58,17 @@ const props = defineProps<ProjectChartProps>();
 
 const seriesNames = computed(() => ({ merged: t("projects.chartHead") }));
 
-const view = computed(() => buildProjectChart({ rows: props.rows, names: seriesNames.value }));
+/** The reader's motion preference: a dashboard chart never has to grow. */
+function reducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+const view = computed(() =>
+  buildProjectChart({ rows: props.rows, names: seriesNames.value }, reducedMotion()),
+);
 
 /**
  * The tooltip: the day's merged/total rows and its priced cost, through the

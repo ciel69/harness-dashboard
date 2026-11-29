@@ -18,6 +18,7 @@ export type { SpecBudgetView } from "./lib/spec-budget";
 export {
   providerBlockView,
   providerLineView,
+  providerName,
 } from "./lib/provider-spend";
 export type {
   EstimateView,

@@ -16,65 +16,14 @@
 
 import { moneyCell } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
+import { chartMotion, INK, RAMP, TOOLTIP_CSS } from "@/shared/ui/chart";
 
-/**
- * The ink system, as hex and rgba - an ECharts series is drawn by the chart,
- * not styled by the page's custom properties.
- *
- * Roles, not colours: `accent` is a chart's primary series, `series2` its
- * second, `gray` any reference line (median, target, limit - always dashed,
- * always neutral), and `pos`/`warn`/`neg` are reserved for a value's status.
- * The three chrome values come from the same table: labels `--muted`, the grid
- * `rgba(255,255,255,.07)`, the axis line `rgba(255,255,255,.14)`.
- */
-export const INK = {
-  accent: "#cdf564", // var(--accent) at full strength
-  series2: "rgba(124, 196, 255, 0.75)", // var(--series-2): #7CC4FF at 75 %
-  gray: "#9ba1a8", // var(--gray): every reference line (median, target, limit)
-  pos: "#5be49b", // var(--pos)
-  warn: "#ff9f45", // var(--warn)
-  neg: "#ff6b6b", // var(--neg)
-  axisLabel: "#9aa1a6", // var(--muted)
-  /** The field's darkest colour: the last point's plate text sits on the accent. */
-  bg: "#08080a", // var(--bg)
-  splitLine: "rgba(255, 255, 255, 0.07)",
-  axisLine: "rgba(255, 255, 255, 0.14)",
-  /** The cross-hair the cursor draws: the accent at 45 %, never a fill. */
-  pointer: "rgba(205, 245, 100, 0.45)",
-  /** The glow a primary line carries: `shadowBlur` plus this colour. */
-  glow: "rgba(205, 245, 100, 0.45)",
-  tooltipBg: "#1c1e23", // var(--raised), level 2
-  tooltipBorder: "rgba(255, 255, 255, 0.14)",
-  tooltipInk: "#f2f3ee", // var(--ink)
-  /** The panel's own fill, for the 1 px gap a stack draws between its parts. */
-  panel: "#131418", // var(--panel)
-} as const;
-
-/** The tooltip's level-2 box: the shadow and the radius its CSS cannot take. */
-export const TOOLTIP_CSS = "box-shadow: 0 24px 48px -20px #000; border-radius: 10px;";
-
-/**
- * The parts-of-a-total ramp (foundation, "Чернила графиков"): four ordered steps
- * of one family, lime -> mint -> teal -> steel blue, so a stack reads as one
- * object made of ordered parts instead of four unrelated series.
- *
- * It replaced a grey ladder, which failed exactly here: four near-identical
- * neutrals in one stack read as a greyscale photo, the legend explained nothing
- * and the largest chart on the page lost its subject. The steps are spaced in
- * lightness so each boundary is visible without a stroke - every neighbour pair
- * is at least 1.39 : 1 against the panel, and the stack still draws a 1 px
- * separator of panel colour between parts.
- *
- * The order is by role, never re-sorted per day: rubles are the provider's own
- * billed money (the largest part by construction and the figure the hero
- * states), then the converted dollars, then the Kiro credits estimate, then the
- * monthly subscription share. A colour must mean one provider on every day.
- *
- * Ownership: these four hexes are the only chromatic this chart may use, and
- * they live on the panel - no text sits on a fill, so the ramp carries no
- * contrast obligation beyond its own visibility.
- */
-export const RAMP = ["#cdf564", "#58dd8f", "#2fb3a6", "#4b82b4"] as const;
+// The ink system and the timing used to live here; they moved to
+// `shared/ui/chart/ink.ts` when a second slice (the money charts) needed the
+// same table and a widget may not import another widget. This file keeps the
+// old names exported, so the five builders of this slice still read them here
+// and the values have exactly one owner.
+export { chartMotion, INK, RAMP, TOOLTIP_CSS };
 
 /** One day of `summary.spend.days`, every figure optional on a wire payload. */
 export interface SpendDay {
@@ -163,28 +112,9 @@ export function spendDaysOf(spend: unknown): SpendDay[] {
 export const DAY_CURSOR_GROUP = "overview-days";
 
 /**
- * ECharts timing for this slice's five charts, in one place the other builders
- * import (same slice, so no shared file grows).
- *
- * Frequency: the board refreshes occasionally, so a chart entry is a standard
- * 250 ms ease-out and a re-feed is a 200 ms one - short enough that a reader in
- * a dashboard never waits on choreography. Reduced motion turns the growth
- * off entirely; the CSS transitions in the components carry their own media
- * query.
+ * ECharts timing for this slice's five charts: `chartMotion` from the shared
+ * ink module, re-exported above so the call sites here keep one import.
  */
-export function chartMotion(reducedMotion: boolean): EChartsOption {
-  if (reducedMotion) {
-    return {
-      animation: false,
-    };
-  }
-  return {
-    animationDuration: 250,
-    animationEasing: "cubicOut",
-    animationDurationUpdate: 200,
-    animationEasingUpdate: "cubicOut",
-  };
-}
 
 /**
  * The stacked-column option over `days`.

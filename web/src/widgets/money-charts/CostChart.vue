@@ -56,9 +56,13 @@
       :option="chartOption"
       :state="chartState"
       :empty-text="emptyText"
+      :unavailable-text="unavailableText"
       :size="size"
     />
-    <p v-if="captionText" class="caption money-cost__caption" data-cost-caption>{{ captionText }}</p>
+    <BlockError v-if="chartFailure !== null" :code="chartFailure" data-cost-error>
+      {{ t("chart.unavailable") }} {{ chartFailure }}
+    </BlockError>
+    <p v-if="captionText && chartState === 'ok'" class="caption money-cost__caption" data-cost-caption>{{ captionText }}</p>
     <p
       v-if="providerLines.length"
       class="caption money-cost__provider"
@@ -67,6 +71,7 @@
     >
       <span v-for="(line, index) in providerLines" :key="index">{{ line }}<br v-if="index < providerLines.length - 1" /></span>
     </p>
+    <BlockError v-if="providerFailure !== null" :code="providerFailure" data-provider-error />
   </section>
 </template>
 
@@ -77,6 +82,7 @@ import { useAppState, asNumber } from "@/entities/app-state";
 import { providerBlockView, type ProviderBlock } from "@/entities/money";
 import { t } from "@/shared/i18n";
 import { int, money } from "@/shared/lib";
+import { BlockError } from "@/shared/ui/empty";
 import { BaseChart, type ChartSize, type ChartState, type EChartsType } from "@/shared/ui/chart";
 
 import { buildCostChart, MIN_COST_SAMPLE } from "./model/cost";
@@ -128,6 +134,14 @@ const seriesNames = computed(() => ({
   line: t("eff.legendLine"),
 }));
 
+/** The reader's motion preference: a dashboard chart never has to grow. */
+function reducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 /**
  * The built chart.
  *
@@ -148,17 +162,25 @@ const view = computed(() => {
   const overheadPerDay = board.has([MONEY_BLOCK])
     ? board.asArray(asRecord(summaryBlock?.["overhead"])?.["perDay"])
     : [];
-  return buildCostChart({
-    buckets,
-    overheadPerDay,
-    names: seriesNames.value,
-  });
+  return buildCostChart(
+    {
+      buckets,
+      overheadPerDay,
+      names: seriesNames.value,
+    },
+    reducedMotion(),
+  );
 });
 
 /**
  * The tooltip: the bucket's key and one row per series, money through the
  * shared formatters, and the words for a part nobody measured - a `null`
  * segment printed as `0.00` would claim a measurement that was never made.
+ *
+ * The rows are HTML, not newline-separated text: ECharts writes a formatter's
+ * string into the tooltip as markup, where `\n` collapses and every series ran
+ * together on one line. The marker is a round dot in the series' own ink, so it
+ * matches the legend's dot rather than the square ECharts draws by default.
  */
 const tipFormatter = (params: unknown): string => {
   const list = Array.isArray(params) ? params : [params];
@@ -166,16 +188,28 @@ const tipFormatter = (params: unknown): string => {
   for (const item of list) {
     const entry = asRecord(item);
     if (entry === null) continue;
-    const value = entry.value;
+    // A rounded segment arrives as `{ value, itemStyle }` (that is how ECharts
+    // takes a per-segment radius): the number is one level in.
+    const raw = entry.value;
+    const value =
+      typeof raw === "object" && raw !== null
+        ? (raw as Record<string, unknown>)["value"]
+        : raw;
     const row = value === null || value === undefined
       ? t("spend.notMeasured")
       : `${money(value)}`;
-    rows.push(`${String(entry.marker ?? "")}${String(entry.seriesName ?? "")}: ${row}`);
+    const color = typeof entry.color === "string" ? entry.color : "transparent";
+    const dot = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${color};margin-right:6px"></span>`;
+    rows.push(
+      `<div>${dot}<span style="opacity:.75">${String(entry.seriesName ?? "")}</span>: ${row}</div>`,
+    );
   }
   const head = asRecord(list[0]);
-  return head !== null && typeof head.name === "string" && head.name !== ""
-    ? `${head.name}\n${rows.join("\n")}`
-    : rows.join("\n");
+  const headText =
+    head !== null && typeof head.name === "string" && head.name !== "" ? head.name : "";
+  return headText === ""
+    ? rows.join("")
+    : `<div style="font-weight:600;margin-bottom:4px">${headText}</div>${rows.join("")}`;
 };
 
 const chartOption = computed(() => {
@@ -184,7 +218,20 @@ const chartOption = computed(() => {
   return { ...base, tooltip: { ...(base.tooltip as object), formatter: tipFormatter } };
 });
 
-const chartState = computed<ChartState>(() => (chartOption.value === null ? "empty" : "ok"));
+const chartState = computed<ChartState>(() => {
+  // A block that answered with an error frame has no chart to draw: the panel
+  // says the source is down (R17.3) instead of plotting the last good board as
+  // if it were current.
+  if (chartFailure.value !== null) return "unavailable";
+  return chartOption.value === null ? "empty" : "ok";
+});
+
+/** The error frames behind the chart: the trend block plots it, the money block prices it. */
+const trendFailure = computed(() => board.blockError(TREND_BLOCK)?.code ?? null);
+const moneyFailure = computed(() => board.blockError(MONEY_BLOCK)?.code ?? null);
+const chartFailure = computed(() => trendFailure.value ?? moneyFailure.value);
+/** The provider caption's own failure: it reads the same trend block. */
+const providerFailure = computed(() => trendFailure.value);
 
 /** The per-merge stat, the legacy `#money-permerge`; absent when unknown. */
 const perMergeText = computed(() => {
@@ -231,7 +278,9 @@ const titleText = computed(() => t("money.chartTitle"));
 const weeklyText = computed(() => t("chart.weekly"));
 const dailyText = computed(() => t("chart.daily"));
 const grainAriaText = computed(() => t("chart.grain"));
-const emptyText = computed(() => t("eff.noCost"));
+/** The empty sentence: no priced task is the reason, so it says so (R8.3). */
+const emptyText = computed(() => t("money.costEmpty"));
+const unavailableText = computed(() => t("chart.unavailable"));
 
 const chartRef = ref<InstanceType<typeof BaseChart> | null>(null);
 

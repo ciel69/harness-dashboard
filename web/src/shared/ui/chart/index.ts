@@ -23,4 +23,17 @@ export {
   replaceSeries,
   resizeChart,
 } from "./echarts-setup";
+
+// The chart ink system: roles (`accent`, `series2`, `gray`, the semantic three),
+// the parts-of-a-total ramp, the tooltip box and the shared timing. A widget
+// imports these instead of naming a hex of its own.
+export {
+  BAR_END_RADIUS,
+  BAR_TOP_RADIUS,
+  DOT,
+  INK,
+  RAMP,
+  TOOLTIP_CSS,
+  chartMotion,
+} from "./ink";
 export type { EChartsOption, EChartsType, SetOptionOpts } from "./echarts-setup";

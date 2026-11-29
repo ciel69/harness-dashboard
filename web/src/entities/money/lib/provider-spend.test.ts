@@ -392,8 +392,8 @@ describe("the estimate", () => {
     ]);
     const tip = view.title.split("\n");
     expect(tip.slice(-3)).toEqual([
-      "plusvibe/claude-sonnet-5.5: 269,83 \u20bd за 71\u2009987\u2009997 токенов (8 сессий, смешанная ставка)",
-      "plusvibe/deepseek-v4.1-flash-1017: 1,46 \u20bd за 358\u2009951\u2009356 токенов (8 сессий, смешанная ставка)",
+      "plusvibe/claude-sonnet-5.5: 269,83 \u20bd за 71\u00a0987\u00a0997 токенов (8 сессий, смешанная ставка)",
+      "plusvibe/deepseek-v4.1-flash-1017: 1,46 \u20bd за 358\u00a0951\u00a0356 токенов (8 сессий, смешанная ставка)",
       "оценка приблизительна и никогда не входит в измеренный итог",
     ]);
     expect(tip[0]).toBeTruthy();
@@ -406,8 +406,8 @@ describe("the estimate", () => {
       "\u2248 271,29 \u20bd across 16 sessions unattributed: rate derived from priced dispatches",
     );
     expect(en.title.split("\n").slice(-3)).toEqual([
-      "plusvibe/claude-sonnet-5.5: 269,83 \u20bd over 71\u2009987\u2009997 tokens (8 sessions, blended rate)",
-      "plusvibe/deepseek-v4.1-flash-1017: 1,46 \u20bd over 358\u2009951\u2009356 tokens (8 sessions, blended rate)",
+      "plusvibe/claude-sonnet-5.5: 269,83 \u20bd over 71\u00a0987\u00a0997 tokens (8 sessions, blended rate)",
+      "plusvibe/deepseek-v4.1-flash-1017: 1,46 \u20bd over 358\u00a0951\u00a0356 tokens (8 sessions, blended rate)",
       "the estimate is an approximation and never enters a measured total",
     ]);
   });
