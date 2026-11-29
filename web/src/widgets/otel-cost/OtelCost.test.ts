@@ -20,7 +20,7 @@ import {
   type Range,
 } from "@/shared/api";
 import { registerMessages, setLanguage } from "@/shared/i18n";
-import type { EChartsType } from "@/shared/ui/chart";
+import { BAR_TOP_RADIUS, type EChartsType } from "@/shared/ui/chart";
 
 import enMessages from "./i18n/en.json";
 import ruMessages from "./i18n/ru.json";
@@ -127,6 +127,33 @@ describe("otel-cost", () => {
       point === null ? null : typeof point === "number" ? point : point.value,
     );
     expect(composition).toEqual([100, 200, null]);
+  });
+
+  it("rounds the value end of the outermost segment only", async () => {
+    vi.mocked(otelQueryRange).mockResolvedValue(matrix(...usdRub()));
+    const wrapper = mountCost(ref({ ...RANGE }));
+    await settle();
+
+    type Point = number | { value: number; itemStyle: { borderRadius: number[] } } | null;
+    const bars = seriesOf(wrapper).map((s) => ({
+      name: String(s.name),
+      data: s.data as Point[],
+    }));
+    const usd = bars.find((bar) => bar.name === "USD")!;
+    const rub = bars.find((bar) => bar.name === "RUB")!;
+
+    // In the first two buckets USD is covered by RUB (the later series stacks
+    // above): its point stays a bare number, so no radius can carve a notch into
+    // the joint. In the third bucket RUB has no point at all, so USD *is* the
+    // top there and takes the radius - the rule is per bucket, not per series.
+    expect(typeof usd.data[0]).toBe("number");
+    expect(typeof usd.data[1]).toBe("number");
+    expect(usd.data[2]).toMatchObject({ itemStyle: { borderRadius: BAR_TOP_RADIUS } });
+
+    // RUB is the top of every bucket it appears in.
+    expect(rub.data[0]).toMatchObject({ itemStyle: { borderRadius: BAR_TOP_RADIUS } });
+    expect(rub.data[1]).toMatchObject({ itemStyle: { borderRadius: BAR_TOP_RADIUS } });
+    expect(rub.data[2]).toBeNull();
   });
 
   it("carries the producer caption and the title in both languages", async () => {

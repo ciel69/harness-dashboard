@@ -27,7 +27,7 @@ import { coverageCell, entryOf, seriesKeys } from "@/entities/otel";
 import type { OtelQueryResult } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { EChartsOption } from "@/shared/ui/chart";
-import { INK } from "@/shared/ui/chart";
+import { INK, inkAlpha } from "@/shared/ui/chart";
 
 /** Answers keyed by field (`SeriesKey`); `null` = not asked. */
 export type CoverageAnswers = Partial<Record<SeriesKey, OtelQueryResult | null>>;
@@ -58,18 +58,20 @@ export interface CoverageGridOptions {
  * takes the lime; `no-data` is a measured silence and stays neutral grey;
  * `not-attributable` is a field the producer never split by runtime, which is a
  * fact to look at rather than an absence, so it takes `warn`; `unavailable` is
- * the stack being down and takes `neg`. The text is the same ink on every tint,
- * because the sentence in the cell - never the tint - is what tells the four
- * apart (R7.5, and "never rely on colour alone").
+ * the stack being down and takes `neg`. A fill is its border's ink at a tint,
+ * through `inkAlpha`: the channels are not spelled here, so a cell cannot keep
+ * a copy of the palette after the ink moves. The text is the same ink on every
+ * tint, because the sentence in the cell - never the tint - is what tells the
+ * four apart (R7.5, and "never rely on colour alone").
  */
 export const CELL_STYLE_PALETTE: Record<
   CoverageCellState,
   { fill: string; border: string; text: string }
 > = {
-  data: { fill: "rgba(205, 245, 100, 0.18)", border: INK.accent, text: INK.tooltipInk },
-  "no-data": { fill: "rgba(155, 161, 168, 0.10)", border: INK.gray, text: INK.tooltipInk },
-  "not-attributable": { fill: "rgba(255, 159, 69, 0.12)", border: INK.warn, text: INK.tooltipInk },
-  unavailable: { fill: "rgba(255, 107, 107, 0.14)", border: INK.neg, text: INK.tooltipInk },
+  data: { fill: inkAlpha(INK.accent, 0.18), border: INK.accent, text: INK.tooltipInk },
+  "no-data": { fill: inkAlpha(INK.gray, 0.1), border: INK.gray, text: INK.tooltipInk },
+  "not-attributable": { fill: inkAlpha(INK.warn, 0.12), border: INK.warn, text: INK.tooltipInk },
+  unavailable: { fill: inkAlpha(INK.neg, 0.14), border: INK.neg, text: INK.tooltipInk },
 };
 
 /**

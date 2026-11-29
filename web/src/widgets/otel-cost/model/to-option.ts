@@ -13,7 +13,7 @@
 import type { PromSeries } from "@/shared/api";
 import { shortTime } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
-import { BAR_TOP_RADIUS, chartMotion, INK, RAMP, TOOLTIP_CSS } from "@/shared/ui/chart";
+import { BAR_TOP_RADIUS, chartMotion, INK, rampStep, TOOLTIP_CSS } from "@/shared/ui/chart";
 
 function parsePoint(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === "") return null;
@@ -50,7 +50,7 @@ function stackData(
     return {
       value,
       itemStyle: {
-        color: RAMP[index % RAMP.length],
+        color: rampStep(index),
         borderColor: INK.panel,
         borderWidth: 1,
         borderRadius: BAR_TOP_RADIUS,
@@ -109,7 +109,7 @@ export function toCostOption(
     type: "bar" as const,
     stack: "currency",
     connectNulls: false,
-    itemStyle: { color: RAMP[index % RAMP.length], borderColor: INK.panel, borderWidth: 1 },
+    itemStyle: { color: rampStep(index), borderColor: INK.panel, borderWidth: 1 },
     data: stackData(parts, index),
   }));
 

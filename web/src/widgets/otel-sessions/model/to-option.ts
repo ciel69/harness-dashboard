@@ -24,7 +24,7 @@ import type { PromSeries } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { shortTime } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
-import { BAR_TOP_RADIUS, chartMotion, INK, RAMP, TOOLTIP_CSS } from "@/shared/ui/chart";
+import { BAR_TOP_RADIUS, chartMotion, INK, rampStep, TOOLTIP_CSS } from "@/shared/ui/chart";
 
 export type SessionDimension = "agent" | "model" | "runtime";
 
@@ -68,7 +68,7 @@ function stackData(
     return {
       value,
       itemStyle: {
-        color: RAMP[index % RAMP.length],
+        color: rampStep(index),
         borderColor: INK.panel,
         borderWidth: 1,
         borderRadius: BAR_TOP_RADIUS,
@@ -128,7 +128,7 @@ export function toSessionsOption(
     name,
     type: "bar" as const,
     stack: "sessions",
-    itemStyle: { color: RAMP[index % RAMP.length], borderColor: INK.panel, borderWidth: 1 },
+    itemStyle: { color: rampStep(index), borderColor: INK.panel, borderWidth: 1 },
     data: stackData(parts, index),
   }));
 

@@ -121,7 +121,13 @@ describe("OtelSessionList: the five states", () => {
   });
 
   it("noLabel: says the catalogue has no session_id, and asks nothing", async () => {
-    const spy = vi.spyOn(api, "otelQueryRange");
+    // `mockRejectedValue`, not a bare spy: a bare `spyOn` calls through to the
+    // real client, so a regression that started asking would reach the network
+    // and the negative would still "pass" on the guard. This way the call is
+    // counted and, if it ever happens, fails loudly instead of leaving the test.
+    const spy = vi
+      .spyOn(api, "otelQueryRange")
+      .mockRejectedValue(new api.OtelUnavailableError("no label should ever ask", 0));
     const wrapper = mountList(LABELLESS);
     await settle();
 
