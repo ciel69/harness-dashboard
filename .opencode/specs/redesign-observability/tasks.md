@@ -63,7 +63,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
 
 ## Tasks
 
-- [ ] 1. «Сессии»: прирост за окно числом вместо `increase` за шаг (переписана 29.11.2026)
+- [x] 1. «Сессии»: прирост за окно числом вместо `increase` за шаг (переписана 29.11.2026)
   - Файлы: `web/src/entities/otel/model/queries.ts` (`sessionsInWindowQuery`, `retriesInWindowQuery`), `web/src/widgets/otel-sessions/OtelSessions.vue` и `model/totals.ts`, `web/src/widgets/otel-sessions/i18n/ru.json` и `en.json`, `web/src/widgets/otel-sessions/OtelSessions.test.ts`.
   - Что сделать: (а) меру заменить на счёт серий, которых не было в начале окна — `count by (is_subagent) (count_over_time(счётчик[<окно>]) unless счётчик offset <окно>)` — и спрашивать её мгновенно в `range.end`; `increase(…[step])`, `sum(c) - sum(c offset w)` и **разность счётчиков** `count by (…) (…) - count by (…) (… offset …)` для этого счётчика SHALL NOT строиться (серия создаётся со значением `1`, не растёт и исчезает с концом сессии: измерено 6 953 точки, ненулевых 0; разница сумм дала 48 против 102 начавшихся; разность счётчиков — это векторная арифметика, и Prometheus выбрасывает наборы меток без партнёра: на окне без живой сессии в начале ответ пустой, группа разреза пропадает, измеренный `-1` печатался дважды). (б) Панель печатает число (`--type-figure-lg`, `int()`), под ним разрез «основные / субагенты» по `is_subagent`, подпись `obs.sessions.caption` с `localClock`. (в) Переключатель измерений `agent | model | runtime` снят: этих меток у счётчика нет, `runtime` считался по чужой серии. (г) `zerosAreData: true` в `useRangeQuery`, чтобы `0` печаталось числом.
   - Контракт (дословно по коду, `web/src/entities/otel/model/queries.ts:149-162`): `sessionsInWindowQuery(seriesMap, 3600, "is_subagent")` = `count by (is_subagent) (count_over_time(claude_code_session_count_total[3600s]) unless claude_code_session_count_total offset 3600s) or (count by (is_subagent) (count_over_time(claude_code_session_count_total[3600s])) * 0)`; без разреза — `count(count_over_time(claude_code_session_count_total[3600s]) unless claude_code_session_count_total offset 3600s) or vector(0)`. Разрез не применяется, если метки нет в каталоге; `0` печатается, `empty` — только для ответа без единой серии.
@@ -75,7 +75,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 11.1, 11.4_
   - _Tests: mvp_
 
-- [ ] 2. Запрос списка сессий: сам счётчик по `session_id` (переписана 29.11.2026)
+- [x] 2. Запрос списка сессий: сам счётчик по `session_id` (переписана 29.11.2026)
   - Файлы: `web/src/entities/otel/model/queries.ts`, `web/src/entities/otel/index.ts`, `web/src/entities/otel/model/queries.test.ts`.
   - Что сделать: `sessionListQuery(map: SeriesMap): string | null`. Возвращает `null`, когда метки нет в каталоге (`labels` не содержит `"session_id"`) или `state !== "present"`; иначе — `sum by (session_id) (${name(map, "sessionCount")})`. Имя берётся из каталога через `name()`.
   - Контракт (дословно): при измеренном каталоге результат равен `sum by (session_id) (claude_code_session_count_total)`; `increase` в строке SHALL NOT быть (измерено: 112 серий, все суммы ноль); запрос не содержит `vector(0)` и `or on()`; переименование метрики меняет строку.
@@ -108,7 +108,7 @@ Mode: строгая последовательность · Tests: mvp у ка�
   - _Requirements: 12.1_
   - _Tests: no_
 
-- [ ] 5. Виджет «Список сессий»: пять состояний и ссылки на `#/session/<id>` (правка 29.11.2026)
+- [x] 5. Виджет «Список сессий»: пять состояний и ссылки на `#/session/<id>` (правка 29.11.2026)
   - Файлы: `web/src/widgets/otel-session-list/OtelSessionList.vue`, `model/rows.ts`, `index.ts`, `i18n/ru.json`, `en.json` (`obs.sessions.listTitle`, `emptyWindow`, `noLabel`, `colId`, `colStarted`, `listCaption`), `OtelSessionList.test.ts`.
   - Что сделать: виджет с пропами `range`, `catalog?`, `windowLabel`; запрос — `useRangeQuery` над `otelQueryRange(sessionListQuery(map), range)` (задача 2). Строка — серия, чей **первый замер в окне позже первого шага окна**: такая сессия началась, пока окно было открыто; существовавшая до окна строкой не становится. Колонки — `obs.sessions.colId` и `obs.sessions.colStarted` (`localClock` первого замера); строка с id — `a.session-row[href="#/session/<id>"]`, без id — текст, `data-session-unlabeled`. Порядок — по времени старта, новые сверху; `SESSION_LIST_LIMIT = 12` (отклонение кондуктора 29.11.2026 от выбора 50 из O-1 — причина в «Решениях» выше и в `design.md`); подпись `obs.sessions.listCaption`. `sessionListQuery(...) === null` — состояние `noLabel`, запрос не отправляется.
   - Контракт: ровно пять состояний — `loading`, `unavailable`, `empty` («Нет сессий за окно {window}»), `noLabel`, `ok`; `empty` наступает и тогда, когда ответ принёс серии, но все они начались до окна; запрос без ответа остаётся в `loading` (таймаута нет, Non-Goal 2).
