@@ -316,6 +316,24 @@ describe("useRangeQuery: the predicates the widgets reuse", () => {
     expect(classifyAnswer(EMPTY).state).toBe("empty");
     expect(classifyAnswer({ status: "error", error: "x" }).state).toBe("unavailable");
   });
+
+  it("keeps a zero when the view counts events, and only then loses nothing", () => {
+    // «Ретраи» and «Сессии» ask for the counter's growth over the window
+    // (`growthOver`), so `0` is "no retry happened", a measurement. With
+    // `zerosAreData` the same all-zero answer is data...
+    const zero: OtelQueryResult = {
+      status: "success",
+      data: { resultType: "vector", result: [{ metric: {}, value: [1, "0"] }] },
+    };
+    expect(classifyAnswer(zero, true).state).toBe("ok");
+    expect(classifyAnswer(zero, true).data).toHaveLength(1);
+    // ...while an answer with no series at all stays empty in both readings:
+    // the sentence belongs to the silence, not to the count.
+    expect(classifyAnswer(EMPTY, true).state).toBe("empty");
+    expect(classifyAnswer({ status: "error", error: "x" }, true).state).toBe("unavailable");
+    // And the default reading is untouched: a rate panel still calls it empty.
+    expect(classifyAnswer(zero).state).toBe("empty");
+  });
 });
 
 describe("useRangeQuery over the real client", () => {

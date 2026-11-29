@@ -1,36 +1,39 @@
 // Owner test for `widgets/otel-sessions` (frontend-vue task 14, R8.5, R7.1, R7.3).
 //
-// Acceptance criteria:
-//   - the dimension switch is `agent | model | runtime`; the `runtime`
-//     dimension queries `spanCalls` through `sessionsQuery`, and `agent` /
-//     `model` are disabled without their label in the catalog, reason shown;
-//   - negative: with `runtimeLabel === null` the `runtime` button is
-//     `disabled` with the reason visible, and no request is made;
-//   - negative: a dimension switch keeps the same ECharts instance and calls
-//     `setOption` exactly once (the old data is never regrouped by the new
-//     label while the new answer is in flight);
-//   - the bars stack by label value, and a missing point stays `null`, never
-//     a fabricated `0` (R7.2).
+// The panel answers one question - how many sessions **started** in the window -
+// and the tests below hold the three things that made it print "no data" before
+// the 2026-11-29 correction:
+//
+//   * the measurement counts the series that were not there at the window's
+//     start (`sessionsInWindowQuery`), asked once at the window's own end, not
+//     an `increase` over one step: the live counter is one series per session,
+//     created at `1`, never incremented, and dropped when the session ends, so
+//     `increase` answered zero and a difference of totals netted 48 against 102
+//     sessions that had started;
+//   * a zero is a count and is printed as `0` (`zerosAreData`) - the empty
+//     sentence belongs to an answer that carried no series at all;
+//   * the split is the label the counter carries (`is_subagent`), spelled in the
+//     interface's language, not a switch over labels the counter never had.
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount, type VueWrapper } from "@vue/test-utils";
+import { mount } from "@vue/test-utils";
 import { nextTick, ref } from "vue";
 
-import { sessionsQuery, seriesMap, type SeriesMap } from "@/entities/otel";
+import { SESSION_SPLIT_LABEL, seriesMap, sessionsInWindowQuery, type SeriesMap } from "@/entities/otel";
 import type { OtelQueryResult, PromSeries, Range } from "@/shared/api";
 import * as api from "@/shared/api";
 import { setLanguage } from "@/shared/i18n";
-import { BAR_TOP_RADIUS, INK, RAMP } from "@/shared/ui/chart";
 
 import OtelSessions from "./OtelSessions.vue";
-import { toSessionsOption } from "./model/to-option";
+import { sessionRowsOf, totalOf } from "./model/totals";
 
-const RANGE_A: Range = { start: 1000, end: 4600, step: 60 };
-const RANGE_B: Range = { start: 1000, end: 8200, step: 120 };
+/** The window's end is the instant the caption names: 12:55 UTC, 15:55 in Moscow. */
+const END = 1_795_956_900;
+const RANGE: Range = { start: END - 3600, end: END, step: 90 };
 
-// The axis prints the reader's own clock now, so this file pins the zone in the
-// test instead of trusting the machine: `localClock` is the host zone's, and a
-// suite that changes meaning with the runner is not a test.
+/** The window's own name, handed down by the page that owns the control. */
+const WINDOW = "1 ч";
+
 const ORIGINAL_TZ = process.env.TZ;
 
 beforeAll(() => {
@@ -41,46 +44,34 @@ afterAll(() => {
   process.env.TZ = ORIGINAL_TZ;
 });
 
-/** The window's own name, handed down by the page that owns the control. */
-const WINDOW = "1 ч";
-
-/** The measured catalog with `spanCalls` stripped of its runtime label. */
-const RUNTIMELESS_CATALOG: SeriesMap = {
+/** A catalog with no session counter at all, for the "cannot be asked" case. */
+const NO_SESSIONS_CATALOG: SeriesMap = {
   ...seriesMap,
   series: {
     ...seriesMap.series,
-    spanCalls: { ...seriesMap.series.spanCalls, runtimeLabel: null },
+    sessionCount: { ...seriesMap.series.sessionCount, state: "absent-by-design", name: null },
   },
 };
 
-/**
- * A catalog whose session counter was measured with `agent` and `model` labels,
- * so a second and third dimension exist to switch between.
- */
-const LABELED_SESSIONS_CATALOG: SeriesMap = {
-  ...seriesMap,
-  series: {
-    ...seriesMap.series,
-    sessionCount: {
-      ...seriesMap.series.sessionCount,
-      labels: [...seriesMap.series.sessionCount.labels, "agent", "model"],
-    },
-  },
-};
-
-function matrix(...result: PromSeries[]): OtelQueryResult {
-  return { status: "success", data: { resultType: "matrix", result } };
+function vector(...result: PromSeries[]): OtelQueryResult {
+  return { status: "success", data: { resultType: "vector", result } };
 }
 
-function dimButton(wrapper: VueWrapper, dim: string) {
-  return wrapper.find(`button[data-dim="${dim}"]`);
+/** One instant sample of a split value. */
+function point(metric: Record<string, string>, value: string): PromSeries {
+  return { metric, value: [END, value] };
 }
 
 async function settle(): Promise<void> {
   await nextTick();
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
   await nextTick();
+}
+
+function mountSessions(catalog?: SeriesMap) {
+  return mount(OtelSessions, {
+    props: { range: ref({ ...RANGE }), windowLabel: WINDOW, ...(catalog ? { catalog } : {}) },
+  });
 }
 
 beforeEach(() => {
@@ -93,253 +84,145 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("OtelSessions: «Сессии» view (R8.5)", () => {
-  it("negative: runtime with runtimeLabel === null is disabled with a reason, and no query is made", async () => {
-    const spy = vi.spyOn(api, "otelQueryRange");
+describe("OtelSessions: new sessions over the window (R8.5)", () => {
+  it("asks for the counter's growth over the whole window, at the window's own end", async () => {
+    const spy = vi
+      .spyOn(api, "otelQuery")
+      .mockResolvedValue(
+        vector(point({ is_subagent: "false" }, "39"), point({ is_subagent: "true" }, "17")),
+      );
 
-    const range = ref<Range>({ ...RANGE_A });
-    const wrapper = mount(OtelSessions, {
-      props: { range, windowLabel: WINDOW, catalog: RUNTIMELESS_CATALOG },
-    });
-    await settle();
-    // Even changing range must not produce a query for a labelless dimension.
-    range.value = { ...RANGE_B };
-    await settle();
-
-    expect(spy).not.toHaveBeenCalled();
-    expect((dimButton(wrapper, "runtime").element as HTMLButtonElement).disabled).toBe(true);
-    expect((dimButton(wrapper, "agent").element as HTMLButtonElement).disabled).toBe(true);
-    expect((dimButton(wrapper, "model").element as HTMLButtonElement).disabled).toBe(true);
-
-    const text = wrapper.text();
-    expect(text).toContain("рантайм");
-    // R11.4: the reason is in the interface's language ("the producer does not
-    // record this split"), never the catalogue's words ("no label in the catalog").
-    expect(text).toContain("продьюсер не записывает этот разрез");
-    expect(text).not.toContain("нет метки в каталоге");
-    expect(wrapper.find("svg").exists()).toBe(false);
-  });
-
-  it("queries spanCalls through sessionsQuery for runtime; agent and model stay disabled without their labels", async () => {
-    const answer = matrix(
-      { metric: { harness_runtime: "opencode" }, values: [[1000, "3"], [1060, "4"]] },
-      { metric: { harness_runtime: "kiro-cli" }, values: [[1000, "1"], [1060, "2"]] },
-    );
-    const spy = vi.spyOn(api, "otelQueryRange").mockResolvedValue(answer);
-
-    const wrapper = mount(OtelSessions, {
-      props: { range: ref({ ...RANGE_A }), windowLabel: WINDOW, size: { width: 480, height: 220 } },
-    });
+    const wrapper = mountSessions();
     await settle();
 
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy).toHaveBeenCalledWith(sessionsQuery(seriesMap, "runtime", RANGE_A.step), RANGE_A);
-
-    // The measured `sessionCount` carries no `agent` or `model` label, so those
-    // dimensions cannot be answered; runtime can.
-    expect((dimButton(wrapper, "agent").element as HTMLButtonElement).disabled).toBe(true);
-    expect((dimButton(wrapper, "model").element as HTMLButtonElement).disabled).toBe(true);
-    expect((dimButton(wrapper, "runtime").element as HTMLButtonElement).disabled).toBe(false);
-    expect(wrapper.text()).toContain("продьюсер не записывает этот разрез");
-
-    // A live chart: the answer had series, so an instance is mounted.
-    const instance = (wrapper.vm as InstanceType<typeof OtelSessions>).getInstance();
-    expect(instance).not.toBeNull();
-    expect(wrapper.find("svg").exists()).toBe(true);
-  });
-
-  it("negative: a dimension switch keeps the same ECharts instance and calls setOption exactly once", async () => {
-    const agentAnswer = matrix(
-      { metric: { agent: "demo" }, values: [[1000, "5"], [1060, "6"]] },
-    );
-    const runtimeAnswer = matrix(
-      { metric: { harness_runtime: "opencode" }, values: [[1000, "2"], [1060, "3"]] },
-    );
-    const spy = vi
-      .spyOn(api, "otelQueryRange")
-      .mockResolvedValueOnce(agentAnswer)
-      .mockResolvedValueOnce(runtimeAnswer);
-
-    const wrapper = mount(OtelSessions, {
-      props: {
-        range: ref({ ...RANGE_A }),
-        windowLabel: WINDOW,
-        catalog: LABELED_SESSIONS_CATALOG,
-        size: { width: 480, height: 220 },
-      },
-    });
-    await settle();
-
-    // The default dimension is the first enabled one: `agent`, answered by a
-    // query over the session counter.
     expect(spy).toHaveBeenCalledWith(
-      sessionsQuery(LABELED_SESSIONS_CATALOG, "agent", RANGE_A.step),
-      RANGE_A,
+      sessionsInWindowQuery(seriesMap, 3600, SESSION_SPLIT_LABEL),
+      END,
     );
-    const instance = (wrapper.vm as InstanceType<typeof OtelSessions>).getInstance();
-    expect(instance).not.toBeNull();
-    const setOptionSpy = vi.spyOn(instance!, "setOption");
+    // Not `increase` over one step: that shape answered zero for six hours in
+    // which 56 sessions had started (measured 2026-11-29).
+    expect(spy.mock.calls[0]![0]).not.toContain("increase(");
 
-    await dimButton(wrapper, "runtime").trigger("click");
+    expect(wrapper.attributes("data-sessions-state")).toBe("ok");
+    // The figure is the sum of the split: 39 main + 17 subagent.
+    expect(wrapper.find("[data-sessions-total]").text()).toBe("56");
+    const rows = wrapper.findAll("[data-sessions-split] li");
+    expect(rows.map((row) => row.text())).toEqual(["основные39", "субагенты17"]);
+    // The caption names what the number is and the moment it is about, in the
+    // reader's own zone.
+    expect(wrapper.find("[data-sessions-caption]").text()).toBe(
+      "новых сессий за 1 ч · на 15:55",
+    );
+  });
+
+  it("negative: a zero is a count and is printed as 0, not as emptiness", async () => {
+    vi.spyOn(api, "otelQuery").mockResolvedValue(
+      vector(point({ is_subagent: "false" }, "0"), point({ is_subagent: "true" }, "0")),
+    );
+
+    const wrapper = mountSessions();
     await settle();
 
-    // The new dimension is answered by its own query over `spanCalls`...
-    expect(spy).toHaveBeenCalledTimes(2);
-    expect(spy).toHaveBeenLastCalledWith(
-      sessionsQuery(LABELED_SESSIONS_CATALOG, "runtime", RANGE_A.step),
-      RANGE_A,
+    // `useRangeQuery` would call an all-zero answer "empty" for a rate panel.
+    // This panel counts events, so zero sessions in the window is data.
+    expect(wrapper.attributes("data-sessions-state")).toBe("ok");
+    expect(wrapper.find("[data-sessions-total]").text()).toBe("0");
+    expect(wrapper.find(".empty-state").exists()).toBe(false);
+  });
+
+  it("names the window when the answer carries no series at all", async () => {
+    vi.spyOn(api, "otelQuery").mockResolvedValue(vector());
+
+    const wrapper = mountSessions();
+    await settle();
+
+    expect(wrapper.attributes("data-sessions-state")).toBe("empty");
+    expect(wrapper.find(".empty-state--empty").text()).toContain("за 1 ч");
+    expect(wrapper.find("[data-sessions-total]").exists()).toBe(false);
+  });
+
+  it("renders the unavailable sentence on a 502, distinct from empty", async () => {
+    vi.spyOn(api, "otelQuery").mockRejectedValue(
+      new api.OtelUnavailableError("/api/otel/query answered 502", 502),
     );
-    // ...on the same instance, with exactly one new option: the old data is
-    // never regrouped by the new label while the answer is in flight.
-    expect((wrapper.vm as InstanceType<typeof OtelSessions>).getInstance()).toBe(instance);
-    expect(setOptionSpy).toHaveBeenCalledTimes(1);
+
+    const wrapper = mountSessions();
+    await settle();
+
+    expect(wrapper.attributes("data-sessions-state")).toBe("unavailable");
+    expect(wrapper.text()).toContain("метрики недоступны");
+    expect(wrapper.text()).not.toContain("стек не отдал счётчик сессий");
   });
 
-  it("stacks one bar per label value and keeps a missing point null, never a 0", () => {
-    const seriesList: PromSeries[] = [
-      { metric: { harness_runtime: "opencode" }, values: [[1000, "2"], [1120, "5"]] },
-      { metric: { harness_runtime: "kiro-cli" }, values: [[1060, "1"]] },
-    ];
-    const option = toSessionsOption(seriesList, "harness_runtime");
-    expect(option).not.toBeNull();
+  it("negative: a catalog without a session counter asks nothing", async () => {
+    const spy = vi
+      .spyOn(api, "otelQuery")
+      .mockResolvedValue(vector(point({ is_subagent: "false" }, "1")));
 
-    const bars = option!.series as unknown as {
-      name: string;
-      stack: string;
-      data: (number | { value: number } | null)[];
-    }[];
-    expect(bars.map((bar) => bar.name).sort()).toEqual(["kiro-cli", "opencode"]);
-    for (const bar of bars) {
-      expect(bar.stack).toBe("sessions");
-    }
+    const wrapper = mountSessions(NO_SESSIONS_CATALOG);
+    await settle();
 
-    // The outermost segment of a bucket carries its radius on the data item
-    // (foundation, "Радиусы": a stack is rounded at the value end only), so a
-    // point may arrive as `{ value }`. The composition is what this test holds.
-    const composition = (bar: (typeof bars)[number]) =>
-      bar.data.map((point) => (point === null ? null : typeof point === "number" ? point : point.value));
-
-    // 1060 is a gap for opencode: null, not a fabricated 0 (R7.2).
-    const opencode = bars.find((bar) => bar.name === "opencode")!;
-    expect(composition(opencode)).toEqual([2, null, 5]);
-
-    // R11.1: the axis prints a local clock time, not thirteen-digit epoch
-    // milliseconds. The literals are 00:16-00:18 UTC read in Europe/Moscow
-    // (UTC+3), the zone this file pins in `process.env.TZ`.
-    const xAxis = option!.xAxis as unknown as { data: string[] };
-    expect(xAxis.data).toEqual([
-      "03:16",
-      "03:17",
-      "03:18",
-    ]);
-
-    // R11.3: the legend has its own band above the plot, so its labels never
-    // land on the axis captions of a short window.
-    expect((option!.grid as unknown as { top: number }).top).toBe(44);
-
-    // An empty or absent answer is no chart at all, not an empty axis.
-    expect(toSessionsOption([], "harness_runtime")).toBeNull();
-    expect(toSessionsOption(null, "harness_runtime")).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+    expect(wrapper.attributes("data-sessions-state")).toBe("noSeries");
+    expect(wrapper.text()).toContain("в каталоге нет счётчика сессий");
   });
 
-  it("paints six runtimes without wrapping the ramp into a second lime", () => {
-    // The catalogue declares six runtimes and `runtime` is a dimension of this
-    // very chart, so six groups is a Tuesday, not a stress case. `RAMP[0]` is
-    // the accent itself: an index that wraps paints a second lime bar with a
-    // second lime swatch beside it, which the foundation forbids on one canvas.
-    const names = ["a", "b", "c", "d", "e", "f"];
-    const seriesList: PromSeries[] = names.map((runtime, index) => ({
-      metric: { harness_runtime: runtime },
-      values: [[1000 + index, String(index + 1)]],
-    }));
+  it("prints one row when the counter carries no split label", async () => {
+    const noSplit: SeriesMap = {
+      ...seriesMap,
+      series: {
+        ...seriesMap.series,
+        sessionCount: {
+          ...seriesMap.series.sessionCount,
+          labels: seriesMap.series.sessionCount.labels.filter(
+            (label) => label !== SESSION_SPLIT_LABEL,
+          ),
+        },
+      },
+    };
+    const spy = vi.spyOn(api, "otelQuery").mockResolvedValue(vector(point({}, "7")));
 
-    const option = toSessionsOption(seriesList, "harness_runtime");
-    expect(option).not.toBeNull();
+    const wrapper = mountSessions(noSplit);
+    await settle();
 
-    type Bar = { name: string; itemStyle: { color: string }; data: unknown[] };
-    const bars = option!.series as unknown as Bar[];
-    expect(bars).toHaveLength(names.length);
-
-    const colours = bars.map((bar) => bar.itemStyle.color);
-    // One lime, and it is the first step: the wrap that would repeat it is gone.
-    expect(colours[0]).toBe(INK.accent);
-    expect(colours.filter((colour) => colour === INK.accent)).toHaveLength(1);
-    expect(colours.slice(1)).not.toContain(INK.accent);
-
-    // The four-step ramp is used once, in order, and never folded onto itself.
-    expect(colours.slice(0, 4)).toEqual([...RAMP]);
-    expect(new Set(colours.slice(0, 4)).size).toBe(4);
-
-    // Everything past the ramp is the neutral: the tail reads as "the rest"
-    // rather than as a fourth identity in a colour the chart does not have.
-    expect(colours.slice(4)).toEqual([INK.gray, INK.gray]);
+    // Without the measured label the question is the plain total...
+    expect(spy.mock.calls[0]![0]).toBe(sessionsInWindowQuery(noSplit, 3600, SESSION_SPLIT_LABEL));
+    expect(spy.mock.calls[0]![0]).not.toContain("by (");
+    // ...and one row is not a split: the figure stands alone.
+    expect(wrapper.find("[data-sessions-total]").text()).toBe("7");
+    expect(wrapper.find("[data-sessions-split]").exists()).toBe(false);
   });
+});
 
-  it("rounds the value end of the outermost segment only, never every part of the stack", () => {
-    // Two parts in one bucket: the lower one is covered by the one above it, so
-    // its top is flat - a radius there would carve a notch into the joint and
-    // turn the column into a chain of pills (foundation, "Радиусы").
-    const seriesList: PromSeries[] = [
-      { metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] },
-      { metric: { harness_runtime: "kiro-cli" }, values: [[1000, "4"]] },
-    ];
-    const option = toSessionsOption(seriesList, "harness_runtime");
-    type Point = number | { value: number; itemStyle: { borderRadius: number[] } } | null;
-    type Bar = { name: string; data: Point[] };
-    const bars = option!.series as unknown as Bar[];
-
-    const lower = bars.find((bar) => bar.name === "kiro-cli")!.data[0];
-    const upper = bars.find((bar) => bar.name === "opencode")!.data[0];
-
-    // `kiro-cli` sorts first, so it is drawn at the bottom of the stack and is
-    // covered by `opencode`; only the top of `opencode` takes the radius.
-    expect(typeof lower).toBe("number");
-    expect(upper).toMatchObject({ value: 2, itemStyle: { borderRadius: BAR_TOP_RADIUS } });
-  });
-
-  it("keys an unlabelled part by a stable name and translates only the legend word", () => {
-    // The producer leaves `harness_runtime` off some spans. The legend says
-    // «без метки»; the key must not, or a language switch would rename the
-    // series and split one part into two.
-    const seriesList: PromSeries[] = [
-      { metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] },
-      { metric: {}, values: [[1000, "1"]] },
-    ];
-    type Bar = { id: string; name: string };
-    const barsOf = () => (toSessionsOption(seriesList, "harness_runtime")!.series as unknown as Bar[]);
-
-    setLanguage("ru");
-    const russian = barsOf();
-    const missing = russian.find((bar) => bar.id === "missing-label");
-    expect(missing).toBeDefined();
-    expect(missing!.name).toBe("без метки");
-    // Sorted by key, so the order is the same in both languages.
-    expect(russian.map((bar) => bar.id)).toEqual(["missing-label", "opencode"]);
-
-    setLanguage("en");
-    const english = barsOf();
-    expect(english.map((bar) => bar.id)).toEqual(["missing-label", "opencode"]);
-    expect(english.find((bar) => bar.id === "missing-label")!.name).toBe("unlabeled");
-  });
-
-  it("draws no separator border on a single-part stack, and one when there are parts to separate", () => {
-    // A 240-bucket window is ~1.5 px a column; a 1 px panel-coloured border on
-    // each side paints the column invisible (measured on the cost chart
-    // 2026-11-29). One runtime needs no separator.
-    type Bar = { itemStyle: { borderWidth: number } };
-    const single = toSessionsOption(
-      [{ metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] }],
-      "harness_runtime",
-    )!.series as unknown as Bar[];
-    expect(single[0].itemStyle.borderWidth).toBe(0);
-
-    const two = toSessionsOption(
+describe("OtelSessions: the model behind the figure", () => {
+  it("adds every row up and keeps a zero row", () => {
+    const rows = sessionRowsOf(
       [
-        { metric: { harness_runtime: "opencode" }, values: [[1000, "2"]] },
-        { metric: { harness_runtime: "kiro-cli" }, values: [[1000, "1"]] },
+        point({ is_subagent: "false" }, "39"),
+        point({ is_subagent: "true" }, "0"),
       ],
-      "harness_runtime",
-    )!.series as unknown as Bar[];
-    for (const bar of two) expect(bar.itemStyle.borderWidth).toBe(1);
+      "is_subagent",
+    );
+    expect(rows).toEqual([
+      { key: "false", count: 39 },
+      { key: "true", count: 0 },
+    ]);
+    expect(totalOf(rows)).toBe(39);
+  });
+
+  it("drops a series whose value is not a number", () => {
+    const rows = sessionRowsOf(
+      [
+        point({ is_subagent: "false" }, "NaN"),
+        point({ is_subagent: "true" }, "3"),
+      ],
+      "is_subagent",
+    );
+    expect(rows).toEqual([{ key: "true", count: 3 }]);
+  });
+
+  it("has no total when there is no row", () => {
+    expect(totalOf([])).toBeNull();
   });
 });

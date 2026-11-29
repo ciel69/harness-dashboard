@@ -1,7 +1,7 @@
 {
   "obs.retries.title": "Ретраи",
-  "obs.retries.noData": "За окно {window} данных нет",
+  "obs.retries.caption": "ретраев за {window} · на {at}",
+  "obs.retries.empty": "стек не отдал счётчик ретраев за {window}",
   "obs.retries.unavailable": "метрики недоступны",
-  "obs.retries.loading": "загрузка…",
-  "obs.retries.series": "ретраи"
+  "obs.retries.loading": "загрузка…"
 }

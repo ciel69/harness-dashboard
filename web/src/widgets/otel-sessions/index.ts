@@ -2,10 +2,5 @@
 
 export { default as OtelSessions } from "./OtelSessions.vue";
 export type { OtelSessionsProps } from "./OtelSessions.vue";
-export {
-  SESSION_DIMENSIONS,
-  dimensionLabel,
-  isDimensionEnabled,
-  toSessionsOption,
-} from "./model/to-option";
-export type { SessionDimension } from "./model/to-option";
+export { momentOf, sessionRowsOf, totalOf } from "./model/totals";
+export type { SessionRow } from "./model/totals";

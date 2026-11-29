@@ -1,11 +1,11 @@
 {
   "obs.sessions.title": "Сессии",
-  "obs.sessions.dim.agent": "агент",
-  "obs.sessions.dim.model": "модель",
-  "obs.sessions.dim.runtime": "рантайм",
-  "obs.sessions.dimDisabled": "{dim}: продьюсер не записывает этот разрез",
-  "obs.sessions.noData": "За окно {window} данных нет",
-  "obs.sessions.unavailable": "метрики недоступны",
+  "obs.sessions.caption": "новых сессий за {window} · на {at}",
+  "obs.sessions.split.main": "основные",
+  "obs.sessions.split.subagent": "субагенты",
   "obs.sessions.loading": "загрузка…",
+  "obs.sessions.empty": "стек не отдал счётчик сессий за {window}",
+  "obs.sessions.noSeries": "в каталоге нет счётчика сессий",
+  "obs.sessions.unavailable": "метрики недоступны",
   "obs.sessions.unlabeled": "без метки"
 }

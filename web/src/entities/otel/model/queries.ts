@@ -66,21 +66,75 @@ export function tokensByTypeQuery(map: SeriesMap): string {
   return `sum by (type) (${name(map, "tokens")})`;
 }
 
+/** The label the session counter splits main sessions from subagent ones by. */
+export const SESSION_SPLIT_LABEL = "is_subagent";
+
 /**
- * The expression the console opens with.
+ * R8.5: how many sessions **started** over the window, optionally split.
  *
- * Tokens per agent: the same counter the panel beside it splits by type, split
- * by the other label a reader can act on, so the two readings complement each
- * other instead of repeating. It is short enough to read in the field, it
- * answers something real at the instant (a vector: one row per agent) and it
- * answers something else over a window (one line per agent) - which is exactly
- * the lesson the mode switch teaches: the same expression is both questions.
+ * **Not `increase`, and not a difference of totals.** The session counter is
+ * written as one series per session, created at `1` and never incremented, and
+ * the producer stops exposing a series once the session is over. Measured on the
+ * live stack 2026-11-29 (six-hour window): `increase(…[21600s])` answered `0`
+ * in every point, because nothing ever grows; `sum(c) - sum(c offset 6h)`
+ * answered 48 while 102 sessions had started, because it nets every session
+ * that ended during the window against the ones that began. What is wanted is
+ * "series that were not there at the window's start":
  *
- * Built from the catalogue, never spelled out: a renamed counter changes the
- * prefill with it (R6.4).
+ *     count by (…)(count_over_time(counter[<window>])) - count by (…)(counter offset <window>)
+ *
+ * whose answer on the same window is 103 (72 main + 31 subagent) - the number
+ * the session list derives client-side from the same series. A session alive at
+ * the window's start is counted in both terms and cancels; one that started and
+ * ended inside the window is counted once. The instant that is asked is the
+ * window's `end`, not the stack's `now`.
+ *
+ * A split value with no series at the window's start has nothing to subtract, so
+ * Prometheus drops the group and its count reads too high by the group's size.
+ * That is the honest direction of the error (the group really did start inside
+ * the window) and it is reported, not hidden.
+ *
+ * `null` when the catalogue carries no session counter at all
+ * (`absent-by-design`), which is the only case in which no question can be
+ * asked. A split the measured labels do not carry is silently not applied
+ * rather than answered with an empty vector: the caller passes
+ * `SESSION_SPLIT_LABEL` and gets either the split or the plain total.
  */
-export function consoleExampleQuery(map: SeriesMap): string {
-  return `sum by (agent) (${name(map, "tokens")})`;
+export function sessionsInWindowQuery(
+  map: SeriesMap,
+  windowSec: number,
+  splitBy: string | null = null,
+): string | null {
+  const entry = map.series?.sessionCount;
+  if (entry === undefined || entry.name === null) return null;
+  const counter = entry.name;
+  const by = splitBy !== null && entry.labels.includes(splitBy) ? splitBy : null;
+  const select = by === null ? "count(" : `count by (${by}) (`;
+  const active = `${select}count_over_time(${counter}[${windowSec}s]))`;
+  const aliveAtStart = `${select}${counter} offset ${windowSec}s)`;
+  return `${active} - ${aliveAtStart}`;
+}
+
+/**
+ * R8.3: how many retries happened over the window.
+ *
+ * `sum(increase(counter[<window>]))`, asked at the window's end. The retry
+ * counter *does* increment - four series holding 8 retries at measurement time -
+ * so `increase` over the whole window is the honest reading, and the defect the
+ * owner saw was the *step*: `increase(…[90s])` answered zero in every one of 121
+ * points over six hours because a 90-second step rarely holds a retry.
+ *
+ * A series that appears inside the window already carrying a value above zero
+ * contributes nothing here: its pre-window value was never observed. That misses
+ * at most the retries of a session that began and retried within one scrape, and
+ * no PromQL recovers them - the data does not carry a start value to subtract.
+ *
+ * Zero is a legitimate answer and the panel prints it as a number.
+ */
+export function retriesInWindowQuery(map: SeriesMap, windowSec: number): string | null {
+  const entry = map.series?.retryCount;
+  if (entry === undefined || entry.name === null) return null;
+  return `sum(increase(${entry.name}[${windowSec}s]))`;
 }
 
 /** R8.2: one latency quantile of the tool-duration histogram. */
@@ -99,14 +153,6 @@ export function toolLatencyByToolQuery(map: SeriesMap, rangeSec: number): string
 }
 
 /**
- * R8.3: retries. The series may be `absent-until-event`; that is a state of the
- * answer ("no data"), never a reason to build a zero line.
- */
-export function retriesQuery(map: SeriesMap, stepSec: number): string {
-  return `sum(increase(${name(map, "retryCount")}[${stepSec}s]))`;
-}
-
-/**
  * R8.4: TTFT quantiles, or `null` when the catalog says `absent-by-design`.
  * An absent TTFT is never replaced by the step's duration (R8.4).
  */
@@ -116,48 +162,30 @@ export function ttftQuery(map: SeriesMap, q: number): string | null {
   return `histogram_quantile(${q}, sum by (le) (rate(${entry.name}_bucket[5m])))`;
 }
 
-/** The evidence a span is an agent invocation (`design.md` line 124). */
-const AGENT_SPAN_FILTER = 'gen_ai_operation_name="invoke_agent"';
-
 /**
- * R8.5: sessions, stacked by the chosen dimension.
+ * R12.5: the session list - the counter itself, one series per `session_id`.
  *
- * `agent` and `model` split the session counter by that label. `runtime` has no
- * label on the session counter at all: it reads `spanCalls`, filtered to agent
- * invocations, and splits by its runtime label. When that label is `null` the
- * dimension cannot be answered, so the builder answers `null` - the view shows
- * "not attributable by runtime" rather than an empty chart (R7.5).
- */
-export function sessionsQuery(
-  map: SeriesMap,
-  dim: "agent" | "model" | "runtime",
-  stepSec: number,
-): string | null {
-  if (dim === "agent" || dim === "model") {
-    return `sum by (${dim}) (increase(${name(map, "sessionCount")}[${stepSec}s]))`;
-  }
-  const runtimeLabel = map.series?.spanCalls?.runtimeLabel ?? null;
-  if (runtimeLabel === null) return null;
-  return `sum by (${runtimeLabel}) (increase(${name(map, "spanCalls")}{${AGENT_SPAN_FILTER}}[${stepSec}s]))`;
-}
-
-/**
- * R12.5: the session list - one series per session id, over the window.
+ * **Not `increase(...[step])`.** Measured 2026-11-29: `sum by (session_id)
+ * (increase(claude_code_session_count_total[90s]))` over six hours answered 112
+ * series and 6 953 points, none of them non-zero, because each session's series
+ * is created at `1` and never increments; the list therefore printed "no
+ * sessions" while 56 had started. The bare counter carries the same thing the
+ * stack actually holds - a series per session - and the widget reads a session
+ * as *started in the window* from its first sample (see `sessionRowsOf`).
  *
  * `null` when the catalog cannot answer: `session_id` is not among the session
  * counter's measured labels, or the counter itself is not `present`. The list
  * then prints "the catalogue has no session_id label" instead of asking a
- * question Prometheus would answer with nothing - the same shape as
- * `isDimensionEnabled` on the sessions view (R7.5).
+ * question Prometheus would answer with nothing (R7.5).
  *
  * The name comes from the catalog and nowhere else (R6.4): a renamed counter
  * changes this query without a second edit.
  */
-export function sessionListQuery(map: SeriesMap, stepSec: number): string | null {
+export function sessionListQuery(map: SeriesMap): string | null {
   const entry = map.series?.sessionCount;
   if (entry === undefined || entry.state !== "present") return null;
   if (!entry.labels.includes("session_id")) return null;
-  return `sum by (session_id) (increase(${name(map, "sessionCount")}[${stepSec}s]))`;
+  return `sum by (session_id) (${name(map, "sessionCount")})`;
 }
 
 /**

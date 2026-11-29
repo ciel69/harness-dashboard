@@ -5,21 +5,24 @@
 // real i18n; only the four `@/shared/api` clients are doubled, through the same
 // module seam the widgets import. The negatives the task names:
 //
-//   * a period change makes each of the six window views re-ask exactly once -
-//     one round of its own queries - and feed the SAME ECharts instance exactly
-//     one more `setOption`. «TTFT» is `absent-by-design` in the measured
-//     catalog and asks nothing, which is its own honest behaviour; the
-//     literal "six views" case needs the one synthetic catalog entry the
-//     page's `catalog` prop exists for (a present TTFT), so every view is
-//     alive and counting;
+//   * **nothing on the page is typed into**: the owner's second verdict retired
+//     the PromQL console (`зачем мне самому что-то писать, если это уже готовый
+//     дашборд?`), so the page carries no `input` and no `textarea` at all and
+//     every panel asks its own curated question;
+//   * a period change makes each window view re-ask exactly once - one round of
+//     its own queries - and feed the SAME ECharts instance exactly one more
+//     `setOption`. «TTFT» is `absent-by-design` in the measured catalog and asks
+//     nothing, which is its own honest behaviour; the literal "every view" case
+//     needs the one synthetic catalog entry the page's `catalog` prop exists for
+//     (a present TTFT), so every view is alive and counting;
 //   * a failing `otelConfig` hides the one remaining card, says «Grafana
 //     недоступна», and leaves every view rendered and asking;
 //   * a hidden tab stops the auto-refresh - the assertion is on the pending
 //     timers, not on a flag, and on the counts not moving.
 //
-// The clock is Vitest's fake timers: the windows the page derives are exact
-// to the second, so "the default is 6h" and "«Обновить» moved the window"
-// are reads of the calls the page actually issued.
+// The clock is Vitest's fake timers: the windows the page derives are exact to
+// the second, so "the default is 6h" and «Обновить» moved the window" are reads
+// of the calls the page actually issued.
 //
 // i18n: this slice's tables and the `metric-range` slice's tables are
 // registered into the real registry the same way the app's single loader
@@ -43,24 +46,16 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   otelConfig: vi.fn(),
   otelQuery: vi.fn(),
-  otelQueryOutcome: vi.fn(),
   otelQueryRange: vi.fn(),
 }));
 
-import {
-  OtelUnavailableError,
-  otelConfig,
-  otelQuery,
-  otelQueryOutcome,
-  otelQueryRange,
-} from "@/shared/api";
+import { OtelUnavailableError, otelConfig, otelQuery, otelQueryRange } from "@/shared/api";
 import type { OtelQueryResult, PromSeries } from "@/shared/api";
 import { parseExploreUrl, resetGrafanaBase } from "@/entities/grafana-link";
-import { consoleExampleQuery, seriesMap } from "@/entities/otel";
+import { SESSION_SPLIT_LABEL, seriesMap, sessionsInWindowQuery } from "@/entities/otel";
 import type { SeriesMap } from "@/entities/otel";
 import { registerMessages, setLanguage } from "@/shared/i18n";
 import { instanceOf, type EChartsType } from "@/shared/ui/chart";
-import { OtelConsole } from "@/widgets/otel-console";
 import { OtelCost } from "@/widgets/otel-cost";
 import { OtelCoverage } from "@/widgets/otel-coverage";
 import { OtelRetries } from "@/widgets/otel-retries";
@@ -74,7 +69,7 @@ import ObservabilityPage from "./ObservabilityPage.vue";
 import { route } from "./index";
 
 // ---------------------------------------------------------------------------
-// i18n: the two slices' tables, registered the way the app loader will.
+// i18n: the slices' tables, registered the way the app loader will.
 // ---------------------------------------------------------------------------
 
 /** This slice's catalogues, collected without a module import (R2.4). */
@@ -118,52 +113,56 @@ const T0_SEC = T0_MS / 1000;
 /** The Grafana address the doubled config hands the page. */
 const GRAFANA_BASE = "http://grafana.test:3000";
 
-/** The seven window views in spec order; the page mounts exactly these. */
+/** The six window views in spec order; the page mounts exactly these. */
 const VIEWS: ReadonlyArray<Component> = [
   OtelCost,
   OtelToolLatency,
+  OtelSessions,
   OtelRetries,
   OtelTtft,
-  OtelSessions,
   OtelSessionList,
   OtelCoverage,
 ];
 
-/**
- * The two panels the page took back from Grafana: the console and the token
- * table. They are not part of the seven - the console asks only what the
- * reader tells it to, and the token counter ignores the window - so they are
- * asserted where they differ rather than folded into the round counts.
- */
-const TOOLS: ReadonlyArray<Component> = [OtelConsole, OtelTokens];
+/** The token panel: it reads the window but does not draw over it. */
+const TOOLS: ReadonlyArray<Component> = [OtelTokens];
 
 /**
- * The six of them that draw a chart. «Список сессий» is a table - it owns a
- * request and four states, and no ECharts instance - so the instance
- * assertions walk this list and the round assertions walk `VIEWS`.
+ * The four of them that draw a chart. «Сессии» and «Ретраи» print one number
+ * over the window and carry no ECharts instance; «Список сессий» is a table;
+ * «Покрытие» draws through its own host. So the instance assertions walk this
+ * list and the round assertions walk `VIEWS`.
  */
-const CHART_VIEWS: ReadonlyArray<Component> = VIEWS.filter((view) => view !== OtelSessionList);
+const CHART_VIEWS: ReadonlyArray<Component> = [OtelCost, OtelToolLatency, OtelTtft, OtelCoverage];
 
 /**
- * One ask per view, as a query marker and the calls that ask makes.
+ * One ask per range view, as a query marker and the calls that ask makes.
  *
- * A view's "one new request" is one round: «Задержка» asks four questions
- * (three quantiles over the one histogram series plus the topk split), «TTFT»
- * asks its three quantiles. The marker counts the whole round, which is what
- * the page owns - it never fires half a view. «Список сессий» asks once, over
- * its own `sum by (session_id)`.
+ * «Задержка» asks four questions (three quantiles over the one histogram series
+ * plus the topk split); «Список сессий» asks once, over its own
+ * `sum by (session_id)` of the session counter. «Сессии» and «Ретраи» moved to
+ * instant window-total questions and are counted on `otelQuery` instead.
  */
-const ROUND_SIZES: ReadonlyArray<readonly [string, number]> = [
+const RANGE_ROUNDS: ReadonlyArray<readonly [string, number]> = [
   ["cost_usage_USD_total", 1],
   ["tool_duration_milliseconds_bucket", 4],
-  ["retry_count_total", 1],
-  ["invoke_agent", 1],
   ["session_id", 1],
   ["synth_ttft", 3],
 ];
 
+/**
+ * One ask per instant view. «Покрытие» asks its one attributable field and the
+ * token counter is asked once; «Сессии» and «Ретраи» ask their window totals.
+ */
+const INSTANT_ROUNDS: ReadonlyArray<readonly [string, number]> = [
+  ["count by (harness_runtime)", 1],
+  ["token_usage_tokens_total", 1],
+  ["session_count_total", 1],
+  ["retry_count_total", 1],
+];
+
 /** The measured catalog with the one flip this page's `catalog` prop exists
- *  for: a present TTFT, so all six views are alive and counting. */
+ *  for: a present TTFT, so all views are alive and counting. */
 function catalogWithTtft(): SeriesMap {
   return {
     ...seriesMap,
@@ -187,10 +186,7 @@ function series(metric: Record<string, string>, values: Array<[number, string]>)
   return { metric, values };
 }
 
-/**
- * One point of an instant answer: a vector series carries `value`, not
- * `values`, and the console's table reads exactly that shape.
- */
+/** One point of an instant answer. */
 function point(metric: Record<string, string>, value: string): PromSeries {
   return { metric, value: [T0_SEC, value] };
 }
@@ -198,6 +194,11 @@ function point(metric: Record<string, string>, value: string): PromSeries {
 /** A successful matrix answer. */
 function matrix(...result: PromSeries[]): OtelQueryResult {
   return { status: "success", data: { resultType: "matrix", result } };
+}
+
+/** A successful instant vector answer. */
+function vector(...result: PromSeries[]): OtelQueryResult {
+  return { status: "success", data: { resultType: "vector", result } };
 }
 
 /** The answers every range view draws, keyed by the expression's own shape. */
@@ -210,8 +211,8 @@ function rangeAnswer(expr: string): OtelQueryResult {
   }
   if (expr.includes("session_id")) {
     return matrix(
-      series({ session_id: "ses_a" }, [[TS[0], "3"]]),
-      series({ session_id: "ses_b" }, [[TS[1], "7"]]),
+      series({ session_id: "ses_a" }, [[TS[0], "1"]]),
+      series({ session_id: "ses_b" }, [[TS[1], "1"]]),
     );
   }
   if (expr.includes("topk(")) {
@@ -220,62 +221,38 @@ function rangeAnswer(expr: string): OtelQueryResult {
   if (expr.includes("tool_duration_milliseconds_bucket")) {
     return matrix(series({}, [[TS[0], "120"], [TS[1], "125"], [TS[2], "130"]]));
   }
-  if (expr.includes("retry_count_total")) {
-    return matrix(series({}, [[TS[0], "2"], [TS[1], "1"]]));
-  }
-  if (expr.includes("invoke_agent")) {
-    return matrix(
-      series({ harness_runtime: "opencode" }, [[TS[0], "5"], [TS[1], "4"]]),
-      series({ harness_runtime: "kiro-cli" }, [[TS[0], "3"]]),
-    );
-  }
   if (expr.includes("synth_ttft")) {
     return matrix(series({}, [[TS[0], "740"], [TS[1], "750"]]));
   }
-  throw new Error(`unexpected query: ${expr}`);
-}
-
-/** The coverage answer: one vector over the measured runtime label. */
-function coverageAnswer(): OtelQueryResult {
-  return {
-    status: "success",
-    data: {
-      resultType: "vector",
-      result: [series({ harness_runtime: "opencode" }, [[T0_SEC, "7"]])],
-    },
-  };
+  throw new Error(`unexpected range query: ${expr}`);
 }
 
 /**
- * The tokens answer: a vector of the running counter, one point per type. The
- * values are the live stack's own shape (measured 2026-11-29), compressed to
- * three orders of magnitude so the share column has something to say.
+ * The answers the instant views read. Two of them are the real stack's own
+ * numbers on 2026-11-29: 39 main and 17 subagent sessions in six hours, and no
+ * retry at all - which is a value, not a blank panel.
  */
-function tokensAnswer(): OtelQueryResult {
-  return {
-    status: "success",
-    data: {
-      resultType: "vector",
-      result: [
-        point({ type: "input" }, "10679861"),
-        point({ type: "output" }, "955264"),
-        point({ type: "cacheRead" }, "705288842"),
-        point({ type: "reasoning" }, "1348238"),
-        point({ type: "cacheCreation" }, "0"),
-      ],
-    },
-  };
-}
-
-/** The console's first answer: the prefilled example, one row per agent. */
-function consoleAnswer(): OtelQueryResult {
-  return {
-    status: "success",
-    data: {
-      resultType: "vector",
-      result: [point({ agent: "conductor" }, "405818991"), point({ agent: "build" }, "124504414")],
-    },
-  };
+function instantAnswer(expr: string): OtelQueryResult {
+  if (expr.includes("session_count_total")) {
+    return vector(
+      point({ is_subagent: "false" }, "39"),
+      point({ is_subagent: "true" }, "17"),
+    );
+  }
+  if (expr.includes("retry_count_total")) return vector(point({}, "0"));
+  if (expr.includes("token_usage")) {
+    return vector(
+      point({ type: "input" }, "10679861"),
+      point({ type: "output" }, "955264"),
+      point({ type: "cacheRead" }, "705288842"),
+      point({ type: "reasoning" }, "1348238"),
+      point({ type: "cacheCreation" }, "0"),
+    );
+  }
+  if (expr.includes("count by (harness_runtime)")) {
+    return vector(series({ harness_runtime: "opencode" }, [[T0_SEC, "7"]]));
+  }
+  throw new Error(`unexpected instant query: ${expr}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -299,12 +276,11 @@ function mountPage(catalog?: SeriesMap): VueWrapper {
  */
 async function settle(): Promise<void> {
   await nextTick();
-  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  for (let i = 0; i < 12; i += 1) await Promise.resolve();
   await nextTick();
 }
 
-/** The live instance of one mounted view, five by their exposed accessor and
- *  «Покрытие» by its chart host (it exposes nothing, by design). */
+/** The live instance of one mounted view, by its exposed accessor or its host. */
 function chartOf(wrapper: VueWrapper, view: Component): EChartsType | null {
   const found = wrapper.findComponent(view);
   const exposed = found.vm as unknown as { getInstance?: () => EChartsType | null };
@@ -312,14 +288,19 @@ function chartOf(wrapper: VueWrapper, view: Component): EChartsType | null {
   return instanceOf(found.find("[data-chart-host]").element as HTMLElement);
 }
 
-/** How many range asks carry the marker so far. */
-function asksOf(marker: string): number {
-  return vi.mocked(otelQueryRange).mock.calls.filter(([expr]) => expr.includes(marker)).length;
+/** How many asks of one client carry the marker so far. */
+function asks(client: typeof otelQuery | typeof otelQueryRange, marker: string): number {
+  return vi.mocked(client).mock.calls.filter(([expr]) => expr.includes(marker)).length;
 }
 
 /** Every marker's current count, for growth assertions. */
 function roundBaseline(): Record<string, number> {
-  return Object.fromEntries(ROUND_SIZES.map(([marker]) => [marker, asksOf(marker)]));
+  return Object.fromEntries(
+    [
+      ...RANGE_ROUNDS.map(([marker]) => [`range:${marker}`, asks(otelQueryRange, marker)]),
+      ...INSTANT_ROUNDS.map(([marker]) => [`instant:${marker}`, asks(otelQuery, marker)]),
+    ],
+  );
 }
 
 /**
@@ -327,21 +308,23 @@ function roundBaseline(): Record<string, number> {
  * request per view" the task names, `0` is "nothing moved".
  */
 function assertRounds(baseline: Record<string, number>, rounds: number): void {
-  for (const [marker, perRound] of ROUND_SIZES) {
-    expect(asksOf(marker), marker).toBe(baseline[marker] + rounds * perRound);
+  for (const [marker, perRound] of RANGE_ROUNDS) {
+    expect(asks(otelQueryRange, marker), marker).toBe(baseline[`range:${marker}`]! + rounds * perRound);
+  }
+  for (const [marker, perRound] of INSTANT_ROUNDS) {
+    expect(asks(otelQuery, marker), marker).toBe(baseline[`instant:${marker}`]! + rounds * perRound);
   }
 }
 
 /**
  * Sets `document.visibilityState` without announcing it.
  *
- * No `visibilitychange` is dispatched here, on purpose. The five range views
- * never stop their pollers on unmount (only «Покрытие» does - a finding this
- * task reports, in code this task may not touch), so every unmounted page
- * leaves `visibilitychange` listeners behind, and each dispatch-to-visible
- * revives them into live asks against this test's doubles. Setting the
- * property alone gives every mount the visible document it needs while the
- * ghosts stay asleep.
+ * No `visibilitychange` is dispatched here, on purpose. The range views never
+ * stop their pollers on unmount (only «Покрытие» does - a finding this task
+ * reports, in code this task may not touch), so every unmounted page leaves
+ * `visibilitychange` listeners behind, and each dispatch-to-visible revives them
+ * into live asks against this test's doubles. Setting the property alone gives
+ * every mount the visible document it needs while the ghosts stay asleep.
  */
 function setVisibilityState(state: "visible" | "hidden"): void {
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -359,15 +342,7 @@ beforeEach(() => {
   vi.setSystemTime(T0_MS);
   resetGrafanaBase();
   vi.mocked(otelQueryRange).mockImplementation(async (expr: string) => rangeAnswer(expr));
-  // Two instant asks leave the page: «Покрытие»'s one attributable field, and
-  // the token counter (which the window does not apply to).
-  vi.mocked(otelQuery).mockImplementation(async (expr: string) =>
-    expr.includes("token_usage") ? tokensAnswer() : coverageAnswer(),
-  );
-  vi.mocked(otelQueryOutcome).mockImplementation(async () => ({
-    kind: "answer" as const,
-    result: consoleAnswer(),
-  }));
+  vi.mocked(otelQuery).mockImplementation(async (expr: string) => instantAnswer(expr));
   vi.mocked(otelConfig).mockResolvedValue({ grafanaBase: GRAFANA_BASE });
 });
 
@@ -378,7 +353,6 @@ afterEach(() => {
   setLanguage("en");
   vi.mocked(otelQueryRange).mockReset();
   vi.mocked(otelQuery).mockReset();
-  vi.mocked(otelQueryOutcome).mockReset();
   vi.mocked(otelConfig).mockReset();
 });
 
@@ -397,14 +371,14 @@ describe("the page slice's declaration", () => {
   });
 });
 
-describe("ObservabilityPage: one window, seven views", () => {
-  it("mounts the seven views and the two panels taken back from Grafana", async () => {
+describe("ObservabilityPage: one window, every panel", () => {
+  it("mounts the views and the token panel, and nothing asks to be typed into", async () => {
     const wrapper = mountPage();
     await settle();
 
     for (const view of VIEWS) expect(wrapper.findComponent(view).exists()).toBe(true);
     for (const tool of TOOLS) expect(wrapper.findComponent(tool).exists()).toBe(true);
-    // Six panels say their own name; «Покрытие» sits inside its frame.
+    // The panels say their own names; «Покрытие» sits inside its frame.
     for (const name of [
       "otel-cost",
       "otel-tool-latency",
@@ -417,27 +391,25 @@ describe("ObservabilityPage: one window, seven views", () => {
       expect(wrapper.find(`[data-widget="${name}"]`).exists()).toBe(true);
     }
 
+    // The owner's rule, and the reason the console was retired: the page is a
+    // dashboard, not a query editor. No field, no run button, no expression.
+    expect(wrapper.findAll("input, textarea")).toHaveLength(0);
+    expect(wrapper.find("form").exists()).toBe(false);
+    expect(wrapper.html()).not.toContain("PromQL");
+
     // The default period is 6h, and its button is the pressed one.
     expect(wrapper.find('[data-period="6h"]').attributes("aria-pressed")).toBe("true");
 
     // Every range ask went out over the same 6h window: one shared `Range`.
-    expect(vi.mocked(otelQueryRange).mock.calls.length).toBe(8);
+    expect(vi.mocked(otelQueryRange).mock.calls.length).toBe(6);
     for (const [, rangeArg] of vi.mocked(otelQueryRange).mock.calls) {
       expect(rangeArg).toEqual({ start: T0_SEC - 21600, end: T0_SEC, step: 90 });
     }
-    // Two instant asks: «Покрытие»'s one attributable field, and the token
-    // counter (which the window does not apply to). «TTFT» is absent by design
-    // in the measured catalog, so it asked nothing - the honest zero.
-    expect(vi.mocked(otelQuery).mock.calls.length).toBe(2);
-    expect(asksOf("synth_ttft")).toBe(0);
-
-    // R11.4 used to read "the app repeats no Explore, no free-form field exists
-    // anywhere". The owner replaced that rule: the console *is* the Explore, so
-    // the page now has exactly one free-form field and it belongs to the
-    // console - the panels keep asking their own curated queries.
-    const fields = wrapper.findAll("input, textarea");
-    expect(fields).toHaveLength(1);
-    expect(wrapper.find('[data-widget="otel-console"]').find("input").exists()).toBe(true);
+    // Four instant asks: «Покрытие»'s one attributable field, the token
+    // counter, and the two window totals. «TTFT» is absent by design in the
+    // measured catalog, so it asked nothing - the honest zero.
+    expect(vi.mocked(otelQuery).mock.calls.length).toBe(4);
+    expect(asks(otelQueryRange, "synth_ttft")).toBe(0);
   });
 
   it("puts the window in one band above every panel, and «Сессии» on the page once", async () => {
@@ -459,30 +431,47 @@ describe("ObservabilityPage: one window, seven views", () => {
       '[data-widget="otel-sessions"]',
       '[data-widget="otel-session-list"]',
       "[data-coverage]",
-      '[data-widget="otel-console"]',
+      '[data-widget="otel-tokens"]',
       "[data-grafana]",
     ]) {
       const node = wrapper.find(selector).element;
       expect(band.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
 
-    // R12.4, R12.5: the reading order the spec fixes - the sessions view, then
-    // the list that leads into one session, then the coverage matrix, then the
-    // two panels taken back from Grafana, then the one door that is left.
+    // The reading order: charts, then the two counts of the window, then what a
+    // run is made of, then the list, then the quality of the data, then the one
+    // door left.
     const order = (selector: string) => wrapper.find(selector).element;
     const sessions = order('[data-widget="otel-sessions"]');
+    const retries = order('[data-widget="otel-retries"]');
+    const tokens = order('[data-widget="otel-tokens"]');
     const list = order('[data-widget="otel-session-list"]');
     const coverage = order("[data-coverage]");
-    const consolePanel = order('[data-widget="otel-console"]');
     const grafana = order("[data-grafana]");
-    expect(sessions.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(sessions.compareDocumentPosition(retries) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(retries.compareDocumentPosition(tokens) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tokens.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(list.compareDocumentPosition(coverage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(
-      coverage.compareDocumentPosition(consolePanel) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      consolePanel.compareDocumentPosition(grafana) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(coverage.compareDocumentPosition(grafana) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows the window's counts as numbers, not as «нет данных»", async () => {
+    setLanguage("ru");
+    const wrapper = mountPage();
+    await settle();
+
+    // 39 main + 17 subagent sessions over six hours, from the difference of the
+    // counter's totals; no retry at all is `0`, printed as a number.
+    const sessions = wrapper.find('[data-widget="otel-sessions"]');
+    expect(sessions.find("[data-sessions-total]").text()).toBe("56");
+    expect(sessions.text()).toContain("новых сессий за 6 ч");
+
+    const retries = wrapper.find('[data-widget="otel-retries"]');
+    expect(retries.find("[data-retries-total]").text()).toBe("0");
+    expect(retries.text()).toContain("ретраев за 6 ч");
+    // The sentence the owner read on the live page, and the reason for the
+    // correction: a window with series in it must not say this.
+    expect(retries.text()).not.toContain("данных нет");
   });
 
   it("labels the coverage matrix as the quality of the data, apart from the business charts", async () => {
@@ -504,7 +493,7 @@ describe("ObservabilityPage: one window, seven views", () => {
 
     // The two cards that became panels are gone, and so is the sentence that
     // claimed this page carries no ad-hoc queries. It stopped being true the
-    // moment the console existed.
+    // moment the panels could ask.
     expect(wrapper.find('[data-grafana-link="tokens"]').exists()).toBe(false);
     expect(wrapper.find('[data-grafana-link="prom"]').exists()).toBe(false);
     expect(wrapper.find("[data-grafana-note]").exists()).toBe(false);
@@ -514,14 +503,6 @@ describe("ObservabilityPage: one window, seven views", () => {
     expect(tokens.exists()).toBe(true);
     expect(tokens.text()).toContain("Tokens by type");
     expect(tokens.text()).toContain("cacheRead");
-
-    // The console replaced Explore: Prometheus, prefilled from the catalog and
-    // already run: the page does not open on an empty box.
-    const consolePanel = wrapper.find('[data-widget="otel-console"]');
-    expect(consolePanel.find("input").element.value).toBe(consoleExampleQuery(seriesMap));
-    expect(vi.mocked(otelQueryOutcome)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(otelQueryOutcome).mock.calls[0]![0]).toBe(consoleExampleQuery(seriesMap));
-    expect(consolePanel.find("[data-console-table]").text()).toContain('agent="conductor"');
 
     // The one door left opens every trace; no span attribute is invented here.
     const tempo = parseExploreUrl(wrapper.find('[data-grafana-link="tempo"]').attributes("href")!);
@@ -560,6 +541,14 @@ describe("ObservabilityPage: the negatives the task names", () => {
       .mock.calls.filter(([expr]) => expr.includes("cost_usage_USD_total"));
     const [, rangeArg] = costCalls[costCalls.length - 1]!;
     expect(rangeArg).toEqual({ start: T0_SEC - 86400, end: T0_SEC, step: 360 });
+
+    // The window total is counted over the new span, and asked at its end.
+    const sessionCalls = vi
+      .mocked(otelQuery)
+      .mock.calls.filter(([expr]) => expr.includes("session_count_total"));
+    const [expr, at] = sessionCalls[sessionCalls.length - 1]!;
+    expect(expr).toBe(sessionsInWindowQuery(seriesMap, 86400, SESSION_SPLIT_LABEL));
+    expect(at).toBe(T0_SEC);
   });
 
   it("moves the window to a fresh clock on «Обновить» and re-asks once", async () => {
@@ -598,13 +587,11 @@ describe("ObservabilityPage: the negatives the task names", () => {
     expect(wrapper.find("[data-grafana-link]").exists()).toBe(false);
 
     // Every view rendered, and they answered the metric stack regardless: the
-    // Grafana config is one door, never a dependency of the page. The console
-    // and the token panel do not touch it either - they read the proxy.
+    // Grafana config is one door, never a dependency of the page.
     for (const view of VIEWS) expect(wrapper.findComponent(view).exists()).toBe(true);
     for (const tool of TOOLS) expect(wrapper.findComponent(tool).exists()).toBe(true);
-    expect(asksOf("cost_usage_USD_total")).toBe(1);
-    expect(vi.mocked(otelQueryOutcome)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(otelQuery).mock.calls.length).toBe(2);
+    expect(asks(otelQueryRange, "cost_usage_USD_total")).toBe(1);
+    expect(vi.mocked(otelQuery).mock.calls.length).toBe(4);
   });
 
   it("stops the auto-refresh on a hidden tab", async () => {
@@ -612,7 +599,6 @@ describe("ObservabilityPage: the negatives the task names", () => {
     await settle();
 
     const baseline = roundBaseline();
-    const instantBefore = vi.mocked(otelQuery).mock.calls.length;
 
     goHidden();
     // The pollers are cleared, not skipped: nothing is left armed.
@@ -622,7 +608,6 @@ describe("ObservabilityPage: the negatives the task names", () => {
     // Two minutes of hidden time move nothing - no ask, no timer, and the
     // views' own pollers are the whole auto-refresh this page has.
     assertRounds(baseline, 0);
-    expect(vi.mocked(otelQuery).mock.calls.length).toBe(instantBefore);
     expect(vi.getTimerCount()).toBe(0);
   });
 });
