@@ -1,33 +1,41 @@
 // Owner test for `widgets/otel-sessions` (frontend-vue task 14, R8.5, R7.1, R7.3).
 //
-// The panel answers one question - how many sessions **started** in the window -
-// and the tests below hold what made it print "no data" before the 2026-11-29
-// correction, plus the three defects the gate then found in the first fix:
+// The panel answers two questions and draws both: how many sessions **started**
+// in the window (the figure) and how many are **alive** at each instant of it
+// (the line under the figure). The tests hold what made the panel print
+// "no data" before the 2026-11-29 correction, plus the three defects the gate
+// then found in the first fix:
 //
-//   * the measurement counts the series that were not there at the window's
-//     start (`sessionsInWindowQuery`), asked once at the window's own end, not
-//     an `increase` over one step: the live counter is one series per session,
-//     created at `1`, never incremented, and dropped when the session ends, so
-//     `increase` answered zero and a difference of totals netted 48 against 102
-//     sessions that had started;
 //   * the count is a **set** difference (`unless`), never vector arithmetic: a
 //     subtract drops a split group with no series at the start (measured 15
 //     against 20), answers an empty vector when nothing was alive at the start
 //     (0 against 70), and printed `-1` on a lookback edge;
+//   * the count is never an `increase` over one step: the live counter is one
+//     series per session, created at `1`, never incremented, and dropped when
+//     the session ends;
 //   * a zero is a count and is printed as `0` (`zerosAreData`, and the zero is
 //     folded into the expression so an empty aggregation does not turn into the
 //     «стек не отдал счётчик» sentence);
 //   * the split is the label the counter carries (`is_subagent`), spelled in the
-//     interface's language, not a switch over labels the counter never had.
+//     interface's language, not a switch over labels the counter never had;
+//   * the line is `count(counter)` - the quantity that is alive, measured
+//     51 → 84 over six hours - and it is a line even when it is flat.
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { nextTick, ref } from "vue";
 
-import { SESSION_SPLIT_LABEL, seriesMap, sessionsInWindowQuery, type SeriesMap } from "@/entities/otel";
+import {
+  liveSessionsQuery,
+  SESSION_SPLIT_LABEL,
+  seriesMap,
+  sessionsInWindowQuery,
+  type SeriesMap,
+} from "@/entities/otel";
 import type { OtelQueryResult, PromSeries, Range } from "@/shared/api";
 import * as api from "@/shared/api";
 import { setLanguage } from "@/shared/i18n";
+import { instanceOf } from "@/shared/ui/chart";
 
 import OtelSessions from "./OtelSessions.vue";
 import { sessionRowsOf, totalOf } from "./model/totals";
@@ -35,6 +43,7 @@ import { sessionRowsOf, totalOf } from "./model/totals";
 /** The window's end is the instant the caption names: 12:55 UTC, 15:55 in Moscow. */
 const END = 1_795_956_900;
 const RANGE: Range = { start: END - 3600, end: END, step: 90 };
+const SIZE = { width: 480, height: 160 };
 
 /** The window's own name, handed down by the page that owns the control. */
 const WINDOW = "1 ч";
@@ -62,26 +71,50 @@ function vector(...result: PromSeries[]): OtelQueryResult {
   return { status: "success", data: { resultType: "vector", result } };
 }
 
+function matrix(...result: PromSeries[]): OtelQueryResult {
+  return { status: "success", data: { resultType: "matrix", result } };
+}
+
 /** One instant sample of a split value. */
 function point(metric: Record<string, string>, value: string): PromSeries {
   return { metric, value: [END, value] };
 }
 
+/** The line the live stack actually drew: a count of live sessions, rising. */
+function liveLine(from = 51, to = 84): OtelQueryResult {
+  return matrix({
+    metric: {},
+    values: [
+      [END - 3600, String(from)],
+      [END - 1800, String(Math.round((from + to) / 2))],
+      [END, String(to)],
+    ],
+  });
+}
+
 async function settle(): Promise<void> {
   await nextTick();
-  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
   await nextTick();
 }
 
 function mountSessions(catalog?: SeriesMap) {
   return mount(OtelSessions, {
-    props: { range: ref({ ...RANGE }), windowLabel: WINDOW, ...(catalog ? { catalog } : {}) },
+    props: {
+      range: ref({ ...RANGE }),
+      windowLabel: WINDOW,
+      size: SIZE,
+      ...(catalog ? { catalog } : {}),
+    },
   });
 }
 
 beforeEach(() => {
   document.body.innerHTML = "";
   setLanguage("ru");
+  // The line's own question: a matrix over the window. Each test that cares
+  // about it replaces this answer.
+  vi.spyOn(api, "otelQueryRange").mockResolvedValue(liveLine());
 });
 
 afterEach(() => {
@@ -231,14 +264,16 @@ describe("OtelSessions: new sessions over the window (R8.5)", () => {
   });
 
   it("negative: a catalog without a session counter asks nothing", async () => {
-    const spy = vi
+    const instant = vi
       .spyOn(api, "otelQuery")
       .mockResolvedValue(vector(point({ is_subagent: "false" }, "1")));
+    const range = vi.spyOn(api, "otelQueryRange").mockResolvedValue(liveLine());
 
     const wrapper = mountSessions(NO_SESSIONS_CATALOG);
     await settle();
 
-    expect(spy).not.toHaveBeenCalled();
+    expect(instant).not.toHaveBeenCalled();
+    expect(range).not.toHaveBeenCalled();
     expect(wrapper.attributes("data-sessions-state")).toBe("noSeries");
     expect(wrapper.text()).toContain("в каталоге нет счётчика сессий");
   });
@@ -267,6 +302,98 @@ describe("OtelSessions: new sessions over the window (R8.5)", () => {
     // ...and one row is not a split: the figure stands alone.
     expect(wrapper.find("[data-sessions-total]").text()).toBe("7");
     expect(wrapper.find("[data-sessions-split]").exists()).toBe(false);
+  });
+});
+
+describe("OtelSessions: the shape under the figure", () => {
+  it("draws count(counter) over the page's window, asked through otelQueryRange", async () => {
+    const range = vi.spyOn(api, "otelQueryRange").mockResolvedValue(liveLine());
+    vi.spyOn(api, "otelQuery").mockResolvedValue(
+      vector(point({ is_subagent: "false" }, "56")),
+    );
+
+    const wrapper = mountSessions();
+    await settle();
+
+    // The expression, verbatim: a count of the series the stack holds, not an
+    // `increase` of a counter that never grows.
+    expect(liveSessionsQuery(seriesMap)).toBe("count(claude_code_session_count_total)");
+    expect(range).toHaveBeenCalledTimes(1);
+    expect(range.mock.calls[0]![0]).toBe("count(claude_code_session_count_total)");
+    expect(range.mock.calls[0]![1]).toEqual({ start: END - 3600, end: END, step: 90 });
+    // Nothing here leans on the step-shaped measure this branch removed.
+    expect(range.mock.calls[0]![0]).not.toContain("increase(");
+
+    // A live chart under the figure, and the figure still on top.
+    const chart = wrapper.find("[data-sessions-line] [data-chart-host]");
+    expect(chart.exists()).toBe(true);
+    expect(instanceOf(chart.element as HTMLElement)).not.toBeNull();
+    expect(wrapper.find("[data-sessions-total]").text()).toBe("56");
+  });
+
+  it("keeps drawing a flat line: a shape at rest is still a shape", async () => {
+    vi.spyOn(api, "otelQueryRange").mockResolvedValue(
+      matrix({ metric: {}, values: [[END - 3600, "8"], [END, "8"]] }),
+    );
+    vi.spyOn(api, "otelQuery").mockResolvedValue(vector(point({ is_subagent: "false" }, "0")));
+
+    const wrapper = mountSessions();
+    await settle();
+
+    expect(wrapper.find("[data-sessions-total]").text()).toBe("0");
+    const chart = wrapper.find("[data-sessions-line] [data-chart-host]");
+    expect(instanceOf(chart.element as HTMLElement)).not.toBeNull();
+    // The figure's zero and the line's flat eight both print, each with the
+    // caption that says which is which.
+    expect(wrapper.find("[data-sessions-caption]").text()).toBe("новых сессий за 1 ч · на 15:55");
+    expect(wrapper.find("[data-sessions-line-caption]").text()).toBe("живых сессий · за 1 ч");
+    expect(wrapper.find(".empty-state").exists()).toBe(false);
+  });
+
+  it("says so in one sentence when the line has no points, and keeps the figure", async () => {
+    vi.spyOn(api, "otelQueryRange").mockResolvedValue(matrix());
+    vi.spyOn(api, "otelQuery").mockResolvedValue(
+      vector(point({ is_subagent: "false" }, "56")),
+    );
+
+    const wrapper = mountSessions();
+    await settle();
+
+    expect(wrapper.find("[data-sessions-total]").text()).toBe("56");
+    expect(wrapper.find("[data-sessions-line] .empty-state").text()).toBe(
+      "за 1 ч линия не пришла: точек нет",
+    );
+  });
+
+  it("keeps the figure when only the line fails", async () => {
+    vi.spyOn(api, "otelQueryRange").mockRejectedValue(
+      new api.OtelUnavailableError("/api/otel/query_range answered 502", 502),
+    );
+    vi.spyOn(api, "otelQuery").mockResolvedValue(
+      vector(point({ is_subagent: "false" }, "56")),
+    );
+
+    const wrapper = mountSessions();
+    await settle();
+
+    expect(wrapper.attributes("data-sessions-state")).toBe("ok");
+    expect(wrapper.find("[data-sessions-total]").text()).toBe("56");
+    expect(wrapper.find("[data-sessions-line]").text()).toContain("метрики недоступны");
+  });
+
+  it("pins both captions in English too", async () => {
+    setLanguage("en");
+    vi.spyOn(api, "otelQuery").mockResolvedValue(
+      vector(point({ is_subagent: "false" }, "56")),
+    );
+
+    const wrapper = mountSessions();
+    await settle();
+
+    expect(wrapper.find("[data-sessions-caption]").text()).toBe(
+      "new sessions over 1 ч · at 15:55",
+    );
+    expect(wrapper.find("[data-sessions-line-caption]").text()).toBe("live sessions · over 1 ч");
   });
 });
 

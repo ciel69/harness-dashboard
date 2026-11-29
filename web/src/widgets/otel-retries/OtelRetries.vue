@@ -37,6 +37,23 @@
     <template v-if="state === 'ok'">
       <p class="otel-retries__figure num" data-retries-total>{{ totalText }}</p>
       <p class="caption" data-retries-caption>{{ caption }}</p>
+
+      <!-- The shape under the figure: the cumulative counter itself, flat at 8
+           over a window that held no retry. The two captions say which reading
+           is which - the figure counts the window's events, the line is the
+           running total. -->
+      <div class="otel-retries__shape">
+        <BaseChart
+          :option="lineOption"
+          :state="lineQuery.state.value"
+          :empty-text="t('obs.retries.lineEmpty', { window: windowLabel })"
+          :unavailable-text="t('obs.retries.unavailable')"
+          :loading-text="t('obs.retries.loading')"
+          :size="size"
+          data-retries-line
+        />
+        <p class="caption" data-retries-line-caption>{{ lineCaption }}</p>
+      </div>
     </template>
 
     <EmptyState v-else-if="state === 'loading'" kind="loading" for="otel-retries">
@@ -65,16 +82,19 @@ export interface OtelRetriesProps {
   windowLabel: string;
   /** Catalog override for deterministic testing; the measured one by default. */
   catalog?: SeriesMap;
+  /** Fixed chart box for jsdom tests; the layout decides in production. */
+  size?: ChartSize;
 }
 </script>
 
 <script setup lang="ts">
 import { computed, unref } from "vue";
 
-import { retriesInWindowQuery, seriesMap } from "@/entities/otel";
-import { otelQuery, type OtelQueryResult, type PromSeries } from "@/shared/api";
+import { retriesInWindowQuery, retriesTotalQuery, seriesMap } from "@/entities/otel";
+import { otelQuery, otelQueryRange, type OtelQueryResult, type PromSeries } from "@/shared/api";
 import { registerMessages, t } from "@/shared/i18n";
 import { int, localClock, useRangeQuery, type QueryState } from "@/shared/lib";
+import { BaseChart, toSingleLineOption, type ChartSize, type EChartsOption } from "@/shared/ui/chart";
 import { EmptyState } from "@/shared/ui/empty";
 
 import en from "./i18n/en.json";
@@ -89,6 +109,7 @@ const DEFAULT_RANGE: Range = { start: 0, end: 21600, step: 90 };
 const props = withDefaults(defineProps<OtelRetriesProps>(), {
   range: undefined,
   catalog: undefined,
+  size: undefined,
 });
 
 const rangeRef: Ref<Range> = computed(() => unref(props.range) ?? DEFAULT_RANGE);
@@ -142,6 +163,43 @@ const caption = computed<string>(() =>
   t("obs.retries.caption", { window: props.windowLabel, at: at.value }),
 );
 
+/**
+ * The shape: the cumulative retry counter over the window.
+ *
+ * Its own composable because it is a different answer shape - a matrix, where
+ * the figure is one instant - and because a failure of the line must not take
+ * the figure down with it. `zerosAreData`: a counter that stands at zero is a
+ * measurement, and a flat line is drawn as a flat line.
+ */
+const lineQuery = useRangeQuery(
+  async (r: Range): Promise<OtelQueryResult> => {
+    const expr = retriesTotalQuery(activeCatalog.value);
+    if (expr === null) return { status: "success", data: { resultType: "matrix", result: [] } };
+    return otelQueryRange(expr, r);
+  },
+  { range: rangeRef, immediate: hasCounter.value, zerosAreData: true },
+);
+
+/** The reader's motion preference: a polling board chart never has to grow. */
+function reducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+const lineOption = computed<EChartsOption | null>(() => {
+  if (lineQuery.state.value !== "ok") return null;
+  return toSingleLineOption(lineQuery.data.value, {
+    reducedMotion: reducedMotion(),
+    name: t("obs.retries.lineName"),
+  });
+});
+
+const lineCaption = computed<string>(() =>
+  t("obs.retries.lineCaption", { window: props.windowLabel }),
+);
+
 /** The composable's state, with the "no counter in the catalog" case folded in. */
 const state = computed<QueryState>(() =>
   hasCounter.value ? query.state.value : "empty",
@@ -167,5 +225,16 @@ defineExpose({
   font-weight: 600;
   line-height: var(--type-figure-lg-line);
   letter-spacing: 0.01em;
+}
+
+/* The shape under the figure: 120 px, not the 260 a panel's only chart gets -
+   here the number above it is the first reading and the line is the second. */
+.otel-retries__shape {
+  --chart-height: 120px;
+  margin-top: var(--space-3);
+}
+
+.otel-retries__shape .caption {
+  margin-top: var(--space-1);
 }
 </style>

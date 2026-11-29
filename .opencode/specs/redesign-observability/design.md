@@ -20,7 +20,7 @@
 |---|---|---|---|---|---|
 | 1 | `.obs__head` | 12 | 56 px | `h2` «Наблюдаемость», `MetricRange` справа (период + «Обновить») | R12 — окно одно |
 | 2 | `.obs__grid` — 2 × 2 | 12 | ряд 1 — по «Задержке» (419 px при 1440×900), ряд 2 — по содержимому | **«Задержка инструментов»** (широкая колонка, 1.55fr: две поверхности внутри) + «Стоимость» (узкая, 1fr) | — |
-| 3 | `panel-grid`: «Сессии» + «Ретраи» | 6 + 6 | по содержимому | два счёта окна: сколько сессий началось и сколько было ретраев. Не графики: счётчики разреженные (ниже, «Разреженный счётчик») | правка 29.11.2026 |
+| 3 | `panel-grid`: «Сессии» + «Ретраи» | 6 + 6 | по содержимому | два счёта окна и по линии под каждым: сколько сессий началось и сколько было ретраев (счёт окна), плюс сколько сессий живёт и каков накопленный счётчик ретраев (форма). Счёт за шаг снят — счётчики разреженные (ниже, «Разреженный счётчик») | правка 29.11.2026 |
 | 4 | `panel-grid`: «TTFT» + «Токены по типам» | 1.55fr + 1fr | по содержимому | `OtelTtft` в широкой колонке (график), `OtelTokens` в узкой (пять строк) | R12.2, правка 29.11.2026 |
 | 5 | `Panel` «Список сессий» | 12 | 240 px | таблица 2 колонки, строки-ссылки | R12.5 |
 | 6 | `Panel` «Покрытие данных» | 12 | 280 px | матрица 6 × 7 | R12.4 |
@@ -80,7 +80,7 @@ header.obs__head
 
 ### Метрические панели
 
-Три панели одной анатомии: `Panel` с `h2`, графиком и одной подписью под ним. «Задержка» — исключение: она держит две поверхности (ниже). «Сессии» и «Ретраи» в эту таблицу не входят: они печатают число за окно, а не рисуют ряд (см. «Поля запроса нет. Разреженный счётчик»).
+Три панели одной анатомии: `Panel` с `h2`, графиком и одной подписью под ним. «Задержка» — исключение: она держит две поверхности (ниже). «Сессии» и «Ретраи» в эту таблицу не входят: они печатают число за окно и рисуют под ним одну линию (см. «Поля запроса нет. Разреженный счётчик»).
 
 | Панель | Заголовок | Метрика | Подпись | Пусто | Ошибка | Реализует |
 |---|---|---|---|---|---|---|
@@ -135,12 +135,17 @@ count(count_over_time(claude_code_session_count_total[<окно>]) unless claude
 
 Ответ — мгновенный вектор, спрошенный в конце окна (`otelQuery(expr, range.end)`), поэтому подпись называет то же мгновение, что и остальные панели.
 
+**Форма под числом (правка 29.11.2026, после гейта).** Гейт согласился, что число за окно — верное чтение, но сказал прямо: число «не отдаёт тех графиков метрик, которые просил владелец». Поэтому панель держит оба чтения: **число сверху, линия под ним**. Линия — величина, которая *жива* в каждое мгновение окна, а не счёт событий: `count(claude_code_session_count_total)` — сколько серий сессий Prometheus держит сейчас. Измерено 29.11.2026 за шесть часов: **51 → 84, 37 точек на шаге 300 с, все ненулевые** — настоящая кривая. Запрос идёт через `otelQueryRange` по окну страницы, своим `useRangeQuery`: это другая форма ответа (матрица), и падение линии не имеет права утащить за собой число. Опция — `toSingleLineOption` (`shared/ui/chart/line.ts`): одна линия `--accent`, без заливки, без легенды и без второй оси, `grid.top: 8`, подписи оси — `localClock`, без сглаживания; высота — `--chart-height: 120px`, потому что это второе чтение, а не единственный холст панели.
+
 | Элемент | Содержимое | Токен | Реализует |
 |---|---|---|---|
 | `h2` | `obs.sessions.title` («Сессии») | `--type-panel` | R11.5 |
 | число | `int()` от суммы ответа; `0` печатается числом | `--type-figure-lg` | правка 29.11.2026 |
 | разрез | две строки «основные / субагенты» (`obs.sessions.split.main|subagent`) — по метке `is_subagent`, единственной, которую счётчик несёт для делового разреза | `--type-small` | правка 29.11.2026 |
-| подпись | `obs.sessions.caption` («новых сессий за {window} · на {at}»), `{at}` — `localClock` | `.caption` | правка 29.11.2026 |
+| подпись числа | `obs.sessions.caption` («новых сессий за {window} · на {at}»), `{at}` — `localClock` | `.caption` | правка 29.11.2026 |
+| линия | `count(claude_code_session_count_total)` за окно, одна линия акцентом, без заливки и легенды | `--chart-height: 120px` | правка 29.11.2026 |
+| подпись линии | `obs.sessions.lineCaption` («живых сессий · за {window}») — имя в тултипе: `obs.sessions.lineName` | `.caption` | правка 29.11.2026 |
+| линия без точек | `obs.sessions.lineEmpty` («за {window} линия не пришла: точек нет»), число остаётся | — | правка 29.11.2026 |
 | пусто | `obs.sessions.empty` с названием окна | — | правка 29.11.2026 |
 | нет счётчика | `obs.sessions.noSeries`, запрос не отправляется | — | правка 29.11.2026 |
 | ошибка | `obs.sessions.unavailable` | — | R12.5 |
@@ -203,6 +208,17 @@ count(count_over_time(claude_code_session_count_total[<окно>]) unless claude
 `increase(…[90s])` не годится для обоих: у сессий он всегда `0` (расти нечему), у ретраев — `0` почти в каждой точке (в 90 секундах ретрая обычно нет; измерено 241 ноль за шесть часов). Разница двух итогов (`sum(c) - sum(c offset w)`) для сессий тоже неверна: она вычитает сессии, которые **закончились** за окно, и измеренный ответ был 48 против 102 начавшихся. Разность счётчиков (`count by (…) (…) - count by (…) (… offset …)`) неверна по той же причине, что и разница сумм, и ещё по одной: это векторная арифметика, которая выбрасывает наборы меток без партнёра, поэтому пустой вектор на окне без живой сессии в начале, пропавшая группа разреза и измеренный `-1` — её штатное поведение.
 
 Оба вопроса задаются мгновенно в конце окна (`otelQuery(expr, range.end)`).
+
+**Но число — не всё, что панель показывает (правка 29.11.2026, после гейта).** Гейт согласился, что число за окно — верное чтение, и сказал, чего в нём нет: владелец просил «графики метрик», а получил два числа. Поэтому под каждым числом стоит **линия того, что живо в каждое мгновение окна**, а не счёта событий:
+
+| Панель | Линия | Запрос | Ответ 6 ч (измерено 29.11.2026) |
+|---|---|---|---|
+| «Сессии» | сколько сессий Prometheus держит сейчас | `count(claude_code_session_count_total)` | 51 → 84, 37 точек на шаге 300 с, все ненулевые |
+| «Ретраи» | накопленный счётчик ретраев | `sum(claude_code_retry_count_total)` | ровно 8 во всём окне |
+
+Обе линии спрашиваются через `otelQueryRange` по окну страницы, своим `useRangeQuery`: это другая форма ответа (матрица), и падение линии не имеет права утащить за собой число. Опция у обеих одна — `toSingleLineOption` (`shared/ui/chart/line.ts`): одна линия `--accent`, без заливки, без легенды, без второй оси, `grid.top: 8`, подписи оси — `localClock`, без сглаживания, `--chart-height: 120px` (это второе чтение, а не единственный холст панели). Плоская линия рисуется плоской: `0` — измерение, а не отсутствие данных; если точек нет вовсе, панель говорит об этом одной фразой (`obs.sessions.lineEmpty`, `obs.retries.lineEmpty`) и оставляет число.
+
+**Число и линия не спорят, потому что подписаны.** У «Ретраи» число считает события окна, а линия — накопленный счётчик: ноль и стоящие 8 на одном экране читаются как «за окно ни одного, всего восемь», и именно это говорит пара подписей — `obs.retries.caption` («ретраев за {window} · на {at}») под числом и `obs.retries.lineCaption` («накопленный счётчик ретраев · за {window}») под линией. У «Сессий» — «новых сессий за {window} · на {at}» и «живых сессий · за {window}».
 
 **Чего счёт ретраев не видит — ограничение чтения, а не дефект.** Ретрай, записанный на серию, которая впервые появилась внутри окна **уже с ненулевым значением**, не считается: у окна нет стартового значения этой серии, чтобы вычесть, — её значение до окна никто не наблюдал. Это теряет максимум ретраи сессии, которая началась и сретраила между двумя скрейпами, и никакой PromQL их не восстановит: в данных нет величины, из которой их вычесть. Ноль при этом остаётся законным ответом и печатается числом (ниже), поэтому «0 ретраев» на панели читается как «столько насчитал `increase` за окно», а не как «ретраев не было вовсе». Та же оговорка записана в `retriesInWindowQuery` (`entities/otel/model/queries.ts:173-176`).
 
@@ -267,7 +283,9 @@ count(count_over_time(claude_code_session_count_total[<окно>]) unless claude
 | окно | `useMetricRange()` → `Range {start, end, step}` | — |
 | стоимость, задержка, TTFT | `OtelCost`, `OtelToolLatency`, `OtelTtft` через `useRangeQuery` | — |
 | сессии | `sessionsInWindowQuery(map, окно, "is_subagent")` — серии, которых не было в начале окна (`count(count_over_time(…[окно]) unless … offset окно) or vector(0)`; разрез — `count by (…) (… unless …) or (count by (…) (count_over_time(…)) * 0)`), мгновенный ответ в `range.end` (`otelQuery(expr, range.end)`, `zerosAreData`) | R11.1, R11.4, правка 29.11.2026 |
+| форма «Сессий» | `liveSessionsQuery(map)` → `count(claude_code_session_count_total)` через `otelQueryRange` по окну страницы, `zerosAreData`; опция — `toSingleLineOption` | правка 29.11.2026 |
 | ретраи | `retriesInWindowQuery(map, окно)` — `sum(increase(счётчик[<окно>]))`, мгновенный ответ в `range.end`, `zerosAreData` | R8.3, правка 29.11.2026 |
+| форма «Ретраев» | `retriesTotalQuery(map)` → `sum(claude_code_retry_count_total)` через `otelQueryRange`, `zerosAreData` | правка 29.11.2026 |
 | список сессий | `sessionListQuery(map)` → `sum by (session_id) (claude_code_session_count_total)`: сам счётчик, строка — серия, чей первый замер в окне позже первого шага окна | R12.5, правка 29.11.2026 |
 | покрытие | `OtelCoverage` → `coverage.ts` | R12.4 |
 | токены по типам | `tokensByTypeQuery(map)` → `sum by (type) (claude_code_token_usage_tokens_total)` | R12.2 |
@@ -296,7 +314,9 @@ count(count_over_time(claude_code_session_count_total[<окно>]) unless claude
 |---|---|---|
 | метрические панели | `.empty-state--empty` со своим ключом; ось не рисуется | одна точка — график рисуется, `EmptyState` нет |
 | «Сессии» | `0` числом (`zerosAreData`); `obs.sessions.empty` — только если ответ не принёс ни одной серии | одно число и разрез из одной строки |
+| линия «Сессий» | плоская линия рисуется (`zerosAreData`); `obs.sessions.lineEmpty` — только если у линии нет ни одной точки | одна точка — линия рисуется |
 | «Ретраи» | `0` числом; `obs.retries.empty` — только если ответ не принёс ни одной серии | одно число |
+| линия «Ретраев» | плоская линия на 8 — и есть картинка «ретраев не было»; `obs.retries.lineEmpty`, если точек нет | одна точка — линия рисуется |
 | «Список сессий» | `obs.sessions.emptyWindow` с названием окна — ни одна сессия не началась в окне | одна строка-ссылка и время её первого замера |
 | «Покрытие» | `obs.coverage.noData`, матрица не рисуется | одна ячейка со счётчиком |
 | «Grafana» | не применимо — одна дверь | не применимо |
@@ -332,6 +352,12 @@ count(count_over_time(claude_code_session_count_total[<окно>]) unless claude
 | сессии — прирост за окно, а не за шаг | `OtelSessions.test.ts`: запрос равен `sessionsInWindowQuery(seriesMap, 3600, "is_subagent")` и не содержит `increase(`; спрошен `otelQuery(expr, range.end)` | правка 29.11.2026 |
 | сессии — ноль печатается числом | `OtelSessions.test.ts`: ответ из двух нулей → `[data-sessions-total]` = `0`, `.empty-state` нет | правка 29.11.2026 |
 | сессии — разрез по измеренной метке | `OtelSessions.test.ts`: строки `основные 39` / `субагенты 17`, без метки — одна цифра без списка | правка 29.11.2026 |
+| линия «Сессий» — verbatim и по окну | `OtelSessions.test.ts`: `otelQueryRange` получает ровно `count(claude_code_session_count_total)` и `{start, end, step}` страницы; строка `increase(` в ней не встречается | правка 29.11.2026 |
+| линия рисуется плоской | `OtelSessions.test.ts`/`OtelRetries.test.ts`: ровный ряд → экземпляр ECharts на `[data-…-line]` есть, `.empty-state` нет | правка 29.11.2026 |
+| ноль числа и стоящая линия не спорят | `OtelRetries.test.ts`: число `0`, подпись «ретраев за 1 ч · на 15:55», подпись линии «накопленный счётчик ретраев · за 1 ч», линия на 8 нарисована | правка 29.11.2026 |
+| линия без точек — одна фраза, число остаётся | `OtelSessions.test.ts`/`OtelRetries.test.ts`: пустая матрица → `.empty-state` с `obs.*.lineEmpty`, `[data-…-total]` на месте | правка 29.11.2026 |
+| подписи обеих линий в ru и en | тесты виджетов: `живых сессий · за 1 ч` / `live sessions · over 1 ч`, `накопленный счётчик ретраев · за 1 ч` / `cumulative retry counter · over 1 ч` | правка 29.11.2026 |
+| опция линии — чернила и правила доски | `shared/ui/chart/line.test.ts`: одна серия `line`, цвет `INK.accent`, нет `areaStyle`, нет легенды, `grid.top: 8`, ось `15:25/15:55` под `TZ=Europe/Moscow`, `null` без точек | правка 29.11.2026 |
 | ретраи — ноль печатается числом | `OtelRetries.test.ts`: ответ `0` → `[data-retries-total]` = `0`, без «не отдал счётчик» | правка 29.11.2026 |
 | ретраи — пустота только без серий | `OtelRetries.test.ts`: пустой вектор → `obs.retries.empty` с названием окна | правка 29.11.2026 |
 | подпись — местное время | `OtelSessions.test.ts`/`OtelRetries.test.ts` под `TZ=Europe/Moscow`: `2026-11-29T12:55:00Z` печатается `15:55` в подписи | правка 29.11.2026 |
@@ -356,6 +382,8 @@ count(count_over_time(claude_code_session_count_total[<окно>]) unless claude
 
 Правка «поля запроса нет» 2026-11-29 (вторая редакция дня) убрала консоль вместе с её каталогом: ключей `obs.console.*` в проекте SHALL не быть. В `widgets/otel-sessions/i18n` добавлены `obs.sessions.caption`, `obs.sessions.split.main`, `obs.sessions.split.subagent`, `obs.sessions.empty`, `obs.sessions.noSeries`; сняты `obs.sessions.dim.*`, `obs.sessions.dimDisabled`, `obs.sessions.noData`. В `widgets/otel-retries/i18n` добавлены `obs.retries.caption` и `obs.retries.empty`; сняты `obs.retries.noData` и `obs.retries.series`. В `widgets/otel-session-list/i18n` добавлены `obs.sessions.colStarted` и `obs.sessions.listCaption`, снят `obs.sessions.colCount`. Паритет `ru`/`en` — по одному и тому же набору ключей в обоих файлах.
 
+Правка «форма под числом» 2026-11-29 (та же ветка) добавила по три ключа на панель: `obs.sessions.lineName`, `obs.sessions.lineCaption`, `obs.sessions.lineEmpty` и `obs.retries.lineName`, `obs.retries.lineCaption`, `obs.retries.lineEmpty` — снова в обоих каталогах, `ru` и `en`.
+
 Со страницы при этом сняты `obs.grafana.tokens`, `obs.grafana.tokensNote`, `obs.grafana.prom`, `obs.grafana.promNote`, `obs.grafana.adhoc` (ещё первой правкой). Осталось `obs.grafana.title|tempo|tempoNote|down`.
 
-Существующие ключи: `obs.tab`, `obs.range.label`, `obs.range.period.1h|6h|24h|7d`, `obs.range.refresh`, `obs.cost.*`, `obs.toolLatency.*`, `obs.retries.*`, `obs.ttft.*`, `obs.sessions.title|loading|unavailable|unlabeled|colId|listTitle|caption|empty|noSeries|split.*|emptyWindow|noLabel|listCaption|colStarted`, `obs.coverage.*`, `obs.grafana.*`, `session.title|bound`, `session.links.*`, `chart.unavailable` (цитируется, владелец — `redesign-money`), `obs.grafana.down` (переиспользуется на `#/session/:id`).
+Существующие ключи: `obs.tab`, `obs.range.label`, `obs.range.period.1h|6h|24h|7d`, `obs.range.refresh`, `obs.cost.*`, `obs.toolLatency.*`, `obs.retries.title|caption|lineName|lineCaption|lineEmpty|empty|unavailable|loading`, `obs.ttft.*`, `obs.sessions.title|loading|unavailable|unlabeled|colId|listTitle|caption|empty|noSeries|split.*|emptyWindow|noLabel|listCaption|colStarted|lineName|lineCaption|lineEmpty`, `obs.coverage.*`, `obs.grafana.*`, `session.title|bound`, `session.links.*`, `chart.unavailable` (цитируется, владелец — `redesign-money`), `obs.grafana.down` (переиспользуется на `#/session/:id`).

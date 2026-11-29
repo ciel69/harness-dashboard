@@ -183,6 +183,43 @@ export function retriesInWindowQuery(map: SeriesMap, windowSec: number): string 
   return `sum(increase(${entry.name}[${windowSec}s]))`;
 }
 
+/**
+ * R8.5: the **shape** of «Сессии» - how many session series Prometheus holds at
+ * each instant of the window.
+ *
+ * The figure on that panel is a count of events (how many sessions started);
+ * this is the quantity that is alive rather than counted, and it is what turns
+ * the panel into a chart without lying about the number: measured on the live
+ * stack 2026-11-29 over six hours, `count(counter)` ran 51 → 84 with every one
+ * of its points non-zero - a real curve, where `increase` of the same counter
+ * was a row of zeros.
+ *
+ * `null` when the catalogue has no session counter (`absent-by-design`).
+ */
+export function liveSessionsQuery(map: SeriesMap): string | null {
+  const entry = map.series?.sessionCount;
+  if (entry === undefined || entry.name === null) return null;
+  return `count(${entry.name})`;
+}
+
+/**
+ * R8.3: the **shape** of «Ретраи» - the cumulative retry counter over the
+ * window.
+ *
+ * The figure counts retries inside the window; this line is the counter itself,
+ * so it can sit flat at a number that is not zero next to a zero figure, and
+ * the two captions say which is which. Measured 2026-11-29: flat at 8 across
+ * six hours while the window held no retry - which is the honest picture of
+ * "no retries", not missing data.
+ *
+ * `null` when the catalogue has no retry counter (`absent-by-design`).
+ */
+export function retriesTotalQuery(map: SeriesMap): string | null {
+  const entry = map.series?.retryCount;
+  if (entry === undefined || entry.name === null) return null;
+  return `sum(${entry.name})`;
+}
+
 /** R8.2: one latency quantile of the tool-duration histogram. */
 export function toolLatencyQuery(map: SeriesMap, q: 0.5 | 0.95 | 0.99): string {
   return `histogram_quantile(${q}, sum by (le) (rate(${bucket(map, "toolDuration")}[5m])))`;

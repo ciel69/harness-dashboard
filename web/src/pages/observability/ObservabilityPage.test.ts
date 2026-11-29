@@ -140,13 +140,16 @@ const CHART_VIEWS: ReadonlyArray<Component> = [OtelCost, OtelToolLatency, OtelTt
  *
  * «Задержка» asks four questions (three quantiles over the one histogram series
  * plus the topk split); «Список сессий» asks once, over its own
- * `sum by (session_id)` of the session counter. «Сессии» and «Ретраи» moved to
- * instant window-total questions and are counted on `otelQuery` instead.
+ * `sum by (session_id)` of the session counter; the two panels that carry a
+ * shape ask their line once. «Сессии» and «Ретраи» also ask an instant
+ * window-total question, counted on `otelQuery` instead.
  */
 const RANGE_ROUNDS: ReadonlyArray<readonly [string, number]> = [
   ["cost_usage_USD_total", 1],
   ["tool_duration_milliseconds_bucket", 4],
   ["session_id", 1],
+  ["count(claude_code_session_count_total)", 1],
+  ["sum(claude_code_retry_count_total)", 1],
   ["synth_ttft", 3],
 ];
 
@@ -208,6 +211,14 @@ function rangeAnswer(expr: string): OtelQueryResult {
       series({ currency: "USD" }, [[TS[0], "1.5"], [TS[1], "2.5"], [TS[2], "3.5"]]),
       series({ currency: "RUB" }, [[TS[0], "100"], [TS[1], "200"]]),
     );
+  }
+  // The two shapes under the figures: live sessions (a rising count) and the
+  // cumulative retry counter (flat at 8 - the honest picture of "no retries").
+  if (expr === "count(claude_code_session_count_total)") {
+    return matrix(series({}, [[TS[0], "51"], [TS[1], "68"], [TS[2], "84"]]));
+  }
+  if (expr === "sum(claude_code_retry_count_total)") {
+    return matrix(series({}, [[TS[0], "8"], [TS[1], "8"], [TS[2], "8"]]));
   }
   if (expr.includes("session_id")) {
     return matrix(
@@ -401,7 +412,7 @@ describe("ObservabilityPage: one window, every panel", () => {
     expect(wrapper.find('[data-period="6h"]').attributes("aria-pressed")).toBe("true");
 
     // Every range ask went out over the same 6h window: one shared `Range`.
-    expect(vi.mocked(otelQueryRange).mock.calls.length).toBe(6);
+    expect(vi.mocked(otelQueryRange).mock.calls.length).toBe(8);
     for (const [, rangeArg] of vi.mocked(otelQueryRange).mock.calls) {
       expect(rangeArg).toEqual({ start: T0_SEC - 21600, end: T0_SEC, step: 90 });
     }
