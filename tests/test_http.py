@@ -237,14 +237,15 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(masked["thresholdMinutes"], 10)
 
     def test_the_specs_in_flight_clock_paths_are_masked_by_their_own_group(self):
-        """`sif-block` 8: three paths in `VOLATILE`, three in `HASH_MASKS`.
+        """`sif-block` 8: three paths in `VOLATILE`, four in `HASH_MASKS`.
 
         The idle group is derived from `mtime` and cannot be reproduced by a
-        fixture, so the golden masks it; the worker/stuck group counts from
+        fixture, so the golden masks it; the worker/stuck group is computed from
         `dispatches.started_at`, which the journal keeps, so the golden pins it
-        and only the revision masks it. Each of the six paths is asserted on its
-        own group, so a path that migrated would fail here instead of quietly
-        moving the golden.
+        and only the revision masks it. Every path is asserted on its own group,
+        so a path that migrated would fail here instead of quietly moving the
+        golden - and `worker.others` is one of them because it is the same
+        count over live rows as `stuck.count`, flipping at its own clock cut.
         """
         from harness.views import volatile
 
@@ -266,6 +267,7 @@ class HttpTests(unittest.TestCase):
         # Counted from the journal's own stamps: the golden keeps them.
         from_journal = {
             "summary.specsInFlight.cards[].worker.minutes": "worker.minutes",
+            "summary.specsInFlight.cards[].worker.others": "worker.others",
             "summary.specsInFlight.cards[].stuck.count": "stuck.count",
             "summary.specsInFlight.cards[].stuck.oldestMinutes": "stuck.oldestMinutes",
         }

@@ -123,13 +123,20 @@ HASH_MASKS = (
     "summary.presence.rows[].ageMinutes",
     "summary.presence.rows[].active",
     "summary.presence.matrix[].live",
-    # `specs.in-flight`'s counters over `dispatches.started_at`: the journal keeps
+    # `specs.in-flight`'s values over `dispatches.started_at`: the journal keeps
     # the start, so a dump at a frozen `--now` reproduces them - which is why they
     # are hash-only rather than `VOLATILE`. The idle group above is the other
-    # half of the answer: it comes from `mtime` and cannot be reproduced. `stuck`
-    # is here for the same reason as `summary.sync.state`: it flips at the six
-    # hour boundary without a byte of data changing (R4.4, D-6).
+    # half of the answer: it comes from `mtime` and cannot be reproduced.
+    # Masked here are exactly the values the collector computes from `now`:
+    # the worker's age, and the count and oldest age of the stuck set, whose
+    # membership (past `STUCK_HOURS`) flips at the six hour boundary without a
+    # byte of data changing - and `worker.others`, the same count over the live
+    # dispatches, which flips the same way at the one hour cut. Nothing else in
+    # the card moves on the clock alone: the presence of `worker`/`stuck` and the
+    # membership of `closedLast24h` are the card's content, so a worker appearing
+    # or going silent still moves the revision (R4.4, D-6).
     "summary.specsInFlight.cards[].worker.minutes",
+    "summary.specsInFlight.cards[].worker.others",
     "summary.specsInFlight.cards[].stuck.count",
     "summary.specsInFlight.cards[].stuck.oldestMinutes",
     # The whole `summary.logs` block: nothing but counters per error class and per

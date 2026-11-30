@@ -6265,6 +6265,7 @@
           "dispatches": 0,
           "failed": 0,
           "flags": [
+            "H",
             "U"
           ],
           "gates": {
@@ -6286,7 +6287,7 @@
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 24525,
+              "bytes": 25039,
               "description": "Orca execution orchestrator: turns an approved spec (or a plain task) into a wave DAG, runs one worker per worktree, gates diffs, merges in dependency order and closes worktrees. Does not write code or specs.",
               "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.conductor",
@@ -6295,6 +6296,7 @@
             }
           ],
           "reasons": [
+            "a profile prompt is above 24 KiB",
             "last used more than 30 days ago"
           ],
           "rub": null,

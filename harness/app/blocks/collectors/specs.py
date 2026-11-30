@@ -12,9 +12,13 @@ is named separately) and `repos` (the roots a verdict is attributed to, R2.6).
 
 Two rules are **called**, never copied: `views.sync.running_dispatch_keys` says
 what is live (D-1), `views.stall._stuck` says what is stuck (D-2); both are
-asked row by row. `clock="minute"`: the dispatch age, the idle age and the 24 h
-window move with the clock alone. `lastEventAt`/`idle.*` are in `VOLATILE`, the
-counters over `dispatches.started_at` in `HASH_MASKS` (D-6).
+asked row by row. The converge evidence (`views.specs._converge`, R2.5) is
+called the same way: it is view shaped, so it sits beside the other spec views
+and keeps this module inside its own line budget.
+
+`clock="minute"`: the dispatch age, the idle age and the 24 h window move with
+the clock alone. `lastEventAt`/`idle.*` are in `VOLATILE`, the counters over
+`dispatches.started_at` in `HASH_MASKS` (D-6).
 """
 from __future__ import annotations
 
@@ -35,7 +39,6 @@ ID = "specs.in-flight"
 GATE_KIND = "spec"
 CONVERGE_KIND = "converge"
 APPROVED = "APPROVED"
-CONVERGED = "CONVERGED"
 
 # The membership window of `closedLast24h` (R1.4), and a stamp that sorts below
 # every real one.
@@ -50,12 +53,11 @@ def collect(ctx):
     repos = ctx.reads.read("repos").data or ()
     snapshot = ctx.reads.snapshot()
     items = apply_journal_markers(snapshot.spec_items, journal.get("specItems") or [])
-    # The two scan warnings, exactly as `overview.specs` passes them: the same
-    # counter functions build both blocks, so the same list travels with them.
-    scan_warnings = (list(ctx.reads.read("repos").problems)
-                     + list(ctx.reads.read("specs").problems))
-    on_disk = specs_view.build_specs_on_disk_block(snapshot, items, scan_warnings,
-                                                   ctx.now)
+    # The scan's own problems (`repos`, `specs`) travel in the block's warnings
+    # below: `ctx.reads.problems()` is the closure's full list. This block carries
+    # no `specsOnDisk` payload, so the nested `warnings` key would be a second
+    # copy nobody reads - the parameter gets the empty tuple (R2.6).
+    on_disk = specs_view.build_specs_on_disk_block(snapshot, items, (), ctx.now)
     verdicts, attribution = _verdicts(role_calls.get("rows") or (), repos)
     cards, closed = _board(on_disk["items"], journal, verdicts, ctx.now)
     warnings = list(dict.fromkeys(list(ctx.reads.problems()) + attribution))
@@ -263,7 +265,8 @@ def _stages(item, gate_row, converge_row):
                               ("hasRequirements", "hasDesign", "hasTasks")) else "missing"
     gate_state, gate_text = _gate(gate_row)
     waves = "proven" if item.get("wave") else "missing"
-    converge_state, converge_gaps, converge_text = _converge(converge_row)
+    converge_state, converge_gaps, converge_text = specs_view._converge(
+        converge_row)
     return (
         {"id": "written", "state": written, "gaps": None},
         {"id": "gate", "state": gate_state, "gaps": None},
@@ -280,24 +283,6 @@ def _gate(row):
     if str(row.get("status") or "").strip().lower() == "failed" or verdict is None:
         return "missing", verdict
     return ("proven" if verdict.upper() == APPROVED else "gaps"), verdict
-
-
-def _converge(row):
-    """`(state, gaps, text)` of the converge stage from its newest row (R2.5)."""
-    if row is None:
-        return "missing", None, None
-    verdict = str(row.get("verdict") or "").strip() or None
-    if str(row.get("status") or "").strip().lower() == "failed" or verdict is None:
-        return "missing", None, verdict
-    upper = verdict.upper()
-    if upper == CONVERGED:
-        return "proven", 0, verdict
-    if upper.startswith("GAPS"):
-        try:
-            return "gaps", int(verdict.split()[1]), verdict
-        except (IndexError, ValueError):
-            return "gaps", None, verdict
-    return "gaps", None, verdict
 
 
 def _worker(live, task_rows, now):
@@ -377,7 +362,7 @@ def _closed(item, task_rows, mark_rows, converge_row, now):
         "closedAt": spec_stamp(moment),
         "converged": bool(converge_row is not None
                           and str(converge_row.get("verdict") or "").strip().upper()
-                          == CONVERGED),
+                          == specs_view.CONVERGED),
     }
     order = (-moment.timestamp(), str(row["repo"] or "").lower(),
              str(row["spec"] or "").lower())
