@@ -1111,11 +1111,18 @@ cancelled: 361, error: 87}`. Токенов нет ни в одном ключе
 рантаймов = 80 строк, режим не сделал ни одного запроса к хранилищу). Таблица — та же матрица
 глазами (одна колонка на рантайм, одна строка на поле); код в блоке ниже — её дословный вывод.
 
+**Матрица описывает возможность рантайма, а не то, что дашборд уже читает, и панель строит строки
+из ответа стека, а не из этого документа.** У kiro, claude и codex читателей транскриптов нет
+(Non-Goal 3), поэтому их ячейки остаются `source:estimated:…` / `source:transcript:…` как описание
+источника, а не как число на экране. **Словарь `runtimes` каталога разошёлся с данными** (`fact`
+29.11.2026: стек отдаёт `harness_runtime="kiro"`, а каталог объявляет `kiro-cli` и `kiro-ide`);
+расхождение записано здесь, а чинить его — работа `scripts/otel-series-probe.py`, не панели.
+
 | поле (`--print-matrix`) | opencode | kiro | claude | codex | hermes / новый |
 |---|---|---|---|---|---|
 | `envelope` конверт | source:resource:harness.dispatch_id / harness.task_key | source:resource:harness.dispatch_id / harness.task_key | source:resource:harness.dispatch_id / harness.task_key | source:resource:harness.dispatch_id / harness.task_key | missing (doc says ✅) |
 | `turns` ходы | source:metric:claude_code_message_count_total | source:transcript:turn_start | source:transcript:assistant | source:transcript:token_count | missing |
-| `ttft` TTFT | missing (doc says ✅ `time.firstToken`) | source:estimated:turn_start->assistant | source:estimated:api-request->assistant | source:transcript:time_to_first_token_ms | missing |
+| `ttft` TTFT | source:store:opencode.db/session_message (firstToken − created, наблюдение клиента; 29.11.2026, n = 400) | source:estimated:turn_start->assistant | source:estimated:api-request->assistant | source:transcript:time_to_first_token_ms | missing |
 | `tokens_in_out` токены in/out | source:metric:claude_code_token_usage_tokens_total{type=input\|output} | missing (doc says — (только кредиты)) | source:transcript:usage.* | source:transcript:token_count.info | missing |
 | `cache` cache | source:metric:claude_code_token_usage_tokens_total{type=cacheRead\|cacheCreation} | missing | source:transcript:usage.cache_* | source:transcript:token_count.info.cached | missing |
 | `reasoning` reasoning | source:metric:claude_code_token_usage_tokens_total{type=reasoning} | missing | source:transcript:thinking_tokens | source:transcript:token_count.info.reasoning | missing |
@@ -1129,6 +1136,9 @@ cancelled: 361, error: 87}`. Токенов нет ни в одном ключе
 | `finish_reason` finish_reason | source:DD:span:finish_reason | source:transcript:turn_end.stopReason | source:transcript:stop_reason | source:transcript:task_complete.error | missing |
 | `idle_outcome` idle_outcome | source:DD:transcript:session_v2.idle_outcome | source:transcript:turn_end.stopReason | missing | missing | missing |
 | `skills` скиллы | source:DD:transcript:skill (no producer: 8 of 400 dispatches, P4) | missing | missing | missing | missing |
+
+Подпись: ниже — дословный вывод `py -3 scripts/otel-accept.py --print-matrix` на 23.11.2026; ячейка
+`opencode ttft` в нём **перекрыта** измеренным источником из таблицы выше, а не исправлена внутри.
 
 ```
 PS> py -3 scripts/otel-accept.py --print-matrix
@@ -1231,7 +1241,12 @@ hermes    skills           missing
 **Opencode.** `ttft` и `cost_rub` печатаются `missing` с расхождением: плагин 2.1.0 не шлёт TTFT
 («TTFT отсутствует» в разделе «Имена, которые плагин реально шлёт»), а его серия стоимости —
 `claude_code_cost_usage_USD_total`, то есть USD; рублёвая стоимость `cost_rub` живёт в леджере (`DD:`).
-`credits` — `missing`: opencode платит токенами, не кредитами.
+Это ответ про серию и возможность рантайма, а не про доступность числа: измеренный TTFT opencode —
+`source:store:opencode.db/session_message`, то есть `firstToken − created` по двум штампам **одной**
+записи, наблюдение клиента (первое измерение 29.11.2026 на этом стенде: p50 ≈ 1810 мс, p90 ≈ 2646 мс,
+выборка 400 новейших сообщений ассистента; артефакт пробы — `ops/otel/ttft-measured.json`, и число
+доходит до панели именно им, а не через OTel). `credits` — `missing`: opencode платит токенами, не
+кредитами.
 
 ## Откуда числа
 
