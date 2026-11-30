@@ -270,9 +270,11 @@ class Reads:
         if label == "sessionFacts":
             # The store's second reader. A minute read: `liveness` is "now minus
             # `last_event_at`", so a stale session must not stay cached as live.
+            # The one caller that asks for the block's window: the store is
+            # fifteen gigabytes, so the block counts thirty days, not history.
             return _rendered(sessions_source.read_session_facts(
                 store=self.paths.get("store"), state_dir=self.paths.get("state_dir"),
-                now=self.now()))
+                now=self.now(), window_days=sessions_source.WINDOW_DAYS))
         if label == "ccusage":
             return ReadResult(ccusage_source.read(), ())
         if label == "eval-tasks":

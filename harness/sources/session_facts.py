@@ -169,9 +169,12 @@ def _model_name(model):
     return None
 
 
-def _first_user_text(data):
-    """The first user message's `text`, or None."""
-    entry = _json(data)
+def _first_user_text(entry):
+    """The first user message's `text` of one decoded payload, or None.
+
+    `entry` is the row's `data` already decoded once by the reader
+    (`_fold_message`): a payload that is not a mapping is a payload with no text.
+    """
     text = entry.get("text") if isinstance(entry, dict) else None
     return text if isinstance(text, str) else None
 
@@ -282,15 +285,17 @@ def tool_failures(entry):
     return calls
 
 
-def money_row(data):
-    """`(provider, cost)` of a message row that carried money, or None.
+def money_row(entry):
+    """`(provider, cost)` of a decoded message payload that carried money, or None.
 
-    The same test `sessions._message_parts` applies - a row with a `cost` key is
-    a model turn - so the fact's money is the money reader's own rows, summed in
-    place instead of a second price path. `provider` is the currency key: the
-    view that prices the sum reads the one map, never this module.
+    `entry` is the payload **already decoded once** by the reader (`_json(data)`),
+    so this is the one place a row is priced: a payload with a `cost` key is a
+    model turn - the same test `sessions._message_parts` applies - so the fact's
+    money is the money reader's own rows, summed in place instead of a second
+    price path. `provider` is the currency key: the view that prices the sum
+    reads the one map, never this module. A payload that is not a mapping (a bare
+    string, a list, a blob that is not JSON) carries no money.
     """
-    entry = _json(data)
     if not isinstance(entry, dict) or "cost" not in entry:
         return None
     model = entry.get("model")
@@ -344,13 +349,21 @@ def priced_only(rows, costs):
     return out
 
 
-def _fold_message(fact, sightings, kind, created, data):
-    """Accumulate one `session_message` row into the fact and the model sightings."""
+def _fold_message(fact, sightings, kind, created, entry):
+    """Accumulate one `session_message` row into the fact and the model sightings.
+
+    `entry` is the row's `data` **decoded once by the caller** (`_json(data)`),
+    and this function never decodes it a second time. That is the whole
+    difference a decode can make: a payload that is not a JSON object - a bare
+    string, a list, or a double-encoded object, which one decode leaves as the
+    string `{"model": ...}` - is a payload this read cannot use, so it counts for
+    no turn, no money and no first-user text, exactly as the single decode inside
+    this function decided before the decode moved to the caller.
+    """
     stamp = created if isinstance(created, (int, float)) else 0
     if fact["last_event"] is None or stamp > fact["last_event"]:
         fact["last_event"] = stamp
-    entry = _json(data)
-    money = money_row(data)
+    money = money_row(entry)
     if money is not None:
         fact["money"].append((money[0], money[1]))
     if kind == "assistant" and isinstance(entry, dict):
@@ -366,7 +379,7 @@ def _fold_message(fact, sightings, kind, created, data):
             sightings.append((stamp, name))
     elif kind == "user":
         if fact["first_user_at"] is None or stamp < fact["first_user_at"]:
-            text = _first_user_text(data)
+            text = _first_user_text(entry)
             if text:
                 fact["first_user"] = text
                 fact["first_user_at"] = stamp

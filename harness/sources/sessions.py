@@ -226,16 +226,19 @@ def _cost_of(money, currency_of=None):
         [provider for provider, _cost in money], currency_of=currency_of)
 
 
-def _window(columns, now=None):
-    """`(sql, params)` placing a `session_v2` row in the block's window.
+def _window(columns, now=None, window_days=WINDOW_DAYS):
+    """`(sql, params)` placing a `session_v2` row in `window_days` back from `now`.
 
     A session is placed by its start (`time_created`, the fact's `started_at`),
     and one without a start by `time_updated` - the rule the block applies to a
     fact (`views/agents_window.row_stamp`). A session with neither stamp is
-    unknown, not old, and stays; a store without `time_created` cannot be
-    windowed and is read whole.
+    unknown, not old, and stays; a store without `time_created` is read whole.
+    `window_days=None` means all time: no clause, no bound - the historical read
+    every non-block caller expects.
     """
-    since = int((_now_utc(now) - dt.timedelta(days=WINDOW_DAYS)).timestamp() * 1000)
+    if window_days is None:
+        return "", ()
+    since = int((_now_utc(now) - dt.timedelta(days=window_days)).timestamp() * 1000)
     if "time_created" not in columns:
         return "", ()
     if "time_updated" not in columns:
@@ -246,7 +249,7 @@ def _window(columns, now=None):
 
 
 def read_session_facts(store=None, state_dir=None, now=None, costs=None,
-                       currency_of=None):
+                       currency_of=None, window_days=None):
     """`{"sessions": [...], "warnings": [...]}`: one row per session (1.1-1.6).
 
     Each row is `{id, runtime, session_id, origin, repo, purpose, agent,
@@ -270,11 +273,12 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
     `{"sessions": [], "warnings": ["sessions-unavailable"]}` and never raises,
     exactly like the money reader.
 
-    The read is cut to the block's thirty-day window (`WINDOW_DAYS`): only the
-    sessions it holds are read, and only their message rows. A session outside
-    it has no row here at all - a stated absence, not a drop, because no block
-    would print it: `summary.sessions` counts the window, not the store's
-    history, and a caller wanting the history reads `read_sessions`.
+    The read is cut to `window_days` back from `now` only when the caller asks
+    for it, and no caller but the block does: `window_days=None` (the default)
+    reads the store's whole history, so the ingest and the telemetry check never
+    lose a session the block would not print. The block passes `window_days=WINDOW_DAYS`
+    because `summary.sessions` counts the window, not the store's history; a
+    session outside it has no row here at all - a stated absence, not a drop.
     """
     path = resolve_store(store, state_dir)
     if not path or not os.path.isfile(path):
@@ -290,7 +294,7 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
             return {"sessions": [], "warnings": [UNAVAILABLE]}
         wanted = ("id", "directory", "parent_id", "title", "model", "agent",
                   "time_created", "time_updated", "time_archived", "idle_outcome")
-        window, params = _window(columns, now)
+        window, params = _window(columns, now, window_days)
         rows = {row[0]: dict(zip(wanted, row)) for row in
                 connection.execute("select %s from session_v2%s"
                                    % (_selected_sql(wanted, columns), window), params)}
@@ -321,8 +325,8 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
             for session, kind, created, data in batch:
                 fact = facts.get(session)
                 if fact is not None:
-                    # Decoded once: `_fold_message` accepts a mapping, and the
-                    # second parse of every row measured 5.8 s against 3.8 s.
+                    # Decoded once here; `_fold_message` never decodes again, so
+                    # a payload one decode leaves as a string counts for nothing.
                     _fold_message(fact, sightings[session], kind, created, _json(data))
     except sqlite3.Error:
         return {"sessions": [], "warnings": [UNAVAILABLE]}

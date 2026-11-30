@@ -51,7 +51,8 @@ def session_window(paths=None, store=None, state_dir=None, now=None):
         return 0
     finally:
         connection.close()
-    got = len(read_session_facts(store=path, now=now)["sessions"])
+    got = len(read_session_facts(store=path, now=now,
+                                 window_days=WINDOW_DAYS)["sessions"])
     if got == expected and (total < SCAN_ROWS or "SCAN session_message" not in plan):
         return 0
     print("[fail] sessions-window %d of %d session(s) in %d days, %d message row(s)"
