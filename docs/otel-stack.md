@@ -618,12 +618,17 @@ Hermes панелей токенов/стоимости не имеет и по 
 Счётчик токенов — **кумулятивный** (не delta), поэтому `deltatocumulative` в коллектор не добавлен:
 `sum by (type) (...)` даёт растущие монотонные значения, что и нужно Prometheus.
 
-**Метки точки токенов** (ровно эти, ничего лишнего):
+**Метки точки токенов** (ровно эти, ничего лишнего; `harness_runtime` добавлена 30.11.2026):
 
 ```
 agent="backend"  model="deepseek-v4.1-flash-1017"  session_id="ses_df87..." 
 type="input|output|reasoning|cacheRead|cacheCreation"  project_id="eadbb80..."  job="opencode"
+harness_runtime="opencode"
 ```
+
+`harness_runtime` несут только точки, выпущенные после включения опции `spanAttributes` (подраздел
+«Продюсер: `harness.runtime` на точке данных» ниже). Исторические серии остаются без метки и видны
+отдельной группой `{}` — это не потеря, а граница замера.
 
 `project_id` — **на репозиторий, а не на worktree**: `otel-1`, `otel-2`, `otel-4` делят один
 `project_id`. Разделить два диспатча одной задачи по нему нельзя — см. `.orca/QUESTIONS.md` п. 7.
@@ -649,6 +654,82 @@ type="input|output|reasoning|cacheRead|cacheCreation"  project_id="eadbb80..."  
 текст файла из вызова `edit`, а `llm.input_messages`/`llm.output_messages` — содержимое сообщений.
 Оба добавлены к списку задачи 1. Проверено синтетическим спаном после рестарта: `tool.parameters` и
 `gen_ai.prompt` исчезают, `session.id` становится `session_id`.
+
+### Продюсер: `harness.runtime` на точке данных (замер 30.11.2026)
+
+Атрибут `harness.runtime` на **точке данных** метрики несёт одна поверхность — опция `spanAttributes`
+в объекте `plugins[0].options` глобального `~/.config/opencode/opencode.jsonc` (на 30.11.2026 ключ
+встречается в файле один раз, рядом с `metricPrefix: "claude_code."`). Значение — **строка** в формате
+переменной окружения, `"spanAttributes": "harness.runtime=opencode"`, а не объект: README плагина 2.1.0,
+таблица «Options» — `spanAttributes` ↔ `OPENCODE_SPAN_ATTRIBUTES`, и та же переменная описана как
+«comma-separated `key=value` pairs attached to every emitted span, log event, and **metric data point**».
+Значение постоянно: `opencode` — имя продюсера, а не роли, диспатча или проекта. Одна опция несёт одну
+пару; `harness.agent` в неё не входит (см. «Носитель роли» ниже).
+
+**Приоритет источников.** Опция старше одноимённой переменной окружения — README 2.1.0, раздел
+Configuration (`:125`) и раздел «Plugin options» (`:163`): «an option wins over the matching environment
+variable». Заданные вдвоём они не спорят и не складываются: переменная **молча игнорируется**, поэтому
+второй источник атрибута не заводится — он был бы мёртвым кодом, который выглядит как работа.
+Ресурсные и спан-атрибуты независимы (`:240-243`): `OPENCODE_RESOURCE_ATTRIBUTES` — про метаданные
+продюсера на OTel Resource, `OPENCODE_SPAN_ATTRIBUTES` — про атрибуты «на каждом спане, событии лога и
+точке метрики».
+
+**Получившаяся метка — `harness_runtime`**: точка в имени атрибута Prometheus записывает подчёркиванием.
+Замер 30.11.2026 11:55, все запросы — `GET http://127.0.0.1:9090/api/v1/…` формой
+`curl.exe -sG --data-urlencode "query=…" http://127.0.0.1:9090/api/v1/query`:
+
+| Что меряется | Запрос | Ответ |
+|---|---|---|
+| метка на точке стоимости | `count by (harness_runtime) (claude_code_cost_usage_USD_total)` | `harness_runtime="opencode"` → `6` рядом с исторической группой без метки `{}` → `137` |
+| то же для остальных трёх счётчиков | `count by (harness_runtime)` по `claude_code_token_usage_tokens_total`, `claude_code_session_count_total`, `claude_code_tool_duration_milliseconds_count` | помеченных `30 / 6 / 22` против `685 / 138 / 478` без метки |
+| какие серии помечены | `count by (harness_runtime, job) (claude_code_cost_usage_USD_total)` | помеченные — только при `job="opencode"`; исторические `137` там же |
+| какая сессия породила точки | `count by (harness_runtime, session_id) (claude_code_cost_usage_USD_total)` | шесть `ses_…`, например `ses_dd45c9a55ffeqhkH0xdxo6uOAG` |
+
+`claude_code_retry_count_total` — счётчик `absent-until-event`: после включения опции он новых точек не
+получил, и `count by (harness_runtime)` по нему отвечает одним `{}` → `18`. Это не дефект: метка
+приедет с первой точкой, а критерий — наличие метки у выпущенных точек, а не у каждой метрики вообще.
+
+**Поверхность: что доносит атрибут до точки, а что нет.**
+
+- **Ресурсные атрибуты (`OTEL_RESOURCE_ATTRIBUTES`, `OPENCODE_RESOURCE_ATTRIBUTES` из лаунчера) — не
+  поверхность для точки данных.** Prometheus оставляет из ресурса `job`/`instance`, остальное
+  складывает в `target_info`: `count by (job,harness_runtime) (target_info)` на 30.11.2026 11:55 →
+  `job="opencode"` 202 строки с `harness_runtime` и одна без (сессия без dispatch-окружения),
+  `job="orca-orch"` 211 `opencode` / 4 `kiro`, `job="hermes-gateway"` 2 `hermes`; `labels?match[]=target_info`
+  несёт `harness_runtime`, `harness_agent`, `harness_dispatch_id`, `harness_task_key`. Ни одна из этих
+  меток не появляется в `labels?match[]=claude_code_*`, пока её не положит опция — в первой строке
+  таблицы выше `harness_*`-метки ровно одна.
+- **Опция `spanAttributes` — поверхность для точки данных**: она доходит и до спана, и до события лога,
+  и до точки метрики (README `:153`, `:240-243`), и от диспатча не зависит.
+- **`OPENCODE_SPAN_ATTRIBUTES` из лаунчера — отвергнутый путь.** Переменная не доходит до процесса,
+  запущенного приложением Orca (`orca terminal create` не имеет `--env`), а при заданной опции молча
+  проигрывает ей (приоритет выше). Ставить её поверх опции — получить мёртвый код и интерактивные
+  сессии по-прежнему без метки, поэтому в лаунчерах её нет.
+
+**Носитель роли — метка `agent`, и она есть не у всех полей.** Замер 30.11.2026 11:55:
+
+- `count by (agent) (claude_code_cost_usage_USD_total)` → **9 ролей**: `build 40`, `reviewer 26`,
+  `spec-check 24`, `architect 23`, `conductor 14`, `explore 6`, `backend 4`, `spec-converge 4`,
+  `plan 1`. Роль у точки своя, включая субагентские, поэтому постоянное значение процесса её не
+  выражает, и `harness.agent` не выносится на точку.
+- `labels?match[]=claude_code_cost_usage_USD_total` → `__name__,agent,currency,harness_runtime,job,model,
+  project_id,session_id`, а `…claude_code_token_usage_tokens_total` — то же плюс `type`: у этих двух
+  полей метка `agent` **есть**. У `…claude_code_session_count_total` (`__name__,currency,harness_runtime,
+  is_subagent,job,project_id,session_id`) и `…claude_code_tool_duration_milliseconds_count`
+  (`__name__,currency,harness_runtime,job,project_id,session_id,success,tool_name`) её **нет**. Поэтому
+  универсальным носителем роли `agent` не объявляется: панель не ждёт роль там, где её нет.
+- `harness.agent` остаётся на спанах и в `target_info`: `count by (harness_agent) (target_info)` →
+  `backend 148`, `reviewer 145`, `reviewer-deep 64`, `ui-polisher 58`, `build 2`, `cinder-visual 1` и
+  четыре строки без метки; спановые серии — `count by (harness_runtime) (traces_span_metrics_calls_total)`
+  → `opencode 218`, `hermes 2`, `kiro 3`, без метки `42`.
+
+**Осторожно с `labels`.** Ответ `labels?match[]=<метрика>` — объединение меток **всех** серий поля, а не
+меток одной точки: у `claude_code_retry_count_total` он уже содержит `harness_runtime`, хотя ни одна
+точка значения не несёт. Наличие имени метки в этом ответе доказывает только, что где-то в поле метка
+есть; о конкретной точке говорит `count by` с этой меткой.
+
+Числа здесь — снимок 30.11.2026 11:55, и серии дрейфуют в пределах часа; критерий — состав набора и
+наличие метки, а не сумма.
 
 ## Идентификаторы дашборда и генераторы
 
@@ -692,7 +773,10 @@ R4 и D5 спеки `otel-metrics`. Orca (`~/.config/opencode/scripts/orca-orch.
 `harness.dispatch_id,harness.task_key,harness.runtime,harness.agent` и **никогда** `session.id` —
 этот ключ принадлежит собственной сессии продьюсера, и после `resource_to_telemetry_conversion`
 метка `session_id` склеила бы все диспатчи задачи в одну серию. `start -DryRun` печатает блок
-(`envBlock`) до платного диспатча; для kiro-cli блок пуст — только ids в записи.
+(`envBlock`) до платного диспатча; для kiro-cli блок пуст — только ids в записи. Это **ресурсные**
+атрибуты: на 30.11.2026 они видны на `target_info` и не появляются в метках `claude_code_*`, поэтому
+лаунчеры для точек данных не поверхность — точку атрибутирует опция `spanAttributes` (раздел
+«Продюсер: `harness.runtime` на точке данных»).
 
 **На завершении** (любой исход: `exited`, `crashed`, убитый watchdog-ом) `Sync-DispatchResult`
 отправляет **один** `Invoke-WebRequest` POST OTLP/JSON на `http://127.0.0.1:4318/v1/traces`:
