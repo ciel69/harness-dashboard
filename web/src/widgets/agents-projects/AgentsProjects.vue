@@ -31,7 +31,14 @@
     </header>
 
     <template v-if="state === 'loaded'">
-      <div v-if="view.rows.length > 0" class="table-wrap">
+      <div
+        v-if="view.rows.length > 0"
+        class="table-wrap agents-projects__viewport"
+        data-projects-scroll
+        tabindex="0"
+        role="group"
+        :aria-label="t('agents.projects.scrollLabel')"
+      >
         <table class="agents-projects__table" :aria-label="t('agents.projects.title')">
           <thead>
             <tr>
@@ -124,21 +131,41 @@ const view = computed(() => matrixViewOf(props.matrix));
 </script>
 
 <style scoped>
+/* The matrix is the other long block, so it gets the same treatment as the
+ * productivity table (owner order 2026-11-30): its own ~60 vh box, a header row
+ * that stays put and a first column that stays put, because both the agent and
+ * the project have to be readable at any scroll position. */
+.agents-projects__viewport {
+  max-height: 60vh;
+  overflow: auto;
+}
+
 /* A project name is a header cell that must not be squeezed to an ellipsis:
- * the grid scrolls inside its wrapper instead. The header is not pinned - the
- * table is a handful of rows in a panel, and the global sticky rule would park
- * the head over the first row (the same defect `otel-session-list` documents). */
+ * the grid scrolls inside its wrapper instead. The head is pinned to the
+ * wrapper's own top edge (`0`, not `--top-bar-h`): the wrapper is the
+ * scrollport, and the application bar's offset would park the head over the
+ * first row (the defect `otel-session-list` documents). */
 .agents-projects__table {
   min-width: 420px;
 }
 
 .agents-projects__table thead th {
-  position: static;
+  position: sticky;
+  top: 0;
+  z-index: 2;
   white-space: normal;
 }
 
 .agents-projects__agent {
-  position: static;
+  /* The row's name is the one column that must not scroll away sideways. It is
+   * sticky, so its fill has to be opaque - the panel's own fill, with the zebra
+   * and hover washes layered on top of it below. */
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background-color: var(--panel);
+  background-image: var(--panel-gradient);
+  box-shadow: inset -1px 0 0 var(--line-soft);
   color: var(--text);
   font-weight: 600;
   text-transform: none;
@@ -152,13 +179,28 @@ const view = computed(() => matrixViewOf(props.matrix));
   vertical-align: top;
 }
 
+/* The head's first cell is sticky on both axes, so it has to sit above the
+ * other headers and above the body's pinned column. Its own bottom hairline is
+ * the header's, so the rule keeps it and adds the column's right edge. */
+.agents-projects__viewport thead th:first-child {
+  left: 0;
+  z-index: 3;
+  box-shadow:
+    inset -1px 0 0 var(--line-soft),
+    0 1px 0 var(--line);
+}
+
 tbody tr:nth-child(even) .agents-projects__agent {
-  background: rgba(255, 255, 255, 0.017);
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.017), rgba(255, 255, 255, 0.017)),
+    var(--panel-gradient);
 }
 
 @media (hover: hover) and (pointer: fine) {
   tbody tr:hover .agents-projects__agent {
-    background: rgba(255, 255, 255, 0.035);
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.035)),
+      var(--panel-gradient);
   }
 }
 

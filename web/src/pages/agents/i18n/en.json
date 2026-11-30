@@ -1,3 +1,7 @@
 {
-  "agents.page.pending": "Reading the board…"
+  "agents.page.pending": "Reading the board…",
+  "agents.page.tabsLabel": "Agent page sections",
+  "agents.page.tab.presence": "Working now",
+  "agents.page.tab.productivity": "Productivity",
+  "agents.page.tab.projects": "Projects"
 }

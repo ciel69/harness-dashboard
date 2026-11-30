@@ -46,8 +46,23 @@
     </header>
 
     <template v-if="state === 'loaded'">
-      <div v-if="roles.length > 0" class="table-wrap">
-        <table class="agents-productivity__table" :aria-label="t('agents.productivity.title')">
+      <div
+        v-if="roles.length > 0"
+        ref="scroller"
+        class="table-wrap"
+        :class="{ 'agents-productivity__viewport': virtual }"
+        data-productivity-scroll
+        :tabindex="virtual ? 0 : undefined"
+        :role="virtual ? 'group' : undefined"
+        :aria-label="virtual ? t('agents.productivity.scrollLabel') : undefined"
+        @scroll.passive="onScroll"
+      >
+        <table
+          class="agents-productivity__table"
+          :class="{ 'is-virtual': virtual }"
+          :aria-label="t('agents.productivity.title')"
+          :aria-rowcount="roles.length"
+        >
           <thead>
             <tr>
               <th scope="col">{{ colRoleText }}</th>
@@ -63,7 +78,20 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(role, index) in roles" :key="`${role.name}:${index}`" :data-role="role.name">
+            <tr
+              v-if="virtual && start > 0"
+              class="agents-productivity__spacer"
+              aria-hidden="true"
+            >
+              <td :colspan="COLUMN_COUNT" :style="{ height: `${start * ROW_HEIGHT}px` }" />
+            </tr>
+            <tr
+              v-for="({ role, index }) in windowRows"
+              :key="`${role.name}:${index}`"
+              :data-role="role.name"
+              :aria-rowindex="index + 1"
+              :title="virtual && role.name !== '' ? role.name : undefined"
+            >
               <td class="strong">
                 <span class="agents-productivity__role">{{ role.name === "" ? DASH : role.name }}</span>
                 <span v-if="!role.used" class="agents-productivity__unused" data-role-unused>
@@ -83,6 +111,16 @@
               <td class="dim" data-cell="last-used">
                 {{ role.lastUsed === null ? DASH : localDateTime(role.lastUsed) }}
               </td>
+            </tr>
+            <tr
+              v-if="virtual && end < roles.length"
+              class="agents-productivity__spacer"
+              aria-hidden="true"
+            >
+              <td
+                :colspan="COLUMN_COUNT"
+                :style="{ height: `${(roles.length - end) * ROW_HEIGHT}px` }"
+              />
             </tr>
           </tbody>
         </table>
@@ -167,7 +205,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { registerMessages, t } from "@/shared/i18n";
 import { DASH, int, localDateTime, moneyCell, num } from "@/shared/lib";
@@ -197,6 +235,134 @@ const props = withDefaults(defineProps<AgentsProductivityProps>(), {
 
 const view = computed(() => productivityViewOf(props.agents));
 const roles = computed<AgentRoleView[]>(() => view.value.roles);
+
+/* ---------- the virtual window ---------- */
+
+/**
+ * Virtual scrolling (owner order 2026-11-30). The block can carry ~80 roles,
+ * and a table that long pushed the two blocks below it past the reach of the
+ * page. Above `VIRTUAL_THRESHOLD` rows the table scrolls inside a ~60 vh box
+ * and only the visible window plus `OVERSCAN` rows on each side is in the DOM;
+ * at or below it nothing changes - a short table is cheaper to draw whole, and
+ * a second scroll box on it would be the "table inside a box" the board's own
+ * tables rule forbids (17.4).
+ *
+ * The row height is a constant because the window is arithmetic on `scrollTop`:
+ * a wrapped role name would make one row taller than the constant, and the
+ * window would drift out of step with the scrollbar by a row per wrapped cell.
+ * That is why the virtual table keeps every cell on one line and lets the role
+ * column ellipsize - the full name stays in the cell's `title`.
+ *
+ * Accessibility is not a casualty of the window: the table carries
+ * `aria-rowcount` (the block's whole list) and every drawn row carries
+ * `aria-rowindex` (its 1-based place in that list), so a reader is told "row 63
+ * of 80" even though rows 1-62 are not mounted. The scroll box itself is the
+ * only focusable thing in the table's subtree (`tabindex="0"`), and it is never
+ * unmounted - a row leaving the window can therefore never take the focus with
+ * it.
+ */
+const ROW_HEIGHT = 36;
+const OVERSCAN = 2;
+const VIRTUAL_THRESHOLD = 25;
+/** The table's ten columns: a spacer cell has to span all of them. */
+const COLUMN_COUNT = 10;
+/**
+ * jsdom has no layout, so `clientHeight` is 0 in the owner test and in any
+ * harness that never lays the page out. 540 px is the 60 vh box at a 900 px
+ * window, which is what the stand-in has to represent.
+ */
+const FALLBACK_VIEWPORT = 540;
+
+const scroller = ref<HTMLElement | null>(null);
+const scrollTop = ref(0);
+const viewportHeight = ref(0);
+const headerHeight = ref(0);
+
+const virtual = computed(() => roles.value.length > VIRTUAL_THRESHOLD);
+
+/** The box's measured height, or the 60 vh stand-in when nothing laid it out. */
+const viewport = computed(() =>
+  viewportHeight.value > 0 ? viewportHeight.value : FALLBACK_VIEWPORT,
+);
+
+/**
+ * How far the table can really scroll: the sticky header plus every row, less
+ * the box. The header is part of the scroll content (it is sticky, not
+ * removed from the flow), so leaving it out would park the window a header
+ * short of the end - and the last row would never be drawn.
+ */
+const maxOffset = computed(() =>
+  Math.max(0, headerHeight.value + roles.value.length * ROW_HEIGHT - viewport.value),
+);
+
+/** `scrollTop`, clamped to the range the content really has. */
+const offset = computed(() => Math.min(Math.max(0, scrollTop.value), maxOffset.value));
+
+/** How much of the row area is scrolled past - the header is not a row. */
+const rowOffset = computed(() => Math.max(0, offset.value - headerHeight.value));
+
+/** The first drawn row: the first visible one, less the overscan above it. */
+const start = computed(() =>
+  virtual.value ? Math.max(0, Math.floor(rowOffset.value / ROW_HEIGHT) - OVERSCAN) : 0,
+);
+
+/** One past the last drawn row: the last visible one, plus the overscan below. */
+const end = computed(() =>
+  virtual.value
+    ? Math.min(
+        roles.value.length,
+        Math.ceil((rowOffset.value + viewport.value) / ROW_HEIGHT) + OVERSCAN,
+      )
+    : roles.value.length,
+);
+
+/**
+ * The rows to draw, each with its index in the block's own list.
+ *
+ * The index is carried beside the row rather than read from the loop: in the
+ * window it is the loop's position *plus* `start`, and that absolute number is
+ * what `aria-rowindex` has to print.
+ */
+const windowRows = computed(() =>
+  roles.value.slice(start.value, end.value).map((role, at) => ({ role, index: start.value + at })),
+);
+
+/** The scroll listener: it reads `scrollTop` and writes no layout. */
+function onScroll(event: Event): void {
+  const el = event.currentTarget as HTMLElement | null;
+  if (el !== null) scrollTop.value = el.scrollTop;
+}
+
+/** Read the box's own height and the header's, so the window math matches the layout. */
+function measure(): void {
+  const el = scroller.value;
+  if (el === null) return;
+  viewportHeight.value = el.clientHeight;
+  headerHeight.value = el.querySelector("thead")?.clientHeight ?? 0;
+}
+
+let observer: ResizeObserver | null = null;
+
+/*
+ * The box appears with the first block and is re-laid-out when the tab it
+ * lives in becomes visible (a `hidden` panel has no height). A resize observer
+ * is what turns both into a new window; `measure()` on mount covers the case
+ * where no observer exists at all (jsdom, an old browser).
+ */
+watch(scroller, (el) => {
+  observer?.disconnect();
+  observer = null;
+  if (el === null) return;
+  measure();
+  if (typeof ResizeObserver === "undefined") return;
+  observer = new ResizeObserver(() => measure());
+  observer.observe(el);
+});
+
+onBeforeUnmount(() => {
+  observer?.disconnect();
+  observer = null;
+});
 
 /** The window's caption: the block's own `windowDays`, or an honest absence. */
 const windowText = computed(() =>
@@ -246,8 +412,10 @@ function tasksTextOf(role: AgentRoleView): string {
 
 <style scoped>
 /* Ten columns of the block's own numbers need room; below the content width
- * the wrapper scrolls instead of squeezing a column to two letters. The table
- * never scrolls inside a second fixed-height box (17.4). */
+ * the wrapper scrolls instead of squeezing a column to two letters. A short
+ * table never scrolls inside a second fixed-height box (17.4); the ~60 vh box
+ * below is the one exception, and only for a table long enough to bury the
+ * blocks under it (the owner's own complaint, 2026-11-30). */
 .agents-productivity__table {
   min-width: 780px;
 }
@@ -272,6 +440,54 @@ function tasksTextOf(role: AgentRoleView): string {
  * the global rule - a number never wraps. */
 .agents-productivity__table td.strong {
   white-space: normal;
+}
+
+/* ---------- the virtual window ---------- */
+
+/* The box the long table scrolls in: about 60 vh, so the two blocks under it
+ * stay one wheel-turn away instead of a scroll-and-a-half. */
+.agents-productivity__viewport {
+  max-height: 60vh;
+}
+
+/* Inside that box the header is what keeps a scrolled row readable, so it
+ * sticks to the box's own top edge - `0`, not `--top-bar-h`: the box is the
+ * scrollport here, not the page. The head also takes the cells' 8 px gutters:
+ * that is what lets ten columns of numbers fit a 1440 panel without a sideways
+ * scroll. */
+.agents-productivity__table.is-virtual thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding-right: var(--space-2);
+  padding-left: var(--space-2);
+}
+
+/* A fixed 36 px row, and every cell on one line: the window is arithmetic on
+ * the row height, and a wrapped name would make one row taller than the
+ * constant. `border-box` is global, so the 36 px includes the hairline and the
+ * spacer rows add up to the real scroll height. */
+.agents-productivity__table.is-virtual tbody tr:not(.agents-productivity__spacer) {
+  height: 36px;
+}
+
+.agents-productivity__table.is-virtual tbody tr:not(.agents-productivity__spacer) td {
+  height: 36px;
+  padding: 0 var(--space-2);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+/* The one cell that can be 46 characters long ends in an ellipsis at a width
+ * that keeps the other nine columns on screen; the cell's `title` spells the
+ * full name, and the pill beside it stays whole. */
+.agents-productivity__table.is-virtual .agents-productivity__role {
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 
 .agents-productivity__role {

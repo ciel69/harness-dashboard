@@ -1,3 +1,7 @@
 {
-  "agents.page.pending": "Читаю доску…"
+  "agents.page.pending": "Читаю доску…",
+  "agents.page.tabsLabel": "Разделы страницы агентов",
+  "agents.page.tab.presence": "Сейчас работают",
+  "agents.page.tab.productivity": "Продуктивность",
+  "agents.page.tab.projects": "Проекты"
 }
