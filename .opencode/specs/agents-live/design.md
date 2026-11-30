@@ -17,25 +17,29 @@
 
 ## Решения
 
-**D-1. «Сейчас» и «продуктивность» — два блока, а не один.** `summary.agents` — агрегат за 30 дней по роли; вопрос «кто работает сейчас» задаётся по сессии и требует `last_event_at`. Сложить их в один блок значило бы пересчитать 30-дневные числа при каждом тике живости или наоборот заморозить «сейчас» на сутки. Поэтому: `agents.summary` (существующий, не трогаем) и `agents.presence` (новый, `needs=("journal",)`), а страница подписывается на оба.
+**D-1. «Сейчас» и «продуктивность» — два блока, а не один.** `summary.agents` — агрегат за 30 дней по роли; вопрос «кто работает сейчас» задаётся по сессии и требует `last_event_at`. Сложить их в один блок значило бы пересчитать 30-дневные числа при каждом тике живости или наоборот заморозить «сейчас» на сутки. Поэтому: `agents.summary` (существующий, не трогаем) и `agents.presence` (новый) — и **два независимых пути в документе**: `summary.agents` и `summary.presence`. Путь внутри `summary.agents` невозможен: им владеет `agents.summary` (`collectors/agents.py:52`), `registry._nested`/`conflict` считает вложенный путь конфликтом (`registry.py:64-85`), и `build()` бросил бы `ValueError` на импорте — не поднялся бы ни один блок (`tests/test_blocks_registry.py:98` — владеющий тест ровно на это). При этом на клиенте два блока сливаются в один документ, и общий ключ `summary.agents` означал бы драку за него.
 
-**D-2. Живость берётся из журнала, порог — только для подписи.** `sessions.liveness` уже вычислен правилом проекта; второе правило в вебе разошлось бы с первым на первой же правке. Порог 10 минут (решение владельца) не переопределяет живость: он решает, какое слово печатать — «работает» или «простаивает N минут», и возраст печатается всегда числом. Иначе «активен» без числа — догадка, а «простаивает» без числа — упрёк.
+Чтение — `journalSessions`, а не `journal`: таблица `sessions` журнала отдаётся меткой `journalSessions` (`reads.py:50-53`; образец — `collectors/sessions.py:29,38`), а `journal` — это диспатчи и гейты, и в `DEPENDS` он тянет только `ledger`/`orcaKeys` (`reads.py:58`). Чтение вне замыкания `needs` — `UndeclaredRead` (`guarded.py:73-75`), то есть коллектор упал бы на первом же построении. Поэтому `needs=("journalSessions",)`.
+
+**D-2. Живость берётся из журнала, порог — единственное определение «активен».** В спеке ровно одно правило активности: `active = ageMinutes <= thresholdMinutes`. `sessions.liveness` — отдельный факт журнала, он печатается как есть и на `active` **не** влияет (второе правило в вебе разошлось бы с первым на первой же правке), и конъюнкции «liveness и порог» нигде нет: именно она давала два ответа на один вопрос. Порог 10 минут (решение владельца) не переопределяет живость: он решает, какое слово печатать — «работает» или «простаивает N минут», — и возраст печатается всегда числом. `matrix[].live` — счётчик строк с `active: true`, то есть того же единственного правила.
 
 **D-3. Субагент — своя строка.** `parent_session_id` непустой → строка помечена «субагент» и несёт родителя. Сворачивание в родителя (вариант наработки) отвергнуто: вклад `explore`/`reviewer`/`general` — это реальная работа, и «свернуть» его значит показать чужую продуктивность как свою. В продуктивности субагент при этом **не** становится отдельной ролью: там единица — роль, здесь — сессия (Non-Goal 5).
 
 **D-4. Продуктивность = набор чисел, и он уже посчитан.** `summary.agents` отдаёт `dispatches`, `failed`, `p50Minutes`, `p90Minutes`, `tasks`, `merged`, `rub`, `credits`, `gates{approved,total,verdicts}`, `toolErrorsPerSession`, `lastUsed`. Страница их только форматирует (R3.2). Единого балла нет: веса — отдельное решение владельца (R3.3), а «балл из головы» — ровно тот класс дефекта, который эта спека не производит.
 
-**D-5. Каталог полей присутствия — один проход по журналу на всё.** Из `sessions` берутся строки за окно живости плюс «простаивающие», и из них же строится матрица «агент × проект» (R5.3). Два запроса по одной таблице — это два ответа, которые разойдутся на границе тика.
+**D-4a. Доля — отношение двух уже пришедших чисел, и это единственное исключение из «не считать».** Гейт раунда 1 вернул `ESCALATE: yes` именно здесь: R3.1 требовал долю, R3.2 запрещал любое вычисление, а `summary.agents` доли не отдаёт (`views/agents.py:214` — `dispatches`/`failed`, `:221` — `gates.approved`/`total`). Выходов было два: завести поле в `summary.agents` или разрешить отношение. Выбрано второе, и вот почему: `summary.agents` принадлежит `metrics-sections`, и правка его формы ради подписи втянула бы эту спеку в чужое владение и потребовала бы второй правки того же блока; а отношение двух чисел одного объекта — отображение пары, а не второй расчёт (из сырых строк по-прежнему не считается ничего, между блоками не агрегируется ничего). Чтобы доля не стала единственным представлением, она печатается рядом с парой: «12 из 40 · 30 %». Если владелец предпочтёт поле в `summary.agents` — это одна строка там и одна подпись здесь, и решение обратимо.
 
-**D-6. Маршрут возвращается без переезда навигации.** Запись меняет `redirect` на `blocks: ["agents.summary", "agents.presence"]` и остаётся с `order: 90`; `labelKey: "tab.agents"` переезжает из `legacy.*.json` в живой словарь навигации (сегодня он читается только оттуда и ничем не используется — комментарий в `pages/agents/index.ts`). Порядок соседних пунктов не меняется: `collectTabs` сортирует по `order`, и 90 уже занят этой записью.
+**D-5. Каталог полей присутствия — один проход по журналу на всё.** Из `journalSessions` берутся строки за окно живости плюс «простаивающие», и из них же строится матрица «агент × проект» (R5.3). Два запроса по одной таблице — это два ответа, которые разойдутся на границе тика.
+
+**D-6. Маршрут возвращается без переезда навигации и без нового ключа.** Запись меняет `redirect` на `blocks: ["agents.summary", "agents.presence"]`, сохраняет `order: 90` и `labelKey: "tab.agents"` и получает `group: "telemetry"` — единственную из четырёх групп (`NavGroupKey` в `app/router.ts`), которая ставит вкладку сразу за `observability` (order 80, та же группа) и не двигает ни один соседний пункт. Ключ `tab.agents` уже существует в `web/src/shared/i18n/legacy.ru.json:585`, а `legacy.*.json` регистрируется в тот же живой словарь, что и слайсовые `i18n/<locale>.json` (`app/i18n-register.ts:41-56`), поэтому «переезд ключа» был бы вторым домом для навигации и парой красных тестов (`web/tests/i18n-keys.test.ts`, `i18n-parity.test.ts`). Страница несёт **свои** каталоги `web/src/pages/agents/i18n/{ru,en}.json` и `web/src/widgets/agents-*/i18n/{ru,en}.json` — так устроены все слайсы, и никакого `web/src/shared/i18n/ru.json` не существует.
 
 **D-7. Числа форматирует общий форматтер, и это правило, а не стиль.** `exactNum`/`compactNum` из `web/src/shared/lib/format.ts` (приказ владельца 30.11.2026): `52 543`, не `52543`; прочерк для отсутствующего значения тоже принадлежит форматтеру. Сырая подстановка числового значения — REQUEST CHANGES на diff-гейте, поэтому тесты утверждают строку форматтера, включая его разделители (`\u2009`, `\u00a0`).
 
-**D-8. Переменные величины — в `VOLATILE`, по тому же правилу, что в `specs-in-flight`.** Возраст последнего события (`ageMinutes`) выводится из `now`, то есть меняется на каждом запросе; путь `summary.agents.presence.rows[].ageMinutes` (и признак активности, выведенный из него) попадает в `VOLATILE` (`harness/views/volatile.py`), который `mask_for_hash` применяет первым. Иначе `304` не наступает, а золотой снимок не воспроизводится.
+**D-8. Переменные величины — в `HASH_MASKS`, потому что снимок снимается с замороженным `now`.** Возраст последнего события (`ageMinutes`) выводится из `now`, то есть меняется на каждом запросе; признак `active` выведен из возраста, а `matrix[].live` — счётчик активных. Их место — `HASH_MASKS` (`harness/views/volatile.py`), где уже лежат ровно такие поля: `summary.sessions.detail.items[].liveness_age_minutes` (`:106`) и `ledger[].claim.minutesSinceStart` (`:110`). `VOLATILE` — список золотого снимка, и снимок снимается с замороженным `--now` (`tests/test_state_parity.py:131`), поэтому «now минус метка» в нём воспроизводится и маскировать его там нельзя: значение навсегда осталось бы `<volatile>`, а фикстура перестала бы утверждать что-либо об этом поле. В `HASH_MASKS` ревизия их не видит (иначе `304` не наступит), а снимок видит и утверждает. Три пути: `summary.presence.rows[].ageMinutes`, `summary.presence.rows[].active`, `summary.presence.matrix[].live`. `liveness` журнала не маскируется — это факт данных, а не вывод из часов.
 
 **D-9. Режим и тесты.** `Mode: stabilize`, `_Tests: mvp`: по одному владеющему тесту на поведение (граница живости, субагент, отсутствие второй арифметики, форматирование, вкладка), без фаззинга и golden-файлов.
 
-**D-10. Позиция в графе спек.** Эта спека зависит от `specs-in-flight` — по файлам (общий реестр маршрутов `web/src/pages/*/index.ts`, общий i18n навигации, `tests/test_blocks_complete.py` и таблица блоков `.opencode/specs/live-dashboard/design.md`) и по контракту (порядок пунктов меню и место вкладки зависят от того, какой набор маршрутов уже объявлен). Ветка не режется: текст опубликован в master владельцем 30.11.2026 (merge `65786c7`, только текст), поэтому база — master, отдельного PR нет, а `feature/specs-in-flight` как база не используется. `board-readability` идёт следом и режется от master. Прежняя голова цепочки, `coverage-live-labels`, отменена и разбита на `coverage-label-producer` / `coverage-catalog-measured` / `coverage-panel-honest`; ни одной из трёх эта спека не потребляет.
+**D-10. Позиция в графе спек.** Эта спека зависит от **`sif-block`** — по файлам (`registry.py`, `views/volatile.py`, `tests/test_blocks_complete.py`, `tests/test_http.py`, оба золотых файла и таблица блоков `.opencode/specs/live-dashboard/design.md`) и по контракту (обе кладут строку в одну таблицу, а `registry.ids()` сверяется с её порядком построчно). Прежняя ссылка на `specs-in-flight` снята 30.11.2026: та спека помечена `Status: superseded` и разбита на `sif-writer` / `sif-reader` / `sif-block` / `sif-cards`, и из четырёх пересекается по файлам ровно `sif-block`. Порядок ревью: `sif-block`, затем эта спека. Ветка не режется: текст опубликован на домашней ветке `work/specs`, база задач — `work/specs`, отдельного PR нет. `board-readability` идёт следом.
 
 ## Architecture
 
@@ -43,27 +47,29 @@
 
 ```
 harness/views/presence.py                    новый вид: rows[] (сессии), matrix[] (агент x проект)
-harness/app/blocks/collectors/presence.py    новый блок agents.presence, needs=("journal",), clock="minute"
-harness/views/volatile.py                    +summary.agents.presence.rows[].ageMinutes (VOLATILE)
+harness/app/blocks/collectors/presence.py    новый блок agents.presence, needs=("journalSessions",), clock="minute"
+harness/views/volatile.py                    +три пути в HASH_MASKS (R7.4, D-8); VOLATILE не трогается
 
-web/src/pages/agents/index.ts                redirect снят: blocks ["agents.summary", "agents.presence"]
+web/src/pages/agents/index.ts                redirect снят: blocks ["agents.summary", "agents.presence"], group "telemetry"
 web/src/pages/agents/AgentsPage.vue          страница: четыре секции, данные из блоков
-web/src/pages/agents/i18n/{ru,en}.json       заголовки и подписи секций
-web/src/widgets/agents-presence/**           «сейчас работают» (карточки строк + возраст)
+web/src/pages/agents/i18n/{ru,en}.json       заголовки и подписи страницы (свой каталог, как у остальных слайсов)
+web/src/widgets/agents-presence/**           «сейчас работают» (строки + возраст)
 web/src/widgets/agents-productivity/**       таблица продуктивности + профиль/факт
 web/src/widgets/agents-projects/**           матрица агент x проект
-web/src/shared/i18n/**                       tab.agents переезжает из legacy в живой словарь
+web/src/app/app.test.ts                      перечень вкладок, группа вкладки и отсутствие redirect
 ```
+
+`tab.agents` остаётся там, где лежит (`web/src/shared/i18n/legacy.{ru,en}.json`): этот каталог регистрируется в тот же живой словарь, что и слайсовые (`app/i18n-register.ts:41-56`), и «переезд» дал бы второй дом для навигации и красные `i18n-keys`/`i18n-parity`.
 
 ### Форма нового блока
 
 ```jsonc
-{ "summary": { "agents": { "presence": {
+{ "summary": { "presence": {
   "thresholdMinutes": 10,
   "rows": [
     { "agent": "architect", "role": "architect", "runtime": "opencode",
       "models": ["claude-sonnet-5.5"], "repo": "harness-dashboard",
-      "spec": "coverage-live-labels", "taskKey": null,
+      "spec": "agents-live", "taskKey": null,
       "ageMinutes": 3, "active": true,
       "subagent": false, "parentSessionId": null,
       "liveness": "live" }
@@ -71,10 +77,10 @@ web/src/shared/i18n/**                       tab.agents переезжает и�
   "matrix": [
     { "agent": "architect", "repo": "harness-dashboard", "sessions": 4, "live": 1 }
   ]
-} } } }
+} } }
 ```
 
-`rows[]` — все строки окна, включая простаивающие (R2.3), отсортированные по `ageMinutes` возрастанию, затем `agent`, затем `id` сессии. `matrix[]` — агрегат по тем же строкам; `live` — сколько из них с `liveness: "live"` и `ageMinutes <= thresholdMinutes`. Предупреждения — `BlockResult.warnings`, не ключ данных.
+Блок живёт под `summary.presence`, а не внутри `summary.agents` (D-1). `rows[]` — все строки чтения `journalSessions`, у которых есть `last_event_at`, включая простаивающие (R2.3), отсортированные по `ageMinutes` возрастанию, затем по `agent`, затем по `id` сессии; строки без `last_event_at` (`ageMinutes: null`) идут последними, потому что возраста у них нет и ставить их наверх значило бы выдумать его. `matrix[]` — агрегат по тем же строкам; `live` — число строк с `active: true`, то есть того же единственного правила активности (D-2). Предупреждения — `BlockResult.warnings`, не ключ данных.
 
 ### Где что лежит и чем ограничено
 
@@ -88,7 +94,8 @@ web/src/shared/i18n/**                       tab.agents переезжает и�
 | `summary.agents` недоступен, `agents.presence` есть | секция продуктивности печатает «данных нет», секция «сейчас» работает |
 | `parent_session_id` указывает на сессию вне окна | строка помечена «субагент», родитель печатается идентификатором без ссылки |
 | `repo` пуст (каталог без проекта) | строка «(catalog)», как в `summary.sessions` |
-| `ageMinutes` отсутствует (нет `last_event_at`) | печатается прочерк форматтера, `active: false`; строка не выдумывает ноль минут |
+| `ageMinutes` отсутствует (нет `last_event_at`) | печатается прочерк форматтера, `active: false`; строка не выдумывает ноль минут и стоит в конце списка |
+| `liveness` журнала расходится с порогом («live», но возраст 40 минут) | печатаются оба факта: подпись по `active` и `liveness` как справка; активность решает только порог (D-2) |
 | ни одна роль не запускалась | нули с пометкой «не использовалась» (R3.4) |
 | модель профиля и модель факта расходятся | расхождение помечено в секции профиля (R4.2), продуктивность не правится |
 
@@ -100,9 +107,9 @@ web/src/shared/i18n/**                       tab.agents переезжает и�
 | субагент отдельной строкой и не отдельной ролью в продуктивности | он же |
 | числа продуктивности равны `summary.agents` (второй арифметики нет) | он же: сравнение с ответом `build_block` |
 | регистрация блока и таблица design.md | `tests/test_blocks_registry.py`, `tests/test_blocks_complete.py` (20 → 21) |
-| переменные пути в `VOLATILE` | существующий тест масок (`tests/test_http.py`), дополненный путями блока |
+| переменные пути в `HASH_MASKS` (три пути: `ageMinutes`, `active`, `matrix[].live`) | существующий тест масок (`tests/test_http.py`), дополненный путями блока |
 | золотой снимок | `tests/test_state_parity.py` после `tests/fixtures/refresh_golden.py` |
-| вкладка в навигации и отсутствие редиректа | `web/src/pages/agents/AgentsPage.test.ts` |
+| вкладка в навигации, её группа и отсутствие редиректа | `web/src/app/app.test.ts` (перечень вкладок, `tab.group`, `redirect` у записи `agents`, переход `#/agents`) и `web/src/pages/agents/AgentsPage.test.ts` |
 | форматирование чисел и пометка расхождения моделей | `web/src/widgets/agents-*/**/*.test.ts` |
 
 Команды приёмки: `npm test`, `npm run typecheck`, `npm run check:fsd`, `npm run build`, `py -3 tests/test_views_presence.py`, `py -3 tests/test_blocks_registry.py`, `py -3 tests/test_blocks_complete.py`, `py -3 tests/test_state_parity.py`, `py -3 -m harness --selftest`.
