@@ -274,6 +274,11 @@ export function sessionListQuery(map: SeriesMap): string | null {
 /**
  * R8.6: one coverage query per runtime-split field.
  *
+ * The query asks for the field's **value** per runtime (`sum by`), not the
+ * number of series the answer holds: under a «calls» heading the series count
+ * would print the volume of data as the number of calls (measured 29.11.2026:
+ * 163 series against 781 calls for `opencode`).
+ *
  * `expr` is `null` for a field whose series carries no runtime label - it is
  * "not attributable by runtime" (R7.5), a third state, and no query can turn it
  * into a number.
@@ -292,7 +297,7 @@ export function coverageQueries(
     const expr =
       runtimeLabel === null || entry.name === null
         ? null
-        : `count by (${runtimeLabel}) (${entry.name})`;
+        : `sum by (${runtimeLabel}) (${entry.name})`;
     out.push({ field, runtime: runtimeLabel ?? "", expr });
   }
   return out;

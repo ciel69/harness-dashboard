@@ -299,12 +299,12 @@ describe("ttftQuery", () => {
 });
 
 describe("coverageQueries", () => {
-  it("splits a runtime-labelled series by its label", () => {
+  it("splits a runtime-labelled series by its label, as a value", () => {
     const spans = coverageQueries(fixture).find((c) => c.field === "spanCalls");
     expect(spans).toEqual({
       field: "spanCalls",
       runtime: "harness_runtime",
-      expr: "count by (harness_runtime) (fixture_spans_total)",
+      expr: "sum by (harness_runtime) (fixture_spans_total)",
     });
   });
 

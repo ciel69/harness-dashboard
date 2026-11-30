@@ -1,20 +1,18 @@
 <!--
-  «Покрытие» (otel-coverage): the runtime × field matrix, one mark per cell
-  (R7.5, R8.6).
+  «Покрытие» (otel-coverage): what of the metric catalog can be split by
+  runtime at all (R7.5, R8.6).
 
-  **One surface, and it is the matrix.** This widget used to draw an ECharts
-  heatmap above a table of sentences, and the table printed «не определяется по
-  рантайму» in 36 of its 42 cells (measured 29.11.2026) - thirty-odd identical
-  brown plaques from which a reader learned nothing after the first. The heatmap
-  was no better as a second surface: it can only paint a point where an answer
-  has series (invariant 1 forbids a point for "no data" and "not attributable"),
-  so it showed one of the matrix's four states and duplicated that column's
-  counts. Two encodings of one truth, one of them partial - so the canvas went
-  and the matrix stayed. It is the surface that can carry all four states, the
-  per-cell accessible name and the phone layout.
+  **Three surfaces, in the order of their importance.** First the answer, built
+  from the catalog and not from the stack: how many fields the panel carries,
+  how many split by runtime, how many do not, and how many the OTel producer
+  does not carry (`coverageAnswerOf`). Then the one cut the data really gives -
+  the span calls per runtime label, with the group that carries no label value
+  shown last instead of lost. Then the matrix, folded into `<details>`: all
+  runtime × field cells stay, but the panel no longer opens with a wall of
+  hatching.
 
   **A cell is a mark, not a sentence.** `data` is a filled accent cell whose
-  strength scales with the series count, with the count inside when the cell is
+  strength scales with the group's value, with the value inside when the cell is
   wide enough for it; `no-data` is a hollow hairline box - the cell exists and is
   quiet; `not-attributable` is a diagonal hatch, because the field is not split
   by runtime at all; `unavailable` (a field whose answer was refused while the
@@ -23,9 +21,10 @@
   (R7.5). The sentence is not lost: it is each cell's `title` and its accessible
   name, and it is written out once per state in the legend under the matrix.
 
-  **When the stack cannot answer, the panel says so once.** The whole-matrix
-  "metrics unavailable" state is the panel's empty state, not 42 cells repeating
-  it: a dead stack is one fact about the board.
+  **When the stack cannot answer, the panel says so once.** The answer above it
+  is computed from the catalog and stays; the cut and the matrix are replaced by
+  one sentence - a dead stack is one fact about the panel, not 42 cells
+  repeating it.
 
   Data: one instant `otelQuery` per field the catalog can split by runtime
   (`coverageQueries`; a field without a runtime label is never asked - its
@@ -39,6 +38,53 @@
       <p class="otel-coverage__subtitle">{{ t("obs.coverage.subtitle") }}</p>
     </div>
 
+    <!-- The answer comes from the catalog, so it is there before, during and
+         after any answer from the stack (R1.7, D-10). -->
+    <div class="otel-coverage__answer" data-coverage-answer>
+      <p class="otel-coverage__line" data-coverage-counts>
+        {{
+          t("obs.coverage.answerCounts", {
+            fields: answer.fields.length,
+            attributable: answer.attributable.length,
+            notAttributable: answer.notAttributable.length,
+            absent: answer.absent.length,
+          })
+        }}
+      </p>
+      <p class="otel-coverage__line" data-coverage-attributable>
+        {{ t("obs.coverage.answerAttributable", { fields: labelsOf(answer.attributable) }) }}
+      </p>
+      <p
+        v-if="answer.runtimeLabels.length > 0"
+        class="otel-coverage__line"
+        data-coverage-missing
+      >
+        {{ t("obs.coverage.missingLabel", { label: answer.runtimeLabelsText }) }}
+      </p>
+      <p class="otel-coverage__line" data-coverage-not-attrib>
+        <template v-if="answer.notAttributable.length === 0">
+          {{ t("obs.coverage.answerNotAttributable", { fields: t("obs.coverage.none") }) }}
+        </template>
+        <template v-else>
+          {{ t("obs.coverage.answerNotAttributable", { fields: "" }) }}<template
+            v-for="(field, index) in answer.notAttributable"
+            :key="field"
+          ><span v-if="index > 0">, </span><span
+            class="otel-coverage__field"
+            data-field-title
+            :title="labelsTitleOf(field)"
+          >{{ t(`obs.coverage.field.${field}`) }}</span></template>
+        </template>
+      </p>
+      <p
+        class="otel-coverage__line"
+        data-coverage-absent
+        :title="t('obs.coverage.absentTitle')"
+      >
+        {{ t("obs.coverage.answerAbsent", { fields: labelsOf(answer.absent) }) }}
+      </p>
+    </div>
+
     <EmptyState v-if="phase === 'loading'" kind="loading" for="otel-coverage">
       <template #body>{{ t("obs.coverage.loading") }}</template>
     </EmptyState>
@@ -48,72 +94,146 @@
     </EmptyState>
 
     <template v-else>
-      <div class="otel-coverage__scroll">
-        <table class="otel-coverage__grid" :aria-label="t('obs.coverage.title')">
-          <colgroup>
-            <col class="otel-coverage__col-runtime" />
-            <col v-for="field in fields" :key="field" />
-          </colgroup>
+      <!-- The cut: one row per group the answer carried, nothing for a runtime
+           the stack stayed silent about. -->
+      <div v-if="cutField !== null" class="otel-coverage__cut" data-coverage-cut>
+        <p v-if="cutRefused" class="otel-coverage__cut-note">
+          {{ t("obs.coverage.unavailable") }}
+        </p>
+        <p v-else-if="cut.length === 0" class="otel-coverage__cut-note">
+          {{ t("obs.coverage.cutEmpty", { label: answer.runtimeLabelsText }) }}
+        </p>
+        <table v-else class="otel-coverage__cut-table">
           <thead>
             <tr>
-              <th scope="col" class="otel-coverage__corner" aria-hidden="true"></th>
-              <th
-                v-for="field in fields"
-                :key="field"
-                scope="col"
-                class="otel-coverage__colhead"
-                :title="t(`obs.coverage.field.${field}`)"
-              >
-                {{ t(`obs.coverage.field.${field}`) }}
-              </th>
+              <th scope="col">{{ t("obs.coverage.cutRuntime") }}</th>
+              <th scope="col" class="otel-coverage__value">{{ t("obs.coverage.cutCalls") }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in rows" :key="row.runtime">
-              <th scope="row" class="otel-coverage__rowhead">{{ row.runtime }}</th>
-              <td
-                v-for="cell in row.cells"
-                :key="cell.field"
-                class="otel-coverage__cell"
-                :data-field="cell.field"
-                :data-runtime="cell.runtime"
-                :data-mark="cell.mark"
-                :title="cell.text"
+            <tr
+              v-for="row in cut"
+              :key="row.runtime"
+              :data-cut-unlabeled="row.unlabeled ? '' : undefined"
+              :data-cut-outside="row.outsideCatalog ? '' : undefined"
+            >
+              <th
+                scope="row"
+                :title="
+                  row.outsideCatalog
+                    ? t('obs.coverage.outsideCatalogTitle', { runtime: row.runtime })
+                    : undefined
+                "
               >
-                <span
-                  class="otel-coverage__mark"
-                  :class="`otel-coverage__mark--${cell.mark}`"
-                  :style="{ '--strength': String(cell.strength) }"
-                  aria-hidden="true"
+                <template v-if="row.unlabeled">{{ t("obs.coverage.unlabeled") }}</template>
+                <template v-else>{{ row.runtime }}</template>{{ " " }}<span
+                  v-if="row.outsideCatalog"
+                  class="otel-coverage__outside"
+                  >{{ t("obs.coverage.outsideCatalog") }}</span
                 >
-                  <span v-if="cell.mark === 'data'" class="otel-coverage__count">
-                    {{ cell.series }}
-                  </span>
-                </span>
-                <!-- The sentence a cell no longer prints: its accessible name,
-                     and the reason the mark is not a colour code. -->
-                <span class="otel-coverage__sr">{{ cell.text }}</span>
-              </td>
+              </th>
+              <td class="otel-coverage__value">{{ row.value }}</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <ul class="otel-coverage__legend" :aria-label="t('obs.coverage.legend')">
-        <li
-          v-for="entry in legend"
-          :key="entry.mark"
-          class="otel-coverage__legend-item"
-          :data-mark="entry.mark"
-        >
-          <span
-            class="otel-coverage__mark otel-coverage__mark--legend"
-            :class="`otel-coverage__mark--${entry.mark}`"
-            aria-hidden="true"
-          />
-          <span class="otel-coverage__legend-text">{{ entry.text }}</span>
-        </li>
-      </ul>
+      <details class="otel-coverage__matrix" data-coverage-matrix>
+        <summary class="otel-coverage__summary">{{ t("obs.coverage.matrixSummary") }}</summary>
+
+        <div class="otel-coverage__scroll">
+          <table class="otel-coverage__grid" :aria-label="t('obs.coverage.title')">
+            <colgroup>
+              <col class="otel-coverage__col-runtime" />
+              <col v-for="field in fields" :key="field" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col" class="otel-coverage__corner" aria-hidden="true"></th>
+                <th
+                  v-for="field in fields"
+                  :key="field"
+                  scope="col"
+                  class="otel-coverage__colhead"
+                  :title="t(`obs.coverage.field.${field}`)"
+                >
+                  {{ t(`obs.coverage.field.${field}`) }}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in rows" :key="row.runtime">
+                <th
+                  scope="row"
+                  class="otel-coverage__rowhead"
+                  :title="
+                    row.outside
+                      ? t('obs.coverage.outsideCatalogTitle', { runtime: row.runtime })
+                      : undefined
+                  "
+                >
+                  <template v-if="row.runtime === ''">{{ t("obs.coverage.unlabeled") }}</template>
+                  <template v-else>{{ row.runtime }}</template>{{ " " }}<span
+                    v-if="row.outside"
+                    class="otel-coverage__outside"
+                    >{{ t("obs.coverage.outsideCatalog") }}</span
+                  >
+                </th>
+                <td
+                  v-for="cell in row.cells"
+                  :key="cell.field"
+                  class="otel-coverage__cell"
+                  :data-field="cell.field"
+                  :data-runtime="cell.runtime"
+                  :data-mark="cell.mark"
+                  :title="cell.text"
+                >
+                  <span
+                    class="otel-coverage__mark"
+                    :class="`otel-coverage__mark--${cell.mark}`"
+                    :style="{ '--strength': String(cell.strength) }"
+                    aria-hidden="true"
+                  >
+                    <span
+                      v-if="cell.mark === 'data' && (cell.value ?? 0) > 0"
+                      class="otel-coverage__count"
+                    >
+                      {{ cell.value }}
+                    </span>
+                  </span>
+                  <!-- The sentence a cell no longer prints: its accessible name,
+                       and the reason the mark is not a colour code. -->
+                  <span class="otel-coverage__sr">{{ cell.text }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <ul class="otel-coverage__legend" :aria-label="t('obs.coverage.legend')">
+          <li
+            v-for="entry in legend"
+            :key="entry.mark"
+            class="otel-coverage__legend-item"
+            :data-mark="entry.mark"
+          >
+            <span
+              class="otel-coverage__mark otel-coverage__mark--legend"
+              :class="`otel-coverage__mark--${entry.mark}`"
+              aria-hidden="true"
+            />
+            <span class="otel-coverage__legend-text">{{ entry.text }}</span>
+          </li>
+        </ul>
+      </details>
+
+      <p
+        v-if="cutField !== null && !cutRefused"
+        class="otel-coverage__caption"
+        data-coverage-caption
+      >
+        {{ caption }}
+      </p>
     </template>
   </section>
 </template>
@@ -122,14 +242,15 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type { Ref } from "vue";
 
-import { coverageQueries, seriesMap } from "@/entities/otel";
+import { coverageQueries, cutRows, entryOf, isOutsideCatalog, seriesMap } from "@/entities/otel";
 import type { SeriesKey } from "@/entities/otel";
 import { otelQuery } from "@/shared/api";
-import type { Range } from "@/shared/api";
+import type { OtelQueryResult, Range } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { usePolling } from "@/shared/lib";
+import { localClock, usePolling } from "@/shared/lib";
 import { EmptyState } from "@/shared/ui/empty";
 
+import { coverageAnswerOf } from "./model/answer";
 import { buildCoverageGrid, coverageLegend, fieldsOf } from "./model/grid";
 import type { CoverageAnswers, CoverageGridCell } from "./model/grid";
 
@@ -147,7 +268,8 @@ const props = defineProps<OtelCoverageProps>();
 
 /**
  * The panel's own state. A dead refresh is a state of the panel, not of a cell:
- * `unavailable` replaces the matrix with one sentence (see the header comment).
+ * `unavailable` replaces the cut and the matrix with one sentence (see the
+ * header comment). The answer block is not affected - it is catalog data.
  */
 type Phase = "loading" | "ready" | "unavailable";
 const phase = ref<Phase>("loading");
@@ -155,8 +277,60 @@ const phase = ref<Phase>("loading");
 /** One answer per field, keyed by `SeriesKey`; `null` until the first refresh. */
 const answers = ref<CoverageAnswers | null>(null);
 
+/** When the panel accepted its last answer, for the cut's caption (R6.4). */
+const receivedAt = ref<number | null>(null);
+
 /** The columns, in catalog order - the table's head and every row's cells. */
 const fields = fieldsOf(seriesMap);
+
+/** The catalog's own answer: counts, label names and the three field groups. */
+const answer = computed(() => coverageAnswerOf(seriesMap));
+
+/** One field name through its catalog key, or `obs.coverage.none` when empty. */
+function labelsOf(group: SeriesKey[]): string {
+  return group.length === 0
+    ? t("obs.coverage.none")
+    : group.map((field) => t(`obs.coverage.field.${field}`)).join(", ");
+}
+
+/**
+ * The tooltip of one non-attributable field name: its own labels, plus the
+ * runtime label it would need. It is not printed where the catalog declares no
+ * runtime label at all - an empty `{label}` would read «метки  нет» (R3.2).
+ */
+function labelsTitleOf(field: SeriesKey): string | undefined {
+  if (answer.value.runtimeLabels.length === 0) return undefined;
+  return t("obs.coverage.labelsTitle", {
+    labels: entryOf(seriesMap, field).labels.join(", "),
+    label: answer.value.runtimeLabelsText,
+  });
+}
+
+/** The cut speaks for the one field the catalog can split; nobody else answers. */
+const cutField = computed<SeriesKey | null>(() => answer.value.attributable[0] ?? null);
+
+/** That field's answer, or `null` while nothing came back. */
+const cutAnswer = computed<OtelQueryResult | null>(() =>
+  cutField.value === null ? null : (answers.value?.[cutField.value] ?? null),
+);
+
+/** A refused field is a phrase about the stack, never the empty-answer one. */
+const cutRefused = computed(() => cutAnswer.value?.status === "error");
+
+/** The cut rows: the groups the answer carried, the unlabeled group last. */
+const cut = computed(() =>
+  cutField.value === null
+    ? []
+    : cutRows(entryOf(seriesMap, cutField.value), cutAnswer.value, seriesMap.runtimes ?? []),
+);
+
+/** The moment the panel accepted the answer, printed in local clock time. */
+const caption = computed(() => {
+  if (receivedAt.value === null) return "";
+  return t("obs.coverage.caption", {
+    at: localClock(new Date(receivedAt.value).toISOString()),
+  });
+});
 
 /** The cells with their marks and sentences; empty until the first answer. */
 const grid = computed<CoverageGridCell[]>(() => {
@@ -164,14 +338,16 @@ const grid = computed<CoverageGridCell[]>(() => {
   return buildCoverageGrid(seriesMap, answers.value ?? {});
 });
 
-/** The same cells grouped by row, for the table. */
+/** The same cells grouped by row, for the table, with the outside-catalog flag. */
 const rows = computed(() => {
-  const out: Array<{ runtime: string; cells: CoverageGridCell[] }> = [];
+  const out: Array<{ runtime: string; outside: boolean; cells: CoverageGridCell[] }> = [];
   for (const cell of grid.value) {
     const last = out[out.length - 1];
     if (last !== undefined && last.runtime === cell.runtime) last.cells.push(cell);
-    else out.push({ runtime: cell.runtime, cells: [cell] });
+    else out.push({ runtime: cell.runtime, outside: false, cells: [cell] });
   }
+  const declared = seriesMap.runtimes ?? [];
+  for (const row of out) row.outside = isOutsideCatalog(row.runtime, declared);
   return out;
 });
 
@@ -204,6 +380,7 @@ async function refresh(): Promise<void> {
       }),
     );
     for (const [field, answer] of settled) next[field] = answer;
+    receivedAt.value = Date.now();
     answers.value = next;
     phase.value = "ready";
   } catch {
@@ -271,18 +448,141 @@ onBeforeUnmount(() => polling.stop());
   color: var(--dim);
 }
 
+/* The answer: five short lines, the panel's first surface. `--muted` on the
+   panel keeps it quieter than the figures above the panel and louder than the
+   subtitle, so the counts read before the hatching ever does. */
+.otel-coverage__answer {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid var(--line-2);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+  color: var(--muted);
+}
+
+.otel-coverage__line {
+  margin: 0;
+}
+
+/* A field name is the one hoverable thing in the answer: it carries the
+   catalogue's own label list in its `title`. */
+.otel-coverage__field {
+  color: var(--text);
+  text-decoration: underline dotted var(--line-2);
+  text-underline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .otel-coverage__field {
+    cursor: help;
+  }
+}
+
+/* The cut: the one number surface of the panel. */
+.otel-coverage__cut {
+  margin: 0 0 var(--space-3);
+}
+
+.otel-coverage__cut-table {
+  width: auto;
+  min-width: 220px;
+  border-spacing: 0;
+  font-size: var(--type-micro-size);
+}
+
+/* The cut is two lines long and never scrolls, so its head must not pin itself
+   under the application bar the way the shell's tables do. */
+.otel-coverage__cut-table thead th {
+  position: static;
+  top: auto;
+  background: none;
+  box-shadow: none;
+  padding: 0 var(--space-3) var(--space-1) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.otel-coverage__cut-table tbody th {
+  padding: 3px var(--space-3) 3px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-family: var(--mono);
+  font-size: var(--type-micro-size);
+  font-weight: 400;
+  color: var(--muted);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.otel-coverage__cut-table tbody td {
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.otel-coverage__cut-table tbody tr:last-child th,
+.otel-coverage__cut-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.otel-coverage__value {
+  text-align: right;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.otel-coverage__cut-note {
+  margin: 0;
+  font-size: var(--type-micro-size);
+  color: var(--dim);
+}
+
+/* «Вне каталога» is a caution, not a fault: the data is real, the dictionary
+   simply does not declare it (D-4). */
+.otel-coverage__outside {
+  margin-left: 6px;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--caution);
+}
+
+/* The matrix is a detail: folded by default, opened by the reader (R5.2). */
+.otel-coverage__matrix {
+  margin: 0;
+}
+
+.otel-coverage__summary {
+  font-size: var(--type-micro-size);
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .otel-coverage__summary:hover {
+    color: var(--text);
+  }
+}
+
+.otel-coverage__summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* The table is wider than a phone: the matrix scrolls inside its own box
    instead of dragging the page with it, and the box takes the panel's radius so
    the scroll never shows a square corner inside a rounded panel. */
 .otel-coverage__scroll {
   overflow-x: auto;
+  margin-top: var(--space-2);
   border-radius: var(--r-md);
 }
 
 /* A scrolling box makes `thead th` sticky by the global table rule, and a head
    that pins 64 px down lands on the row underneath it (measured: it split the
-   matrix between `opencode` and `codex`). This matrix is six rows tall and does
-   not scroll vertically, so its head stays where it is written. */
+   matrix between `opencode` and `codex`). This matrix is a handful of rows tall
+   and does not scroll vertically, so its head stays where it is written. */
 .otel-coverage__scroll thead th {
   position: static;
 }
@@ -375,8 +675,8 @@ onBeforeUnmount(() => polling.stop());
     border-color var(--dur-fast) var(--ease-out);
 }
 
-/* `data`: the one loud mark on the board - the accent at the strength its count
-   earns, so more series reads stronger, with the count inside in the field's
+/* `data`: the one loud mark on the board - the accent at the strength its value
+   earns, so a larger group reads stronger, with the count inside in the field's
    darkest ink (6.4 : 1 at the ramp's floor, measured from the two tokens). */
 .otel-coverage__mark--data {
   background: color-mix(in srgb, var(--accent) calc(var(--strength, 0.6) * 100%), transparent);
@@ -405,9 +705,9 @@ onBeforeUnmount(() => polling.stop());
 
 /* `not-attributable`: the field is not split by runtime, so the cell is hatched
    like a region that was never mapped - a fact to read, not an absence. It is
-   the *majority* state in this catalog (six of seven fields), which is why it
-   stays grey and quiet: the accent belongs to the column that does answer, and
-   a loud hatch would make thirty-six stripes the loudest thing on the tube. */
+   the *majority* state in this catalog, which is why it stays grey and quiet:
+   the accent belongs to the column that does answer, and a loud hatch would
+   make every stripe the loudest thing on the tube. */
 .otel-coverage__mark--not-attributable {
   background-image: repeating-linear-gradient(
     135deg,
@@ -464,6 +764,14 @@ onBeforeUnmount(() => polling.stop());
   height: 14px;
   flex: 0 0 auto;
   container-type: normal;
+}
+
+/* The caption names the instant of the answer and denies the window: it is the
+   last line of the panel because it is the least urgent fact on it (R6.4). */
+.otel-coverage__caption {
+  margin: var(--space-3) 0 0;
+  font-size: var(--type-micro-size);
+  color: var(--dim);
 }
 
 @media (prefers-reduced-motion: reduce) {

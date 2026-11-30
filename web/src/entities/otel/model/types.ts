@@ -41,11 +41,16 @@ export interface SeriesMap {
 /** How a coverage cell reads: measured, empty, not split by runtime, or unreachable. */
 export type CoverageCellState = "data" | "no-data" | "not-attributable" | "unavailable";
 
-/** One field-by-runtime cell of the coverage heatmap. */
+/** One field-by-runtime cell of the coverage matrix. */
 export interface CoverageCell {
   field: SeriesKey;
   runtime: string;
   state: CoverageCellState;
-  /** Points the answer carried for this runtime; only for `data`. */
-  series?: number;
+  /**
+   * The group's value for this runtime; set for `data` and `null` otherwise.
+   * Optional because the non-`data` branch returns no field at all, and
+   * `"strict": true` (`web/tsconfig.json:7`) refuses that literal against a
+   * required nullable one.
+   */
+  value?: number | null;
 }

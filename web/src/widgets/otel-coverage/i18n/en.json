@@ -13,5 +13,22 @@
   "obs.coverage.field.sessionCount": "sessions",
   "obs.coverage.field.retryCount": "retries",
   "obs.coverage.field.spanCalls": "span calls",
-  "obs.coverage.field.ttft": "TTFT"
+  "obs.coverage.field.ttft": "TTFT",
+  "obs.coverage.answerCounts": "fields in the catalogue: {fields} · attributable by runtime: {attributable} · not attributable by runtime: {notAttributable} · no series in OTel: {absent}",
+  "obs.coverage.answerAttributable": "attributable by runtime: {fields}",
+  "obs.coverage.answerNotAttributable": "not attributable by runtime: {fields}",
+  "obs.coverage.answerAbsent": "no series in OTel: {fields}",
+  "obs.coverage.absentTitle": "the OTel producer does not carry these fields; no series in OTel does not mean no measurement exists",
+  "obs.coverage.missingLabel": "these fields carry no {label} label",
+  "obs.coverage.labelsTitle": "carries labels: {labels}; no {label} label",
+  "obs.coverage.none": "none",
+  "obs.coverage.unlabeled": "unlabeled",
+  "obs.coverage.outsideCatalog": "outside the catalog",
+  "obs.coverage.outsideCatalogTitle": "{runtime} comes from the data; the catalogue does not declare it",
+  "obs.coverage.cutRuntime": "runtime",
+  "obs.coverage.cutCalls": "calls",
+  "obs.coverage.cutEmpty": "the stack returned no series for {label}",
+  "obs.coverage.matrixSummary": "all cells: runtime × field",
+  "obs.coverage.caption": "{at} · the window does not apply to the cut",
+  "obs.coverage.dataNoCount": "data"
 }

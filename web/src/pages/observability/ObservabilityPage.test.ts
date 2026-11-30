@@ -161,7 +161,7 @@ const RANGE_ROUNDS: ReadonlyArray<readonly [string, number]> = [
  * token counter is asked once; «Сессии» and «Ретраи» ask their window totals.
  */
 const INSTANT_ROUNDS: ReadonlyArray<readonly [string, number]> = [
-  ["count by (harness_runtime)", 1],
+  ["sum by (harness_runtime)", 1],
   ["token_usage_tokens_total", 1],
   ["session_count_total", 1],
   ["retry_count_total", 1],
@@ -263,7 +263,7 @@ function instantAnswer(expr: string): OtelQueryResult {
       point({ type: "cacheCreation" }, "0"),
     );
   }
-  if (expr.includes("count by (harness_runtime)")) {
+  if (expr.includes("sum by (harness_runtime)")) {
     return vector(series({ harness_runtime: "opencode" }, [[T0_SEC, "7"]]));
   }
   throw new Error(`unexpected instant query: ${expr}`);
