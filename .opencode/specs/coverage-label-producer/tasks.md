@@ -16,7 +16,7 @@ _Tests: no
 
 ## Tasks
 
-- [ ] 1. Продюсер несёт `harness.runtime` на точке данных: опция плагина в глобальном конфиге и живой замер трёх сторон
+- [x] 1. Продюсер несёт `harness.runtime` на точке данных: опция плагина в глобальном конфиге и живой замер трёх сторон
   - Файлы: `C:\Users\alex4\.config\opencode\opencode.jsonc` — **единственная точка вне репозитория**; в репозитории не правится ничего.
   - Шаг 1. Копия: `Copy-Item 'C:\Users\alex4\.config\opencode\opencode.jsonc' ('C:\Users\alex4\.config\opencode\opencode.jsonc.bak-label-producer-' + (Get-Date -Format 'yyyyMMdd-HHmm'))`; путь копии — в отчёт.
   - Шаг 2. Вставка ровно одной строки в объект `plugins[0].options`: после существующей строки `"captureModelContext": false,` (на 30.11.2026 она встречается в файле один раз) вставить `"spanAttributes": "harness.runtime=opencode"`. Запятые соседям не правятся: строка-якорь уже с запятой, а `metricPrefix` остаётся последним ключом без запятой. Других ключей и других пар в значении нет (R1.1, R1.8). Якорь проверяется до записи — `([regex]::Matches($text, [regex]::Escape($anchor))).Count -eq 1`; не 1 — правка не делается вовсе.
