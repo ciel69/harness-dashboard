@@ -13,8 +13,8 @@
 // hide an unattributable field as merely quiet.
 //
 // A `data` cell carries the group's value, not the number of series behind it:
-// `sum by (runtimeLabel)` answers the amount the label stands for, and the cut
-// prints that amount.
+// `sum by (runtimeLabel)` answers the amount the label stands for, and the
+// matrix prints that amount.
 
 import { isOtelUnavailable } from "@/shared/api";
 import type { OtelQueryResult } from "@/shared/api";
@@ -24,9 +24,8 @@ import type { CoverageCell, CoverageCellState, SeriesEntry } from "./types";
 /**
  * True when a label value is absent: `undefined`, `null` or `""`.
  *
- * The one predicate the cut (`cutRows`), the matrix rows (`rowsOf`) and the
- * `data` cell of the unlabeled group (`cellState`) share (R2.3). `"0"` is a
- * value, not an absence.
+ * The one predicate the matrix rows (`rowsOf`) and the `data` cell of the
+ * unlabeled group (`cellState`) share (R2.3). `"0"` is a value, not an absence.
  */
 export function isUnlabeled(raw: unknown): boolean {
   return raw === undefined || raw === null || raw === "";
@@ -40,18 +39,6 @@ export function isUnlabeled(raw: unknown): boolean {
 export function isOutsideCatalog(value: string, declared: readonly string[]): boolean {
   return value !== "" && !declared.includes(value);
 }
-
-/** One row of the runtime cut: the group, its total, and how it reads. */
-export type CoverageCutRow = {
-  /** The raw label value; `""` for the group with no label value. */
-  runtime: string;
-  /** The group's total: the sum of its series. */
-  value: number;
-  /** The group has no label value (R2.3). */
-  unlabeled: boolean;
-  /** The value is in the answer but not in the catalog's `runtimes`. */
-  outsideCatalog: boolean;
-};
 
 /** One series sample as a number, or `null` when it is not numeric. */
 function sampleOf(series: { value?: [number, string] }): number | null {
@@ -126,46 +113,6 @@ export function coverageCell(
     state,
     value: groupOf(answer!, field.runtimeLabel as string, runtime).value,
   };
-}
-
-/**
- * The rows of the runtime cut for one attributable field (R2).
- *
- * Only the groups the answer carried become rows: a runtime the catalog
- * declares but the stack did not answer is a `no-data` cell in the matrix, not
- * an empty row of the cut. The value is the group's total, a group that sums
- * to `0` keeps its row (R2.6), and the unlabeled group always sorts last.
- */
-export function cutRows(
-  field: SeriesEntry,
-  answer: OtelQueryResult | null,
-  declared: readonly string[],
-): CoverageCutRow[] {
-  const runtimeLabel = field.runtimeLabel ?? null;
-  if (runtimeLabel === null || answer === null || answer.status !== "success") return [];
-
-  const totals = new Map<string, number>();
-  for (const series of answer.data?.result ?? []) {
-    const raw = series.metric?.[runtimeLabel];
-    const runtime = isUnlabeled(raw) ? "" : String(raw);
-    if (!totals.has(runtime)) totals.set(runtime, 0);
-    const sample = sampleOf(series);
-    if (sample !== null) totals.set(runtime, (totals.get(runtime) ?? 0) + sample);
-  }
-
-  const rows: CoverageCutRow[] = [...totals.entries()].map(([runtime, value]) => ({
-    runtime,
-    value,
-    unlabeled: runtime === "",
-    outsideCatalog: isOutsideCatalog(runtime, declared),
-  }));
-
-  rows.sort((a, b) => {
-    if (a.unlabeled !== b.unlabeled) return a.unlabeled ? 1 : -1;
-    if (a.value !== b.value) return b.value - a.value;
-    return a.runtime.localeCompare(b.runtime);
-  });
-  return rows;
 }
 
 /** True for any thrown error this module treats as "the stack is unavailable". */

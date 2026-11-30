@@ -1,5 +1,5 @@
-// Owner test for the «Покрытие» view (otel-coverage): the catalog answer, the
-// one runtime cut and the folded runtime × field matrix.
+// Owner test for the «Покрытие» view (otel-coverage): the catalog answer and the
+// open runtime × field matrix.
 //
 // Every acceptance sentence is one `it`, mounted end to end: the widget runs
 // against the real catalog (`seriesMap`), the real `EmptyState` and the real
@@ -10,14 +10,16 @@
 //
 //   - the answer is counted from the catalog, not from the stack, and stays on
 //     screen while the stack is loading or down;
-//   - the cut prints the group's value and never a group the answer did not
-//     carry; the unlabeled group is last and a value outside the catalog is
-//     marked, not hidden;
-//   - the matrix is a closed `details`, and its rows are the union of catalog,
-//     answer and the unlabeled group;
+//   - the panel has two surfaces: no cut, no caption, and the matrix is an open
+//     section whose title names the whole board;
+//   - the matrix's rows are the union of catalog, answer and the unlabeled
+//     group; a value outside the catalog is marked, not hidden;
 //   - an empty cell is a hollow mark, not `0` - not in the text and not in any
-//     count;
-//   - a 502 replaces the cut and the matrix with one sentence;
+//     count - while a group that measured zero prints `0` in the cell, its
+//     title and its accessible name;
+//   - every number takes the shared formatter (`int`): a five-digit value reads
+//     «52 543» in all three places a cell prints it;
+//   - a 502 replaces the matrix with one sentence;
 //   - a period change re-asks every field exactly once and the new values land
 //     in the same marks.
 //
@@ -26,7 +28,7 @@
 // and `ru` is owned by `web/tests/i18n-parity.test.ts`, which globs these
 // files, so it is not re-asserted here.
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { nextTick, ref } from "vue";
 import type { Ref } from "vue";
@@ -42,19 +44,11 @@ import { OtelUnavailableError, otelQuery } from "@/shared/api";
 import type { OtelQueryResult, Range } from "@/shared/api";
 import { coverageQueries, seriesMap } from "@/entities/otel";
 import type { SeriesKey } from "@/entities/otel";
-import { lang, registerMessages, t } from "@/shared/i18n";
+import { lang, registerMessages } from "@/shared/i18n";
 
 import OtelCoverage from "./OtelCoverage.vue";
 import { fieldsOf, rowsOf } from "./model/grid";
 import type { CoverageAnswers } from "./model/grid";
-
-const ORIGINAL_TZ = process.env.TZ;
-
-beforeAll(() => {
-  // The caption prints the local clock, so the zone is pinned (R6.4) the way
-  // `OtelSessions.test.ts` pins it for its own time text.
-  process.env.TZ = "Europe/Moscow";
-});
 
 // ---------------------------------------------------------------------------
 // The catalog, read the way the widget reads it: nothing is invented here, a
@@ -224,10 +218,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-afterAll(() => {
-  process.env.TZ = ORIGINAL_TZ;
-});
-
 describe("OtelCoverage: the query seam", () => {
   it("asks one instant query per attributable field, from coverageQueries", async () => {
     const wrapper = mountCoverage();
@@ -348,112 +338,18 @@ describe("OtelCoverage: the answer, counted from the catalog", () => {
   });
 });
 
-describe("OtelCoverage: the cut", () => {
-  it("prints one row per group the answer carried, the unlabeled group last", async () => {
+describe("OtelCoverage: the two surfaces", () => {
+  it("draws no cut and no caption - the cut's one column lives in the matrix now", async () => {
     mockAnswers(() => LIVE);
     const wrapper = mountCoverage();
     await settle();
 
-    const rows = wrapper.findAll("[data-coverage-cut] tbody tr");
-    expect(rows).toHaveLength(4);
-    expect(rows.map((row) => row.findAll("th")[0].text())).toEqual([
-      "hermes",
-      "opencode",
-      "kiro вне каталога",
-      "без метки",
-    ]);
-    // R2.3: only the unlabeled row carries the attribute - a blanket one would
-    // match the whole `<tbody>`.
-    expect(rows[3].attributes()).toHaveProperty("data-cut-unlabeled");
-    expect(rows[3].attributes("data-cut-unlabeled")).toBe("");
-    expect(rows[0].attributes()).not.toHaveProperty("data-cut-unlabeled");
-    expect(rows[3].findAll("td")[0].text()).toBe("34802");
-
-    wrapper.unmount();
-  });
-
-  it("orders rows by descending value, whatever order the answer came in", async () => {
-    mockAnswers(() => LIVE);
-    const wrapper = mountCoverage();
-    await settle();
-
-    expect(
-      wrapper.findAll("[data-coverage-cut] tbody tr td.otel-coverage__value").map((cell) => cell.text()),
-    ).toEqual(["41535", "781", "2", "34802"]);
-
-    wrapper.unmount();
-  });
-
-  it("marks a runtime the catalog does not declare, and titles that row", async () => {
-    mockAnswers(() => LIVE);
-    const wrapper = mountCoverage();
-    await settle();
-
-    const outside = wrapper.find("[data-coverage-cut] tr[data-cut-outside]");
-    expect(outside.exists()).toBe(true);
-    expect(outside.attributes("data-cut-outside")).toBe("");
-    expect(outside.find("span.otel-coverage__outside").text()).toBe("вне каталога");
-    expect(outside.find("th[scope='row']").attributes("title")).toBe(
-      "kiro пришёл из данных; в каталоге этого рантайма нет",
-    );
-    // The value is printed by the row head, never by a `tr` hook.
-    expect(outside.attributes("title")).toBeUndefined();
-    expect(wrapper.findAll("[data-coverage-cut] tr[data-cut-outside]")).toHaveLength(1);
-
-    wrapper.unmount();
-  });
-
-  it("prints a zero group as a number and draws no empty cut", async () => {
-    mockAnswers(() => answerWith([["opencode", "0"]]));
-    const wrapper = mountCoverage();
-    await settle();
-
-    const rows = wrapper.findAll("[data-coverage-cut] tbody tr");
-    expect(rows).toHaveLength(1);
-    expect(rows[0].findAll("td")[0].text()).toBe("0");
-    expect(wrapper.find("[data-coverage-cut]").text()).not.toContain("стек не отдал ни одной серии");
-
-    wrapper.unmount();
-  });
-
-  it("answers an empty success with one phrase carrying the label", async () => {
-    mockAnswers(() => ({ status: "success", data: { resultType: "vector", result: [] } }));
-    const wrapper = mountCoverage();
-    await settle();
-
-    expect(wrapper.find("[data-coverage-cut]").text()).toBe(
-      "стек не отдал ни одной серии по harness_runtime",
-    );
-    expect(wrapper.find("[data-coverage-cut] table").exists()).toBe(false);
-
-    wrapper.unmount();
-  });
-
-  it("keeps the cut with the unavailable phrase when the one field was refused", async () => {
-    vi.mocked(otelQuery).mockImplementation(async (expr: string) => {
-      if (!EXPRS.has(expr)) throw new Error(`unexpected query: ${expr}`);
-      return { status: "error", error: "bad query" };
-    });
-    const wrapper = mountCoverage();
-    await settle();
-
-    const cut = wrapper.find("[data-coverage-cut]");
-    expect(cut.exists()).toBe(true);
-    expect(cut.text()).toBe("метрики недоступны");
-    expect(wrapper.text()).not.toContain("стек не отдал ни одной серии");
-    expect(cut.find("table").exists()).toBe(false);
-
-    wrapper.unmount();
-  });
-
-  it("labels its two columns as runtime and calls", async () => {
-    mockAnswers(() => LIVE);
-    const wrapper = mountCoverage();
-    await settle();
-
-    expect(
-      wrapper.findAll("[data-coverage-cut] thead th").map((head) => head.text()),
-    ).toEqual(["рантайм", "вызовов"]);
+    // R1.2, R1.3: the cut is gone with its support, and the caption died with
+    // it instead of moving onto the matrix.
+    expect(wrapper.find("[data-coverage-cut]").exists()).toBe(false);
+    expect(wrapper.find("[data-coverage-caption]").exists()).toBe(false);
+    expect(wrapper.find("[data-coverage-answer]").exists()).toBe(true);
+    expect(wrapper.find("section[data-coverage-matrix]").exists()).toBe(true);
 
     wrapper.unmount();
   });
@@ -493,16 +389,21 @@ describe("OtelCoverage: the matrix", () => {
     wrapper.unmount();
   });
 
-  it("is a closed detail whose summary names the whole board", async () => {
+  it("is an open section whose title names the whole board", async () => {
     mockAnswers(() => vector(["opencode"]));
     const wrapper = mountCoverage();
     await settle();
 
-    const details = wrapper.find("details[data-coverage-matrix]");
-    expect(details.exists()).toBe(true);
-    // R5.2: closed by default; no test may lean on `open`.
-    expect(details.attributes("open")).toBeUndefined();
-    expect(details.find("summary").text()).toBe("все клетки: рантайм × поле");
+    const matrix = wrapper.find("section[data-coverage-matrix]");
+    expect(matrix.exists()).toBe(true);
+    // R1.4: no detail to unfold - the cells are on the page from the first
+    // render, and the title is the element's, not a summary's.
+    expect(matrix.element.tagName).toBe("SECTION");
+    expect(wrapper.find("details[data-coverage-matrix]").exists()).toBe(false);
+    expect(matrix.find("h4.otel-coverage__matrix-title").text()).toBe(
+      "все клетки: рантайм × поле",
+    );
+    expect(matrix.find("table").exists()).toBe(true);
 
     wrapper.unmount();
   });
@@ -548,18 +449,40 @@ describe("OtelCoverage: the matrix", () => {
     wrapper.unmount();
   });
 
-  it("prints no number for a group that measured zero, and still calls it data", async () => {
+  it("prints 0 for a group that measured zero, in all three places a cell prints", async () => {
     mockAnswers(() => answerWith([["opencode", "0"]]));
     const wrapper = mountCoverage();
     await settle();
 
     const cell = cellOf(wrapper, FIELD, "opencode");
     expect(cell.attributes("data-mark")).toBe("data");
-    expect(cell.find(".otel-coverage__count").exists()).toBe(false);
-    expect(visibleTextOf(cell)).toBe("");
-    expect(nameOf(cell)).toBe("данные");
-    expect(cell.attributes("title")).toBe("данные");
-    expect(cell.attributes("title")).not.toContain("0");
+    // R1.6a: zero is a value, not a hole - the visible count, the title and the
+    // accessible name all say `0`, and none of them says «данные» without it.
+    expect(cell.find(".otel-coverage__count").exists()).toBe(true);
+    expect(cell.find(".otel-coverage__count").text()).toBe("0");
+    expect(visibleTextOf(cell)).toBe("0");
+    expect(nameOf(cell)).toBe("данные (0)");
+    expect(cell.attributes("title")).toBe("данные (0)");
+
+    wrapper.unmount();
+  });
+
+  it("prints the count through the shared formatter in the cell, its title and its name", async () => {
+    // A five-digit fixture, because `int` is indistinguishable from the raw
+    // value on a number short enough to carry no group separator: «52543»
+    // would pass beside «52 543» and an unformatted implementation would ship.
+    mockAnswers(() => answerWith([["opencode", "52543"]]));
+    const wrapper = mountCoverage();
+    await settle();
+
+    const formatted = "52\u00a0543";
+    const cell = cellOf(wrapper, FIELD, "opencode");
+    expect(cell.find(".otel-coverage__count").text()).toBe(formatted);
+    expect(visibleTextOf(cell)).toBe(formatted);
+    expect(nameOf(cell)).toBe(`данные (${formatted})`);
+    expect(cell.attributes("title")).toBe(`данные (${formatted})`);
+    // The raw run appears nowhere: one formatter, three places (R1.7).
+    expect(wrapper.text()).not.toContain("52543");
 
     wrapper.unmount();
   });
@@ -749,7 +672,7 @@ describe("OtelCoverage: the negatives the task names", () => {
     wrapper.unmount();
   });
 
-  it("replaces the cut and the matrix with one sentence when the stack answers 502", async () => {
+  it("replaces the matrix with one sentence when the stack answers 502", async () => {
     const rejection = () =>
       Promise.reject(
         new OtelUnavailableError("/api/otel/query answered 502: the metric stack is unavailable", 502),
@@ -758,16 +681,16 @@ describe("OtelCoverage: the negatives the task names", () => {
     const wrapper = mountCoverage();
     await settle();
 
-    // The board says it once (R3.6) - and draws no cut and no matrix at all,
-    // because a dead stack is one fact about the panel, not a state of every
-    // cell. The catalog answer above it stays (R1.7).
+    // The board says it once (R3.6) - and draws no matrix at all, because a
+    // dead stack is one fact about the panel, not a state of every cell. The
+    // catalog answer above it stays (R1.7).
     expect(wrapper.findAll(".empty-state--unavailable")).toHaveLength(1);
     expect(wrapper.find(".empty-state--unavailable").text()).toBe("метрики недоступны");
     expect(wrapper.find(".empty-state--empty").exists()).toBe(false);
     expect(wrapper.findAll("td.otel-coverage__cell")).toHaveLength(0);
     expect(wrapper.find("table").exists()).toBe(false);
     expect(wrapper.find("[data-coverage-cut]").exists()).toBe(false);
-    expect(wrapper.find("details[data-coverage-matrix]").exists()).toBe(false);
+    expect(wrapper.find("section[data-coverage-matrix]").exists()).toBe(false);
     expect(wrapper.find("[data-coverage-caption]").exists()).toBe(false);
     expect(wrapper.find("[data-coverage-answer]").exists()).toBe(true);
     expect(wrapper.find('[data-widget="otel-coverage"]').attributes("data-coverage-state")).toBe(
@@ -807,17 +730,12 @@ describe("OtelCoverage: the negatives the task names", () => {
 });
 
 describe("OtelCoverage: the order of the surfaces", () => {
-  it("draws the answer, then the cut, then the folded matrix, then the caption", async () => {
+  it("draws the answer, then the open matrix", async () => {
     mockAnswers(() => vector(["opencode"]));
     const wrapper = mountCoverage();
     await settle();
 
-    const nodes = [
-      "[data-coverage-answer]",
-      "[data-coverage-cut]",
-      "details[data-coverage-matrix]",
-      "[data-coverage-caption]",
-    ].map((selector) => {
+    const nodes = ["[data-coverage-answer]", "section[data-coverage-matrix]"].map((selector) => {
       const node = wrapper.find(selector);
       expect(node.exists()).toBe(true);
       return node.element;
@@ -852,10 +770,10 @@ describe("OtelCoverage: the first load", () => {
     expect(wrapper.find(".empty-state--loading").text()).toBe("загрузка…");
     // R1.7: the catalog answer is not a stack answer, so it is already here.
     expect(wrapper.find("[data-coverage-answer]").exists()).toBe(true);
-    // No cells, no cut and no caption to read yet: the grid never guesses a
-    // state before an answer.
+    // No cells and no matrix to read yet: the grid never guesses a state
+    // before an answer.
     expect(wrapper.find("[data-coverage-cut]").exists()).toBe(false);
-    expect(wrapper.find("details[data-coverage-matrix]").exists()).toBe(false);
+    expect(wrapper.find("section[data-coverage-matrix]").exists()).toBe(false);
     expect(wrapper.find("[data-coverage-caption]").exists()).toBe(false);
     expect(wrapper.find("table").exists()).toBe(false);
 
@@ -896,50 +814,6 @@ describe("OtelCoverage: the first load", () => {
   });
 });
 
-describe("OtelCoverage: the caption", () => {
-  beforeEach(() => {
-    // Only `Date` is faked: the panel arms a real 30-second poller on mount,
-    // and faking every timer would leave it unexecutable.
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-11-29T12:55:00Z"));
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("names the moment the answer arrived, and denies the window", async () => {
-    mockAnswers(() => vector(["opencode"]));
-    const wrapper = mountCoverage();
-    await settle();
-
-    // R6.4: the text is exactly one `t()` call - the caption is compared with
-    // it, not searched for forbidden words: «окно» is in the sentence, and the
-    // sentence denies it.
-    expect(wrapper.find("[data-coverage-caption]").text()).toBe(
-      t("obs.coverage.caption", { at: "15:55" }),
-    );
-
-    wrapper.unmount();
-  });
-
-  it("is not drawn where the cut is not drawn", async () => {
-    // The one field refused: the cut says so, and the moment of a refusal is
-    // not the moment of a measurement.
-    vi.mocked(otelQuery).mockImplementation(async (expr: string) => {
-      if (!EXPRS.has(expr)) throw new Error(`unexpected query: ${expr}`);
-      return { status: "error", error: "bad query" };
-    });
-    const wrapper = mountCoverage();
-    await settle();
-
-    expect(wrapper.find("[data-coverage-cut]").exists()).toBe(true);
-    expect(wrapper.find("[data-coverage-caption]").exists()).toBe(false);
-
-    wrapper.unmount();
-  });
-});
-
 describe("OtelCoverage: the window", () => {
   it("re-asks every field exactly once on a period change, and the new values land", async () => {
     const first = answerWith([["opencode", "2"]]);
@@ -962,7 +836,7 @@ describe("OtelCoverage: the window", () => {
     // One question per field, and the same cells answer it.
     expect(vi.mocked(otelQuery).mock.calls.length).toBe(callsBefore + ATTRIBUTABLE.length);
     expect(nameOf(cellOf(wrapper, FIELD, "opencode"))).toBe("данные (3)");
-    expect(wrapper.findAll("[data-coverage-cut] td.otel-coverage__value")[0].text()).toBe("3");
+    expect(visibleTextOf(cellOf(wrapper, FIELD, "opencode"))).toBe("3");
 
     wrapper.unmount();
   });
