@@ -288,6 +288,7 @@ describe("router: pages collected, not declared", () => {
       "review",
       "evals",
       "observability",
+      "agents",
     ]);
     expect(tabs.map((tab) => tab.group)).toEqual([
       "overview",
@@ -298,24 +299,26 @@ describe("router: pages collected, not declared", () => {
       "harness",
       "harness",
       "telemetry",
+      "telemetry",
     ]);
     // `NAV_GROUPS` is the one ordered list, and the pages do not invent keys.
     const known = new Set(NAV_GROUPS.map((group) => group.key));
     for (const tab of tabs) expect(known.has(tab.group as never)).toBe(true);
 
-    // The two exceptions: no tab, but a route each - one hidden, one a forward.
+    // The hidden page keeps its route, and «Агенты» is a page again: the record
+    // carries a component and no redirect (agents-page R1.1, D-2).
     const routes = collectRoutes(pageModules());
     expect(routes.find((record) => record.name === "session")).toHaveProperty("component");
-    expect(routes.find((record) => record.name === "agents")).toMatchObject({
-      path: "/agents",
-      redirect: "/observability",
-    });
+    const agents = routes.find((record) => record.name === "agents");
+    expect(agents).toMatchObject({ path: "/agents", name: "agents" });
+    expect(agents).toHaveProperty("component");
+    expect(agents).not.toHaveProperty("redirect");
   });
 
-  it("sends #/agents to the page it now belongs to", async () => {
+  it("sends #/agents to its own page, not to the observability forward", async () => {
     const router = createAppRouter(pageModules());
     await router.push(normaliseHash("#/agents"));
-    expect(router.currentRoute.value.path).toBe("/observability");
+    expect(router.currentRoute.value.path).toBe("/agents");
   });
 });
 
@@ -397,15 +400,16 @@ describe("the shell on /api/live", () => {
   });
 
   it("subscribes only meta.shell on a `blocks: []` route and loads no snapshot", async () => {
-    // live-dashboard task 17: observability, agents and session read
-    // `/api/otel/*` instead of the board, so each of them declares an empty
-    // block list - the declaration, not the page's own code, is what the shell
-    // follows.
+    // live-dashboard task 17: observability and session read `/api/otel/*`
+    // instead of the board, so each of them declares an empty block list - the
+    // declaration, not the page's own code, is what the shell follows. «Агенты»
+    // is not one of them any more: it names the two blocks it draws
+    // (agents-page R1.2, R7.2).
     const declared = new Map(
       Object.values(pageModules()).map((page) => [page.route.name, page.route.blocks]),
     );
     expect(declared.get("observability")).toEqual([]);
-    expect(declared.get("agents")).toEqual([]);
+    expect(declared.get("agents")).toEqual(["agents.summary", "agents.presence"]);
     expect(declared.get("session")).toEqual([]);
 
     // The page still asks the server for the dashboard's address - that is

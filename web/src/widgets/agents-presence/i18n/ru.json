@@ -1,0 +1,12 @@
+{
+  "agents.presence.title": "Сейчас работают",
+  "agents.presence.threshold": "активен, если событие не старше {n} мин",
+  "agents.presence.working": "работает · {n} мин",
+  "agents.presence.idle": "простаивает {n} мин",
+  "agents.presence.subagent": "субагент → {parent}",
+  "agents.presence.liveness": "журнал: {value}",
+  "agents.presence.empty": "Журнал пуст: ни одной сессии.",
+  "agents.presence.loading": "Читаю журнал…",
+  "agents.presence.unavailable": "Журнал недоступен.",
+  "agents.presence.blockError": "Блок не ответил: {code}"
+}
