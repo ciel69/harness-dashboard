@@ -179,6 +179,11 @@ function barWidths(wrapper: VueWrapper): string[] {
     .map((node) => /width:\s*([\d.]+%)/.exec(node.attributes("style") ?? "")?.[1] ?? "");
 }
 
+/** The trend block's printed sentence, median included. */
+function trendCaptionText(wrapper: VueWrapper): string {
+  return wrapper.find("[data-tool-trend-caption]").text();
+}
+
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount();
   setLanguage("en");
@@ -214,9 +219,74 @@ describe("otel-tool-latency: the trend", () => {
     // Both surfaces are on the panel, and the trend is the first of them.
     expect(wrapper.find("[data-tool-trend]").exists()).toBe(true);
     expect(wrapper.find("[data-tool-rank]").exists()).toBe(true);
-    expect(wrapper.find("[data-tool-trend-caption]").text()).toBe(
+    // The sentence is the caption's backbone; the median rides on it, and its
+    // own cases are below.
+    expect(wrapper.find("[data-tool-trend-caption]").text()).toContain(
       "How latency moved over the window: median, p95 and the p99 tail.",
     );
+  });
+});
+
+describe("otel-tool-latency: the median caption", () => {
+  it("prints the window's last p50 beside the sentence, in the catalogue's unit", async () => {
+    setLanguage("en");
+    vi.mocked(otelQueryRange).mockImplementation(answerWith(BY_TOOL));
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await settle();
+
+    const caption = trendCaptionText(wrapper);
+    expect(caption).toContain(
+      "How latency moved over the window: median, p95 and the p99 tail.",
+    );
+    // The window's median is the last p50 sample (130), and the unit is the
+    // same catalogue key the ranking rows print.
+    expect(caption).toContain("median 130 ms");
+  });
+
+  it("says the median is unavailable, and never prints a zero, when the window has none", async () => {
+    setLanguage("en");
+    vi.mocked(otelQueryRange).mockResolvedValue(matrix());
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await settle();
+
+    const caption = trendCaptionText(wrapper);
+    expect(caption).toContain("median unavailable");
+    expect(caption).not.toMatch(/\b0\s*(мс|ms)\b/);
+  });
+
+  it("recomputes the median when a refresh brings a new answer", async () => {
+    setLanguage("en");
+    let median = "130";
+    vi.mocked(otelQueryRange).mockImplementation(
+      async (expr: string): Promise<OtelQueryResult> => {
+        if (expr.includes("topk")) return matrix(...BY_TOOL);
+        if (expr.includes("histogram_quantile(0.5")) {
+          return matrix(quantile([[STEPS[0], "120"], [STEPS[1], median]]));
+        }
+        if (expr.includes("histogram_quantile(0.95")) return matrix(quantile(P95));
+        if (expr.includes("histogram_quantile(0.99")) return matrix(quantile(P99));
+        throw new Error(`unexpected query: ${expr}`);
+      },
+    );
+
+    const range = ref<Range>({ ...RANGE });
+    const wrapper = mountLatency(range, catalog("tool_name"));
+    await settle();
+
+    const first = trendCaptionText(wrapper);
+    expect(first).toContain("median 130 ms");
+
+    // The next refresh answers a different window: the caption must follow the
+    // answer, not a value captured at mount.
+    median = "470";
+    range.value = { ...RANGE, end: RANGE.end + 3600 };
+    await settle();
+
+    const second = trendCaptionText(wrapper);
+    expect(second).toContain("median 470 ms");
+    expect(second).not.toBe(first);
   });
 });
 

@@ -245,7 +245,47 @@ const rankRows = computed(() => {
 const rankKind = computed<EmptyKind>(() => (toolLabel.value === null ? "unavailable" : "empty"));
 
 const titleText = computed(() => t("obs.toolLatency.title"));
-const trendCaption = computed(() => t("obs.toolLatency.trendCaption"));
+
+/**
+ * The median the caption prints, read from the answer that is already held.
+ *
+ * It is the **last sample** of the p50 series - the same "window ends at its
+ * end" reading the ranking uses (`model/to-ranking.ts`) - so a refresh
+ * recomputes it and the caption follows the window. `null` is a real answer
+ * (the request failed, or the window holds no p50 sample), and the caption
+ * says so in words rather than printing a zero.
+ */
+const medianValue = computed<number | null>(() => {
+  const held = answer.value;
+  if (held === null) return null;
+  const series = held.p50[held.p50.length - 1];
+  if (series === undefined) return null;
+  const samples = series.values ?? (series.value ? [series.value] : []);
+  const last = samples[samples.length - 1];
+  if (last === undefined) return null;
+  const raw = last[1];
+  if (raw === null || raw === undefined || raw === "") return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+});
+
+/**
+ * The trend sentence plus its median. Both halves come from the catalogue: the
+ * numeric sentence is one key with `{value}` and `{unit}` (the `t()` runtime
+ * substitutes them), and the no-median case is the sentence followed by the
+ * phrase that says so. Nothing prints `0` when the median is missing.
+ */
+const trendCaption = computed(() => {
+  const median = medianValue.value;
+  if (median === null) {
+    return `${t("obs.toolLatency.trendCaption")} · ${t("obs.toolLatency.captionNoMedian")}`;
+  }
+  return t("obs.toolLatency.trendCaptionMedian", {
+    value: int(median),
+    unit: unitLabel.value,
+  });
+});
+
 const rankTitle = computed(() => t("obs.toolLatency.rankTitle"));
 const rankCaption = computed(() => t("obs.toolLatency.rankCaption"));
 const emptyText = computed(() => t("obs.toolLatency.empty", { window: props.windowLabel }));
