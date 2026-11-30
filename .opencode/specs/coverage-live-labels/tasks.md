@@ -4,6 +4,8 @@ Mode: stabilize
 
 _Tests: mvp
 
+Status: superseded by `coverage-label-producer` + `coverage-catalog-measured` + `coverage-panel-honest` (owner order 2026-11-30) — the spec was stopped after eight edit rounds and five gate rounds with nothing dispatched, and split in three; read it as history, not as a plan: no gate, no dispatch, no new tasks here.
+
 ## Overview
 
 Четыре задачи, три волны. Волна 0 — продюсер начинает нести рантайм на точке данных (правка глобального конфига плагина; вне репозитория, поэтому одна и с защитой от порчи). Волна 1 — каталог и проба: `runtimeLabel` приезжает замером, список объявленных рантаймов становится наблюдённым, равенство ловит тест. Волна 2 — два независимых поддерева: веб-доказательства (состояния клетки через синтетический каталог) и документация.

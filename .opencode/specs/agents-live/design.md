@@ -35,7 +35,7 @@
 
 **D-9. Режим и тесты.** `Mode: stabilize`, `_Tests: mvp`: по одному владеющему тесту на поведение (граница живости, субагент, отсутствие второй арифметики, форматирование, вкладка), без фаззинга и golden-файлов.
 
-**D-10. Позиция в графе спек.** Эта спека третья: она зависит от `specs-in-flight` — по файлам (общий реестр маршрутов `web/src/pages/*/index.ts`, общий i18n навигации, `tests/test_blocks_complete.py` и таблица блоков `.opencode/specs/live-dashboard/design.md`) и по контракту (порядок пунктов меню и место вкладки зависят от того, какой набор маршрутов уже объявлен). Ветка режется от `feature/specs-in-flight`, `feature/board-readability` — от этой. Порядок ревью: `coverage-live-labels` → `specs-in-flight` → `agents-live` → `board-readability`.
+**D-10. Позиция в графе спек.** Эта спека зависит от `specs-in-flight` — по файлам (общий реестр маршрутов `web/src/pages/*/index.ts`, общий i18n навигации, `tests/test_blocks_complete.py` и таблица блоков `.opencode/specs/live-dashboard/design.md`) и по контракту (порядок пунктов меню и место вкладки зависят от того, какой набор маршрутов уже объявлен). Ветка не режется: текст опубликован в master владельцем 30.11.2026 (merge `65786c7`, только текст), поэтому база — master, отдельного PR нет, а `feature/specs-in-flight` как база не используется. `board-readability` идёт следом и режется от master. Прежняя голова цепочки, `coverage-live-labels`, отменена и разбита на `coverage-label-producer` / `coverage-catalog-measured` / `coverage-panel-honest`; ни одной из трёх эта спека не потребляет.
 
 ## Architecture
 
