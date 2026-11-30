@@ -4,6 +4,8 @@ Mode: stabilize
 
 _Tests: mvp
 
+Status: superseded by `sif-writer` / `sif-reader` / `sif-block` / `sif-cards` (owner order 2026-11-30) - the owner stopped the text after two gate rounds (`ESCALATE: no` in round 1, five blockers fixed, then two data-correctness blockers in round 2), so the work was cut into four specs, one per task, and those are the live plan. Read this file as history: no gate, no dispatch, no new tasks here.
+
 ## Overview
 
 Четыре задачи, три волны. Волна 0 — два независимых поддерева: писатель вердикта `converge` (вне репозитория, `orca-orch.ps1`) и читатель `harness-role-calls.jsonl` в репозитории. Волна 1 — блок `specs.in-flight`: источник, вид, коллектор и аддитивные поля счётчиков. Волна 2 — виджет на странице «Задачи» и клик по существующему фильтру.
