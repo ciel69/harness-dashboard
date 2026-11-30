@@ -3,5 +3,11 @@
   "obs.ttft.absent": "The provider does not emit TTFT",
   "obs.ttft.noData": "No data for {window}",
   "obs.ttft.unavailable": "metrics unavailable",
-  "obs.ttft.loading": "loading…"
+  "obs.ttft.loading": "loading…",
+  "obs.ttft.row": "{runtime} · {kind} · p50 {p50} ms · p90 {p90} ms · {n} messages",
+  "obs.ttft.kind.measured": "measured",
+  "obs.ttft.kind.estimated": "estimated",
+  "obs.ttft.mechanism": "mechanism: {mechanism}; observed by the client, not reported by the provider",
+  "obs.ttft.caption": "{at} · sample: the newest {n} messages · the page window does not apply",
+  "obs.ttft.notMeasured": "not measured in this build: {runtimes}"
 }

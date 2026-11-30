@@ -8,13 +8,54 @@
   so it stays in the data and never reaches the panel (`docs/frontend.md`,
   R12.1). When the entry is `present`, it queries p50 / p95 / p99 via
   `ttftQuery` and renders through `BaseChart`.
+  When the entry is absent but `ops/otel/ttft-measured.json` carries rows, it
+  prints those rows instead - each with its provenance word in the line and the
+  mechanism in its `title` - plus one sentence naming the catalog runtimes that
+  have no row, and a caption carrying the probe instant and the sample size.
+  Measured rows never outrank an announced series (D-4), and no total across
+  runtimes is printed (D-3).
 -->
 <template>
   <section class="panel otel-ttft" data-widget="otel-ttft">
     <header class="panel-head">
       <h2 class="otel-ttft__title">{{ t("obs.ttft.title") }}</h2>
     </header>
+    <div v-if="showMeasured" class="otel-ttft__measured" data-ttft-measured>
+      <ul class="otel-ttft__rows" data-ttft-rows>
+        <li
+          v-for="row in measured"
+          :key="row.runtime"
+          class="otel-ttft__row"
+          data-ttft-row
+          :data-ttft-runtime="row.runtime"
+          :data-ttft-provenance="row.provenance"
+          :title="t('obs.ttft.mechanism', { mechanism: row.mechanism })"
+        >
+          {{
+            t("obs.ttft.row", {
+              runtime: row.runtime,
+              kind: t(`obs.ttft.kind.${row.provenance}`),
+              p50: row.p50,
+              p90: row.p90,
+              n: row.n,
+            })
+          }}
+        </li>
+      </ul>
+      <p class="otel-ttft__not-measured" data-ttft-not-measured>
+        {{ t("obs.ttft.notMeasured", { runtimes: notMeasured.join(", ") }) }}
+      </p>
+      <p class="otel-ttft__caption" data-ttft-caption>
+        {{
+          t("obs.ttft.caption", {
+            at: localDateTime(ttftMeasured.measuredAt),
+            n: ttftMeasured.sample.kept,
+          })
+        }}
+      </p>
+    </div>
     <BaseChart
+      v-else
       ref="chart"
       :option="option"
       :state="chartState"
@@ -176,10 +217,10 @@ export function toTtftOption(
 <script setup lang="ts">
 import { computed, ref, unref } from "vue";
 
-import { seriesMap, ttftQuery } from "@/entities/otel";
+import { seriesMap, ttftMeasured, ttftQuery, ttftRows } from "@/entities/otel";
 import { otelQueryRange, type OtelQueryResult } from "@/shared/api";
 import { registerMessages, t } from "@/shared/i18n";
-import { useRangeQuery } from "@/shared/lib";
+import { localDateTime, useRangeQuery } from "@/shared/lib";
 import { BaseChart, type EChartsType } from "@/shared/ui/chart";
 
 import en from "./i18n/en.json";
@@ -210,6 +251,27 @@ const isAbsent = computed<boolean>(
     ttftEntry.value === undefined ||
     ttftEntry.value.state === "absent-by-design" ||
     ttftQuery(activeCatalog.value, 0.5) === null,
+);
+
+/** Rows from the measured artifact, shape-checked and ordered by the entity. */
+const measured = computed(() => ttftRows(ttftMeasured));
+
+/**
+ * The catalog outranks the artifact (D-4): measured rows are the fallback for a
+ * runtime whose producer is silent, never a second answer to the same question.
+ * An empty artifact leaves today's `absent` sentence in place (R4.5).
+ */
+const showMeasured = computed<boolean>(() => isAbsent.value && measured.value.length > 0);
+
+/**
+ * R5.2: the catalog runtimes with no artifact row, in catalog order. Adapter
+ * capability is deliberately not read here - it answers "how do I get the
+ * number", not "is it in this build".
+ */
+const notMeasured = computed<string[]>(() =>
+  (activeCatalog.value.runtimes ?? []).filter(
+    (runtime) => !measured.value.some((row) => row.runtime === runtime),
+  ),
 );
 
 const query = useRangeQuery(
@@ -283,5 +345,39 @@ defineExpose({
 <style scoped>
 .otel-ttft__title {
   margin: 0;
+}
+
+/* The measured branch: one line per runtime, no total (D-3). */
+.otel-ttft__rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.otel-ttft__row {
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-family: var(--mono);
+  font-size: var(--type-micro-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.otel-ttft__row:last-child {
+  border-bottom: 0;
+}
+
+.otel-ttft__not-measured {
+  margin: var(--space-2) 0 0;
+  font-size: var(--type-micro-size);
+  color: var(--muted);
+}
+
+/* The caption names the probe instant and denies the window; it is the least
+   urgent fact on the panel, so it sits last and quietest. */
+.otel-ttft__caption {
+  margin: var(--space-3) 0 0;
+  font-size: var(--type-micro-size);
+  color: var(--dim);
 }
 </style>

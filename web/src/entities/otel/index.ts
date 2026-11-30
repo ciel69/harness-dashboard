@@ -14,6 +14,15 @@ export { entryOf, seriesKeys, seriesMap } from "./model/series-map";
 export type { CoverageCell, CoverageCellState } from "./model/types";
 export type { SeriesEntry, SeriesKey, SeriesMap } from "./model/series-map";
 
+// The measured TTFT artifact (`ops/otel/ttft-measured.json`, task 1) and the
+// row ordering the panel reads.
+export { ttftMeasured, ttftRows } from "./model/ttft-measured";
+export type {
+  TtftMeasured,
+  TtftMeasuredRow,
+  TtftProvenance,
+} from "./model/ttft-measured";
+
 // PromQL builders.
 export {
   SESSION_SPLIT_LABEL,
