@@ -1,25 +1,33 @@
-// Owner test for `widgets/agents-presence` (`agents-page` R2.1-R2.3, R4.4).
+// Owner test for `widgets/agents-presence` (`agents-page` R2.1-R2.3, R4.4), and
+// for the 2026-11-30 follow-up that made the list a table with its own scroll.
 //
 // One `it` per sentence the section is accepted on:
 //
-//   * the active/idle boundary is printed with the formatter's minutes - the
-//     1440-minute row proves the thousands separator is the catalogue's own
-//     `\u00a0`, not an ordinary space;
-//   * a subagent is marked and names its parent, and `(catalog)` is printed as
-//     it arrived rather than hidden;
-//   * a row whose age is unknown keeps its place and prints the formatter's
-//     dash in the minutes' place - it is not dropped, because a vanished row
-//     reads as "the agent is gone", and the label never swaps the number for a
-//     sentence that claims a fact nobody measured;
-//   * `liveness` is a separate note beside the label, never the label itself;
-//   * the threshold caption is the payload's number, and the empty, loading
-//     and failed states are three different sentences.
+//   * the section is its own scroll port and the panel head - title, threshold
+//     and the four column labels - is sticky inside it, so the vocabulary never
+//     scrolls away;
+//   * the columns are named состояние / агент / проект / возраст in both
+//     catalogues, which is the vocabulary the list used to make a reader guess;
+//   * the state word and the age are two cells: the age goes through the
+//     formatter, so the 1 440-minute row proves the thousands separator is the
+//     catalogue's own `\u00a0`, and an unknown age prints the formatter's dash -
+//     the row stays, because a vanished row reads as "the agent is gone";
+//   * past 50 rows only the visible window is mounted and every drawn row
+//     carries its place in the **full** list (`aria-setsize`/`aria-posinset`);
+//     at 50 and below nothing is windowed and no spacer exists;
+//   * focus has one home - the scroll box - and never a row that the window can
+//     unmount;
+//   * a cap the block reports prints one note with its numbers through `int`;
+//   * a subagent is marked and names its parent, `(catalog)` is printed as it
+//     arrived, `liveness` is a separate note beside the label, and the empty,
+//     loading and failed states are three different sentences.
 //
 // `active` comes from the block; the widget only prints it. The fixture
 // therefore sets it explicitly - a test that recomputed the ten-minute rule
 // here would be a second copy of it.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { nextTick } from "vue";
 import { mount, type VueWrapper } from "@vue/test-utils";
 
 import { setLanguage } from "@/shared/i18n";
@@ -77,6 +85,24 @@ const PRESENCE = {
   matrix: [],
 };
 
+/** `count` sessions of the same shape, so a window test has something to cut. */
+function rowsOf(count: number): Array<Record<string, unknown>> {
+  return Array.from({ length: count }, (_, at) => ({
+    agent: `agent-${at + 1}`,
+    role: "backend",
+    runtime: "opencode",
+    models: [],
+    repo: "harness-dashboard",
+    spec: null,
+    taskKey: null,
+    ageMinutes: at,
+    active: at === 0,
+    liveness: null,
+    subagent: false,
+    parentSessionId: null,
+  }));
+}
+
 /** One mounted wrapper per test; unmounted in `afterEach`. */
 let wrapper: VueWrapper | null = null;
 
@@ -98,37 +124,76 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-describe("AgentsPresence: the age boundary", () => {
-  it("prints «работает» with the formatter's minutes for an active session", () => {
+describe("AgentsPresence: the scroll port and the sticky head", () => {
+  it("scrolls inside its own box, with the panel head pinned in it", () => {
+    const section = mountPresence();
+    const box = section.find("[data-presence-scroll]");
+    expect(box.exists()).toBe(true);
+    // The head lives inside the port, not beside it: that is what makes it
+    // sticky over the rows instead of scrolling away with the page.
+    const head = box.find("[data-presence-head]");
+    expect(head.exists()).toBe(true);
+    expect(head.classes()).toContain("agents-presence__head--sticky");
+    // The port exists in every state - the head is inside it even while the
+    // block is still being read.
+    expect(
+      mountPresence({ presence: undefined, state: "loading" }).find("[data-presence-scroll]").exists(),
+    ).toBe(true);
+  });
+
+  it("names the four columns in the Russian catalogue", () => {
+    const labels = mountPresence()
+      .findAll(".agents-presence__columns > span")
+      .map((node) => node.text());
+    expect(labels).toEqual(["Состояние", "Агент", "Проект", "Возраст"]);
+  });
+
+  it("names them in the English catalogue too", async () => {
+    mountPresence();
+    setLanguage("en");
+    await nextTick();
+    const labels = wrapper!.findAll(".agents-presence__columns > span").map((node) => node.text());
+    expect(labels).toEqual(["State", "Agent", "Project", "Age"]);
+  });
+
+  it("draws no column line when there is nothing to head", () => {
+    const empty = mountPresence({ presence: { thresholdMinutes: 10, rows: [], matrix: [] } });
+    expect(empty.find(".agents-presence__columns").exists()).toBe(false);
+  });
+});
+
+describe("AgentsPresence: the table cells", () => {
+  it("prints «работает» for an active session and its age beside it", () => {
     const rows = mountPresence().findAll("[data-presence-rows] li");
     expect(rows).toHaveLength(3);
     expect(rows[0]!.attributes("data-active")).toBe("true");
-    expect(rows[0]!.text()).toContain("работает");
-    expect(rows[0]!.text()).toContain(num(3, 0));
-    // The agent, the role, the runtime, the model, the project and the work are
-    // all on the dotted line, in the design's order.
+    expect(rows[0]!.find("[data-presence-state-cell]").text()).toBe("работает");
+    expect(rows[0]!.find("[data-presence-age]").text()).toBe(`3 мин`);
+    // The agent, the model, the project and the work are all on the row.
     expect(rows[0]!.text()).toContain("ui-polisher");
     expect(rows[0]!.text()).toContain("opencode-go/deepseek-v4.1-flash");
     expect(rows[0]!.text()).toContain("harness-dashboard");
     expect(rows[0]!.text()).toContain("agents-page / 1");
   });
 
-  it("prints «простаивает N мин» through the formatter, so a large age is grouped", () => {
+  it("prints the age through the formatter, so a large one is grouped", () => {
     const row = mountPresence().findAll("[data-presence-rows] li")[1]!;
     expect(row.attributes("data-active")).toBe("false");
+    expect(row.find("[data-presence-state-cell]").text()).toBe("простаивает");
     // 1440 minutes is `1 440` with the catalogue's no-break space.
-    expect(row.text()).toContain(`простаивает ${num(1440, 0)} мин`);
+    expect(row.find("[data-presence-age]").text()).toBe(`1\u00a0440 мин`);
     expect(num(1440, 0)).toBe("1\u00a0440");
     // An idle row stays visible with its age (R2.3).
     expect(row.text()).toContain("reviewer");
   });
 
-  it("keeps a session with an unknown age and prints the formatter's dash, never a sentence", () => {
+  it("keeps a session with an unknown age and prints the formatter's dash", () => {
     const row = mountPresence().findAll("[data-presence-rows] li")[2]!;
     expect(row.attributes("data-active")).toBe("false");
     // The words still say what the block said (idle); only the number it does
     // not have becomes the dash, and it is `num`'s own dash.
-    expect(row.find(".agents-presence__state").text()).toBe(`простаивает ${DASH} мин`);
+    expect(row.find("[data-presence-state-cell]").text()).toBe("простаивает");
+    expect(row.find("[data-presence-age]").text()).toBe(`${DASH} мин`);
     expect(num(null, 0)).toBe(DASH);
     expect(row.text()).not.toContain("простаивает 0");
     expect(row.text()).not.toContain("возраст неизвестен");
@@ -158,7 +223,8 @@ describe("AgentsPresence: the age boundary", () => {
       },
     }).findAll("[data-presence-rows] li");
     expect(row!.attributes("data-active")).toBe("true");
-    expect(row!.find(".agents-presence__state").text()).toBe(`работает · ${DASH} мин`);
+    expect(row!.find("[data-presence-state-cell]").text()).toBe("работает");
+    expect(row!.find("[data-presence-age]").text()).toBe(`${DASH} мин`);
   });
 });
 
@@ -171,7 +237,7 @@ describe("AgentsPresence: the row's facts", () => {
     expect(rows[0]!.find("[data-presence-subagent]").exists()).toBe(false);
   });
 
-  it("prints «(catalog)» as it arrived, as a named line rather than a gap", () => {
+  it("prints «(catalog)» as it arrived, as a named cell rather than a gap", () => {
     const row = mountPresence().findAll("[data-presence-rows] li")[1]!;
     expect(row.find(".agents-presence__repo").text()).toBe("(catalog)");
   });
@@ -196,6 +262,69 @@ describe("AgentsPresence: the row's facts", () => {
   it("names the threshold from the payload with the formatter", () => {
     const caption = mountPresence().find("[data-presence-threshold]");
     expect(caption.text()).toBe(`активен, если событие не старше ${int(10)} мин`);
+  });
+});
+
+describe("AgentsPresence: the window", () => {
+  it("draws every row at the threshold, with the list's own size on each", () => {
+    const w = mountPresence({ presence: { thresholdMinutes: 10, rows: rowsOf(50), matrix: [] } });
+    expect(w.findAll(".agents-presence__row")).toHaveLength(50);
+    expect(w.findAll(".agents-presence__spacer")).toHaveLength(0);
+    // The whole list is mounted, and it still says how big it is.
+    expect(w.find(".agents-presence__row").attributes("aria-setsize")).toBe("50");
+    expect(w.find(".agents-presence__row").attributes("aria-posinset")).toBe("1");
+    expect(w.find("[data-presence-scroll]").attributes("tabindex")).toBeUndefined();
+  });
+
+  it("mounts only the visible window above the threshold, with full-list aria", () => {
+    const total = 300;
+    const w = mountPresence({ presence: { thresholdMinutes: 10, rows: rowsOf(total), matrix: [] } });
+    const drawn = w.findAll(".agents-presence__row");
+    expect(drawn.length).toBeGreaterThan(0);
+    expect(drawn.length).toBeLessThan(total);
+    // Every drawn row states its place in the block's whole list, not in the
+    // window: the first row of the page is row 1 of 300.
+    expect(drawn[0]!.attributes("aria-setsize")).toBe(String(total));
+    expect(drawn[0]!.attributes("aria-posinset")).toBe("1");
+    expect(drawn[drawn.length - 1]!.attributes("aria-posinset")).toBe(String(drawn.length));
+    expect(drawn[0]!.find("[data-presence-agent]").text()).toBe("agent-1");
+    // The rows that were not mounted keep their height in the scroll: one
+    // spacer, at the tail, since the window starts at the top.
+    const spacers = w.findAll(".agents-presence__spacer");
+    expect(spacers).toHaveLength(1);
+    expect(spacers[0]!.attributes("style")).toContain("px");
+  });
+
+  it("keeps focus on the scroll box, never on a row the window can unmount", () => {
+    const w = mountPresence({ presence: { thresholdMinutes: 10, rows: rowsOf(300), matrix: [] } });
+    // The box is the one focusable thing in the list's subtree.
+    expect(w.find("[data-presence-scroll]").attributes("tabindex")).toBe("0");
+    expect(
+      w.findAll(".agents-presence__row a, .agents-presence__row button, .agents-presence__row [tabindex]"),
+    ).toHaveLength(0);
+    expect(w.findAll(".agents-presence__spacer [tabindex]")).toHaveLength(0);
+  });
+});
+
+describe("AgentsPresence: the block's cap", () => {
+  it("says the list is truncated, with both numbers through the formatter", () => {
+    const note = mountPresence({
+      presence: { thresholdMinutes: 10, rows: rowsOf(2), matrix: [], truncated: true, totalSessions: 4300 },
+    }).find("[data-presence-truncated]");
+    expect(note.text()).toBe(`Список усечён: показаны последние ${int(2)} из ${int(4300)} сессий.`);
+    expect(note.text()).toContain("4\u00a0300");
+  });
+
+  it("says it without numbers when the block states no total", () => {
+    const note = mountPresence({
+      presence: { thresholdMinutes: 10, rows: rowsOf(2), matrix: [], truncated: true },
+    }).find("[data-presence-truncated]");
+    expect(note.text()).toBe("Список усечён: показаны только последние сессии.");
+    expect(note.text()).not.toContain(DASH);
+  });
+
+  it("says nothing when the block did not truncate", () => {
+    expect(mountPresence().find("[data-presence-truncated]").exists()).toBe(false);
   });
 });
 
