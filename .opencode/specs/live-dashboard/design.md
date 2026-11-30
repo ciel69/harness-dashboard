@@ -137,6 +137,7 @@ pages/<name>/index.ts             route.blocks по таблице «Мигра�
 | `overview.activity` | `summary.activity` | ledger, journal, rules, overhead, dispatches, pricing, account | day | нет | да (пока влезает в 512 КиБ) | overview |
 | `projects.list` | `summary.specs`, `summary.projects` | ledger, journal, overhead, dispatches, pricing | day | нет | нет | projects, money |
 | `tasks.rows` | `ledger` | ledger, journal, overhead, pricing | minute | нет | нет | tasks, money, projects |
+| `specs.in-flight` | `summary.specsInFlight` | journal, roleCalls, repos, specs | minute | нет | нет | tasks |
 | `money.by-project` | `summary.spendByProject` | sessions, pricing, account, ccusage, ledger, journal, rules, overhead, dispatches | day | **да** | нет | money |
 | `rules.list` | `rules` | rules | none | нет | нет | rules, review |
 | `review.list` | `reviews` | reviews | none | нет | нет | rules, review |
@@ -157,6 +158,8 @@ pages/<name>/index.ts             route.blocks по таблице «Мигра�
 > Строка `stall.summary` добавлена спекой `metrics-sections` (задача 3): секция `summary.stall` (занятость/простой каждого репозитория и пять крупнейших провалов) собирается из одного чтения `journal` — диспатчи дают интервалы, задачи дают `openTasks`; `clock="minute"` — окно секции «сейчас минус 7 дней», и переход минуты двигает границу окна.
 
 > Строка `kiro.summary` добавлена спекой `metrics-sections` (задача 4): секция `summary.kiro` (сессии Kiro за 30 дней, группы по виду вызова и модели, кредиты и их оценка в рублях) собирается из строк журнала `sessions` (`journalSessions`), диспатчей `journal` (ими решается `failed`) и денежной половины — `ledger`, `overhead`, `pricing`, — из которой берётся блок `credits` и его `valuation.rateRefs`; `clock="minute"` — окно «сейчас минус 30 дней». Блок `lazy` (читает таблицы журнала объёмом сопоставимо с `overhead`) в списке не значится: в дескрипторе `lazy` пока не заведён, поэтому строка несёт те же четыре политики, что и остальные, — `minute`, не `slow`, не `inline`.
+
+> Строка `specs.in-flight` добавлена спекой `specs-in-flight` (её текст пишет architect, не воркер: pre-commit hook не пускает `design.md` под другой личностью): блок отвечает на «что идёт сейчас» по каждой незакрытой спеке — этапы с доказательством, идущий диспатч и простой. `needs` — `journal` (задачи и диспатчи), `roleCalls` (вердикты гейта и сверки, новый читатель `harness-role-calls.jsonl`), `repos` (репозиторий записи восстанавливается по нему, а не по имени каталога) и `specs` (счётчики спеки считаются теми же функциями, что у `summary.specsOnDisk`, — второй арифметики нет). Строка стоит сразу после `tasks.rows`, поэтому модуль `specs` идёт в `COLLECTOR_MODULES` сразу после `tasks`: `registry.ids()` сверяется с этим порядком построчно. `clock="minute"` — и минуты «идёт», и минуты простоя, и окно `closedLast24h` двигаются с часами; не `slow` и не `inline`: на странице `tasks` блок подписан отдельно от таблицы журнала.
 
 Тёплое множество (собирается без подписчиков): `meta.shell` и `overview.*`. Страницы `observability`, `agents`, `session` блоков не подписывают (`route.blocks = []`).
 
