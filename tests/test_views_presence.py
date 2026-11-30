@@ -22,17 +22,21 @@ One test per behaviour the spec names for this block:
    table);
 8. **`liveness` is the journal's fact** - printed as-is and never allowed to
    move `active` (2.6);
-9. **the descriptor** - `carries=("summary.presence",)`, `needs=("journal",)`,
-   `clock="minute"`, not slow, not inline (7.1);
-10. **the collector builds from the fixture journal** - the guarded read of
-    `journal` reaches `sessions` and the block builds (`7.1`).
+9. **the descriptor** - `carries=("summary.presence",)`,
+   `needs=("journalSessions",)`, `clock="minute"`, not slow, not inline (7.1);
+10. **the collector builds from the journal read its descriptor names** - the
+    guarded read of `journalSessions` reaches `sessions`, and the age, the
+    liveness and the project survive it (`7.1`).
 
 Stdlib only, no network, no writes.
 """
 from __future__ import annotations
 
 import datetime as dt
+import os
+import sqlite3
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -45,6 +49,7 @@ from harness.app.blocks.descriptor import BlockContext  # noqa: E402
 from harness.app.blocks.guarded import GuardedReads  # noqa: E402
 from harness.app.blocks.reads import Reads  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
+from harness.journal_writer import schema  # noqa: E402
 from harness.views import presence  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 20, 12, 0, 0, tzinfo=dt.timezone.utc)
@@ -220,7 +225,7 @@ class DescriptorTests(unittest.TestCase):
         block = registry.get(BLOCK_ID)
         self.assertIsNotNone(block, "agents.presence is not registered")
         self.assertEqual(block.carries, ("summary.presence",))
-        self.assertEqual(block.needs, ("journal",))
+        self.assertEqual(block.needs, ("journalSessions",))
         self.assertEqual(block.clock, "minute")
         self.assertFalse(block.slow)
         self.assertFalse(block.inline)
@@ -228,7 +233,7 @@ class DescriptorTests(unittest.TestCase):
 
 
 class CollectorTests(unittest.TestCase):
-    """10. The collector builds the block from the fixture journal's read."""
+    """10. The collector builds the block from the journal read its descriptor names."""
 
     def test_the_collector_builds_the_section_from_the_fixture(self):
         paths = resolve_paths(str(STATE_DIR), str(EVALS), None)
@@ -242,6 +247,38 @@ class CollectorTests(unittest.TestCase):
         self.assertIsInstance(section["rows"], list)
         self.assertIsInstance(section["matrix"], list)
         self.assertIsInstance(result.warnings, tuple)
+
+    def test_the_age_and_the_project_come_through_the_declared_read(self):
+        """`needs` names `journalSessions`, so that read is the one that must carry
+        `last_event_at`, `liveness` and `repo`: a collector pointed at another
+        label raises `UndeclaredRead`, and a projection without those columns
+        prints a row with no age."""
+        holder = tempfile.TemporaryDirectory(prefix="presence-collector-")
+        self.addCleanup(holder.cleanup)
+        db = os.path.join(holder.name, "harness.db")
+        conn = sqlite3.connect(db)
+        conn.row_factory = sqlite3.Row
+        try:
+            schema.ensure_schema(conn)
+            conn.execute(
+                "INSERT INTO sessions (id, runtime, session_id, origin, agent, role,"
+                " repo, liveness, last_event_at, capability, updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ("opencode:ses_a", "opencode", "ses_a", "dispatch", "backend", "backend",
+                 "harness-dashboard", "live", "2026-11-20T11:55:00Z", "transcript",
+                 "2026-11-20T11:55:00Z"))
+            conn.commit()
+        finally:
+            conn.close()
+        reads = Reads({"db": db}, clock=lambda: NOW)
+        block = registry.get(BLOCK_ID)
+        context = BlockContext(reads=GuardedReads(reads, block.needs), now=reads.now(),
+                               paths=reads.resolved_paths(), allow_run=False)
+        row = block.collector(context).data["summary"]["presence"]["rows"][0]
+        self.assertEqual(row["ageMinutes"], 5)
+        self.assertTrue(row["active"])
+        self.assertEqual(row["repo"], "harness-dashboard")
+        self.assertEqual(row["liveness"], "live")
 
 
 if __name__ == "__main__":

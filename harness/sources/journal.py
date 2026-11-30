@@ -50,14 +50,17 @@ HISTORY_FIELDS = (
     "minutesToFirstGate", "minutesTotal", "tzUnknown",
 )
 
-# The `sessions` columns the two sections of the metrics publish need (design,
-# `summary.kiro`): one read of that table, named here so the section never reads
-# a column the reader forgot to select. A version 1 journal has no such table and
+# The `sessions` columns the sections that read that table need (design,
+# `summary.kiro`; `agents-presence` D-2): one read of that table, named here so
+# the section never reads a column the reader forgot to select. The last six are
+# `agents.presence`'s (age, liveness, project) - selected here rather than through
+# a second, wide `journal` read. A version 1 journal has no such table and
 # answers an empty list instead of failing.
 SESSION_COLUMNS = (
     "id", "runtime", "session_id", "models_json", "purpose", "credits",
     "credit_kind", "started_at", "ended_at", "dispatch_id", "agent", "role",
     "origin", "attrs_json",
+    "last_event_at", "liveness", "repo", "spec", "task_key", "parent_session_id",
 )
 
 
@@ -326,11 +329,11 @@ def read_journal_sessions(path):
     `.opencode/specs/metrics-sections/design.md` (`summary.kiro`, the
     `journal_sessions` paragraph): the `sessions` table is the same file
     `load_db_state` already opens `mode=ro`, so this is one read of that table and
-    nothing else - no tasks, no money, no claims. The columns are exactly the ones
-    the later sections need (`id`, `runtime`, `session_id`, `models_json`,
-    `purpose`, `credits`, `credit_kind`, `started_at`, `ended_at`, `dispatch_id`,
-    `agent`, `role`, `origin`, `attrs_json`); a version 1 journal has no `sessions`
-    table and answers an empty list, not an error.
+    nothing else - no tasks, no money, no claims. The columns are exactly
+    `SESSION_COLUMNS` above - the ones `summary.kiro` and `summary.sessions` need
+    plus the six `agents.presence` prints (`last_event_at`, `liveness`, `repo`,
+    `spec`, `task_key`, `parent_session_id`); a version 1 journal has no
+    `sessions` table and answers an empty list, not an error.
 
     Returns `{"sessions": [...], "warnings": [...]}` - one row per session as its
     own column dict, and the rendered problems that turned a read into a warning

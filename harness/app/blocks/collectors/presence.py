@@ -8,16 +8,18 @@ separate document paths for that reason (design, D-1):
 owns - a nested path is a registry conflict and `build()` would refuse the whole
 registry at import (`harness/app/blocks/registry.py:64-85`).
 
-`needs=("journal",)` is the block's one read, and it is the wide one on purpose:
-the `journal` read hands over the journal's `sessions` table as `SELECT *`
-(`harness/sources/journal.py:268`, key `sessions` of the return at `:314-319`),
-which is where `last_event_at`, `liveness`, `repo`, `spec`, `task_key` and
-`parent_session_id` live. The narrow `journalSessions` label projects
-`SESSION_COLUMNS` (`journal.py:57-61`: `id`, `runtime`, `session_id`,
-`models_json`, `purpose`, `credits`, `credit_kind`, `started_at`, `ended_at`,
-`dispatch_id`, `agent`, `role`, `origin`, `attrs_json`) and carries none of the
-six, so a block declared on it would print every row without an age; reading
-`journal` outside `needs` is `UndeclaredRead` (`guarded.py:73-75`).
+`needs=("journalSessions",)` is the block's one read, and it is the label the
+published table names for this row (`live-dashboard/design.md:148`), which
+`tests/test_blocks_complete.py` compares with `list(descriptor.needs)` literally.
+That label reads the journal's `sessions` table once
+(`harness/sources/journal.py:read_journal_sessions`) and returns its rows under
+`sessions`; `SESSION_COLUMNS` (`journal.py:57-69`) selects the facts this block
+prints - `last_event_at` for the age, and `liveness`, `repo`, `spec`,
+`task_key` and `parent_session_id` for the row and the matrix. The wide
+`journal` read returns the same table as `SELECT *`, but it is the registry's
+dispatch, gate and task read: one table does not need a second, heavier reader
+for a block the design already places on `journalSessions`, and a label outside
+`needs` is `UndeclaredRead` (`guarded.py:73-75`).
 
 `clock="minute"`: the age of a session is "now minus `last_event_at`", so the
 threshold crosses a row with no write to any source. The three clock-derived
@@ -38,10 +40,10 @@ ID = "agents.presence"
 
 def collect(ctx):
     """`summary.presence`: the session rows, their ages and the agent x project map."""
-    journal = ctx.reads.read("journal").data or {}
+    sessions_read = ctx.reads.read("journalSessions").data or {}
     return BlockResult(
         data={"summary": {"presence": presence_view.build_block(
-            journal.get("sessions") or [], ctx.now)}},
+            sessions_read.get("sessions") or [], ctx.now)}},
         warnings=ctx.reads.problems())
 
 
@@ -49,7 +51,7 @@ BLOCKS = (
     BlockDescriptor(
         id=ID,
         carries=("summary.presence",),
-        needs=("journal",),
+        needs=("journalSessions",),
         collector=collect,
         clock="minute",
     ),
