@@ -147,3 +147,8 @@ class Snapshot:
     # consumes them off the snapshot, so the producer's file is read once and
     # never imported into `views` (spec-budget 2).
     spec_runs: dict | None = None
+    # The role invocation log (`sources/role_calls.read_role_calls`: `{"rows",
+    # "warnings"}`), read once under `roleCalls`. The consumer is the collector
+    # (`ctx.reads.read("roleCalls")`); this field exists so a label named in a
+    # snapshot is not silently dropped, following the `specRuns` precedent.
+    role_calls: dict | None = None

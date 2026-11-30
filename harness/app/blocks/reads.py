@@ -36,8 +36,9 @@ from harness.domain.violations import outcome_of, row_violations
 from harness.sources import account as account_source, evals as evals_source, \
     journal as journal_source, ledger as ledger_source, orca as orca_source, \
     overhead as overhead_source, pricing as pricing_source, profiles as profiles_source, \
-    reviews as reviews_source, rules as rules_source, sessions as sessions_source, \
-    spec_runs as spec_runs_source, specs_on_disk as specs_source
+    role_calls as role_calls_source, reviews as reviews_source, rules as rules_source, \
+    sessions as sessions_source, spec_runs as spec_runs_source, \
+    specs_on_disk as specs_source
 from harness.sources.base import file_fingerprint
 from harness.sources.journal import DB_FILE
 from harness.sources.external import ccusage as ccusage_source
@@ -50,7 +51,7 @@ from harness.views.state import Snapshot, _flatten
 LABELS = ("paths", "ledger", "rules", "reviews", "evals", "overhead",
           "dispatches", "repos", "specs", "pricing", "account", "orcaKeys",
           "journal", "sessions", "sessionFacts", "ccusage", "eval-tasks",
-          "build-root", "profiles", "journalSessions", "specRuns")
+          "build-root", "profiles", "journalSessions", "specRuns", "roleCalls")
 
 # A label's fingerprint includes the fingerprints of the labels it is computed
 # from, so a block that needs `journal` also sees a ledger edit (`journal` is
@@ -155,7 +156,8 @@ class Reads:
         state_dir = self.paths.get("state_dir") or ""
         resolved = dict(self.paths)
         for key, name in (("pricing", PRICING_FILE), ("account", ACCOUNT_FILE),
-                          ("db", DB_FILE), ("specRuns", spec_runs_source.SPEC_RUNS_FILE)):
+                          ("db", DB_FILE), ("specRuns", spec_runs_source.SPEC_RUNS_FILE),
+                          ("roleCalls", role_calls_source.ROLE_CALLS_FILE)):
             if not resolved.get(key):
                 resolved[key] = os.path.join(state_dir, name)
         return resolved
@@ -374,6 +376,7 @@ class Reads:
             profiles=data.get("profiles") or dict(EMPTY_PROFILES),
             journal_sessions=data.get("journalSessions") or dict(EMPTY_JOURNAL_SESSIONS),
             spec_runs=data.get("specRuns") or {"runs": [], "warnings": []},
+            role_calls=data.get("roleCalls") or {"rows": [], "warnings": []},
         )
 
 
@@ -402,6 +405,9 @@ _FILE_SOURCES = {
         reads.cache, reads.resolved_paths()["orca"])),
     "specRuns": (spec_runs_source.fingerprint, lambda reads: spec_runs_source.read_spec_runs(
         reads.cache, reads.resolved_paths()["specRuns"])),
+    "roleCalls": (role_calls_source.fingerprint,
+                  lambda reads: role_calls_source.read_role_calls(
+                      reads.cache, reads.resolved_paths()["roleCalls"])),
 }
 
 
