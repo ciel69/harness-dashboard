@@ -17,6 +17,8 @@
 //     into a blank;
 //   * a block that answered with an error frame shows its code beside the
 //     section instead of replacing the page;
+//   * a failure is an answer: two failed blocks draw their sections in the
+//     failed state instead of leaving the page waiting on the socket;
 //   * before the first block the page is quiet.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -213,6 +215,62 @@ describe("one block without the other", () => {
     );
     // The other block's sections did not blink.
     expect(page.find("[data-presence-agent]").exists()).toBe(true);
+  });
+
+  it("draws the failed sections when both blocks fail, instead of waiting", async () => {
+    const page = mountPage(null);
+    await nextTick();
+    // Nothing has answered: the page is quiet.
+    expect(page.find("[data-agents-pending]").exists()).toBe(true);
+
+    boardOf().applyError({
+      type: "error",
+      block: "agents.summary",
+      code: "summary_failed",
+      message: "boom",
+    });
+    boardOf().applyError({
+      type: "error",
+      block: "agents.presence",
+      code: "presence_failed",
+      message: "boom",
+    });
+    await nextTick();
+
+    // A failure is an answer: "not arrived yet" ended, and each section says
+    // which block failed and with which code.
+    expect(page.find("[data-agents-pending]").exists()).toBe(false);
+    expect(page.find('[data-widget="agents-presence"]').attributes("data-presence-state")).toBe("failed");
+    expect(page.find('[data-widget="agents-productivity"]').attributes("data-productivity-state")).toBe(
+      "failed",
+    );
+    expect(
+      page.find('[data-widget="agents-presence"] [data-block-error]').attributes("data-block-error"),
+    ).toBe("presence_failed");
+    expect(
+      page
+        .find('[data-widget="agents-productivity"] [data-block-error]')
+        .attributes("data-block-error"),
+    ).toBe("summary_failed");
+  });
+
+  it("draws a failed block while the other one has still answered nothing", async () => {
+    const page = mountPage(null);
+    boardOf().applyError({
+      type: "error",
+      block: "agents.summary",
+      code: "summary_failed",
+      message: "boom",
+    });
+    await nextTick();
+
+    expect(page.find("[data-agents-pending]").exists()).toBe(false);
+    expect(page.find('[data-widget="agents-productivity"]').attributes("data-productivity-state")).toBe(
+      "failed",
+    );
+    // The presence block has neither arrived nor failed: its sections wait.
+    expect(page.find('[data-widget="agents-presence"]').attributes("data-presence-state")).toBe("loading");
+    expect(page.find('[data-widget="agents-projects"]').attributes("data-projects-state")).toBe("loading");
   });
 });
 

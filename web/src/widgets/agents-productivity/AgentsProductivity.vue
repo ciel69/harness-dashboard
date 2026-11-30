@@ -5,7 +5,9 @@
   The table prints the block's own numbers and nothing else. The one arithmetic
   act the page is allowed is the ratio of two numbers of the same role object,
   and it is printed **beside** the pair, never instead of it: «12 из 40 · 30 %».
-  A zero denominator drops the share rather than inventing 100 % or 0 %.
+  A zero denominator drops the share rather than inventing 100 % or 0 % - the
+  pair itself stays («0 из 0»), so one column keeps one shape and a role row is
+  never a lone number where its neighbours carry a ratio.
 
   Three readings are deliberate:
 
@@ -20,8 +22,10 @@
     measurement the journal does not have (R6.2);
   * **the profile and the last-run model are two facts.** When they differ, the
     section marks it - that difference is what catches "the role ran as another
-    agent" (R4.2) - and the profiles' own paths and skills are listed under the
-    role, without a disclosure to open (R4.3).
+    agent" (R4.2) - and the profiles' own paths, their own models and their
+    skills are listed under the role, without a disclosure to open (R4.3). The
+    per-file model is printed even when it repeats the role's declared one: it
+    is the profile's fact, and the head's pair is the summary of it.
 
   Credits go through `moneyCell`, not a ruble sentence (R6.1): the digits are
   the same ladder, the unit is the column's own word (`unit.credits`, «кр.»),
@@ -149,6 +153,9 @@
         <ul v-else class="agents-profiles__paths">
           <li v-for="(profile, at) in role.profiles" :key="at" class="agents-profiles__path">
             <code class="agents-profiles__file">{{ profile.path === "" ? DASH : profile.path }}</code>
+            <span class="agents-profiles__model agents-profiles__profile-model mono" data-profile-model>
+              {{ t("agents.productivity.profileModel", { model: profile.model ?? DASH }) }}
+            </span>
             <span v-if="profile.skills.length > 0" class="agents-profiles__skills dim">
               {{ t("agents.productivity.skillsLabel", { list: profile.skills.join(", ") }) }}
             </span>
@@ -206,13 +213,17 @@ const colRoleText = computed(() => t("agents.productivity.colRole"));
  * A share of its own pair: the number, and the ratio beside it.
  *
  * `part` and `total` are two fields of one role object, so this is the one
- * arithmetic act the page is allowed (R3.2). A zero denominator prints the part
- * alone - a share over nothing is not a measurement - and an absent part keeps
- * the formatter's dash, never a zero.
+ * arithmetic act the page is allowed (R3.2). The cell always carries the pair
+ * «N из M»; the share is appended only over a real denominator, because a share
+ * of nothing is not a measurement (`0 из 0`, never `0 из 0 · 0 %`). An absent
+ * part keeps the formatter's dash, never a zero; an absent total prints the
+ * dash inside the pair, where the number would have been.
  */
 function shareTextOf(part: number | null, total: number | null): string {
   if (part === null) return DASH;
-  if (total === null || total <= 0) return int(part);
+  if (total === null || total <= 0) {
+    return t("agents.productivity.pair", { part: int(part), total: int(total) });
+  }
   return t("agents.productivity.pairShare", {
     part: int(part),
     total: int(total),
@@ -252,6 +263,17 @@ function tasksTextOf(role: AgentRoleView): string {
   vertical-align: bottom;
 }
 
+/* The board's tables are `nowrap` on every cell. The role column cannot be: a
+ * role name can be a 46-character identifier
+ * (`marketing-china-market-localization-strategist`), and with `nowrap` that
+ * one cell pushes the two right-hand columns out of a 1440 panel (measured:
+ * table 1 376 px inside a 1 134 px wrapper). The name breaks at its own
+ * hyphens, the pill moves to a second line when it must, and the numbers keep
+ * the global rule - a number never wraps. */
+.agents-productivity__table td.strong {
+  white-space: normal;
+}
+
 .agents-productivity__role {
   color: var(--text);
   font-weight: 600;
@@ -271,13 +293,24 @@ function tasksTextOf(role: AgentRoleView): string {
   white-space: nowrap;
 }
 
-/* The hint is for the narrow layout only, where the wrapper actually scrolls. */
+/* The panel is the container the hint is measured against: the caption belongs
+ * to the wrapper's own overflow, not to a viewport guess - a media query at
+ * 1 079 px left the 1 080-1 137 px band clipping two columns with no hint.
+ * `inline-size` asks the panel's content box, which is the wrapper's own
+ * width. */
+.agents-productivity {
+  container-type: inline-size;
+}
+
 .agents-productivity__hint {
   display: none;
   margin-top: var(--space-2);
 }
 
-@media (max-width: 1079px) {
+/* The table's own width, measured at 900 px: its ten columns need 1 111 px, so
+ * the caption appears once the wrapper is narrower than that and the table
+ * starts to scroll. */
+@container (max-width: 1110px) {
   .agents-productivity__hint {
     display: block;
   }
@@ -350,6 +383,15 @@ function tasksTextOf(role: AgentRoleView): string {
 .agents-profiles__file {
   font-size: var(--type-micro-size);
   overflow-wrap: anywhere;
+}
+
+/* The profile file's own model rides under the path, on its own line: the path
+ * is a long token and a journal-style inline label would break the model
+ * mid-token ("opencode- / go/…"). The section is «Профили и модели», so it
+ * needs no second heading to be read. */
+.agents-profiles__profile-model {
+  display: block;
+  margin-top: 2px;
 }
 
 .agents-profiles__skills {

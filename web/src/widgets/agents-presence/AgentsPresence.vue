@@ -11,8 +11,12 @@
   project · spec/task**, with the age carried by the state words themselves. An
   active session prints «работает · 3 мин»; an idle one prints «простаивает
   11 мин», because a session older than the threshold must stay visible with its
-  age - a vanished row reads as "the agent is gone" (R2.3), and `ageMinutes:
-  null` prints the dash rather than an invented zero.
+  age - a vanished row reads as "the agent is gone" (R2.3). The age always goes
+  through `num`, so `ageMinutes: null` prints the formatter's dash in the
+  minutes' place («простаивает — мин»): the sentence keeps saying what the block
+  said about activity, and only the number it does not have becomes a dash. A
+  sentence that swapped the dash for a claim ("idle") would report a fact about
+  the agent that nobody measured.
 
   Motion: none. This panel is a live list that re-renders on every `agents.
   presence` frame; animating a row that changes once a minute would make reading
@@ -118,16 +122,18 @@ const view = computed(() => presenceViewOf(props.presence));
 const rows = computed<PresenceRowView[]>(() => view.value.rows);
 const threshold = computed<number | null>(() => view.value.thresholdMinutes);
 
-/** The state words: the only place a threshold reaches the page. */
+/**
+ * The state words: the only place a threshold reaches the page.
+ *
+ * Both branches print the age through `num`, whose dash is what an unknown age
+ * gets - no branch may replace the number with a sentence, because that
+ * sentence would claim something the block never measured (R2.1, R6.2).
+ */
 function stateTextOf(row: PresenceRowView): string {
-  if (row.active) {
-    return row.ageMinutes === null
-      ? t("agents.presence.workingNoAge")
-      : t("agents.presence.working", { n: num(row.ageMinutes, 0) });
-  }
-  return row.ageMinutes === null
-    ? t("agents.presence.idleNoAge")
-    : t("agents.presence.idle", { n: num(row.ageMinutes, 0) });
+  const age = num(row.ageMinutes, 0);
+  return row.active
+    ? t("agents.presence.working", { n: age })
+    : t("agents.presence.idle", { n: age });
 }
 
 /** The dotted meta line, one segment per fact, in the design's order. */

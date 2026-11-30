@@ -7,8 +7,10 @@
 //     `\u00a0`, not an ordinary space;
 //   * a subagent is marked and names its parent, and `(catalog)` is printed as
 //     it arrived rather than hidden;
-//   * a row whose age is unknown keeps its place and prints the dash - it is
-//     not dropped, because a vanished row reads as "the agent is gone";
+//   * a row whose age is unknown keeps its place and prints the formatter's
+//     dash in the minutes' place - it is not dropped, because a vanished row
+//     reads as "the agent is gone", and the label never swaps the number for a
+//     sentence that claims a fact nobody measured;
 //   * `liveness` is a separate note beside the label, never the label itself;
 //   * the threshold caption is the payload's number, and the empty, loading
 //     and failed states are three different sentences.
@@ -121,12 +123,42 @@ describe("AgentsPresence: the age boundary", () => {
     expect(row.text()).toContain("reviewer");
   });
 
-  it("keeps a session with an unknown age and prints the dash, never a zero", () => {
+  it("keeps a session with an unknown age and prints the formatter's dash, never a sentence", () => {
     const row = mountPresence().findAll("[data-presence-rows] li")[2]!;
     expect(row.attributes("data-active")).toBe("false");
-    expect(row.text()).toContain("простаивает");
+    // The words still say what the block said (idle); only the number it does
+    // not have becomes the dash, and it is `num`'s own dash.
+    expect(row.find(".agents-presence__state").text()).toBe(`простаивает ${DASH} мин`);
+    expect(num(null, 0)).toBe(DASH);
     expect(row.text()).not.toContain("простаивает 0");
-    expect(row.text()).toContain(DASH);
+    expect(row.text()).not.toContain("возраст неизвестен");
+  });
+
+  it("prints the dash for an active session whose age is unknown", () => {
+    const [row] = mountPresence({
+      presence: {
+        thresholdMinutes: 10,
+        rows: [
+          {
+            agent: "ui-polisher",
+            role: null,
+            runtime: null,
+            models: [],
+            repo: "harness-dashboard",
+            spec: null,
+            taskKey: null,
+            ageMinutes: null,
+            active: true,
+            liveness: null,
+            subagent: false,
+            parentSessionId: null,
+          },
+        ],
+        matrix: [],
+      },
+    }).findAll("[data-presence-rows] li");
+    expect(row!.attributes("data-active")).toBe("true");
+    expect(row!.find(".agents-presence__state").text()).toBe(`работает · ${DASH} мин`);
   });
 });
 

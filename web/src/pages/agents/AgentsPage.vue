@@ -19,6 +19,11 @@
   answering while `summary.agents` does not is a state the page must render,
   not a reason to blank the screen.
 
+  "Has not answered" and "answered with a failure" are two different silences,
+  and the quiet state below is only the first: a failure frame is an answer, so
+  both blocks failing must draw their sections in the failed state rather than
+  leave the page waiting on a socket that has already spoken.
+
   Nothing is fetched and no timer is started here: the socket is the only
   source, `meta.shell` is the shell's own subscription, and `blocks` in
   `index.ts` is the whole declaration of what this route wants.
@@ -103,6 +108,11 @@ function arrived(id: string): boolean {
   return board.has([id]);
 }
 
+/** Whether a block has answered with a failure and still holds nothing. */
+function failed(id: string): boolean {
+  return !arrived(id) && board.blockError(id) !== null;
+}
+
 /**
  * `summary.presence`, but only while its own block has arrived: a sibling's
  * frame must not make this path readable, and an empty block must read as
@@ -124,8 +134,13 @@ const agentsStatus = computed<BlockStatus>(() =>
   blockState(arrived(SUMMARY_BLOCK), board.blockError(SUMMARY_BLOCK)),
 );
 
-/** The quiet state before the first block; a live page waits on the socket. */
-const pending = computed(() => !PAGE_BLOCKS.some((id) => arrived(id)));
+/**
+ * The quiet state before the first answer: no block has arrived and none has
+ * failed. A failure ends it - each section then says which block failed and
+ * with which code (`blockState`), which is exactly what "arrived and failed"
+ * looks like on this page.
+ */
+const pending = computed(() => PAGE_BLOCKS.every((id) => !arrived(id) && !failed(id)));
 </script>
 
 <style scoped>

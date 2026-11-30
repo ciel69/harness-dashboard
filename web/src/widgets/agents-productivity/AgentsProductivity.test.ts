@@ -6,7 +6,8 @@
 //   * a share is printed **beside** its pair, and its numbers go through
 //     `int`/`num` - `12 из 1 200 · 1 %` carries the catalogue's `\u00a0`, so a
 //     raw interpolation would fail this test;
-//   * a zero denominator drops the share instead of inventing one;
+//   * a zero denominator drops the share instead of inventing one, while the
+//     pair itself stays («0 из 0»), so a column keeps one shape;
 //   * a role that never ran keeps its row, prints its measured zeros and the
 //     «не использовалась» mark, and the numbers nobody measured stay dashes;
 //   * `models.profile` and `models.used` sit side by side, and only a real
@@ -126,11 +127,33 @@ describe("AgentsProductivity: shares beside their pairs", () => {
     expect(cell("backend", "gates")).toBe("12 из 40 · 30 %");
   });
 
-  it("drops the share when the denominator is zero instead of inventing one", () => {
+  it("names the gates column after the pair its cell prints", () => {
     mountProductivity();
-    expect(cell("docs", "failed")).toBe("0");
-    expect(cell("docs", "gates")).toBe("0");
-    expect(cell("docs", "failed")).not.toContain("из");
+    const heads = wrapper!.findAll("thead th").map((node) => node.text());
+    expect(heads).toContain("Гейты: одобрено / всего");
+  });
+
+  it("keeps the pair, and drops only the share, when the denominator is zero", () => {
+    mountProductivity();
+    // The pair is the block's two numbers, so it stays: «0 из 0», not a lone
+    // «0» that breaks the column's shape.
+    expect(cell("docs", "failed")).toBe(`0 из ${int(0)}`);
+    expect(cell("docs", "failed")).toBe("0 из 0");
+    expect(cell("docs", "gates")).toBe("0 из 0");
+    // A share over nothing is not a measurement: no percent sign.
+    expect(cell("docs", "failed")).not.toContain("%");
+    expect(cell("docs", "failed")).not.toContain("·");
+  });
+
+  it("prints the dash inside the pair when the total was never measured", () => {
+    mountProductivity({
+      agents: {
+        windowDays: 30,
+        roles: [{ ...AGENTS.roles[0]!, gates: { approved: 12, total: null } }],
+      },
+    });
+    expect(cell("backend", "gates")).toBe(`12 из ${DASH}`);
+    expect(cell("backend", "gates")).not.toContain("%");
   });
 
   it("prints the percentiles, the task pair and the tool errors through the formatter", () => {
@@ -204,10 +227,12 @@ describe("AgentsProductivity: profiles and models", () => {
     expect(docs.attributes("data-mismatch")).toBe("false");
   });
 
-  it("shows profile paths and skills without a disclosure to open", () => {
+  it("shows profile paths, their own models and skills without a disclosure to open", () => {
     mountProductivity();
     const backend = wrapper!.find('.agents-profiles__role[data-role="backend"]');
     expect(backend.text()).toContain("opencode.jsonc:agents.backend");
+    // The profile file's own model is a fact of the file, not only of the role.
+    expect(backend.find("[data-profile-model]").text()).toBe("модель: plusvibe/deepseek-v4.1-flash");
     expect(backend.text()).toContain("скиллы: impeccable, animate");
     // A role without a profile file says so, rather than showing an empty list.
     expect(wrapper!.find('.agents-profiles__role[data-role="docs"]').text()).toContain(
