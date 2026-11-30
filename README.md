@@ -365,8 +365,9 @@ the view shows the command that generates one.
 and one step: **Cost** (`sum by (currency) (increase(...))`, never summing currencies),
 **Tool latency** (p50/p95/p99 by `histogram_quantile`, plus p95 per tool), **Retries** («no data»
 until the counter fires), **TTFT** («the producer does not emit TTFT» and no query at all),
-**Sessions** (by `agent`, `model` or `runtime`) and **Coverage** (a runtime × field heatmap with the
-three cell states). Each view polls every 30 s, pauses on a hidden tab and reacts to the shared
+**Sessions** (by `agent`, `model` or `runtime`) and **Coverage** (the catalogue answer, the one
+runtime cut and the collapsed runtime × field matrix with the four cell states). Each view polls
+every 30 s, pauses on a hidden tab and reacts to the shared
 period. Above them sit the Grafana cards: the `otel-tokens` dashboard and Explore over Prometheus and
 Tempo; there is deliberately no free-form PromQL box, because that would be a second, worse Explore.
 Series names come only from `ops/otel/series-map.json`, checked by `scripts/otel-series-probe.py`.
