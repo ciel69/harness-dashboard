@@ -178,7 +178,7 @@ from `web/src/pages/*/index.ts` at build time, so the list below is the router's
 | Tasks | `#/tasks/<key>` | the ledger table, filters and the task panel |
 | Money | `#/money` | the bill by day or week, the three role cards, cost per spec |
 | Projects | `#/projects/<repo>` | the project index, a page per project, specs on disk |
-| Agents | `#/agents` | the OTel "Sessions" view and the Grafana links block |
+| Agents | `#/agents` | who works now, role productivity, declared vs last-run models, the agent × project map |
 | Rules | `#/rules` | the rule registry and the newest review's decisions |
 | Evals | `#/evals` | the eval matrix, the regression check panel, Orca fixture spaces |
 | Review | `#/review` | the newest review report |
