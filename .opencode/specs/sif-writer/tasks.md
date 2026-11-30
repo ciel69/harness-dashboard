@@ -10,7 +10,7 @@ _Tests: mvp
 
 ## Tasks
 
-- [~] 1. Вердикт `converge` переживает вызов: строка в `harness-role-calls.jsonl` и свидетельство в репозитории
+- [x] 1. Вердикт `converge` переживает вызов: строка в `harness-role-calls.jsonl` и свидетельство в репозитории
   - Файлы: `C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1` — **вне репозитория** (правится через рабочую копию, R5); в репозитории правится `docs/harness-improvement.md` и создаётся `docs/role-calls-converge.md`.
   - Шаг 1. Резервная копия **до всего остального**: `Copy-Item` живого `orca-orch.ps1` в `orca-orch.ps1.<yyyyMMdd-HHmmss>.bak` рядом с ним; путь и SHA-256 (`Get-FileHash -Algorithm SHA256`) записать для отчёта (R5.1).
   - Шаг 2. Рабочая копия: `Copy-Item` живого файла в `orca-orch.ps1.new` и править **только её**. Живой файл на запись не открывается никогда: полузаписанный оркестратор останавливает все диспатчи машины (R5.2, D-5).
