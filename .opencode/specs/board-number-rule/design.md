@@ -24,10 +24,10 @@
 | рубли в ячейке таблицы, без единицы | `moneyCell` | те же цифры | `U+00A0` |
 | рубли детальной панели, 4 знака | `moneyExact` | 4 знака, единица | `U+00A0` |
 | дробное измерение (минуты, проценты, латентность) | `num(v, digits)` | фиксированные знаки, запятая | `U+00A0` |
-| замороженный побайтный вывод (5 существующих мест) | `exactNum` | целое, группировка | `U+2009` |
+| замороженный побайтный вывод — **одно** место: `MoneyPage.vue:1061` | `exactNum` | целое, группировка | `U+2009` |
 | отсутствующее значение | `DASH` | `—` | — |
 
-`exactNum` вынесен в отдельную строку намеренно: он единственный из семи с другим разделителем (`U+2009`), потому что его вывод заморожен (`format.ts:59-62`), и новый код его не берёт — иначе в одном ответе окажутся два разделителя разрядов.
+`exactNum` вынесен в отдельную строку намеренно: он единственный из семи с другим разделителем (`U+2009`, `SEPARATOR` на `format.ts:63`), потому что его вывод заморожен, и **место у него одно** — `tokensTitle` денежной страницы, который `.opencode/specs/redesign-money/tasks.md:78` запрещает менять. Новых вызовов `exactNum` спека не заводит; остальные его вхождения — определение (`format.ts:206`), реэкспорт (`shared/lib/index.ts:15`) и два теста (`format.test.ts:107,194`).
 
 **D-2. «Уже отформатировано» — это про строку, собранную во фронтенде.** Правило из прежней редакции («строка, пришедшая из блока, уже отформатирована её строителем `harness/views/**`») было ложным: в `harness/views/**` форматтера чисел нет ни одного, а `_number` (`views/agents.py:373-377`) отдаёт `float` как есть. Уже отформатированные строки рождаются во фронтенде — `OtelSessions.vue:193-196`, `RulesPage.vue:237` — и опознаются по имени (`*Text`, `*Label`, `*Line`, `*Unit`, `*Title`, `*Caption`). Правило в старой редакции разрешило бы не форматировать любую строку, пришедшую с сервера, то есть ровно тот дефект, ради которого спека написана.
 
@@ -35,7 +35,7 @@
 
 **D-4. Поиск — наводка, и шаблон не может быть критерием.** Шаблон `\{\{\s*[A-Za-z_.]*(value|count|total|minutes|rub|credits|p50|p90)[A-Za-z_.]*\s*\}\}` находит и корректные строки (`{{ totalText }}` в `OtelRetries.vue:38`, `{{ valueLabel }}` в `OtelToolLatency.vue:88`, `{{ countLine }}` в `RulesPage.vue:36`, `{{ rubUnit }}` в `MoneyPage.vue:71`), поэтому «ноль совпадений» недостижим, а «догнать до нуля» означало бы переименовать правильно работающий код. Поиск используется, чтобы **построить** таблицу, а приёмка — таблица и тесты.
 
-**D-5. Подсказка и ось форматируются в модели.** `echarts`-опция принимает готовые строки; форматирование в шаблоне там невозможно, поэтому точки подсказок и осей живут в `model/*.ts` соответствующих виджетов и попадают в перечень наравне с разметкой.
+**D-5. Подсказка и ось форматируются там, где рождается опция.** `echarts`-опция принимает готовые строки, поэтому точка — это место сборки опции: `model/*.ts`, если каталог есть (`otel-tool-latency/model/to-option.ts:178` — образец), и сам `.vue`, если опция собирается в нём (`otel-ttft/OtelTtft.vue:175-213`; каталога `model/` там нет, и создавать его не нужно). Денежная ось `otel-cost/model/to-option.ts:221-225` сегодня без `formatter` — она в перечне как отдельная точка.
 
 **D-6. Режим и тесты.** `Mode: stabilize`, `_Tests: mvp`: тест на каждую затронутую страницу и виджет утверждает строку форматтера с его разделителем, поэтому фикстура не может заморозить негруппированное число.
 
@@ -58,22 +58,32 @@ web/src/pages/rules/RulesPage.{vue,test.ts}
 web/src/pages/session/SessionPage.{vue,test.ts}
 ```
 
-Виджеты (`.vue` + `.test.ts`, плюс модели опций, где живут оси и подсказки):
+Виджеты (`.vue` + `.test.ts`, плюс каждая модель опций и её тест — там живут оси и подсказки):
 
 ```
 web/src/widgets/overview-charts/{SpendChart,EfficiencyTrend,MergedFixChart,ViolationsChart,ActivityHeatmap}.vue
-web/src/widgets/overview-charts/model/{spend,efficiency-trend,merged-fix,violations,activity}.{ts,test.ts}
+web/src/widgets/overview-charts/model/{spend,efficiency-trend,merged-fix,violations,activity}.ts
+web/src/widgets/overview-charts/model/{spend,efficiency-trend,merged-fix,violations,activity}.test.ts
 web/src/widgets/money-charts/{CostChart,ProjectChart}.vue
-web/src/widgets/money-charts/model/{cost,project}.{ts,test.ts}
+web/src/widgets/money-charts/model/{cost,project}.ts
+web/src/widgets/money-charts/model/{cost,project}.test.ts
 web/src/widgets/otel-sessions/OtelSessions.{vue,test.ts}
+web/src/widgets/otel-sessions/model/totals.ts
 web/src/widgets/otel-tokens/OtelTokens.{vue,test.ts}
+web/src/widgets/otel-tokens/model/rows.ts
 web/src/widgets/otel-tool-latency/OtelToolLatency.{vue,test.ts}
+web/src/widgets/otel-tool-latency/model/{to-option,to-ranking,window-value}.ts
 web/src/widgets/otel-ttft/OtelTtft.{vue,test.ts}
 web/src/widgets/otel-retries/OtelRetries.{vue,test.ts}
 web/src/widgets/otel-cost/OtelCost.{vue,test.ts}
+web/src/widgets/otel-cost/model/to-option.ts
 web/src/widgets/otel-session-list/OtelSessionList.{vue,test.ts}
+web/src/widgets/otel-session-list/model/rows.ts
 web/src/widgets/task-panel/TaskPanel.{vue,test.ts}
+web/src/widgets/task-panel/model/scroll-lock.ts
 ```
+
+Про `otel-cost/model/to-option.ts` отдельно: это и есть сегодняшняя сырая денежная ось — `yAxis` типа `value` без `formatter` (`:221-225`), то есть `0.0045` с точкой и без группировки. Образец, как надо, уже рядом: `otel-tool-latency/model/to-option.ts:178` (`int(value)` + единица). Про `otel-ttft`: каталога `model/` там нет, опция собирается внутри `OtelTtft.vue:175-213`, поэтому её ось форматируется в компоненте.
 
 Документация: `docs/frontend.md` (раздел 4).
 
@@ -107,8 +117,9 @@ web/src/widgets/task-panel/TaskPanel.{vue,test.ts}
 | Ситуация | Поведение |
 |---|---|
 | значение `null`/`undefined` | `DASH`, не `0`, не `undefined`, не пустая строка |
+| **измеренный** `0` | печатается `0`: отсутствие данных и ноль — разные утверждения (`docs/frontend.md:97-98`) |
 | значение пришло строкой-строителем (`*Text` и т.п.) | печатается как есть; повторное форматирование запрещено (D-2) |
-| значение пришло строкой без признака строителя | разбирается как число форматтером рода; если не разбирается — `DASH` и строка в отчёт |
+| значение пришло строкой без признака строителя и не разбирается в число | печатается **как есть** и называется в отчёте: реальное значение не подменяется прочерком. `DASH` остаётся для `null`/`undefined`/`NaN` |
 | род величины не выводится из метки | `int` как безопасный счётчик, решение записывается в отчёт и в таблицу |
 | обход нашёл точку в файле вне перечня | вопрос кондуктору; файл не правится (R1.3) |
 | `moneyCell` заменён на `compactNum` при правке | REQUEST CHANGES: это другое число на экране (R2.3) |
@@ -120,7 +131,8 @@ web/src/widgets/task-panel/TaskPanel.{vue,test.ts}
 | каждая затронутая страница печатает строки форматтера своей величины | тест этой страницы (по одному на страницу) |
 | каждый затронутый виджет — то же, включая подсказку и ось | тест этого виджета и его модели опций |
 | рубли печатаются денежной тройкой, а не `compactNum` | тест денежной страницы и `money-charts` |
-| прочерк вместо отсутствующего значения | тест страницы, где есть пропуск |
+| прочерк вместо отсутствующего значения и `0` как `0` | тест страницы, где есть и пропуск, и измеренный ноль |
+| неразбираемая строка печатается как есть | тест точки, где значение приходит строкой без признака строителя |
 | таблица точек сходится с кодом | отчёт задачи + этот раздел |
 | сборка | `npm test`, `npm run typecheck`, `npm run check:fsd`, `npm run build` |
 
