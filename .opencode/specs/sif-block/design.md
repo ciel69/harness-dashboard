@@ -65,9 +65,9 @@ orca-orch.json ──► reads["repos"]
       "wave": { "id": 0, "numbers": ["1"] },      // null: граф не разобран / волн не осталось / номер в двух волнах
       "stages": [
         { "id": "written",  "state": "proven",  "gaps": null },
-        { "id": "gate",     "state": "missing", "gaps": null },   // gaps = вердикт есть, он не одобряет
+        { "id": "gate",     "state": "missing", "gaps": null },   // state gaps = вердикт есть, не одобряет; поле gaps всегда null
         { "id": "waves",    "state": "proven",  "gaps": null },
-        { "id": "converge", "state": "missing", "gaps": null }    // gaps = N из «GAPS N», 0 при CONVERGED
+        { "id": "converge", "state": "missing", "gaps": null }    // поле gaps: N из «GAPS N», 0 при CONVERGED, null у missing
       ],
       "verdicts": { "gate": null, "converge": null },  // текст вердикта, если он был
       "worker": { "agent": "backend", "role": "backend", "runtime": "opencode",
@@ -85,9 +85,9 @@ orca-orch.json ──► reads["repos"]
 } } }
 ```
 
-`stages[].state`: `proven` — доказательство есть; `missing` — доказательства нет и оно не появится задним числом; `gaps` — запись есть, но она говорит не «пройдено». Три состояния, а не два: «не одобрено» и «неизвестно» — разные вещи.
+`stages[].state`: `proven` — доказательство есть; `missing` — доказательства нет и оно не появится задним числом; `gaps` — запись есть, но она говорит не «пройдено». Три состояния, а не два: «не одобрено» и «неизвестно» — разные вещи. Имя `gaps` используется дважды, и это разные вещи: **состояние** `gaps` бывает у `gate` и `converge` («запись есть, не одобряет»), а **поле** `stages[].gaps` — число, и оно принадлежит только `converge` (`0` при `CONVERGED`, `n` при `GAPS n`, `null` при `missing`); у `written`, `gate` и `waves` поле всегда `null`, потому что счёта у них нет. Неодобрение гейта читается по `state` и `verdicts.gate`, а не по числу.
 
-`lastEventAt` — максимум из `dispatches.started_at` этой спеки, `spec_items.updated_at`, `tasks.closed_at`/`merged_at` и `mtime` из `specsOnDisk`; ни одного другого источника. Членство в `cards` решает сам блок по `openRequired > 0` или `inProgress > 0`; второго решения о том, «идёт ли спека», в вебе нет.
+`lastEventAt` — максимум из `dispatches.started_at` этой спеки, `spec_items.updated_at`, `tasks.closed_at`/`merged_at` и `mtime` из `specsOnDisk`; ни одного другого источника. Членство в `cards` решает сам блок по `openRequired > 0` или `inProgress > 0`; второго решения о том, «идёт ли спека», в вебе нет. Членство в `closedLast24h` — обратное тому же определению (`openRequired == 0` **и** `inProgress == 0`) плюс окно 24 часа по `closedAt`: журнальная метка сама по себе закрытия не доказывает, потому что `spec_items.updated_at` двигается и на `[~]`.
 
 ### Где что лежит
 
@@ -122,8 +122,9 @@ tests/fixtures/stamp_fixture.py          если понадобится при�
 | строка `running` с заполненным `finished_at`, возраст > 6 ч | `stuck` считает её, `worker` — нет (D-2); карточка показывает зависание, а не «идёт» |
 | строка `status: "active"` (фантом прежнего писателя) | ни живой, ни зависший: `worker: null`, `stuck` её не считает — `_stuck` требует `running` |
 | спека закрыта, журнальных меток нет | `closedAt: null`, в `closedLast24h` не попадает; дата не выдумывается (R1.4) |
-| спека закрыта, записи converge нет | в `cards` её нет; она в `closedLast24h` с `converged: false` |
-| открыты только необязательные пункты (`openRequired == 0`) | в карточки не попадает (R1.2), счётчики `open`/`optional` видны рядом в `closedLast24h`-логике не участвуют |
+| спека закрыта, записи converge нет | в `cards` её нет; она в `closedLast24h` с `converged: false` — при условии, что работы не осталось (R1.4) |
+| открыты только необязательные пункты (`openRequired == 0`, `inProgress == 0`) | в карточки не попадает (R1.2), счётчики `open`/`optional` видны рядом; в `closedLast24h` — только при журнальной метке внутри 24 часов (R1.4) |
+| работа идёт (`inProgress > 0`), но `spec_items.updated_at` свежая — маркер поставил `[~]` | в `closedLast24h` **не** попадает: метка двигается любой сменой маркера, а закрытие — это `openRequired == 0` **и** `inProgress == 0` (R1.4) |
 | `specsOnDisk` пуст | блок отдаёт пустую коллекцию, страница показывает существующее пустое состояние |
 
 ## Testing strategy
