@@ -43,9 +43,7 @@ export {
 export {
   cellState,
   coverageCell,
-  cutRows,
   isOutsideCatalog,
   isUnlabeled,
   isUnavailableError,
 } from "./model/coverage";
-export type { CoverageCutRow } from "./model/coverage";

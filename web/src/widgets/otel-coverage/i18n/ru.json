@@ -25,10 +25,6 @@
   "obs.coverage.unlabeled": "без метки",
   "obs.coverage.outsideCatalog": "вне каталога",
   "obs.coverage.outsideCatalogTitle": "{runtime} пришёл из данных; в каталоге этого рантайма нет",
-  "obs.coverage.cutRuntime": "рантайм",
-  "obs.coverage.cutCalls": "вызовов",
-  "obs.coverage.cutEmpty": "стек не отдал ни одной серии по {label}",
   "obs.coverage.matrixSummary": "все клетки: рантайм × поле",
-  "obs.coverage.caption": "{at} · окно к разрезу не применяется",
   "obs.coverage.dataNoCount": "данные"
 }

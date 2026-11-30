@@ -2,29 +2,36 @@
   «Покрытие» (otel-coverage): what of the metric catalog can be split by
   runtime at all (R7.5, R8.6).
 
-  **Three surfaces, in the order of their importance.** First the answer, built
+  **Two surfaces, in the order of their importance.** First the answer, built
   from the catalog and not from the stack: how many fields the panel carries,
   how many split by runtime, how many do not, and how many the OTel producer
-  does not carry (`coverageAnswerOf`). Then the one cut the data really gives -
-  the span calls per runtime label, with the group that carries no label value
-  shown last instead of lost. Then the matrix, folded into `<details>`: all
-  runtime × field cells stay, but the panel no longer opens with a wall of
-  hatching.
+  does not carry (`coverageAnswerOf`). Then the matrix, open: all runtime ×
+  field cells, no detail to unfold. The cut that repeated one of its columns is
+  gone, and the caption that explained a surface nobody reads any more went
+  with it.
 
   **A cell is a mark, not a sentence.** `data` is a filled accent cell whose
-  strength scales with the group's value, with the value inside when the cell is
-  wide enough for it; `no-data` is a hollow hairline box - the cell exists and is
-  quiet; `not-attributable` is a diagonal hatch, because the field is not split
-  by runtime at all; `unavailable` (a field whose answer was refused while the
-  others landed) is a dashed negative outline. Shape carries the distinction, so
-  grayscale, forced colours and a colour-blind reader keep all four apart
-  (R7.5). The sentence is not lost: it is each cell's `title` and its accessible
-  name, and it is written out once per state in the legend under the matrix.
+  strength scales with the group's value, with the value inside as a formatted
+  count; it is the one state that prints a number, and a group that measured
+  zero prints `0` - zero is a value, not a hole. `no-data` is a hollow hairline
+  box - the cell exists and is quiet; `not-attributable` is a diagonal hatch,
+  because the field is not split by runtime at all; `unavailable` (a field whose
+  answer was refused while the others landed) is a dashed negative outline.
+  Shape carries the distinction, so grayscale, forced colours and a colour-blind
+  reader keep all four apart (R7.5). The sentence is not lost: it is each cell's
+  `title` and its accessible name, and it is written out once per state in the
+  legend under the matrix.
+
+  **One string per number.** The cell prints its value in three places - the
+  visible count, its `title` and its accessible name - and all three take the
+  same `int` string the model produced (R1.7). A cell that said «52 543» on
+  screen and «данные (52543)» in its tooltip would be two answers about one
+  figure.
 
   **When the stack cannot answer, the panel says so once.** The answer above it
-  is computed from the catalog and stays; the cut and the matrix are replaced by
-  one sentence - a dead stack is one fact about the panel, not 42 cells
-  repeating it.
+  is computed from the catalog and stays; the matrix is replaced by one
+  sentence - a dead stack is one fact about the panel, not 42 cells repeating
+  it.
 
   Data: one instant `otelQuery` per field the catalog can split by runtime
   (`coverageQueries`; a field without a runtime label is never asked - its
@@ -94,52 +101,10 @@
     </EmptyState>
 
     <template v-else>
-      <!-- The cut: one row per group the answer carried, nothing for a runtime
-           the stack stayed silent about. -->
-      <div v-if="cutField !== null" class="otel-coverage__cut" data-coverage-cut>
-        <p v-if="cutRefused" class="otel-coverage__cut-note">
-          {{ t("obs.coverage.unavailable") }}
-        </p>
-        <p v-else-if="cut.length === 0" class="otel-coverage__cut-note">
-          {{ t("obs.coverage.cutEmpty", { label: answer.runtimeLabelsText }) }}
-        </p>
-        <table v-else class="otel-coverage__cut-table">
-          <thead>
-            <tr>
-              <th scope="col">{{ t("obs.coverage.cutRuntime") }}</th>
-              <th scope="col" class="otel-coverage__value">{{ t("obs.coverage.cutCalls") }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="row in cut"
-              :key="row.runtime"
-              :data-cut-unlabeled="row.unlabeled ? '' : undefined"
-              :data-cut-outside="row.outsideCatalog ? '' : undefined"
-            >
-              <th
-                scope="row"
-                :title="
-                  row.outsideCatalog
-                    ? t('obs.coverage.outsideCatalogTitle', { runtime: row.runtime })
-                    : undefined
-                "
-              >
-                <template v-if="row.unlabeled">{{ t("obs.coverage.unlabeled") }}</template>
-                <template v-else>{{ row.runtime }}</template>{{ " " }}<span
-                  v-if="row.outsideCatalog"
-                  class="otel-coverage__outside"
-                  >{{ t("obs.coverage.outsideCatalog") }}</span
-                >
-              </th>
-              <td class="otel-coverage__value">{{ row.value }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <details class="otel-coverage__matrix" data-coverage-matrix>
-        <summary class="otel-coverage__summary">{{ t("obs.coverage.matrixSummary") }}</summary>
+      <!-- The matrix: the panel's one surface of numbers, open. A reader who
+           came to see the cells no longer opens a detail first (R1.4). -->
+      <section class="otel-coverage__matrix" data-coverage-matrix>
+        <h4 class="otel-coverage__matrix-title">{{ t("obs.coverage.matrixSummary") }}</h4>
 
         <div class="otel-coverage__scroll">
           <table class="otel-coverage__grid" :aria-label="t('obs.coverage.title')">
@@ -195,10 +160,10 @@
                     aria-hidden="true"
                   >
                     <span
-                      v-if="cell.mark === 'data' && (cell.value ?? 0) > 0"
+                      v-if="cell.count !== null"
                       class="otel-coverage__count"
                     >
-                      {{ cell.value }}
+                      {{ cell.count }}
                     </span>
                   </span>
                   <!-- The sentence a cell no longer prints: its accessible name,
@@ -225,15 +190,7 @@
             <span class="otel-coverage__legend-text">{{ entry.text }}</span>
           </li>
         </ul>
-      </details>
-
-      <p
-        v-if="cutField !== null && !cutRefused"
-        class="otel-coverage__caption"
-        data-coverage-caption
-      >
-        {{ caption }}
-      </p>
+      </section>
     </template>
   </section>
 </template>
@@ -242,12 +199,12 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type { Ref } from "vue";
 
-import { coverageQueries, cutRows, entryOf, isOutsideCatalog, seriesMap } from "@/entities/otel";
+import { coverageQueries, entryOf, isOutsideCatalog, seriesMap } from "@/entities/otel";
 import type { SeriesKey } from "@/entities/otel";
 import { otelQuery } from "@/shared/api";
-import type { OtelQueryResult, Range } from "@/shared/api";
+import type { Range } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { localClock, usePolling } from "@/shared/lib";
+import { usePolling } from "@/shared/lib";
 import { EmptyState } from "@/shared/ui/empty";
 
 import { coverageAnswerOf } from "./model/answer";
@@ -268,17 +225,14 @@ const props = defineProps<OtelCoverageProps>();
 
 /**
  * The panel's own state. A dead refresh is a state of the panel, not of a cell:
- * `unavailable` replaces the cut and the matrix with one sentence (see the
- * header comment). The answer block is not affected - it is catalog data.
+ * `unavailable` replaces the matrix with one sentence (see the header comment).
+ * The answer block is not affected - it is catalog data.
  */
 type Phase = "loading" | "ready" | "unavailable";
 const phase = ref<Phase>("loading");
 
 /** One answer per field, keyed by `SeriesKey`; `null` until the first refresh. */
 const answers = ref<CoverageAnswers | null>(null);
-
-/** When the panel accepted its last answer, for the cut's caption (R6.4). */
-const receivedAt = ref<number | null>(null);
 
 /** The columns, in catalog order - the table's head and every row's cells. */
 const fields = fieldsOf(seriesMap);
@@ -305,32 +259,6 @@ function labelsTitleOf(field: SeriesKey): string | undefined {
     label: answer.value.runtimeLabelsText,
   });
 }
-
-/** The cut speaks for the one field the catalog can split; nobody else answers. */
-const cutField = computed<SeriesKey | null>(() => answer.value.attributable[0] ?? null);
-
-/** That field's answer, or `null` while nothing came back. */
-const cutAnswer = computed<OtelQueryResult | null>(() =>
-  cutField.value === null ? null : (answers.value?.[cutField.value] ?? null),
-);
-
-/** A refused field is a phrase about the stack, never the empty-answer one. */
-const cutRefused = computed(() => cutAnswer.value?.status === "error");
-
-/** The cut rows: the groups the answer carried, the unlabeled group last. */
-const cut = computed(() =>
-  cutField.value === null
-    ? []
-    : cutRows(entryOf(seriesMap, cutField.value), cutAnswer.value, seriesMap.runtimes ?? []),
-);
-
-/** The moment the panel accepted the answer, printed in local clock time. */
-const caption = computed(() => {
-  if (receivedAt.value === null) return "";
-  return t("obs.coverage.caption", {
-    at: localClock(new Date(receivedAt.value).toISOString()),
-  });
-});
 
 /** The cells with their marks and sentences; empty until the first answer. */
 const grid = computed<CoverageGridCell[]>(() => {
@@ -380,7 +308,6 @@ async function refresh(): Promise<void> {
       }),
     );
     for (const [field, answer] of settled) next[field] = answer;
-    receivedAt.value = Date.now();
     answers.value = next;
     phase.value = "ready";
   } catch {
@@ -480,63 +407,6 @@ onBeforeUnmount(() => polling.stop());
   }
 }
 
-/* The cut: the one number surface of the panel. */
-.otel-coverage__cut {
-  margin: 0 0 var(--space-3);
-}
-
-.otel-coverage__cut-table {
-  width: auto;
-  min-width: 220px;
-  border-spacing: 0;
-  font-size: var(--type-micro-size);
-}
-
-/* The cut is two lines long and never scrolls, so its head must not pin itself
-   under the application bar the way the shell's tables do. */
-.otel-coverage__cut-table thead th {
-  position: static;
-  top: auto;
-  background: none;
-  box-shadow: none;
-  padding: 0 var(--space-3) var(--space-1) 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.otel-coverage__cut-table tbody th {
-  padding: 3px var(--space-3) 3px 0;
-  border-bottom: 1px solid var(--line-soft);
-  font-family: var(--mono);
-  font-size: var(--type-micro-size);
-  font-weight: 400;
-  color: var(--muted);
-  text-align: left;
-  white-space: nowrap;
-}
-
-.otel-coverage__cut-table tbody td {
-  padding: 3px 0;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.otel-coverage__cut-table tbody tr:last-child th,
-.otel-coverage__cut-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.otel-coverage__value {
-  text-align: right;
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-}
-
-.otel-coverage__cut-note {
-  margin: 0;
-  font-size: var(--type-micro-size);
-  color: var(--dim);
-}
-
 /* «Вне каталога» is a caution, not a fault: the data is real, the dictionary
    simply does not declare it (D-4). */
 .otel-coverage__outside {
@@ -547,27 +417,20 @@ onBeforeUnmount(() => polling.stop());
   color: var(--caution);
 }
 
-/* The matrix is a detail: folded by default, opened by the reader (R5.2). */
+/* The matrix: the panel's one surface of numbers, open - a reader who came to
+   see the cells no longer opens a detail first (R1.4). */
 .otel-coverage__matrix {
   margin: 0;
 }
 
-.otel-coverage__summary {
+/* The section's title, at the panel's own micro step: it names the board and
+   stays quieter than the panel's h3, because it is a label, not a headline. */
+.otel-coverage__matrix-title {
+  margin: 0;
   font-size: var(--type-micro-size);
+  font-weight: 400;
   letter-spacing: 0.03em;
   color: var(--muted);
-  cursor: pointer;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .otel-coverage__summary:hover {
-    color: var(--text);
-  }
-}
-
-.otel-coverage__summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 /* The table is wider than a phone: the matrix scrolls inside its own box
@@ -667,9 +530,6 @@ onBeforeUnmount(() => polling.stop());
   height: 26px;
   border: 1px solid transparent;
   border-radius: var(--r-xs);
-  /* The count inside must disappear on a cell too narrow for it: a number that
-     does not fit is worse than no number. */
-  container-type: inline-size;
   transition:
     background-color var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out);
@@ -683,17 +543,15 @@ onBeforeUnmount(() => polling.stop());
   border-color: color-mix(in srgb, var(--accent) 85%, transparent);
 }
 
+/* The count is always visible: it is the one number the matrix carries, and a
+   number that vanished on a narrow cell was a property of the cut, not of the
+   matrix (R1.6b: visible at 390 px). The cell's `min-width` keeps the table's
+   columns where they were at 1440. */
 .otel-coverage__count {
-  display: none;
   font: 600 10px / 1 var(--mono);
   font-variant-numeric: tabular-nums;
   color: var(--bg);
-}
-
-@container (min-width: 18px) {
-  .otel-coverage__count {
-    display: block;
-  }
+  white-space: nowrap;
 }
 
 /* `no-data`: the cell exists and is quiet - a hairline box with the faintest
@@ -763,15 +621,6 @@ onBeforeUnmount(() => polling.stop());
   width: 22px;
   height: 14px;
   flex: 0 0 auto;
-  container-type: normal;
-}
-
-/* The caption names the instant of the answer and denies the window: it is the
-   last line of the panel because it is the least urgent fact on it (R6.4). */
-.otel-coverage__caption {
-  margin: var(--space-3) 0 0;
-  font-size: var(--type-micro-size);
-  color: var(--dim);
 }
 
 @media (prefers-reduced-motion: reduce) {

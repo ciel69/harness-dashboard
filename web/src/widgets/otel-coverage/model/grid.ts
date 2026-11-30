@@ -1,12 +1,14 @@
 // Builds the coverage matrix: one mark per runtime × field (R7.5, R8.6).
 //
 // The module is pure: the catalog, the answers and the current locale go in; a
-// grid of cells - each with its mark kind, its fill strength and its sentence -
-// and the legend's entries come out. Three invariants are enforced here:
+// grid of cells - each with its mark kind, its fill strength, its formatted
+// count and its sentence - and the legend's entries come out. Three invariants
+// are enforced here:
 //
 //   1. A cell that is not `data` carries no number at all - not a zero, not a
 //      dash, not a placeholder - so a missing measurement can never be read as
-//      one (R7.1).
+//      one (R7.1). A `data` cell whose group measured zero is the exception
+//      that proves it: zero is a measurement, and it prints as `0` (R1.6a).
 //   2. Every cell carries the localized sentence of its state, and the matrix
 //      never prints it: the sentence is the cell's `title` and its accessible
 //      name, and it is written out once per state in the legend. Printing it in
@@ -19,6 +21,10 @@
 //      `not-attributable`, a dashed outline for `unavailable`. Grayscale, a
 //      colour-blind reader and forced-colours mode all keep them apart.
 //
+// One number, one string: `count` and the `{count}` inside `text` are the same
+// `int` output, so the visible count, the cell's `title` and its accessible
+// name cannot disagree about one figure (R1.7).
+//
 // The matrix has one surface. The ECharts heatmap this widget used to draw above
 // the table is gone: it could only paint a point where an answer had series
 // (invariant 1 forbids a point for the other two states), so it showed one of
@@ -29,6 +35,7 @@ import type { CoverageCell, CoverageCellState, SeriesKey, SeriesMap } from "@/en
 import { coverageCell, entryOf, isUnlabeled, seriesKeys } from "@/entities/otel";
 import type { OtelQueryResult } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { int } from "@/shared/lib";
 
 /** Answers keyed by field (`SeriesKey`); `null` = not asked. */
 export type CoverageAnswers = Partial<Record<SeriesKey, OtelQueryResult | null>>;
@@ -40,12 +47,18 @@ export type CoverageAnswers = Partial<Record<SeriesKey, OtelQueryResult | null>>
  */
 export type CoverageMark = CoverageCellState;
 
-/** One cell of the grid, decorated for reading: indexes, mark, strength, sentence. */
+/** One cell of the grid, decorated for reading: indexes, mark, strength, count, sentence. */
 export interface CoverageGridCell extends CoverageCell {
   rowIndex: number;
   colIndex: number;
   /** What the cell paints - and the only thing that decides its shape. */
   mark: CoverageMark;
+  /**
+   * The group's value in the board's shared formatter (`int`), or `null` where
+   * the cell carries no number. The visible count prints this string, and
+   * `text` is built around the very same one.
+   */
+  count: string | null;
   /** The localized sentence: the cell's `title` and its accessible name. */
   text: string;
   /**
@@ -94,17 +107,29 @@ export function fieldsOf(map: SeriesMap): SeriesKey[] {
   return usable.filter((key) => map.series?.[key]?.state !== "absent-by-design");
 }
 
+/**
+ * The measured value of one cell through the board's formatter (`int`), or
+ * `null` when the cell carries no number.
+ *
+ * A `data` cell whose group summed to `0` returns `"0"`, not `null`: the stack
+ * measured nothing, and that nothing is the answer (R1.6a). Only a genuinely
+ * missing value - a `data` cell with no value at all - reads as no number.
+ */
+export function cellCount(cell: CoverageCell): string | null {
+  if (cell.state !== "data" || cell.value === null || cell.value === undefined) return null;
+  return int(cell.value);
+}
+
 /** The localized sentence one cell reads, by its state and nothing else. */
 export function cellText(cell: CoverageCell): string {
   switch (cell.state) {
     case "data": {
-      // The matrix is the surface of state, the cut is the surface of numbers
-      // (R2.6, R4.4): a group that measured zero prints «данные», because
-      // «данные (0)» would print the zero matrix cells never print.
-      const value = cell.value ?? 0;
-      return value > 0
-        ? t("obs.coverage.data", { count: value })
-        : t("obs.coverage.dataNoCount");
+      // One string, two places: the sentence carries the same `int` output the
+      // visible count prints (R1.7), so «данные (52 543)» and «52 543» can
+      // never disagree. A `data` cell with no value at all says «данные» -
+      // the count is absent, not zero.
+      const count = cellCount(cell);
+      return count === null ? t("obs.coverage.dataNoCount") : t("obs.coverage.data", { count });
     }
     case "no-data":
       return t("obs.coverage.noData");
@@ -122,8 +147,8 @@ export function cellText(cell: CoverageCell): string {
  * The order is the answer's: runtimes with data go first, by descending total
  * (ties by label, `localeCompare`), then the declared runtimes the stack did
  * not answer in catalog order, and the unlabeled group last. "Such a group
- * exists" is settled by `isUnlabeled` from the barrel, the same predicate
- * `cutRows` groups by - the two cuts never drift apart in composition.
+ * exists" is settled by `isUnlabeled` from the barrel, the same predicate the
+ * `data` cell uses - row composition and cell reading never drift apart.
  */
 export function rowsOf(map: SeriesMap, answers: CoverageAnswers): string[] {
   const totals = new Map<string, number>();
@@ -185,6 +210,7 @@ export function buildCoverageGrid(map: SeriesMap, answers: CoverageAnswers): Cov
         rowIndex,
         colIndex,
         mark: cell.state,
+        count: cellCount(cell),
         text: cellText(cell),
         strength: cell.state === "data" ? strengthOf(cell.value ?? 0) : 0,
       });

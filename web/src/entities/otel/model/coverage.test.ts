@@ -1,7 +1,6 @@
 // `cellState` is the one place "no data" is kept apart from "not attributable"
-// and "unavailable" (R7.5). `cutRows` is the one place a runtime group's value
-// is computed. Each test pins one rule and the answer that must not be read as
-// another.
+// and "unavailable" (R7.5). Each test pins one rule and the answer that must
+// not be read as another.
 
 import { describe, expect, it } from "vitest";
 
@@ -9,7 +8,7 @@ import type { OtelQueryResult } from "@/shared/api";
 
 // The barrel, not the module: both predicates are part of the slice's public
 // contract, and importing them here proves the export line (R2.3).
-import { cellState, coverageCell, cutRows, isOutsideCatalog, isUnlabeled } from "@/entities/otel";
+import { cellState, coverageCell, isOutsideCatalog, isUnlabeled } from "@/entities/otel";
 import type { SeriesEntry } from "./types";
 
 /** A series that splits by runtime. */
@@ -143,51 +142,5 @@ describe("isOutsideCatalog", () => {
   it("is false for a declared value and for the empty group", () => {
     expect(isOutsideCatalog("opencode", DECLARED)).toBe(false);
     expect(isOutsideCatalog("", DECLARED)).toBe(false);
-  });
-});
-
-describe("cutRows", () => {
-  it("sums the series of one group and never counts them", () => {
-    const rows = cutRows(attributable, answer([["opencode", "1"], ["opencode", "2"]]), DECLARED);
-    expect(rows).toEqual([
-      { runtime: "opencode", value: 3, unlabeled: false, outsideCatalog: false },
-    ]);
-  });
-
-  it("orders by descending value, the unlabeled group last whatever its value", () => {
-    const rows = cutRows(
-      attributable,
-      answer([["opencode", "781"], ["hermes", "41535"], ["kiro", "2"], [null, "34802"]]),
-      DECLARED,
-    );
-    expect(rows.map((row) => row.runtime)).toEqual(["hermes", "opencode", "kiro", ""]);
-    expect(rows[3].unlabeled).toBe(true);
-  });
-
-  it("breaks a tie by label so two answers of one window agree", () => {
-    const rows = cutRows(attributable, answer([["opencode", "5"], ["hermes", "5"]]), DECLARED);
-    expect(rows.map((row) => row.runtime)).toEqual(["hermes", "opencode"]);
-  });
-
-  it("prints a zero group as a row", () => {
-    const rows = cutRows(attributable, answer([["opencode", "0"]]), DECLARED);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].value).toBe(0);
-  });
-
-  it("marks a value the catalog does not declare", () => {
-    const rows = cutRows(attributable, answer([["kiro", "2"]]), DECLARED);
-    expect(rows[0]).toMatchObject({ runtime: "kiro", outsideCatalog: true, unlabeled: false });
-  });
-
-  it("draws no row for a declared runtime the answer did not carry", () => {
-    const rows = cutRows(attributable, answer([["opencode", "1"]]), DECLARED);
-    expect(rows.map((row) => row.runtime)).toEqual(["opencode"]);
-  });
-
-  it("is empty for a refused answer and for a field with no runtime label", () => {
-    expect(cutRows(attributable, { status: "error", error: "bad query" }, DECLARED)).toEqual([]);
-    expect(cutRows(attributable, null, DECLARED)).toEqual([]);
-    expect(cutRows(notAttributable, answer([["opencode", "1"]]), DECLARED)).toEqual([]);
   });
 });
