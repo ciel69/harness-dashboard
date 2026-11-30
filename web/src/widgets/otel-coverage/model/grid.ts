@@ -83,12 +83,15 @@ export function strengthOf(value: number): number {
  *
  * The catalog is the only source of a field (`seriesKeys`); anything the
  * catalog does not carry is not a column, so a stale catalog cannot paint a
- * phantom row of cells.
+ * phantom row of cells. A field the producer never emits is not a column
+ * either: a declared but impossible series would only paint a whole column of
+ * `unavailable` for something that was never going to exist.
  */
 export function fieldsOf(map: SeriesMap): SeriesKey[] {
   const known = Object.keys(map.series ?? {}) as SeriesKey[];
   const ordered = seriesKeys.filter((key) => known.includes(key));
-  return ordered.length > 0 ? ordered : known;
+  const usable = ordered.length > 0 ? ordered : known;
+  return usable.filter((key) => map.series?.[key]?.state !== "absent-by-design");
 }
 
 /** The localized sentence one cell reads, by its state and nothing else. */

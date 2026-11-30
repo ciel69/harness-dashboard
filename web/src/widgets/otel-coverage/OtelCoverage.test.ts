@@ -473,7 +473,6 @@ describe("OtelCoverage: the matrix", () => {
       "сессии",
       "ретраи",
       "вызовы спанов",
-      "TTFT",
     ]);
 
     // R5.4: the answer's runtimes first (by value), then the declared ones it
