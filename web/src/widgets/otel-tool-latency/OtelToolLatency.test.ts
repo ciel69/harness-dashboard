@@ -139,6 +139,21 @@ function answerWith(byTool: PromSeries[]) {
   };
 }
 
+/**
+ * The same seam with the p50 answer under the test's control: the median
+ * caption's cases are about which p50 point counts, so the other two
+ * quantiles stay the fixture and keep the panel in `ok`.
+ */
+function answerWithP50(p50: PromSeries[], byTool: PromSeries[] = BY_TOOL) {
+  return async (expr: string): Promise<OtelQueryResult> => {
+    if (expr.includes("topk")) return matrix(...byTool);
+    if (expr.includes("histogram_quantile(0.5")) return matrix(...p50);
+    if (expr.includes("histogram_quantile(0.95")) return matrix(quantile(P95));
+    if (expr.includes("histogram_quantile(0.99")) return matrix(quantile(P99));
+    throw new Error(`unexpected query: ${expr}`);
+  };
+}
+
 /** The mounted wrappers `afterEach` unmounts, so no poller outlives a test. */
 const mounted: VueWrapper[] = [];
 
@@ -179,6 +194,11 @@ function barWidths(wrapper: VueWrapper): string[] {
     .map((node) => /width:\s*([\d.]+%)/.exec(node.attributes("style") ?? "")?.[1] ?? "");
 }
 
+/** The trend block's printed sentence, median included. */
+function trendCaptionText(wrapper: VueWrapper): string {
+  return wrapper.find("[data-tool-trend-caption]").text();
+}
+
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount();
   setLanguage("en");
@@ -214,9 +234,134 @@ describe("otel-tool-latency: the trend", () => {
     // Both surfaces are on the panel, and the trend is the first of them.
     expect(wrapper.find("[data-tool-trend]").exists()).toBe(true);
     expect(wrapper.find("[data-tool-rank]").exists()).toBe(true);
-    expect(wrapper.find("[data-tool-trend-caption]").text()).toBe(
+    // The sentence is the caption's backbone; the median rides on it, and its
+    // own cases are below.
+    expect(wrapper.find("[data-tool-trend-caption]").text()).toContain(
       "How latency moved over the window: median, p95 and the p99 tail.",
     );
+  });
+});
+
+describe("otel-tool-latency: the median caption", () => {
+  it("prints the window's last p50 beside the sentence, in the catalogue's unit", async () => {
+    setLanguage("en");
+    vi.mocked(otelQueryRange).mockImplementation(answerWith(BY_TOOL));
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await settle();
+
+    // The caption is one whole catalogue sentence with the number substituted -
+    // not a base string composed with a tail at runtime, which is how the two
+    // states drift apart after a single edit of the base.
+    expect(trendCaptionText(wrapper)).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median 130 ms",
+    );
+  });
+
+  it("skips a trailing NaN and prints the last finite p50 point, like the ranking", async () => {
+    setLanguage("en");
+    vi.mocked(otelQueryRange).mockImplementation(
+      answerWithP50(
+        [quantile([[STEPS[0], "120"], [STEPS[1], "130"], [STEPS[2], "NaN"]])],
+        [tool("Bash", [[STEPS[0], "800"], [STEPS[1], "NaN"]])],
+      ),
+    );
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await settle();
+
+    // Prometheus legitimately answers "NaN" as the trailing sample of a
+    // quantile with no data; the window ends at its last real reading (130),
+    // never at its last element. The ranking beside it reads Bash's p95 the
+    // same way and prints 800 - so the caption cannot say "unavailable" while
+    // a row in the same panel prints a number.
+    expect(trendCaptionText(wrapper)).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median 130 ms",
+    );
+    expect(trendCaptionText(wrapper)).not.toContain("median unavailable");
+    expect(wrapper.find(".tool-rank__row").text()).toContain("800 ms");
+  });
+
+  it("says the median is unavailable, and never prints a zero, when no p50 point is finite", async () => {
+    setLanguage("en");
+    vi.mocked(otelQueryRange).mockImplementation(
+      answerWithP50([quantile([[STEPS[0], "NaN"], [STEPS[1], "NaN"]])]),
+    );
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await settle();
+
+    expect(trendCaptionText(wrapper)).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median unavailable",
+    );
+    expect(trendCaptionText(wrapper)).not.toMatch(/\b0\s*(мс|ms)\b/);
+  });
+
+  it("says the median is unavailable when the p50 answer carries no series at all", async () => {
+    setLanguage("en");
+    vi.mocked(otelQueryRange).mockImplementation(answerWithP50([]));
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await settle();
+
+    expect(trendCaptionText(wrapper)).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median unavailable",
+    );
+    expect(trendCaptionText(wrapper)).not.toMatch(/\b0\s*(мс|ms)\b/);
+  });
+
+  it("waits for a success before saying anything about the median", async () => {
+    setLanguage("en");
+    // The first answer never lands: the panel is `loading`, which is not a
+    // window without a median.
+    vi.mocked(otelQueryRange).mockImplementation(
+      () => new Promise<OtelQueryResult>(() => undefined),
+    );
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await nextTick();
+
+    expect(trendCaptionText(wrapper)).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail.",
+    );
+    expect(trendCaptionText(wrapper)).not.toContain("median unavailable");
+  });
+
+  it("recomputes the median when a refresh brings a new answer", async () => {
+    setLanguage("en");
+    let median = "130";
+    vi.mocked(otelQueryRange).mockImplementation(
+      async (expr: string): Promise<OtelQueryResult> => {
+        if (expr.includes("topk")) return matrix(...BY_TOOL);
+        if (expr.includes("histogram_quantile(0.5")) {
+          return matrix(quantile([[STEPS[0], "120"], [STEPS[1], median]]));
+        }
+        if (expr.includes("histogram_quantile(0.95")) return matrix(quantile(P95));
+        if (expr.includes("histogram_quantile(0.99")) return matrix(quantile(P99));
+        throw new Error(`unexpected query: ${expr}`);
+      },
+    );
+
+    const range = ref<Range>({ ...RANGE });
+    const wrapper = mountLatency(range, catalog("tool_name"));
+    await settle();
+
+    const first = trendCaptionText(wrapper);
+    expect(first).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median 130 ms",
+    );
+
+    // The next refresh answers a different window: the caption must follow the
+    // answer, not a value captured at mount.
+    median = "470";
+    range.value = { ...RANGE, end: RANGE.end + 3600 };
+    await settle();
+
+    const second = trendCaptionText(wrapper);
+    expect(second).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median 470 ms",
+    );
+    expect(second).not.toBe(first);
   });
 });
 
@@ -339,6 +484,11 @@ describe("otel-tool-latency: the states", () => {
     // One statement about one request: the ranking does not repeat it.
     expect(wrapper.findAll(".empty-state")).toHaveLength(1);
     expect(wrapper.find("[data-tool-rank]").exists()).toBe(false);
+    // The caption does not speak about the median here either: a window with no
+    // answer is not a window whose median is missing.
+    expect(trendCaptionText(wrapper)).toBe(
+      "Как задержка менялась за окно: медиана, p95 и хвост p99.",
+    );
     // No fabricated zero anywhere the user can read.
     expect(wrapper.find("svg").exists()).toBe(false);
     expect(chartOf(wrapper)).toBeNull();

@@ -9,6 +9,8 @@
   "obs.toolLatency.p99": "p99",
   "obs.toolLatency.unit": "мс",
   "obs.toolLatency.trendCaption": "Как задержка менялась за окно: медиана, p95 и хвост p99.",
+  "obs.toolLatency.trendCaptionMedian": "Как задержка менялась за окно: медиана, p95 и хвост p99. · медиана {value} {unit}",
+  "obs.toolLatency.captionNoMedian": "Как задержка менялась за окно: медиана, p95 и хвост p99. · медиана недоступна",
   "obs.toolLatency.rankTitle": "Самые медленные инструменты",
   "obs.toolLatency.rankCaption": "Инструменты с самой высокой p95 за окно, от самого медленного.",
   "obs.toolLatency.rankValue": "{value} {unit}",

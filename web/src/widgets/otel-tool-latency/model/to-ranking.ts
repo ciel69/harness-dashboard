@@ -11,7 +11,9 @@
 // `topk(10, histogram_quantile(0.95, sum by (le, tool_name) (rate(...[window]))))`.
 // Prometheus answers, per tool, a matrix whose every point is that tool's p95
 // over the window ending there; the window's number is the **last** finite
-// point. Ten arrive, eight are printed - a cap, so the block stays a glance.
+// point (`windowValueOf` in `model/window-value.ts`, the same reading the
+// trend's caption uses). Ten arrive, eight are printed - a cap, so the block
+// stays a glance.
 //
 // Sorting is by that p95, descending, with the tool key as the tie-break, so two
 // runs over the same window print the same rows in the same order.
@@ -23,6 +25,8 @@
 // labelled with the translated sentence, never with Prometheus's `unknown`.
 
 import type { PromSeries } from "@/shared/api";
+
+import { windowValueOf } from "./window-value";
 
 /** The most rows one window may print. */
 export const TOOL_RANKING_LIMIT = 8;
@@ -56,20 +60,6 @@ function toolKeyOf(raw: string | undefined): string {
   const value = (raw ?? "").trim();
   if (value === "" || value.toLowerCase() === "unknown") return MISSING_TOOL;
   return value;
-}
-
-/** The last finite point of one series: p95 over the window ending at its end. */
-function windowValueOf(item: PromSeries): number | null {
-  const points = item.values ?? (item.value ? [item.value] : []);
-  let last: { ts: number; value: number } | null = null;
-  for (const [ts, raw] of points) {
-    if (!Number.isFinite(ts)) continue;
-    if (raw === null || raw === undefined || raw === "") continue;
-    const value = Number(raw);
-    if (!Number.isFinite(value)) continue;
-    if (last === null || ts >= last.ts) last = { ts, value };
-  }
-  return last === null ? null : last.value;
 }
 
 /**
