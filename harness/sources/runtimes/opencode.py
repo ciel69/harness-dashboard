@@ -16,10 +16,14 @@ What it reads and where the shape comes from:
     spans(session)   one `turn` per assistant message, one `tool` per tool part
 Three decisions are made here rather than left to a caller:
 
-* **`capability` says `ttft: "none"` although the store has `firstToken`.** The
-  brief is explicit: the store records no time-to-first-token, and a number
-  invented from `firstToken - created` would be a measurement the design never
-  made (P1, P2). The field is left out of the contract rather than guessed.
+* **`capability` says `ttft: "direct"` and names the mechanism.** The store
+  stamps `time.firstToken` on every assistant message, so `firstToken - created`
+  is arithmetic over two stamps of **one** record - an observation by the client,
+  not a report from the provider. `direct` means "read from the runtime's own
+  record" in the adapter vocabulary (`docs/telemetry-plane.md` section 8.2).
+  The number is published once, by the probe's artifact
+  (`scripts/otel-ttft-probe.py`), so a span keeps `ttft_ms` empty and the
+  recorded payload does not grow a second owner.
 * **A `turn` span's token means "what this turn added to the session".** The
   store keeps `tokens.cache.read` on every assistant message as a **running
   total** (measured: message `n` reports the same cache sum as messages `1..n`),
@@ -81,9 +85,10 @@ from .records import CAPABILITY_TRANSCRIPT, Span
 # The runtime's own name, the one value the registry keys on.
 NAME = "opencode"
 
-# Section 4, honest half: turns and tools are the store's own counters, and a
-# TTFT is not in it at all (see the module docstring).
-CAPABILITY = {"ttft": "none", "tokens": "direct", "tools": "direct"}
+# Section 4, honest half: turns and tools are the store's own counters, and TTFT
+# is read from the same record's `firstToken` stamp - published by the probe's
+# artifact, never written into a span (see the module docstring).
+CAPABILITY = {"ttft": "direct", "tokens": "direct", "tools": "direct"}
 
 # The span kinds this adapter produces (section 3.1). `interaction` is the
 # store's permission prompt, which `session_message` does not carry as its own

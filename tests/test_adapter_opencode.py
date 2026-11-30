@@ -148,11 +148,11 @@ class ProbeTests(StoreCase):
         self.assertTrue(probe.reason)
 
     def test_capability_is_honest_about_ttft(self):
-        """`tokens`/`tools` are direct; `ttft` is `none` - the store has none."""
+        """`tokens`/`tools`/`ttft` are direct - TTFT is read from the store's own stamps."""
         capability = REGISTRY["opencode"].capability
         self.assertEqual(capability["tokens"], "direct")
         self.assertEqual(capability["tools"], "direct")
-        self.assertEqual(capability["ttft"], "none")
+        self.assertEqual(capability["ttft"], "direct")
 
 
 class TurnSpanTests(StoreCase):
@@ -198,6 +198,19 @@ class TurnSpanTests(StoreCase):
         spans = self.adapter().spans(RawSession(id="ses_missing", runtime="opencode",
                                                 origin="interactive", started_at=""))
         self.assertEqual(spans, [])
+
+    def test_spans_do_not_publish_ttft(self):
+        """`ttft_ms` stays `None` on every span: the probe's artifact is the one path.
+
+        R2.3: `direct` names how the number is obtained, not a promise to put it
+        into a recorded span - a filled field would reach the journal and the
+        bundle sums, which is a different unit with its own gate.
+        """
+        opencode_store.build(self.store, [session("ses_a", None, chat("m", TOKENS))])
+        spans = self.adapter().spans(RawSession(id="ses_a", runtime="opencode",
+                                                origin="interactive", started_at=""))
+        self.assertTrue(spans)
+        self.assertTrue(all(span.ttft_ms is None for span in spans))
 
 
 class StabilityTests(StoreCase):
