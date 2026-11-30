@@ -25,7 +25,9 @@
   The two blocks sit side by side once the panel is wide enough and stack below
   that width - the same panel at 390 px reads top to bottom. Each carries one
   plain sentence saying what it answers, in the product's voice, and neither is
-  a tooltip.
+  a tooltip. The trend's sentence grows its window's median once an answer is
+  `ok`, read by the same last-finite-point rule the ranking uses
+  (`model/window-value.ts`); before that it is the plain sentence alone.
 
   **States.** One refresh asks four questions (three quantiles, one `topk`) and
   joins the answers; a non-success answer from any of them is the stack failing,
@@ -115,6 +117,7 @@ import { EmptyState, type EmptyKind } from "@/shared/ui/empty";
 
 import { toToolLatencyOption } from "./model/to-option";
 import { toToolRanking } from "./model/to-ranking";
+import { windowValueOf } from "./model/window-value";
 
 export interface OtelToolLatencyProps {
   /** The active range window (`useRangeQuery` contract). */
@@ -249,37 +252,35 @@ const titleText = computed(() => t("obs.toolLatency.title"));
 /**
  * The median the caption prints, read from the answer that is already held.
  *
- * It is the **last sample** of the p50 series - the same "window ends at its
- * end" reading the ranking uses (`model/to-ranking.ts`) - so a refresh
- * recomputes it and the caption follows the window. `null` is a real answer
- * (the request failed, or the window holds no p50 sample), and the caption
- * says so in words rather than printing a zero.
+ * It is the **last finite point** of the p50 series, by the one reading rule
+ * the ranking uses too (`model/window-value.ts`): Prometheus legitimately
+ * answers `"NaN"` as the trailing sample of a quantile with no data, and the
+ * window ends at its last real reading, not at its last element. `null` is a
+ * real answer (the window holds no finite p50 point), and the caption says so
+ * in words rather than printing a zero.
  */
 const medianValue = computed<number | null>(() => {
   const held = answer.value;
   if (held === null) return null;
-  const series = held.p50[held.p50.length - 1];
-  if (series === undefined) return null;
-  const samples = series.values ?? (series.value ? [series.value] : []);
-  const last = samples[samples.length - 1];
-  if (last === undefined) return null;
-  const raw = last[1];
-  if (raw === null || raw === undefined || raw === "") return null;
-  const value = Number(raw);
-  return Number.isFinite(value) ? value : null;
+  return windowValueOf(held.p50[held.p50.length - 1]);
 });
 
 /**
- * The trend sentence plus its median. Both halves come from the catalogue: the
- * numeric sentence is one key with `{value}` and `{unit}` (the `t()` runtime
- * substitutes them), and the no-median case is the sentence followed by the
- * phrase that says so. Nothing prints `0` when the median is missing.
+ * The trend sentence for the answer's state, one catalogue key per state.
+ *
+ * `ok` is the only state that speaks about the median: the answer has landed,
+ * so the caption either prints it or says it is unavailable. Before that -
+ * `loading`, and a failed or empty window, which says so over the chart -
+ * the caption is the base sentence alone: "median unavailable" over a panel
+ * that has not answered yet is a no-data phrase for a state that never made
+ * that claim. The numeric and the no-median sentences are each whole in the
+ * catalogue (no runtime composition), so editing one cannot split it from the
+ * other.
  */
 const trendCaption = computed(() => {
+  if (query.state.value !== "ok") return t("obs.toolLatency.trendCaption");
   const median = medianValue.value;
-  if (median === null) {
-    return `${t("obs.toolLatency.trendCaption")} · ${t("obs.toolLatency.captionNoMedian")}`;
-  }
+  if (median === null) return t("obs.toolLatency.captionNoMedian");
   return t("obs.toolLatency.trendCaptionMedian", {
     value: int(median),
     unit: unitLabel.value,

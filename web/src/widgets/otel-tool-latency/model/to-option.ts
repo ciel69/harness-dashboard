@@ -35,6 +35,8 @@ import { int, localClock } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 import { chartMotion, INK, TOOLTIP_CSS } from "@/shared/ui/chart";
 
+import { finitePoint } from "./window-value";
+
 /**
  * The quantile inks, by role: the median as the neutral frame, the chart's own
  * number, and the tail. One lime per canvas, and it belongs to p95.
@@ -49,12 +51,6 @@ export interface ToolLatencyInput {
   p50: readonly PromSeries[];
   p95: readonly PromSeries[];
   p99: readonly PromSeries[];
-}
-
-function parsePoint(raw: unknown): number | null {
-  if (raw === null || raw === undefined || raw === "") return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : null;
 }
 
 /**
@@ -75,7 +71,7 @@ function collectSeriesPoints(
   for (const item of seriesList) {
     const rawPoints = item.values ?? (item.value ? [item.value] : []);
     for (const [ts, raw] of rawPoints) {
-      const value = parsePoint(raw);
+      const value = finitePoint(raw);
       if (value === null || !Number.isFinite(ts)) continue;
       timestamps.add(ts);
       pointsMap.set(ts, value);

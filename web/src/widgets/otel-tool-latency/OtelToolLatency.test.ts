@@ -139,6 +139,21 @@ function answerWith(byTool: PromSeries[]) {
   };
 }
 
+/**
+ * The same seam with the p50 answer under the test's control: the median
+ * caption's cases are about which p50 point counts, so the other two
+ * quantiles stay the fixture and keep the panel in `ok`.
+ */
+function answerWithP50(p50: PromSeries[], byTool: PromSeries[] = BY_TOOL) {
+  return async (expr: string): Promise<OtelQueryResult> => {
+    if (expr.includes("topk")) return matrix(...byTool);
+    if (expr.includes("histogram_quantile(0.5")) return matrix(...p50);
+    if (expr.includes("histogram_quantile(0.95")) return matrix(quantile(P95));
+    if (expr.includes("histogram_quantile(0.99")) return matrix(quantile(P99));
+    throw new Error(`unexpected query: ${expr}`);
+  };
+}
+
 /** The mounted wrappers `afterEach` unmounts, so no poller outlives a test. */
 const mounted: VueWrapper[] = [];
 
@@ -235,25 +250,81 @@ describe("otel-tool-latency: the median caption", () => {
     const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
     await settle();
 
-    const caption = trendCaptionText(wrapper);
-    expect(caption).toContain(
-      "How latency moved over the window: median, p95 and the p99 tail.",
+    // The caption is one whole catalogue sentence with the number substituted -
+    // not a base string composed with a tail at runtime, which is how the two
+    // states drift apart after a single edit of the base.
+    expect(trendCaptionText(wrapper)).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median 130 ms",
     );
-    // The window's median is the last p50 sample (130), and the unit is the
-    // same catalogue key the ranking rows print.
-    expect(caption).toContain("median 130 ms");
   });
 
-  it("says the median is unavailable, and never prints a zero, when the window has none", async () => {
+  it("skips a trailing NaN and prints the last finite p50 point, like the ranking", async () => {
     setLanguage("en");
-    vi.mocked(otelQueryRange).mockResolvedValue(matrix());
+    vi.mocked(otelQueryRange).mockImplementation(
+      answerWithP50(
+        [quantile([[STEPS[0], "120"], [STEPS[1], "130"], [STEPS[2], "NaN"]])],
+        [tool("Bash", [[STEPS[0], "800"], [STEPS[1], "NaN"]])],
+      ),
+    );
 
     const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
     await settle();
 
-    const caption = trendCaptionText(wrapper);
-    expect(caption).toContain("median unavailable");
-    expect(caption).not.toMatch(/\b0\s*(мс|ms)\b/);
+    // Prometheus legitimately answers "NaN" as the trailing sample of a
+    // quantile with no data; the window ends at its last real reading (130),
+    // never at its last element. The ranking beside it reads Bash's p95 the
+    // same way and prints 800 - so the caption cannot say "unavailable" while
+    // a row in the same panel prints a number.
+    expect(trendCaptionText(wrapper)).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median 130 ms",
+    );
+    expect(trendCaptionText(wrapper)).not.toContain("median unavailable");
+    expect(wrapper.find(".tool-rank__row").text()).toContain("800 ms");
+  });
+
+  it("says the median is unavailable, and never prints a zero, when no p50 point is finite", async () => {
+    setLanguage("en");
+    vi.mocked(otelQueryRange).mockImplementation(
+      answerWithP50([quantile([[STEPS[0], "NaN"], [STEPS[1], "NaN"]])]),
+    );
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await settle();
+
+    expect(trendCaptionText(wrapper)).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median unavailable",
+    );
+    expect(trendCaptionText(wrapper)).not.toMatch(/\b0\s*(мс|ms)\b/);
+  });
+
+  it("says the median is unavailable when the p50 answer carries no series at all", async () => {
+    setLanguage("en");
+    vi.mocked(otelQueryRange).mockImplementation(answerWithP50([]));
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await settle();
+
+    expect(trendCaptionText(wrapper)).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median unavailable",
+    );
+    expect(trendCaptionText(wrapper)).not.toMatch(/\b0\s*(мс|ms)\b/);
+  });
+
+  it("waits for a success before saying anything about the median", async () => {
+    setLanguage("en");
+    // The first answer never lands: the panel is `loading`, which is not a
+    // window without a median.
+    vi.mocked(otelQueryRange).mockImplementation(
+      () => new Promise<OtelQueryResult>(() => undefined),
+    );
+
+    const wrapper = mountLatency(ref({ ...RANGE }), catalog("tool_name"));
+    await nextTick();
+
+    expect(trendCaptionText(wrapper)).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail.",
+    );
+    expect(trendCaptionText(wrapper)).not.toContain("median unavailable");
   });
 
   it("recomputes the median when a refresh brings a new answer", async () => {
@@ -276,7 +347,9 @@ describe("otel-tool-latency: the median caption", () => {
     await settle();
 
     const first = trendCaptionText(wrapper);
-    expect(first).toContain("median 130 ms");
+    expect(first).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median 130 ms",
+    );
 
     // The next refresh answers a different window: the caption must follow the
     // answer, not a value captured at mount.
@@ -285,7 +358,9 @@ describe("otel-tool-latency: the median caption", () => {
     await settle();
 
     const second = trendCaptionText(wrapper);
-    expect(second).toContain("median 470 ms");
+    expect(second).toBe(
+      "How latency moved over the window: median, p95 and the p99 tail. · median 470 ms",
+    );
     expect(second).not.toBe(first);
   });
 });
@@ -409,6 +484,11 @@ describe("otel-tool-latency: the states", () => {
     // One statement about one request: the ranking does not repeat it.
     expect(wrapper.findAll(".empty-state")).toHaveLength(1);
     expect(wrapper.find("[data-tool-rank]").exists()).toBe(false);
+    // The caption does not speak about the median here either: a window with no
+    // answer is not a window whose median is missing.
+    expect(trendCaptionText(wrapper)).toBe(
+      "Как задержка менялась за окно: медиана, p95 и хвост p99.",
+    );
     // No fabricated zero anywhere the user can read.
     expect(wrapper.find("svg").exists()).toBe(false);
     expect(chartOf(wrapper)).toBeNull();
