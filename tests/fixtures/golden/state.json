@@ -10049,38 +10049,101 @@
         "workRub": null
       }
     ],
+    "specsInFlight": {
+      "cards": [
+        {
+          "done": 0,
+          "idle": {
+            "idle": "<volatile>",
+            "minutes": "<volatile>"
+          },
+          "inProgress": 0,
+          "lastEventAt": "<volatile>",
+          "mode": "stabilize",
+          "open": 3,
+          "openOptional": 0,
+          "openRequired": 3,
+          "optional": 0,
+          "repo": "demo-showcase",
+          "spec": "demo-green",
+          "stages": [
+            {
+              "gaps": null,
+              "id": "written",
+              "state": "missing"
+            },
+            {
+              "gaps": null,
+              "id": "gate",
+              "state": "missing"
+            },
+            {
+              "gaps": null,
+              "id": "waves",
+              "state": "missing"
+            },
+            {
+              "gaps": null,
+              "id": "converge",
+              "state": "missing"
+            }
+          ],
+          "stuck": null,
+          "total": 3,
+          "verdicts": {
+            "converge": null,
+            "gate": null
+          },
+          "wave": null,
+          "worker": null
+        }
+      ],
+      "closedLast24h": []
+    },
     "specsOnDisk": {
       "count": 2,
       "items": [
         {
           "dispatched": false,
           "done": 0,
+          "hasDesign": false,
+          "hasRequirements": false,
+          "hasTasks": true,
           "inProgress": 0,
           "ledgerRows": 0,
           "mode": null,
           "mtime": "<volatile>",
           "open": 0,
+          "openOptional": 0,
+          "openRequired": 0,
           "optional": 0,
           "path": "<FIXTURE>",
           "repo": "demo-showcase",
           "spec": "demo-broken",
           "stale": "<volatile>",
-          "total": 0
+          "total": 0,
+          "wave": null
         },
         {
           "dispatched": true,
           "done": 0,
+          "hasDesign": false,
+          "hasRequirements": false,
+          "hasTasks": true,
           "inProgress": 0,
           "ledgerRows": 6,
           "mode": "stabilize",
           "mtime": "<volatile>",
           "open": 3,
+          "openOptional": 0,
+          "openRequired": 3,
           "optional": 0,
           "path": "<FIXTURE>",
           "repo": "demo-showcase",
           "spec": "demo-green",
           "stale": "<volatile>",
-          "total": 3
+          "total": 3,
+          "wave": null
         }
       ],
       "stale": "<volatile>",

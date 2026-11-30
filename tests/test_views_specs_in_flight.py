@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""Owner test for `specs.in-flight`: `collectors/specs.py`.
+
+`.opencode/specs/sif-block/tasks.md` task 1 step 10:
+
+    py -3 tests/test_views_specs_in_flight.py
+
+Eight behaviours, one test each:
+
+1. **stages show only what is recorded** - `written` from the three files,
+   `gate`/`converge` from the newest attributed role-call row, `waves` from the
+   task graph; `missing` when nothing was recorded, `gaps` when the record does
+   not approve, and the numeric `stages[].gaps` only on `converge` (R2.1-R2.5);
+2. **a verdict is attributed by (repository, spec)** - and attribution survives
+   the worktree's removal through a surviving neighbour; a record no repository
+   witness covers is named in `warnings` and proves nothing (R2.6, D-3);
+3. **`closedLast24h` is "finished work", not "a fresh marker"** - a `[~]` row
+   with a fresh `spec_items.updated_at` stays a card, and a closed spec with no
+   journal stamp is not listed at all (R1.4);
+4. **3 open required beside 5 closed optional is still work** - `open - optional`
+   would call it closed; `openRequired` is the predicate (R1.1);
+5. **idle is printed as an exact age** and the flag is the imported threshold
+   (R3.4);
+6. **live and stuck are the two imported rules** - one table of dispatch rows,
+   both boundaries, and the four conditions of `running_dispatch_keys` (R3.1-R3.3);
+7. **the card order is deterministic** - live dispatch first, then the last
+   event, then `repo/spec`, with the input order permuted (R1.3);
+8. **no second arithmetic** - `done/open/total/optional/mode` equal the
+   `specsOnDisk` entry the same functions built (R4.1).
+
+Stdlib only, no network, no writes outside a temp dir.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from harness.app.blocks.collectors import specs as specs_collector  # noqa: E402
+from harness.app.blocks.descriptor import BlockContext  # noqa: E402
+from harness.app.blocks.reads import ReadResult  # noqa: E402
+from harness.sources.cache import SourceCache  # noqa: E402
+from harness.sources.specs_on_disk import (  # noqa: E402
+    apply_journal_markers, scan_spec_dir, spec_stamp)
+from harness.views import specs as specs_view, stall as stall_view  # noqa: E402
+from harness.views.state import Snapshot  # noqa: E402
+
+NOW = dt.datetime(2026, 11, 30, 12, 0, 0, tzinfo=dt.timezone.utc)
+REPO = "harness-dashboard"
+MINUTE = dt.timedelta(minutes=1)
+HOUR = dt.timedelta(hours=1)
+
+# `## Task Dependency Graph` as the spec writes it: waves of task numbers.
+GRAPH = '{"waves": [{"id": 0, "tasks": ["1"]}, {"id": 1, "tasks": ["2"]}]}'
+# One number in two waves is ambiguous, and ambiguity is `wave: null` (D-4).
+AMBIGUOUS = '{"waves": [{"id": 0, "tasks": ["1"]}, {"id": 1, "tasks": ["1"]}]}'
+
+EMPTY_JOURNAL = {"tasks": [], "dispatches": [], "specItems": [], "rows": [],
+                 "claims": {}}
+
+PLAN = "# Implementation Plan: %s\n\nMode: %s\n\n## Tasks\n\n"
+
+
+def stamp(moment):
+    """An aware datetime as the payload's ISO shape."""
+    return spec_stamp(moment)
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
+def spec(root, name, tasks, extra=(), mode="stabilize", mtime=None, graph=None):
+    """A spec directory on disk, scanned by the one function that counts it."""
+    base = os.path.join(root, ".opencode", "specs")
+    directory = os.path.join(base, name)
+    os.makedirs(directory, exist_ok=True)
+    text = PLAN % (name, mode) + "".join(line + "\n" for line in tasks)
+    if graph is not None:
+        text += "\n## Task Dependency Graph\n\n```json\n%s\n```\n" % graph
+    path = os.path.join(directory, "tasks.md")
+    write(path, text)
+    for filename in extra:
+        write(os.path.join(directory, filename), "# %s\n" % filename)
+    if mtime is not None:
+        os.utime(path, (mtime.timestamp(), mtime.timestamp()))
+    entry, _ = scan_spec_dir(SourceCache(), REPO, base, name)
+    return entry
+
+
+def role_call(root, name, kind, verdict, status="ok", at=None, where=None,
+              spec_path=None):
+    """One `harness-role-calls.jsonl` row as `sif-reader` normalises it."""
+    path = spec_path if spec_path is not None else os.path.join(
+        root, ".opencode", "specs", name, "tasks.md")
+    return {"at": stamp(at or NOW), "kind": kind, "role": "architect",
+            "caller": "conductor", "spec": path, "verdict": verdict,
+            "gaps": None, "status": status, "exit": 0, "model": "m",
+            "runtime": "opencode", "durationSec": 1,
+            "dir": where if where is not None else root}
+
+
+def task(key, spec_path, num="1", closed_at=None, merged_at=None):
+    """One journal `tasks` row: the link a dispatch is reached through."""
+    return {"key": key, "repo": REPO, "task": num, "task_num": num,
+            "spec": spec_path, "status": "closed" if merged_at else "active",
+            "closed_at": stamp(closed_at) if closed_at else None,
+            "merged_at": stamp(merged_at) if merged_at else None}
+
+
+def dispatch(dispatch_id, key, status="running", started=None, finished=None):
+    """One journal `dispatches` row."""
+    return {"id": dispatch_id, "task_key": key, "role": "backend",
+            "agent": "backend", "runtime": "opencode", "model": "m",
+            "started_at": stamp(started) if started else None,
+            "finished_at": stamp(finished) if finished else None,
+            "status": status}
+
+
+class Reads:
+    """The `Reads` surface one collector call touches, over hand-built data."""
+
+    def __init__(self, specs, journal, role_calls, repos):
+        self.data = {
+            "specs": list(specs),
+            "journal": dict(EMPTY_JOURNAL, **journal),
+            "roleCalls": {"rows": list(role_calls), "warnings": []},
+            "repos": list(repos),
+        }
+
+    def read(self, label):
+        return ReadResult(self.data.get(label), ())
+
+    def stamped(self, label):
+        return (("test", label), self.read(label))
+
+    def problems(self):
+        return ()
+
+    def snapshot(self, labels=None, read=None):
+        journal = self.data["journal"]
+        return Snapshot(
+            generated_at=stamp(NOW), ledger=[], rules=[], reviews=[], evals=[],
+            overhead=[], dispatches=journal.get("dispatches") or [],
+            journal=journal, pricing=None, account=None,
+            spec_items=self.data["specs"], problems=[], problem_lists=[])
+
+    def now(self):
+        return NOW
+
+
+def collect(specs, journal=None, role_calls=(), repos=()):
+    """One collector call over the block's own reads."""
+    reads = Reads(specs, journal or {}, role_calls, repos)
+    context = BlockContext(reads=reads, now=NOW, paths={}, allow_run=False)
+    return specs_collector.collect(context)
+
+
+def cards(result):
+    return result.data["summary"]["specsInFlight"]["cards"]
+
+
+def closed(result):
+    return result.data["summary"]["specsInFlight"]["closedLast24h"]
+
+
+def card(result, name):
+    for row in cards(result):
+        if row["spec"] == name:
+            return row
+    raise AssertionError("%s is not a card: %s"
+                         % (name, [row["spec"] for row in cards(result)]))
+
+
+def stage(row, stage_id):
+    for entry in row["stages"]:
+        if entry["id"] == stage_id:
+            return entry
+    raise AssertionError("no stage %s in %s" % (stage_id, row["stages"]))
+
+
+class Case(unittest.TestCase):
+    """A temp directory that stands for the repository root."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def repos(self):
+        return [(REPO, self.root)]
+
+
+class StageTests(Case):
+    """1. A stage is `proven` only by a record that says so."""
+
+    def test_the_stages_show_only_what_is_recorded(self):
+        entry = spec(self.root, "alpha", ["- [ ] 1. First"], 
+                     extra=("requirements.md", "design.md"), graph=GRAPH)
+        repos = self.repos()
+
+        # Nothing recorded: only `written` has evidence, and `waves` has the graph.
+        bare = card(collect([entry], repos=repos), "alpha")
+        self.assertEqual([one["id"] for one in bare["stages"]],
+                         ["written", "gate", "waves", "converge"])
+        self.assertEqual(bare["wave"], {"id": 0, "numbers": ["1"]})
+        self.assertEqual(stage(bare, "written")["state"], "proven")
+        self.assertEqual(stage(bare, "waves")["state"], "proven")
+        self.assertEqual(stage(bare, "gate")["state"], "missing")
+        self.assertEqual(stage(bare, "converge")["state"], "missing")
+        self.assertEqual(bare["verdicts"], {"gate": None, "converge": None})
+        self.assertIsNone(stage(bare, "converge")["gaps"])
+
+        # An approved gate, a converge that found two gaps.
+        rows = [role_call(self.root, "alpha", "spec", "APPROVED"),
+                role_call(self.root, "alpha", "converge", "GAPS 2")]
+        found = card(collect([entry], role_calls=rows, repos=repos), "alpha")
+        self.assertEqual(stage(found, "gate")["state"], "proven")
+        self.assertEqual(found["verdicts"]["gate"], "APPROVED")
+        self.assertEqual(stage(found, "converge")["state"], "gaps")
+        self.assertEqual(stage(found, "converge")["gaps"], 2)
+        self.assertEqual(found["verdicts"]["converge"], "GAPS 2")
+
+        # A gate that did not approve: the state says so, the field stays null.
+        rows = [role_call(self.root, "alpha", "spec", "CHANGES REQUESTED")]
+        rejected = card(collect([entry], role_calls=rows, repos=repos), "alpha")
+        self.assertEqual(stage(rejected, "gate")["state"], "gaps")
+        self.assertIsNone(stage(rejected, "gate")["gaps"])
+        self.assertEqual(rejected["verdicts"]["gate"], "CHANGES REQUESTED")
+
+        # A failed run, and a row with no verdict, prove nothing.
+        for row in (role_call(self.root, "alpha", "spec", None, status="failed"),
+                    role_call(self.root, "alpha", "spec", None)):
+            failed = card(collect([entry], role_calls=[row], repos=repos), "alpha")
+            self.assertEqual(stage(failed, "gate")["state"], "missing")
+
+        # A converged spec counts zero gaps.
+        rows = [role_call(self.root, "alpha", "converge", "CONVERGED")]
+        converged = card(collect([entry], role_calls=rows, repos=repos), "alpha")
+        self.assertEqual(stage(converged, "converge")["state"], "proven")
+        self.assertEqual(stage(converged, "converge")["gaps"], 0)
+
+        # Every stage but `converge` answers no count at all.
+        for row in (found, rejected, bare):
+            for one in row["stages"]:
+                if one["id"] != "converge":
+                    self.assertIsNone(one["gaps"], one)
+
+    def test_a_missing_or_ambiguous_graph_leaves_the_counters_alone(self):
+        for graph, expected in ((None, None), (AMBIGUOUS, None),
+                                ('{"waves": []}', None), ("not json", None)):
+            entry = spec(self.root, "graph-%s" % (expected,), ["- [ ] 1. One"],
+                         graph=graph)
+            row = card(collect([entry], repos=self.repos()), entry["spec"])
+            self.assertIsNone(row["wave"])
+            self.assertEqual(stage(row, "waves")["state"], "missing")
+            self.assertEqual(row["open"], 1)
+            self.assertEqual(row["openRequired"], 1)
+
+    def test_a_record_without_a_spec_is_never_attributed(self):
+        entry = spec(self.root, "alpha", ["- [ ] 1. First"])
+        row = role_call(self.root, "alpha", "spec", "APPROVED", spec_path=None)
+        row["spec"] = None
+        found = card(collect([entry], role_calls=[row], repos=self.repos()), "alpha")
+        self.assertEqual(stage(found, "gate")["state"], "missing")
+
+
+class AttributionTests(Case):
+    """2. (repository, spec) is the only attribution, and it survives `rm`."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = os.path.join(self.root, "repos", REPO)
+        os.makedirs(os.path.join(self.repo, ".git"))
+        self.container = os.path.join(self.root, "orca", "workspaces", REPO)
+        # A surviving sibling that still points at the repository: `_git_root`
+        # reads the worktree's `.git` file, which names `<repo>/.git/worktrees/…`.
+        survivor = os.path.join(self.container, "wt-live")
+        os.makedirs(survivor)
+        write(os.path.join(survivor, ".git"),
+              "gitdir: %s\n" % os.path.join(self.repo, ".git", "worktrees", "wt-live"))
+
+    def test_a_verdict_is_attributed_after_its_worktree_is_gone(self):
+        entry = spec(self.repo, "alpha", ["- [ ] 1. First"])
+        gone = os.path.join(self.container, "wt-gone")
+        row = role_call(self.repo, "alpha", "spec", "APPROVED", where=gone,
+                        spec_path=os.path.join(gone, ".opencode", "specs", "alpha",
+                                               "tasks.md"))
+        self.assertFalse(os.path.exists(gone))
+        found = card(collect([entry], role_calls=[row],
+                             repos=[(REPO, self.repo)]), "alpha")
+        self.assertEqual(stage(found, "gate")["state"], "proven")
+
+    def test_a_record_no_witness_covers_is_named_and_proves_nothing(self):
+        entry = spec(self.repo, "alpha", ["- [ ] 1. First"])
+        elsewhere = os.path.join(self.root, "elsewhere", "x")
+        spec_path = os.path.join(elsewhere, ".opencode", "specs", "alpha", "tasks.md")
+        row = role_call(self.repo, "alpha", "spec", "APPROVED", where=elsewhere,
+                        spec_path=spec_path)
+        result = collect([entry], role_calls=[row], repos=[(REPO, self.repo)])
+        found = card(result, "alpha")
+        self.assertEqual(stage(found, "gate")["state"], "missing")
+        named = [text for text in result.warnings if "spec-verdict-unattributed" in text]
+        self.assertTrue(named, result.warnings)
+        self.assertIn(spec_path, named[0])
+
+
+class ClosedTests(Case):
+    """3. `closedLast24h` is finished work plus a journal stamp inside 24 h."""
+
+    def test_membership_is_finished_work_not_a_fresh_marker(self):
+        done = spec(self.root, "done", ["- [x] 1. First"])
+        working = spec(self.root, "working", ["- [~] 1. First"])
+        quiet = spec(self.root, "quiet", ["- [x] 1. First"])
+        optional = spec(self.root, "optional", ["- [ ]* 1. Optional"])
+        journal = {
+            "tasks": [task("harness-dashboard/done", ".opencode/specs/done/tasks.md",
+                           merged_at=NOW - 2 * HOUR),
+                      task("harness-dashboard/optional",
+                           ".opencode/specs/optional/tasks.md", merged_at=NOW - 3 * HOUR)],
+            "specItems": [
+                {"repo": REPO, "spec": ".opencode/specs/done/tasks.md", "num": "1",
+                 "marker": "x", "updated_at": stamp(NOW - 2 * HOUR)},
+                # The `[~]` marker moves `updated_at` without closing the spec.
+                {"repo": REPO, "spec": ".opencode/specs/working/tasks.md", "num": "1",
+                 "marker": "~", "updated_at": stamp(NOW - 30 * MINUTE)},
+            ],
+        }
+        rows = [role_call(self.root, "done", "converge", "CONVERGED")]
+        result = collect([done, working, quiet, optional], journal=journal,
+                         role_calls=rows, repos=self.repos())
+
+        self.assertEqual([row["spec"] for row in cards(result)], ["working"])
+        listed = {row["spec"]: row for row in closed(result)}
+        self.assertEqual([row["spec"] for row in closed(result)],
+                         ["done", "optional"])
+        self.assertTrue(listed["done"]["converged"])
+        self.assertFalse(listed["optional"]["converged"])
+        self.assertEqual(listed["done"]["closedAt"], stamp(NOW - 2 * HOUR))
+        self.assertNotIn("working", listed)
+        self.assertNotIn("quiet", listed)
+
+
+class WorkTests(Case):
+    """4. `open - optional` is not the predicate; `openRequired` is."""
+
+    def test_three_open_beside_five_closed_optional_stays_in_flight(self):
+        tasks = ["- [x]* %d. Closed optional" % number for number in range(1, 6)]
+        tasks += ["- [ ] %d. Open required" % number for number in range(6, 9)]
+        entry = spec(self.root, "alpha", tasks)
+        self.assertEqual(entry["open"], 3)
+        self.assertEqual(entry["optional"], 5)
+        self.assertEqual(entry["openOptional"], 0)
+        self.assertEqual(entry["openRequired"], 3)
+
+        result = collect([entry], repos=self.repos())
+        row = card(result, "alpha")
+        self.assertEqual((row["open"], row["optional"]), (3, 5))
+        self.assertEqual((row["openRequired"], row["openOptional"]), (3, 0))
+        self.assertEqual(closed(result), [])
+
+    def test_optional_open_items_alone_are_not_work(self):
+        entry = spec(self.root, "beta", ["- [ ]* 1. Optional"])
+        self.assertEqual(entry["openRequired"], 0)
+        result = collect([entry], repos=self.repos())
+        self.assertEqual(cards(result), [])
+
+
+class IdleTests(Case):
+    """5. The idle age is exact, and the flag is `stall`'s threshold."""
+
+    def test_idle_prints_the_age_against_the_imported_threshold(self):
+        slow = spec(self.root, "slow", ["- [ ] 1. First"], mtime=NOW - 41 * MINUTE)
+        fast = spec(self.root, "fast", ["- [ ] 1. First"], mtime=NOW - 10 * MINUTE)
+        result = collect([slow, fast], repos=self.repos())
+        threshold = stall_view.GAP_MIN_HOURS * 60
+        self.assertEqual(card(result, "slow")["idle"]["minutes"], 41)
+        self.assertEqual(card(result, "fast")["idle"]["minutes"], 10)
+        self.assertIs(card(result, "slow")["idle"]["idle"], 41 > threshold)
+        self.assertIs(card(result, "fast")["idle"]["idle"], 10 > threshold)
+        self.assertTrue(card(result, "slow")["idle"]["idle"])
+        self.assertFalse(card(result, "fast")["idle"]["idle"])
+        self.assertEqual(card(result, "slow")["lastEventAt"], stamp(NOW - 41 * MINUTE))
+
+
+class RunnerTests(Case):
+    """6. One table of dispatch rows answers both `worker` and `stuck`."""
+
+    def test_both_boundaries_are_the_imported_rules(self):
+        entry = spec(self.root, "alpha", ["- [ ] 1. First"])
+        path = ".opencode/specs/alpha/tasks.md"
+        key = "harness-dashboard/1"
+        stuck_age = int(stall_view.STUCK_HOURS * 60) + 1
+        rows = [
+            dispatch("live", key, started=NOW - 30 * MINUTE),
+            dispatch("older", key, started=NOW - 45 * MINUTE),
+            dispatch("hung", key, started=NOW - stuck_age * MINUTE,
+                     finished=NOW - 1 * HOUR),
+            dispatch("crashed", key, status="crashed", started=NOW - 20 * MINUTE),
+            dispatch("phantom", key, status="active", started=NOW - 20 * MINUTE),
+            dispatch("unstarted", key, started=None),
+        ]
+        journal = {"tasks": [task(key, path)], "dispatches": rows,
+                   "rows": [{"key": key, "outcome": "open"}]}
+        result = collect([entry], journal=journal, repos=self.repos())
+        row = card(result, "alpha")
+
+        self.assertEqual(row["worker"]["minutes"], 30)
+        self.assertEqual(row["worker"]["others"], 1)
+        self.assertEqual(row["worker"]["agent"], "backend")
+        self.assertEqual(row["worker"]["role"], "backend")
+        self.assertEqual(row["worker"]["runtime"], "opencode")
+        self.assertEqual(row["worker"]["model"], "m")
+        self.assertEqual(row["worker"]["taskNum"], "1")
+        self.assertEqual(row["stuck"], {"count": 1, "oldestMinutes": stuck_age})
+
+        # The same table without the live rows: `stuck` stays, `worker` goes.
+        without = [one for one in rows if one["id"] not in ("live", "older")]
+        hung = card(collect([entry], journal=dict(journal, dispatches=without),
+                            repos=self.repos()), "alpha")
+        self.assertIsNone(hung["worker"])
+        self.assertEqual(hung["stuck"], {"count": 1, "oldestMinutes": stuck_age})
+
+    def test_a_merged_task_turns_a_running_row_off(self):
+        entry = spec(self.root, "alpha", ["- [ ] 1. First"])
+        path = ".opencode/specs/alpha/tasks.md"
+        key = "harness-dashboard/1"
+        journal = {"tasks": [task(key, path, merged_at=NOW - HOUR)],
+                   "dispatches": [dispatch("live", key, started=NOW - 10 * MINUTE)],
+                   "rows": [{"key": key, "outcome": "merged"}]}
+        row = card(collect([entry], journal=journal, repos=self.repos()), "alpha")
+        self.assertIsNone(row["worker"])
+
+
+class OrderTests(Case):
+    """7. Live first, then the last event, then `repo/spec`."""
+
+    def test_the_order_is_the_same_for_a_permuted_input(self):
+        live = spec(self.root, "zeta", ["- [ ] 1. First"], mtime=NOW - 3 * HOUR)
+        beta = spec(self.root, "beta", ["- [ ] 1. First"], mtime=NOW - 10 * MINUTE)
+        alpha = spec(self.root, "alpha", ["- [ ] 1. First"], mtime=NOW - 10 * MINUTE)
+        journal = {"tasks": [task("harness-dashboard/1", ".opencode/specs/zeta/tasks.md")],
+                   "dispatches": [dispatch("live", "harness-dashboard/1",
+                                           started=NOW - 5 * MINUTE)],
+                   "rows": [{"key": "harness-dashboard/1", "outcome": "open"}]}
+        forwards = collect([live, beta, alpha], journal=journal, repos=self.repos())
+        backwards = collect([alpha, beta, live], journal=journal, repos=self.repos())
+        expected = ["zeta", "alpha", "beta"]
+        self.assertEqual([row["spec"] for row in cards(forwards)], expected)
+        self.assertEqual([row["spec"] for row in cards(backwards)], expected)
+
+
+class ParityTests(Case):
+    """8. The card's counters are the `specsOnDisk` entry's, not a second sum."""
+
+    def test_the_counters_are_the_specs_on_disk_ones(self):
+        tasks = ["- [x] 1. Done", "- [~] 2. Running", "- [ ] 3. Open", "- [ ]* 4. Optional"]
+        entries = [spec(self.root, "alpha", tasks, mode="mvp"),
+                   spec(self.root, "beta", ["- [x] 1. Done"])]
+        journal = {"tasks": [task("harness-dashboard/1", ".opencode/specs/alpha/tasks.md")],
+                   "specItems": [{"repo": REPO, "spec": ".opencode/specs/alpha/tasks.md",
+                                  "num": "2", "marker": "~",
+                                  "updated_at": stamp(NOW - MINUTE)}]}
+        result = collect(entries, journal=journal, repos=self.repos())
+        items = apply_journal_markers(entries, journal["specItems"])
+        on_disk = specs_view.build_specs_on_disk(items, [], now=NOW)
+        by_spec = {item["spec"]: item for item in on_disk["items"]}
+
+        self.assertEqual([row["spec"] for row in cards(result)], ["alpha"])
+        row = card(result, "alpha")
+        for field in ("done", "open", "total", "optional", "mode", "inProgress"):
+            self.assertEqual(row[field], by_spec["alpha"][field], field)
+        self.assertEqual(row["openRequired"], by_spec["alpha"]["openRequired"])
+        self.assertEqual(row["openOptional"], by_spec["alpha"]["openOptional"])
+        self.assertEqual(row["mode"], "mvp")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

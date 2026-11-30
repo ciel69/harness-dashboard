@@ -30,6 +30,12 @@ def build_specs_on_disk(items, rows, warnings=None, now=None):
     row of one repository must never label the same-named spec of another.
     `dispatched` is "the ledger knows this spec in this repository"; a plan
     untouched for 30 days without a dispatch is marked stale.
+
+    The `sif-block` fields (`hasRequirements`, `hasDesign`, `hasTasks`, `wave`,
+    `openOptional`, `openRequired`) are proxied as the scan answered them and
+    never recounted: the counts have one owner, `scan_spec_dir` (R4.1, R4.2). An
+    item that does not carry one (a caller's hand-built entry) answers `None`,
+    which is what "the scan did not say" means - never a second sum.
     """
     counts = {}
     for row in rows:
@@ -56,6 +62,12 @@ def build_specs_on_disk(items, rows, warnings=None, now=None):
             "inProgress": item["inProgress"],
             "done": item["done"],
             "optional": item["optional"],
+            "openOptional": item.get("openOptional"),
+            "openRequired": item.get("openRequired"),
+            "hasRequirements": item.get("hasRequirements"),
+            "hasDesign": item.get("hasDesign"),
+            "hasTasks": item.get("hasTasks"),
+            "wave": item.get("wave"),
             "ledgerRows": ledger_rows,
             "dispatched": dispatched,
             "stale": stale,
