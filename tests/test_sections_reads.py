@@ -187,7 +187,9 @@ class JournalSessionsReadTests(unittest.TestCase):
         row = result["sessions"][0]
         for column in ("id", "runtime", "session_id", "models_json", "purpose",
                        "credits", "credit_kind", "started_at", "ended_at",
-                       "dispatch_id", "agent", "role", "origin", "attrs_json"):
+                       "dispatch_id", "agent", "role", "origin", "attrs_json",
+                       "last_event_at", "liveness", "repo", "spec", "task_key",
+                       "parent_session_id"):
             self.assertIn(column, row, "the section needs %s" % column)
         self.assertEqual(row["runtime"], "kiro")
 
