@@ -20,6 +20,13 @@
 //
 // `repo` already carries the block's own `(catalog)` sentence; it is printed as
 // it arrived, not translated or hidden (R2.3).
+//
+// The block caps its own list (the journal returns every session and the view
+// drops the tail), so the reading carries the cap's two facts beside the rows:
+// `truncated` says the list is not the whole journal, and `totalSessions` says
+// how many sessions the journal held. Both are read defensively: a block that
+// answers without them reads as "nothing was truncated", which is exactly what
+// an uncapped block is.
 
 import { asArray, asNumber } from "@/entities/app-state";
 
@@ -45,10 +52,14 @@ export interface PresenceRowView {
   parentSessionId: string | null;
 }
 
-/** The whole block: the threshold sentence and the rows. */
+/** The whole block: the threshold sentence, the rows and the cap's two facts. */
 export interface PresenceView {
   thresholdMinutes: number | null;
   rows: PresenceRowView[];
+  /** The block dropped the tail of the journal's list, so `rows` is a window. */
+  truncated: boolean;
+  /** How many sessions the journal held, when the block states it. */
+  totalSessions: number | null;
 }
 
 /** A non-empty trimmed string, or `null`. */
@@ -103,7 +114,28 @@ export function presenceViewOf(raw: unknown): PresenceView {
       },
     ];
   });
-  return { thresholdMinutes: asNumber(block?.["thresholdMinutes"]), rows };
+  return {
+    thresholdMinutes: asNumber(block?.["thresholdMinutes"]),
+    rows,
+    truncated: block?.["truncated"] === true || block?.["capped"] === true,
+    totalSessions: totalSessionsOf(block),
+  };
+}
+
+/**
+ * The journal's session count, whichever of the block's spellings carries it.
+ *
+ * The cap is written by a task of its own, so the reader accepts the three
+ * names the harness already uses for "the whole list" (`totalSessions` here,
+ * plain `total`/`totalRows` elsewhere) instead of guessing at one and printing
+ * a truncation note with no number in it.
+ */
+function totalSessionsOf(block: Record<string, unknown> | null): number | null {
+  return (
+    asNumber(block?.["totalSessions"]) ??
+    asNumber(block?.["total"]) ??
+    asNumber(block?.["totalRows"])
+  );
 }
 
 /**
