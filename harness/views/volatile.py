@@ -108,6 +108,14 @@ HASH_MASKS = (
     # different value a breath apart. The golden keeps the row's value on purpose
     # (the claim is the board's content), so this is hash-only like the rest.
     "ledger[].claim.minutesSinceStart",
+    # `agents.presence`: the age of a session's last event, the `active` flag it
+    # decides at the threshold, and `matrix[].live` counting those rows - all
+    # three move on the clock alone, without a byte of the journal changing. The
+    # golden keeps them (it is frozen at `--now`), and `liveness` is not masked:
+    # it is the journal's own fact, not a reading of the clock.
+    "summary.presence.rows[].ageMinutes",
+    "summary.presence.rows[].active",
+    "summary.presence.matrix[].live",
     # The whole `summary.logs` block: nothing but counters per error class and per
     # scope over runtime log files that unrelated processes append to. Measured on
     # the live board: two requests a second apart differed in 513 paths, every one

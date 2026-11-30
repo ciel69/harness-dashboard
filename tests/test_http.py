@@ -189,6 +189,10 @@ class HttpTests(unittest.TestCase):
             "summary": {"logs": {"errors": 3, "classes": [{"count": 1}]},
                         "sync": {"lagSeconds": 1.5, "tasks": 9},
                         "sessions": {"detail": {"items": [{"liveness_age_minutes": 2}]}},
+                        "presence": {"thresholdMinutes": 10,
+                                     "rows": [{"ageMinutes": 3, "active": True,
+                                               "liveness": "live"}],
+                                     "matrix": [{"sessions": 1, "live": 1}]},
                         "empty": {"logs": {}}},
             "ledger": [{"key": "a", "claim": {"minutesSinceStart": 3}},
                        {"key": "b"}],
@@ -208,6 +212,29 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(volatile.present(
             {"summary": {"sessions": {"detail": {"items": [{"a": 1}, {"b": 2}]}}}},
             "summary.sessions.detail.items[].b"))
+
+    def test_the_presence_clock_paths_are_masked_and_liveness_is_kept(self):
+        """`agents-live` 7.4: `ageMinutes`, `active` and `matrix[].live` are masked.
+
+        All three move on the clock alone - the age is "now minus `last_event_at`",
+        `active` is that age at the threshold, `live` counts the active rows - so
+        the hash must not read them (`views.volatile.HASH_MASKS`). `liveness` is
+        the journal's own fact and stays in the revision.
+        """
+        from harness.views import volatile
+
+        state = {"summary": {"presence": {
+            "thresholdMinutes": 10,
+            "rows": [{"agent": "backend", "ageMinutes": 3, "active": True,
+                      "liveness": "live"}],
+            "matrix": [{"agent": "backend", "repo": "harness-dashboard",
+                        "sessions": 1, "live": 1}]}}}
+        masked = volatile.mask_for_hash(state)["summary"]["presence"]
+        self.assertEqual(masked["rows"][0]["ageMinutes"], volatile.PLACEHOLDER)
+        self.assertEqual(masked["rows"][0]["active"], volatile.PLACEHOLDER)
+        self.assertEqual(masked["matrix"][0]["live"], volatile.PLACEHOLDER)
+        self.assertEqual(masked["rows"][0]["liveness"], "live")
+        self.assertEqual(masked["thresholdMinutes"], 10)
 
     # -- 4. health ---------------------------------------------------------- #
 
