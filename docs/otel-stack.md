@@ -697,8 +697,8 @@ variable». Заданные вдвоём они не спорят и не ск�
   `job="opencode"` 202 строки с `harness_runtime` и одна без (сессия без dispatch-окружения),
   `job="orca-orch"` 211 `opencode` / 4 `kiro`, `job="hermes-gateway"` 2 `hermes`; `labels?match[]=target_info`
   несёт `harness_runtime`, `harness_agent`, `harness_dispatch_id`, `harness_task_key`. Ни одна из этих
-  меток не появляется в `labels?match[]=claude_code_*`, пока её не положит опция — в первой строке
-  таблицы выше `harness_*`-метки ровно одна.
+  меток не появляется в `labels?match[]=claude_code_*`, пока её не положит опция: в
+  `labels?match[]=claude_code_cost_usage_USD_total` метка с префиксом `harness_` ровно одна — `harness_runtime`.
 - **Опция `spanAttributes` — поверхность для точки данных**: она доходит и до спана, и до события лога,
   и до точки метрики (README `:153`, `:240-243`), и от диспатча не зависит.
 - **`OPENCODE_SPAN_ATTRIBUTES` из лаунчера — отвергнутый путь.** Переменная не доходит до процесса,
