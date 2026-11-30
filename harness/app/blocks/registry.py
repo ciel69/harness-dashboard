@@ -35,8 +35,8 @@ ID_PATTERN = re.compile(r"^[a-z]+\.[a-z][a-z0-9-]*$")
 # The collector modules, in registry order: the boot block and the socket's
 # `hello` list blocks in this order.
 COLLECTOR_MODULES = ("meta", "overview", "projects", "tasks", "money", "rules",
-                     "review", "evals", "sessions", "agents", "stall", "kiro",
-                     "spec_budget")
+                     "review", "evals", "sessions", "agents", "presence", "stall",
+                     "kiro", "spec_budget")
 
 # The design's "Реестр блоков", module by module. A module's `BLOCKS` is either
 # empty (its task has not landed) or exactly this tuple.
@@ -52,6 +52,7 @@ EXPECTED = {
     "evals": ("evals.runs", "evals.setup"),
     "sessions": ("sessions.summary",),
     "agents": ("agents.summary",),
+    "presence": ("agents.presence",),
     "stall": ("stall.summary",),
     "kiro": ("kiro.summary",),
     "spec_budget": ("budget.summary",),

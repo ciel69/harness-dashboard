@@ -5949,19 +5949,19 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/claude-sonnet-5.5"
+              "opencode-go/deepseek-v4.1-flash"
             ],
-            "profile": "plusvibe/claude-sonnet-5.5",
-            "used": "plusvibe/claude-sonnet-5.5"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "architect",
           "p50Minutes": null,
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 3814,
+              "bytes": 4530,
               "description": "Lead coordinator and architect: writes specifications, decomposes work into an Orca DAG, drives workers through inbox/messages, decides on merges. Does not write code. Every spec passes a mandatory single-shot Opus gate.",
-              "model": "plusvibe/claude-sonnet-5.5",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.architect",
               "skills": [],
               "source": "opencode"
@@ -6031,10 +6031,11 @@
           "merged": 0,
           "models": {
             "all": [
+              "opencode-go/deepseek-v4.1-flash",
               "plusvibe/deepseek-v4.1-flash-1017"
             ],
-            "profile": "plusvibe/deepseek-v4.1-flash-1017",
-            "used": "plusvibe/deepseek-v4.1-flash-1017"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "backend",
           "p50Minutes": 18.0,
@@ -6043,7 +6044,7 @@
             {
               "bytes": 897,
               "description": "Primary executor: algorithms, backend logic, parsers, tests. Works in an isolated git worktree strictly against the architect's approved spec.",
-              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.backend",
               "skills": [],
               "source": "opencode"
@@ -6052,6 +6053,46 @@
           "reasons": [],
           "rub": 3.9845,
           "tasks": 2,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "bench",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 2770,
+              "description": "---",
+              "model": null,
+              "path": "bench.md:bench",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
           "toolErrorsPerSession": null
         },
         {
@@ -6153,10 +6194,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/deepseek-v4.1-flash-1017"
+              "opencode-go/deepseek-v4.1-flash"
             ],
-            "profile": "plusvibe/deepseek-v4.1-flash-1017",
-            "used": "plusvibe/deepseek-v4.1-flash-1017"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "composer",
           "p50Minutes": null,
@@ -6165,7 +6206,7 @@
             {
               "bytes": 1624,
               "description": "Music director: generates background tracks, boss themes and location music through the RouterAI Lyria 3 models, keeps a manifest and respects the per-request budget.",
-              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.composer",
               "skills": [],
               "source": "opencode"
@@ -6195,19 +6236,19 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "opencode-go/deepseek-v4.1-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "conductor",
           "p50Minutes": null,
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 20580,
+              "bytes": 24525,
               "description": "Orca execution orchestrator: turns an approved spec (or a plain task) into a wave DAG, runs one worker per worktree, gates diffs, merges in dependency order and closes worktrees. Does not write code or specs.",
-              "model": "deepseek/deepseek-flash",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.conductor",
               "skills": [],
               "source": "opencode"
@@ -8562,10 +8603,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/deepseek-v4.1-flash-1017",
+              "opencode-go/deepseek-v4.1-flash",
               "deepseek-model"
             ],
-            "profile": "plusvibe/deepseek-v4.1-flash-1017",
+            "profile": "opencode-go/deepseek-v4.1-flash",
             "used": "deepseek-model"
           },
           "name": "reviewer",
@@ -8575,7 +8616,7 @@
             {
               "bytes": 2065,
               "description": "Routine diff gate on DeepSeek V4.1 Flash: checks worker git diffs against the approved spec, project architecture and the LLM wiki. Escalates risky diffs with NEEDS DEEP REVIEW instead of guessing. Read-only.",
-              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.reviewer",
               "skills": [],
               "source": "opencode"
@@ -8614,10 +8655,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/claude-sonnet-5.5"
+              "opencode-go/deepseek-v4.1-flash"
             ],
-            "profile": "plusvibe/claude-sonnet-5.5",
-            "used": "plusvibe/claude-sonnet-5.5"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "reviewer-deep",
           "p50Minutes": null,
@@ -8626,7 +8667,7 @@
             {
               "bytes": 1507,
               "description": "Deep diff gate for contracts, money, auth, migrations and concurrency. Runs on sonnet-5.5 through PlusVibe; Kiro is the fallback when the route is down.",
-              "model": "plusvibe/claude-sonnet-5.5",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.reviewer-deep",
               "skills": [],
               "source": "opencode"
@@ -8665,10 +8706,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/deepseek-v4.1-flash-1017"
+              "opencode-go/deepseek-v4.1-flash"
             ],
-            "profile": "plusvibe/deepseek-v4.1-flash-1017",
-            "used": "plusvibe/deepseek-v4.1-flash-1017"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "sfx-designer",
           "p50Minutes": null,
@@ -8677,7 +8718,7 @@
             {
               "bytes": 1875,
               "description": "Sound-effects designer: generates shots, explosions, impacts and UI sounds through the RouterAI speech endpoint, keeps a manifest and respects the per-second budget.",
-              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.sfx-designer",
               "skills": [],
               "source": "opencode"
@@ -8791,10 +8832,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/deepseek-v4.1-flash-1017"
+              "opencode-go/deepseek-v4.1-flash"
             ],
-            "profile": "plusvibe/deepseek-v4.1-flash-1017",
-            "used": "plusvibe/deepseek-v4.1-flash-1017"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "spec-analyze",
           "p50Minutes": null,
@@ -8803,7 +8844,7 @@
             {
               "bytes": 2017,
               "description": "Pre-gate consistency pass on a Kiro spec: traceability both ways, contracts, negative cases, vocabulary. Read-only, cheap, runs before spec-check/spec-oracle so the paid gate judges design instead of bookkeeping.",
-              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.spec-analyze",
               "skills": [],
               "source": "opencode"
@@ -8833,10 +8874,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/deepseek-v4.1-flash-1017"
+              "opencode-go/deepseek-v4.1-flash"
             ],
-            "profile": "plusvibe/deepseek-v4.1-flash-1017",
-            "used": "plusvibe/deepseek-v4.1-flash-1017"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "spec-check",
           "p50Minutes": null,
@@ -8845,7 +8886,7 @@
             {
               "bytes": 2804,
               "description": "Routine spec gate on DeepSeek V4.1 Flash for small and medium specs: mechanical completeness check, no design judgement. Escalates to spec-oracle when the spec touches contracts, money, auth, migrations or concurrency.",
-              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.spec-check",
               "skills": [],
               "source": "opencode"
@@ -8875,10 +8916,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/deepseek-v4.1-flash-1017"
+              "opencode-go/deepseek-v4.1-flash"
             ],
-            "profile": "plusvibe/deepseek-v4.1-flash-1017",
-            "used": "plusvibe/deepseek-v4.1-flash-1017"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "spec-converge",
           "p50Minutes": null,
@@ -8887,7 +8928,7 @@
             {
               "bytes": 1990,
               "description": "Post-merge conformance pass: compares the merged code against the spec and returns appended tasks for real gaps. Read-only; the conductor appends, never the agent.",
-              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.spec-converge",
               "skills": [],
               "source": "opencode"
@@ -8959,20 +9000,20 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/google/gemini-3.8-flash",
+              "opencode-go/deepseek-v4.1-flash",
               "claude-sonnet-4.5"
             ],
-            "profile": "plusvibe/google/gemini-3.8-flash",
-            "used": "plusvibe/google/gemini-3.8-flash"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "ui-polisher",
           "p50Minutes": null,
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 2256,
-              "description": "Frontend worker: UI layout and animations. Loads the animate and impeccable skills before any work — that is its direct responsibility, not optional advice.",
-              "model": "plusvibe/google/gemini-3.8-flash",
+              "bytes": 4171,
+              "description": "Frontend worker: UI layout, states and motion. Default runtime is DeepSeek Flash on OpenCode; loads the four measured skills (impeccable, oil-ui, refactoring-ui, animate) before any work, runs the mechanical detector, and takes one screenshot pass at 1440 and 390 — all three are its direct responsibility, not optional advice.",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.ui-polisher",
               "skills": [],
               "source": "opencode"
@@ -9052,10 +9093,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/deepseek-v4.1-flash-1017"
+              "opencode-go/deepseek-v4.1-flash"
             ],
-            "profile": "plusvibe/deepseek-v4.1-flash-1017",
-            "used": "plusvibe/deepseek-v4.1-flash-1017"
+            "profile": "opencode-go/deepseek-v4.1-flash",
+            "used": "opencode-go/deepseek-v4.1-flash"
           },
           "name": "wiki-keeper",
           "p50Minutes": null,
@@ -9064,7 +9105,7 @@
             {
               "bytes": 464,
               "description": "Fast subagent for knowledge-base search, indexing and updating LLM wiki Markdown files after tasks complete.",
-              "model": "plusvibe/deepseek-v4.1-flash-1017",
+              "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.wiki-keeper",
               "skills": [],
               "source": "opencode"
@@ -9796,6 +9837,11 @@
         "overhead-unpriced: session-cost-missing (1 row(s))"
       ]
     },
+    "presence": {
+      "matrix": [],
+      "rows": [],
+      "thresholdMinutes": 10
+    },
     "projects": [
       {
         "costRub": null,
@@ -9912,9 +9958,12 @@
         {
           "conductorRub": null,
           "conductorStatus": "unmarked",
+          "creditsAlsoMeasured": 0,
           "gates": null,
           "merged": 3,
-          "perMergeRub": 0.0,
+          "mergedUnstamped": 0,
+          "perMergeApprox": false,
+          "perMergeRub": null,
           "provenance": {
             "conductor": "unmarked",
             "credits": "estimate",
@@ -9923,16 +9972,17 @@
           "repo": "demo-showcase",
           "runningSince": null,
           "spec": "demo-green",
-          "tasksCreditsRub": 0.0,
-          "tasksRub": 0.0,
+          "statusWithoutFinish": 0,
+          "tasksCreditsRub": null,
+          "tasksRub": 0,
           "totalComplete": false,
           "totalRub": 0.0
         }
       ],
       "totals": {
         "conductorRub": null,
-        "tasksCreditsRub": 0.0,
-        "tasksRub": 0.0,
+        "tasksCreditsRub": null,
+        "tasksRub": 0,
         "totalRub": 0.0
       },
       "warnings": [
