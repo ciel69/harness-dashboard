@@ -3,5 +3,11 @@
   "obs.ttft.absent": "Провайдер не отдаёт TTFT",
   "obs.ttft.noData": "За окно {window} данных нет",
   "obs.ttft.unavailable": "метрики недоступны",
-  "obs.ttft.loading": "загрузка…"
+  "obs.ttft.loading": "загрузка…",
+  "obs.ttft.row": "{runtime} · {kind} · p50 {p50} мс · p90 {p90} мс · {n} сообщений",
+  "obs.ttft.kind.measured": "измерено",
+  "obs.ttft.kind.estimated": "оценка",
+  "obs.ttft.mechanism": "механизм: {mechanism}; наблюдение клиента, а не отчёт провайдера",
+  "obs.ttft.caption": "{at} · выборка: {n} новейших сообщений · окно страницы не применяется",
+  "obs.ttft.notMeasured": "не измеряется в этой сборке: {runtimes}"
 }
