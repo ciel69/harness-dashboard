@@ -14,7 +14,10 @@
 
 **D-3. Репозитория в читателе нет, и это не упущение.** Загрузчик в `_FILE_SOURCES` (`reads.py:386-405`) получает только кэш и путь, поэтому ни `repos`, ни корней репозиториев у него нет. Восстановление репозитория по `dir`/`spec` — работа коллектора (`sif-block`), у которого чтение `repos` объявлено в `needs`. Попытка сделать это здесь взяла бы имя каталога над `.opencode`, а у диспатча в ворктри это имя ворктри (`hd-spec-docs-inflight`), а не репозитория.
 
-**D-3a. Значение доходит до потребителя чтением метки, а не через снимок.** У `Reads` нет `__getitem__`, а `Reads.snapshot()` собирает `Snapshot` по фиксированному списку полей (`reads.py:353-377`; поля объявлены в `views/state.py:79-149`), поэтому `reads["roleCalls"]` — несуществующая подписка, а значение, прочитанное «через снимок», было бы молча выброшено: блок напечатал бы `missing`, и ни один тест не покраснел бы. Потребитель (коллектор `sif-block`) берёт данные так же, как `collectors/sessions.py:29` берёт `journalSessions`: `ctx.reads.read("roleCalls").data` (`guarded.py:82-84`). Поле `Snapshot` этой спекой не заводится — потребитель коллектор, а не вид; рецепт для вида назван в Non-Goal 6.
+**D-3a. Значение доходит до потребителя двумя названными путями.** Подписки `reads["roleCalls"]` не существует: у `Reads` нет `__getitem__`, а `Reads.snapshot()` собирает `Snapshot` по фиксированному списку полей (`reads.py:353-377`), поэтому значение, прочитанное «через снимок», было бы молча выброшено — блок напечатал бы `missing`, и ни один тест не покраснел бы. Отсюда две поверхности, и обе исполняются:
+  * **коллектор** читает `ctx.reads.read("roleCalls").data` (`guarded.py:82-84`), как `collectors/sessions.py:29` читает `journalSessions`;
+  * **вид** получает поле `Snapshot.role_calls`, объявленное в `harness/views/state.py`, и заполняется оно в `Reads.snapshot()` — ровно по прецеденту `spec_runs` (`state.py:145-149` + `reads.py:376`).
+  Оба пути ведут к одному чтению (кэш и отпечаток у метки одни), второй копии данных не появляется. Список полей `Snapshot` расширяется **одним** полем (Non-Goal 6).
 
 **D-4. Одна метка, одно имя, один кэш.** Имя `roleCalls` уже требует `metrics-sections/requirements.md:27`; вторая метка на тот же файл была бы вторым способом прочитать его по-разному. Кэш — существующий `SourceCache.read_text` (`cache.py:90-102`, ключ `(mtime_ns, size)`), а не новое мемо: `load_spec_runs` (`spec_runs.py:85-108`) показывает нужный образец — он читает через кэш и сам ничего не кэширует.
 
@@ -35,8 +38,10 @@ harness-role-calls.jsonl ──role_calls.read_role_calls(cache, path)──► 
 harness/sources/role_calls.py       новый: ROLE_CALLS_FILE, load_role_calls (нормализация),
                                     read_role_calls (SourceResult), fingerprint
 harness/app/blocks/reads.py         LABELS += "roleCalls"; resolved_paths() += ("roleCalls", ROLE_CALLS_FILE);
-                                    _FILE_SOURCES += "roleCalls"
-tests/test_sources_role_calls.py    новый: нормализация, мусор, отсутствие файла, specName, GAPS
+                                    _FILE_SOURCES += "roleCalls"; snapshot() += role_calls=data.get("roleCalls")
+harness/views/state.py              + одно поле Snapshot.role_calls (прецедент spec_runs, :145-149)
+tests/test_sources_role_calls.py    новый: нормализация, мусор, отсутствие файла, specName, GAPS,
+                                    доставка по обеим поверхностям
 ```
 
 Нормализованная запись (канон `sif-writer` R1.1 плюс `specName`):
