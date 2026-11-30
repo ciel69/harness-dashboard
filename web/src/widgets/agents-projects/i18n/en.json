@@ -5,6 +5,7 @@
   "agents.projects.liveTitle": "live sessions: {n}",
   "agents.projects.empty": "The matrix is empty: no agent × project pair yet.",
   "agents.projects.scrollHint": "The matrix is wider than the screen: scroll it sideways.",
+  "agents.projects.scrollLabel": "Scrollable project map",
   "agents.projects.loading": "Reading the project map…",
   "agents.projects.unavailable": "The project map is unavailable.",
   "agents.projects.blockError": "Block did not answer: {code}"

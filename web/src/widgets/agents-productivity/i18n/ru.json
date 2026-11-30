@@ -14,6 +14,7 @@
   "agents.productivity.pairShare": "{part} из {total} · {pct}",
   "agents.productivity.unused": "не использовалась",
   "agents.productivity.scrollHint": "Таблица шире экрана: прокрутите её вбок.",
+  "agents.productivity.scrollLabel": "Прокручиваемая таблица продуктивности",
   "agents.productivity.empty": "Данных нет: ни одной роли с запусками.",
   "agents.productivity.loading": "Читаю продуктивность…",
   "agents.productivity.unavailable": "Продуктивность недоступна.",

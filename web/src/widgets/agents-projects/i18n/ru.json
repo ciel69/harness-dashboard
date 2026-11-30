@@ -5,6 +5,7 @@
   "agents.projects.liveTitle": "живых сессий: {n}",
   "agents.projects.empty": "Матрица пуста: ни одной пары «агент × проект».",
   "agents.projects.scrollHint": "Матрица шире экрана: прокрутите её вбок.",
+  "agents.projects.scrollLabel": "Прокручиваемая карта проектов",
   "agents.projects.loading": "Читаю карту проектов…",
   "agents.projects.unavailable": "Карта проектов недоступна.",
   "agents.projects.blockError": "Блок не ответил: {code}"
