@@ -302,9 +302,16 @@ spec, `done/total` (a spec with `inProgress > 0` is bold), mode, modification da
 name is not in this project. Unknown repository falls back to the index with a line saying so. The split
 exists so a project can grow its own charts later without touching the index.
 
-**Agents** - the OTel **Sessions** view (counts per `agent`, `model` or `runtime` over the shared
-period) and a block of Grafana links. The legacy rubric KPI table is deliberately absent: it is a
-declared loss (`docs/otel-stack.md`, section «Что мы потеряли»), not a missing feature.
+**Agents** - the page at `#/agents`: three tabs over two blocks. «Сейчас работают» / *Now working* is
+the presence journal row by row - state word, agent, role, runtime, models, repository and the
+spec/task pair, the row's own `liveness`, active against the block's `thresholdMinutes`.
+«Продуктивность» / *Productivity* is the role table over the block's `windowDays` (dispatches,
+failures, p50/p90 latency, tasks and merges, rubles and credits, gate approval, tool errors per
+session, last used), and under it «Профили и модели» / *Profiles and models* sets each role's declared
+model beside the one it last ran on, marks a difference and lists every profile path with its own model
+and skills. «Проекты» / *Projects* is the agent × repository matrix of sessions and live rows. Each
+section waits, fails or empties on its own block, so one silent block never blanks the page, and the
+active tab lives in the address (`#/agents?tab=projects`).
 
 **Session** - the route `#/session/<id>` gives the two places a session lives outside this page: the
 `otel-tokens` dashboard in Grafana (`?var-session_id=<id>`) and Tempo Explore with
