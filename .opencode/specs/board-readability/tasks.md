@@ -4,6 +4,8 @@ Mode: stabilize
 
 _Tests: mvp
 
+Status: superseded by `coverage-panel-surface` / `board-number-rule` (owner order 2026-11-30) - the text held two independent units (one panel's surface, and a display-layer rule for every page), the first gate round named that as the blocker, and the owner's rule is to cut rather than edit a third time. This file is history: no gate, no dispatch, no new tasks here.
+
 ## Overview
 
 Три задачи, две волны. Волна 0 — панель «Покрытие»: одна поверхность вместо трёх, клетка печатает форматтером. Волна 1 — два независимых поддерева: зачистка чисел по остальным страницам и виджетам (без файлов «Покрытия», они закрыты задачей 1) и правило в документации.

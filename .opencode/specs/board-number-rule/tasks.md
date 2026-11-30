@@ -1,0 +1,47 @@
+# Implementation Plan: board-number-rule
+
+Mode: stabilize
+
+_Tests: mvp
+
+## Overview
+
+Одна задача, одна волна. Задача проходит по закрытому перечню точек отображения чисел, ставит каждой роду величин свою функцию `format.ts`, сводит таблицу точек с кодом и записывает правило в раздел 4 `docs/frontend.md`. Данные, блоки, запросы и сам `format.ts` не меняются.
+
+## Tasks
+
+- [ ] 1. Числа на борде: таблица точек, форматтер по роду величины, правило в документации
+  - Файлы: `web/src/pages/overview/OverviewPage.vue`, `web/src/pages/overview/OverviewPage.test.ts`, `web/src/pages/money/MoneyPage.vue`, `web/src/pages/money/MoneyPage.test.ts`, `web/src/pages/projects/ProjectsPage.vue`, `web/src/pages/projects/ProjectsPage.test.ts`, `web/src/pages/tasks/TasksPage.vue`, `web/src/pages/tasks/TasksPage.test.ts`, `web/src/pages/evals/EvalsPage.vue`, `web/src/pages/evals/EvalsPage.test.ts`, `web/src/pages/review/ReviewPage.vue`, `web/src/pages/review/ReviewPage.test.ts`, `web/src/pages/rules/RulesPage.vue`, `web/src/pages/rules/RulesPage.test.ts`, `web/src/pages/session/SessionPage.vue`, `web/src/pages/session/SessionPage.test.ts`, `web/src/widgets/overview-charts/SpendChart.vue`, `web/src/widgets/overview-charts/EfficiencyTrend.vue`, `web/src/widgets/overview-charts/MergedFixChart.vue`, `web/src/widgets/overview-charts/ViolationsChart.vue`, `web/src/widgets/overview-charts/ActivityHeatmap.vue`, `web/src/widgets/overview-charts/model/spend.ts`, `web/src/widgets/overview-charts/model/spend.test.ts`, `web/src/widgets/overview-charts/model/efficiency-trend.ts`, `web/src/widgets/overview-charts/model/efficiency-trend.test.ts`, `web/src/widgets/overview-charts/model/merged-fix.ts`, `web/src/widgets/overview-charts/model/merged-fix.test.ts`, `web/src/widgets/overview-charts/model/violations.ts`, `web/src/widgets/overview-charts/model/violations.test.ts`, `web/src/widgets/overview-charts/model/activity.ts`, `web/src/widgets/overview-charts/model/activity.test.ts`, `web/src/widgets/money-charts/CostChart.vue`, `web/src/widgets/money-charts/ProjectChart.vue`, `web/src/widgets/money-charts/model/cost.ts`, `web/src/widgets/money-charts/model/cost.test.ts`, `web/src/widgets/money-charts/model/project.ts`, `web/src/widgets/money-charts/model/project.test.ts`, `web/src/widgets/otel-sessions/OtelSessions.vue`, `web/src/widgets/otel-sessions/OtelSessions.test.ts`, `web/src/widgets/otel-tokens/OtelTokens.vue`, `web/src/widgets/otel-tokens/OtelTokens.test.ts`, `web/src/widgets/otel-tool-latency/OtelToolLatency.vue`, `web/src/widgets/otel-tool-latency/OtelToolLatency.test.ts`, `web/src/widgets/otel-ttft/OtelTtft.vue`, `web/src/widgets/otel-ttft/OtelTtft.test.ts`, `web/src/widgets/otel-retries/OtelRetries.vue`, `web/src/widgets/otel-retries/OtelRetries.test.ts`, `web/src/widgets/otel-cost/OtelCost.vue`, `web/src/widgets/otel-cost/OtelCost.test.ts`, `web/src/widgets/otel-session-list/OtelSessionList.vue`, `web/src/widgets/otel-session-list/OtelSessionList.test.ts`, `web/src/widgets/task-panel/TaskPanel.vue`, `web/src/widgets/task-panel/TaskPanel.test.ts`, `docs/frontend.md`.
+  - Шаг 1. **Построить таблицу точек** (R3.1): обход перечня из `design.md` — страницы, виджеты, модели опций. Строка на каждую точку: файл, место (маркер/селектор/ключ), род величины, функция. Поиск — только наводка (D-4): `rg -n "\{\{[^}]*\}\}"` по перечню, каждое совпадение либо попадает в таблицу, либо объясняется как строка-строитель (R1.2). Точка в файле вне перечня — вопрос кондуктору, файл не правится (R1.3).
+  - Шаг 2. **Форматтер по роду величины** (R2.1–R2.7, D-1): счётчики → `int`; крупные величины с единицей → `compactNum`; рубли → `money` / `moneyCell` / `moneyExact` (**подмена `moneyCell` на `compactNum` запрещена**); дробные измерения → `num(value, digits)`; прочерк → `DASH`; `exactNum` не используется, кроме уже существующих пяти мест. `web/src/shared/lib/format.ts` не правится.
+  - Шаг 3. Сырые подстановки заменить по таблице: `{{ item.minutes }}` и `{{ item.credits }}` в `EvalsPage.vue:143-144`, `{{ stat.value }}` и `{{ item.count }}` в `ReviewPage.vue:65,78`, `{{ propose.length }}` там же и прочие точки таблицы. Строки-строители (`totalText`, `valueLabel`, `countLine`, `rubUnit` и подобные) не трогаются — они уже отформатированы (R1.2).
+  - Шаг 4. Оси, подписи серий и `tooltip` (R2.7): форматирование ставится в модели опций (`model/*.ts`), потому что `echarts`-опция принимает готовые строки.
+  - Шаг 5. Тесты (R2.4, D-6): на каждую затронутую страницу и виджет — утверждение **строки форматтера** с его разделителем (`U+00A0` у семи функций, `U+2009` только у `exactNum`), включая текст подсказки там, где она затронута. Число в утверждении не фигурирует.
+  - Шаг 6. Свести таблицу с кодом (R3.1): у каждой строки тест или пометка «проверено тестом страницы X»; строк, которых в коде нет, не остаётся; не вошедшее в перечень называется в отчёте как не затронутое.
+  - Шаг 7. `docs/frontend.md`, **раздел 4** (R4.1, R4.2): правило одной фразой, таблица восьми функций с родами величин (из `design.md`, D-1), запрет трёх вещей — сырой подстановки, повторного форматирования собранной строки, чужой функции для рода (пример: `compactNum` для рублей); ссылка на `web/src/shared/lib/format.ts`. Другие разделы не трогаются.
+  - Проверки: `npm test`, `npm run typecheck`, `npm run check:fsd`, `npm run build` — код 0 (R3.3).
+  - Не делать: правку `web/src/shared/lib/format.ts`; правку `web/src/widgets/otel-coverage/**` и `web/src/pages/observability/**` (это `coverage-panel-surface`); правку `harness/**`, `ops/**`, `scripts/**`; переименование строк-строителей, чтобы «догнать поиск до нуля» (D-4); новые функции форматтера; страницы и виджеты вне перечня (Non-Goal 5).
+  - _Requirements: 1.1, 1.2, 1.3, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 3.1, 3.2, 3.3, 4.1, 4.2_
+  - _Type: ui_
+  - _Tests: mvp_
+
+## Task Dependency Graph
+
+```json
+{
+  "waves": [
+    { "id": 0, "tasks": ["1"], "dependsOn": ["coverage-panel-surface", "agents-live", "sif-cards"] }
+  ]
+}
+```
+
+`dependsOn` называет спеки, а не волны этого файла, и все три ребра — по файлам: `coverage-panel-surface` правит `docs/frontend.md` там, где описывает панель «Покрытие», и её результат берётся образцом; `agents-live` (её задача 3) пишет в тот же `docs/frontend.md` страницу агентов и правило чисел; `sif-cards` правит `web/src/pages/tasks/TasksPage.vue` и его тест, которые входят в перечень этой спеки. Параллельно ни с одной из трёх эта задача идти не может.
+
+## Notes
+
+- **Опубликовано на домашней ветке `work/specs`.** Текст влит туда 30.11.2026, отдельного PR у текста нет.
+- **База задач — `work/specs`.** Ворктри режется от головы `work/specs`; `feature/`-ветка не заводится. Задача стартует только после мержа всех трёх спек из `dependsOn`.
+- **Порядок ревью: `coverage-panel-surface` → `agents-live` → `sif-cards` → `board-number-rule`.** Эта спека последняя в цепочке `board-readability`: она применяет правило ко всей борде, когда панель и страницы уже устоялись.
+- **Один PR на всю пачку.** Две спеки вырезаны из `board-readability` (владелец остановил её текст после первого раунда гейта), ревью и мерж идут одной пачкой.
+- **Перечень закрыт, и это условие, а не пожелание.** Точка в файле вне перечня — вопрос кондуктору; тихая правка «по пути» делает граф перекрытий ложью (R1.3, Non-Goal 5).
+- **`exactNum` не становится нормой.** Пять его существующих мест остаются; новый код берёт `int`, потому что разделитель `exactNum` (`U+2009`) заморожен под побайтное сравнение и отличается от разделителя остальных функций (D-1).
