@@ -111,3 +111,21 @@ rebuilt bundle. If the lookup shows the failures are not refusals, the proposal 
 The example is complete by the rules above: it has a number in part 1, a mechanism in part 2 (labelled
 as a hypothesis because the bundle carries no error text), one file in part 3, a target and a
 measurement in part 4, and a cost in part 5. Without the figures in part 1 it would be rejected.
+
+## The gate records which spec it judged
+
+Every `orca-orch.ps1 spec` call appends one row to `harness-role-calls.jsonl`, and the `spec` field of
+that row names the spec the gate answers for. Nothing is missing in the code: `-Spec` is declared in the
+script's shared `param` block, and `Write-RoleCall` inside `Invoke-Spec` already writes the field. What
+was missing is the call — **a gate call for a spec passes `-Spec <tasks.md>`**:
+
+```
+orca-orch.ps1 spec -Spec .opencode/specs/<name>/tasks.md -Brief @brief.md
+```
+
+A call without `-Spec` records `spec: null`, which reads as "not recorded": the field is not
+reconstructed afterwards, the two-round cap (`Get-SpecGateRounds`) cannot count that call and says so in
+a warning, and a reader cannot tell which spec the verdict belongs to. The convention is checkable on the
+next gate without reading this document: the evidence is a new `kind: "spec"` row whose `spec` is not
+null. Rows written by `converge` (`kind: "converge"`) always carry it — see
+`docs/role-calls-converge.md`.
