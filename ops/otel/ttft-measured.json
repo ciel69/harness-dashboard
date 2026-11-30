@@ -1,0 +1,19 @@
+{
+  "measuredAt": "2026-11-30T04:48:59Z",
+  "sample": {
+    "kind": "newest-assistant-messages",
+    "limit": 400,
+    "kept": 399
+  },
+  "runtimes": [
+    {
+      "runtime": "opencode",
+      "provenance": "measured",
+      "mechanism": "firstToken-created",
+      "source": "store:opencode.db/session_message",
+      "n": 399,
+      "p50": 1557,
+      "p90": 2273
+    }
+  ]
+}
