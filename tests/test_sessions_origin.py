@@ -19,26 +19,31 @@ Stdlib only, no network, no writes outside temp dirs.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import io
 import json
 import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from harness.selftest import sessions as window_guard  # noqa: E402
 from harness.sources.sessions import (  # noqa: E402
-    dispatch_of, liveness_of, origin_of, purpose_of, read_session_facts)
+    dispatch_of, liveness_of, origin_of, purpose_of, read_session_facts, WINDOW_DAYS)
 from harness.domain.money import currency_for_provider  # noqa: E402
 from harness.views.sessions import build_sessions_block  # noqa: E402
 
 # The reference clock every `live`/`stale` case is measured against.
 NOW = dt.datetime(2026, 11, 22, 12, 0, tzinfo=dt.timezone.utc)
 MINUTE = 60 * 1000
+DAY = 24 * 60 * MINUTE
 
 
 def ms(moment):
@@ -61,7 +66,9 @@ def make_store(root, sessions, messages=()):
     """Write a store the fact reader can read, from row dicts.
 
     `sessions` is a list of dicts keyed by the columns above (absent -> NULL);
-    `messages` is a list of `(session, type, time_ms, data_dict)`.
+    `messages` is a list of `(session, type, time_ms, data)`, where `data` is
+    dumped as JSON unless it is already a string, which is stored verbatim (a
+    bare string, a double-encoded object, a blob that is not JSON).
     """
     path = Path(root) / "opencode.db"
     connection = sqlite3.connect(str(path))
@@ -79,17 +86,23 @@ def make_store(root, sessions, messages=()):
             connection.execute(
                 "insert into session_message (id, session_id, type, seq,"
                 " time_created, data) values (?, ?, ?, ?, ?, ?)",
-                ("msg_%d" % index, session, kind, index, when, json.dumps(data)))
+                ("msg_%d" % index, session, kind, index, when,
+                 data if isinstance(data, str) else json.dumps(data)))
         connection.commit()
     finally:
         connection.close()
     return str(path)
 
 
-def facts_of(store, now=NOW):
-    """The reader's rows, keyed by `session_id`."""
+def facts_of(store, now=NOW, window_days=None):
+    """The reader's rows, keyed by `session_id`.
+
+    `window_days` is the caller's own choice: `None` (the default here, and the
+    reader's) is all time, which is what every case but the window's expects.
+    """
     return {row["session_id"]: row
-            for row in read_session_facts(store=store, now=now)["sessions"]}
+            for row in read_session_facts(store=store, now=now,
+                                          window_days=window_days)["sessions"]}
 
 
 class OriginTests(unittest.TestCase):
@@ -189,7 +202,7 @@ class ModelsTests(unittest.TestCase):
     def test_a_switch_carries_both_models_and_the_last_is_the_model(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = make_store(
-                tmp, [{"id": "ses_a", "time_created": 1000}],
+                tmp, [{"id": "ses_a", "time_created": ms(NOW) - 60 * MINUTE}],
                 messages=[
                     ("ses_a", "assistant", 1000,
                      {"model": {"providerID": "deepseek", "id": "deepseek-flash"}}),
@@ -293,6 +306,32 @@ class RowShapeTests(unittest.TestCase):
                           ("ses_a", "user", 3, {"text": "hi"})])
             self.assertEqual(len(read_session_facts(store=store)["sessions"]), 1)
 
+    def test_only_an_assistant_row_whose_payload_is_an_object_is_a_turn(self):
+        """`turn_count` counts the assistant rows whose `data` is a JSON object.
+
+        The store also carries payloads that are not an object: a bare string, a
+        double-encoded object (`"\\"{...}\\""`) and a blob that is not JSON. All
+        three are payloads the reader cannot read as a message, so none is a
+        turn - and the double-encoded one is the case a decode applied on both
+        sides of `_fold_message` would silently count, which is how a fact's
+        `turn_count` would drift away from the store's own rows.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(
+                tmp, [{"id": "ses_a", "directory": "E:/my-projects/x",
+                       "time_created": ms(NOW) - MINUTE, "time_updated": ms(NOW)}],
+                messages=[
+                    ("ses_a", "assistant", ms(NOW) - 4 * MINUTE,
+                     {"model": {"id": "deepseek-flash"}}),
+                    ("ses_a", "assistant", ms(NOW) - 3 * MINUTE, '"a bare string"'),
+                    ("ses_a", "assistant", ms(NOW) - 2 * MINUTE,
+                     json.dumps(json.dumps({"model": {"id": "deepseek-flash"}}))),
+                    ("ses_a", "assistant", ms(NOW) - MINUTE, "not json at all")])
+            row = facts_of(store)["ses_a"]
+        self.assertEqual(row["turn_count"], 1)
+        self.assertEqual(row["tool_calls"], 0)
+        self.assertEqual(row["models"], ["deepseek-flash"])
+
 
 class JoinTests(unittest.TestCase):
     """tp-10a: the join and aggregation fields are mapped, not invented."""
@@ -367,8 +406,8 @@ class JoinTests(unittest.TestCase):
             store = self._store(tmp, self._marker(tmp), messages=[
                 ("ses_a", "assistant", 1, {"cost": 99.0,
                                            "model": {"providerID": "plusvibe", "id": "m"}})])
-            priced = read_session_facts(store=store, costs={"ses_a": 4.0})
-            unpriced = read_session_facts(store=store, costs={})
+            priced = read_session_facts(store=store, now=NOW, costs={"ses_a": 4.0})
+            unpriced = read_session_facts(store=store, now=NOW, costs={})
         self.assertEqual(priced["sessions"][0]["cost_rub"], 4.0)
         self.assertIsNone(unpriced["sessions"][0]["cost_rub"],
                           "a dispatch the money read does not carry was priced from elsewhere")
@@ -383,7 +422,7 @@ class JoinTests(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as tmp:
             row = read_session_facts(store=self._store(tmp, self._marker(tmp)),
-                                     costs={"ses_a": 0.0})["sessions"][0]
+                                     now=NOW, costs={"ses_a": 0.0})["sessions"][0]
         self.assertIsNone(row["cost_rub"], "a zero-priced dispatch was counted as a price")
         self.assertIsNone(row["cost_kind"])
 
@@ -407,6 +446,117 @@ class JoinTests(unittest.TestCase):
         self.assertIsNone(rows["ses_child"]["dispatch_id"],
                           "the parent's marker was inherited by its subagent")
         self.assertEqual(rows["ses_child"]["join_kind"], "none")
+
+
+class WindowTests(unittest.TestCase):
+    """The read is cut to the thirty days **a caller asks for** (`WINDOW_DAYS`).
+
+    The store is fifteen gigabytes of message payload, so a session no block
+    would print must not be read when the block reads: the block places a fact
+    by its start (`views/agents_window.row_stamp`), and this is the same rule at
+    the SQL. The window is the block's own request - `window_days=None` (the
+    default) is the whole history, so the ingest and the telemetry check keep
+    what the block would drop.
+    """
+
+    def test_the_default_is_all_time(self):
+        """No `window_days`: a session older than thirty days is still returned."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [
+                {"id": "ses_old", "time_created": ms(NOW) - 40 * DAY}])
+            unwindowed = read_session_facts(store=store, now=NOW)["sessions"]
+            windowed = read_session_facts(store=store, now=NOW,
+                                          window_days=WINDOW_DAYS)["sessions"]
+        self.assertEqual([row["session_id"] for row in unwindowed], ["ses_old"])
+        self.assertEqual(windowed, [], "the window was asked for and ignored")
+
+    def test_only_the_sessions_of_the_window_are_read(self):
+        """A start older than the window is absent, and its messages unread."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [
+                {"id": "ses_recent", "time_created": ms(NOW) - DAY},
+                {"id": "ses_old", "time_created": ms(NOW) - 40 * DAY},
+                {"id": "ses_undated"}],
+                messages=[("ses_old", "assistant", ms(NOW) - 40 * DAY,
+                           {"cost": 99.0, "model": {"providerID": "plusvibe", "id": "m"}})])
+            rows = facts_of(store, window_days=WINDOW_DAYS)
+        self.assertEqual(sorted(rows), ["ses_recent", "ses_undated"])
+
+    def test_a_session_without_a_start_is_placed_by_its_update(self):
+        """No start: the update places the session; no stamp at all stays."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [
+                {"id": "ses_touched", "time_updated": ms(NOW) - DAY},
+                {"id": "ses_idle", "time_updated": ms(NOW) - 40 * DAY}])
+            rows = facts_of(store, window_days=WINDOW_DAYS)
+        self.assertIn("ses_touched", rows)
+        self.assertNotIn("ses_idle", rows)
+
+    def test_the_window_moves_with_the_callers_clock(self):
+        """The boundary is `now`: twenty days old is inside it, thirty-one behind."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "time_created": ms(NOW) - 20 * DAY}])
+            edge = [row["session_id"] for row in
+                    read_session_facts(store=store, now=NOW + dt.timedelta(days=10),
+                                       window_days=WINDOW_DAYS)["sessions"]]
+            gone = [row["session_id"] for row in
+                    read_session_facts(store=store, now=NOW + dt.timedelta(days=11),
+                                       window_days=WINDOW_DAYS)["sessions"]]
+        self.assertEqual(edge, ["ses_a"])
+        self.assertEqual(gone, [])
+
+    def test_a_session_inside_the_window_keeps_its_money(self):
+        """The money panels' total for a session the window holds is unchanged."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "time_created": ms(NOW) - DAY}],
+                               messages=[
+                ("ses_a", "assistant", ms(NOW) - DAY,
+                 {"cost": 1.5, "model": {"providerID": "plusvibe", "id": "m"}}),
+                ("ses_a", "assistant", ms(NOW) - DAY + 1000,
+                 {"cost": 0.25, "model": {"providerID": "plusvibe", "id": "m"}})])
+            row = read_session_facts(store=store, now=NOW, window_days=WINDOW_DAYS,
+                                     currency_of=currency_for_provider)["sessions"][0]
+        self.assertEqual(row["cost_rub"], 1.75)
+
+
+class WindowGuardTests(unittest.TestCase):
+    """`selftest.sessions.session_window` is `--selftest`'s guard on the read."""
+
+    def test_the_guard_passes_a_windowed_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "time_created": ms(NOW) - DAY},
+                                     {"id": "ses_old", "time_created": ms(NOW) - 40 * DAY}])
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = window_guard.session_window(store=store, now=NOW)
+        self.assertEqual(code, 0)
+
+    def test_the_guard_fails_a_store_big_enough_for_a_full_scan_to_matter(self):
+        """No `session_id` index: the window's query is planned as a table scan."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "time_created": ms(NOW) - DAY}])
+            connection = sqlite3.connect(store)
+            connection.executemany(
+                "insert into session_message (id, session_id, type, seq, time_created,"
+                " data) values (?, 'ses_a', 'idle', ?, ?, '{}')",
+                (("m%d" % index, index, ms(NOW)) for index in range(20001)))
+            connection.commit()
+            connection.close()
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = window_guard.session_window(store=store, now=NOW)
+        self.assertEqual(code, 1)
+        self.assertIn("SCAN session_message", out.getvalue())
+
+    def test_the_guard_fails_a_reader_that_reads_past_the_window(self):
+        """The recall arm: a reader that returns the whole store is not bounded."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, [{"id": "ses_a", "time_created": ms(NOW) - DAY}])
+            wide = {"sessions": [{"session_id": "ses_a"}, {"session_id": "ses_old"}],
+                    "warnings": []}
+            with mock.patch.object(window_guard, "read_session_facts",
+                                   lambda **kwargs: wide), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = window_guard.session_window(store=store, now=NOW)
+        self.assertEqual(code, 1)
 
 
 class StoreTests(unittest.TestCase):

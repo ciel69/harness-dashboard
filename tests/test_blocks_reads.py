@@ -184,6 +184,26 @@ class SessionFactsCacheTests(ReadsTestCase):
         self.store.write_text("a longer store file", encoding="utf-8")
         self.assertEqual(reads.read("sessionFacts").data["sessions"][0]["id"], "ses_2")
 
+    def test_the_block_asks_for_the_thirty_day_window_and_only_it_does(self):
+        """The window is the block's request: `window_days=WINDOW_DAYS` here.
+
+        The reader's default is all time (`test_sessions_origin`), so this label
+        is the one caller that must pass the bound - and passing it here is what
+        keeps `summary.sessions` off a fifteen-gigabyte history.
+        """
+        seen = {}
+        original = reads_mod.sessions_source.read_session_facts
+
+        def capture(**kwargs):
+            seen.update(kwargs)
+            return {"sessions": [], "warnings": []}
+
+        reads_mod.sessions_source.read_session_facts = capture
+        self.addCleanup(setattr, reads_mod.sessions_source, "read_session_facts", original)
+        self.reads().read("sessionFacts")
+        self.assertEqual(seen.get("window_days"),
+                         reads_mod.sessions_source.WINDOW_DAYS)
+
 
 class SharedReadTests(ReadsTestCase):
     """3. One read, two blocks."""

@@ -238,6 +238,25 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(second["sessions"], 1, "the gap record was not skipped")
         self.assertEqual(_counts(journal)[0], 2)
 
+    def test_a_session_older_than_the_block_window_is_still_ingested(self):
+        """The pass reads the store's history, never the block's thirty days.
+
+        Rebuilt or empty journal, a store whose sessions are old: the ingest is
+        not the block, so the window must not be its default. With the window as
+        the default this pass writes zero sessions and the history is dropped
+        silently - which is the regression this case pins.
+        """
+        store = _make_store(self.tmp, [("ses_old", "2026-10-01T09:00:00Z",
+                                        "2026-10-01T09:30:00Z")])
+        journal = _make_journal(self.tmp)
+
+        summary = self.ingest(journal, store=store)
+
+        self.assertEqual(summary["problems"], [])
+        self.assertEqual(summary["sessions"], 1, "a fifty-day-old session was dropped")
+        self.assertEqual(_counts(journal)[0], 1)
+        self.assertEqual(summary["cursor"], "2026-10-01T09:30:00Z")
+
     def test_the_registry_upgrades_but_never_invents_a_session(self):
         """An available adapter raises the capability; an unavailable one leaves the floor.
 

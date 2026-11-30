@@ -2,8 +2,9 @@
 
 `.opencode/specs/money-truth/requirements.md` 2.1: the board cannot say where the
 money went until something reads the store the money was spent through, and the
-OpenCode session store is that store. It is one SQLite file (measured: 15 GB), so
-the read is one pass over `session_message` joined in Python with `session_v2`.
+OpenCode session store is that store. It is one SQLite file (measured: 15 GB) of
+`session_message` rows joined in Python with `session_v2`, and fifteen gigabytes
+is why the fact read is cut to the block's thirty-day window (`WINDOW_DAYS`).
 
 Two things this source deliberately does **not** read:
 
@@ -44,6 +45,13 @@ STORE_ENV = "HARNESS_OPENCODE_DB"
 
 # The one warning this source owns.
 UNAVAILABLE = "sessions-unavailable"
+
+# The block window (metrics-sections 1.7): every block reports thirty days back
+# from its own clock, so a session outside it is one no block would print.
+WINDOW_DAYS = 30
+# `--selftest` (selftest/sessions.py): this many message rows make a planned scan
+# a real cost instead of a fixture's handful.
+SCAN_ROWS = 20000
 
 # Requirement 2.1: the project of a session directory. Both markers name the
 # directory right after them; anything else is unattributed, never guessed.
@@ -201,8 +209,8 @@ def repo_of(directory):
 # module budget; the reader below is what `views/state.py` calls, and the rule
 # functions it composes keep their names (`liveness_of`, `origin_of`, ...).
 from harness.sources.session_facts import (  # noqa: E402  (the fact helpers)
-    _columns, _dedupe, _fold_message, _json, _model_name, _selected_sql, _text,
-    cost_kind_of, dispatch_of, liveness_of, origin_of, priced_only, purpose_of)
+    _columns, _dedupe, _fold_message, _json, _model_name, _now_utc, _selected_sql,
+    _text, cost_kind_of, dispatch_of, liveness_of, origin_of, priced_only, purpose_of)
 
 
 def _cost_of(money, currency_of=None):
@@ -218,8 +226,30 @@ def _cost_of(money, currency_of=None):
         [provider for provider, _cost in money], currency_of=currency_of)
 
 
+def _window(columns, now=None, window_days=WINDOW_DAYS):
+    """`(sql, params)` placing a `session_v2` row in `window_days` back from `now`.
+
+    A session is placed by its start (`time_created`, the fact's `started_at`),
+    and one without a start by `time_updated` - the rule the block applies to a
+    fact (`views/agents_window.row_stamp`). A session with neither stamp is
+    unknown, not old, and stays; a store without `time_created` is read whole.
+    `window_days=None` means all time: no clause, no bound - the historical read
+    every non-block caller expects.
+    """
+    if window_days is None:
+        return "", ()
+    since = int((_now_utc(now) - dt.timedelta(days=window_days)).timestamp() * 1000)
+    if "time_created" not in columns:
+        return "", ()
+    if "time_updated" not in columns:
+        return " where time_created >= ?", (since,)
+    return (" where time_created >= ? or (coalesce(time_created, 0) <= 0"
+            " and (coalesce(time_updated, 0) <= 0 or time_updated >= ?))",
+            (since, since))
+
+
 def read_session_facts(store=None, state_dir=None, now=None, costs=None,
-                       currency_of=None):
+                       currency_of=None, window_days=None):
     """`{"sessions": [...], "warnings": [...]}`: one row per session (1.1-1.6).
 
     Each row is `{id, runtime, session_id, origin, repo, purpose, agent,
@@ -242,6 +272,13 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
     A store that is missing, lacks the tables or fails to read gives
     `{"sessions": [], "warnings": ["sessions-unavailable"]}` and never raises,
     exactly like the money reader.
+
+    The read is cut to `window_days` back from `now` only when the caller asks
+    for it, and no caller but the block does: `window_days=None` (the default)
+    reads the store's whole history, so the ingest and the telemetry check never
+    lose a session the block would not print. The block passes `window_days=WINDOW_DAYS`
+    because `summary.sessions` counts the window, not the store's history; a
+    session outside it has no row here at all - a stated absence, not a drop.
     """
     path = resolve_store(store, state_dir)
     if not path or not os.path.isfile(path):
@@ -257,9 +294,10 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
             return {"sessions": [], "warnings": [UNAVAILABLE]}
         wanted = ("id", "directory", "parent_id", "title", "model", "agent",
                   "time_created", "time_updated", "time_archived", "idle_outcome")
+        window, params = _window(columns, now, window_days)
         rows = {row[0]: dict(zip(wanted, row)) for row in
-                connection.execute("select %s from session_v2"
-                                   % _selected_sql(wanted, columns))}
+                connection.execute("select %s from session_v2%s"
+                                   % (_selected_sql(wanted, columns), window), params)}
         facts = {sid: {"parent": row["parent_id"], "directory": row["directory"],
                        "title": row["title"], "agent": _text(row["agent"]),
                        "created": row["time_created"],
@@ -278,7 +316,8 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
             if seed:
                 sightings[sid].append((row["time_created"] or 0, seed))
         cursor = connection.execute(
-            "select session_id, type, time_created, data from session_message")
+            "select session_id, type, time_created, data from session_message"
+            " where session_id in (select id from session_v2%s)" % window, params)
         while True:
             batch = cursor.fetchmany(20000)
             if not batch:
@@ -286,7 +325,9 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
             for session, kind, created, data in batch:
                 fact = facts.get(session)
                 if fact is not None:
-                    _fold_message(fact, sightings[session], kind, created, data)
+                    # Decoded once here; `_fold_message` never decodes again, so
+                    # a payload one decode leaves as a string counts for nothing.
+                    _fold_message(fact, sightings[session], kind, created, _json(data))
     except sqlite3.Error:
         return {"sessions": [], "warnings": [UNAVAILABLE]}
     finally:
