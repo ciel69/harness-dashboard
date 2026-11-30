@@ -26,7 +26,13 @@ One test per behaviour the spec names for this block:
    `needs=("journalSessions",)`, `clock="minute"`, not slow, not inline (7.1);
 10. **the collector builds from the journal read its descriptor names** - the
     guarded read of `journalSessions` reaches `sessions`, and the age, the
-    liveness and the project survive it (`7.1`).
+    liveness and the project survive it (`7.1`);
+11. **the cap** - a journal larger than `DEFAULT_ROW_LIMIT` prints exactly the
+    cap's rows, the youngest first, keeps every active row, and reports the
+    truncation in its payload; a journal under the cap sends the same payload it
+    always did, with no truncation fields, and `matrix[]` still counts every
+    session the journal holds (owner's follow-up: the payload must not grow with
+    the journal's whole history).
 
 Stdlib only, no network, no writes.
 """
@@ -279,6 +285,66 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(row["active"])
         self.assertEqual(row["repo"], "harness-dashboard")
         self.assertEqual(row["liveness"], "live")
+
+
+class CapTests(unittest.TestCase):
+    """11. The list is capped; the truncation is reported, not hidden."""
+
+    def test_a_journal_larger_than_the_cap_prints_the_cap_and_reports_it(self):
+        # 205 sessions, ages 0..204: the cap keeps the 200 youngest and the
+        # payload says how many the journal held, so the panel can say "truncated"
+        # instead of implying these are all of them.
+        rows = [session("s%03d" % i, i)
+                for i in range(presence.DEFAULT_ROW_LIMIT + 5)]
+        block = build(rows)
+        self.assertEqual(len(block["rows"]), presence.DEFAULT_ROW_LIMIT)
+        self.assertTrue(block["truncated"])
+        self.assertEqual(block["rowLimit"], presence.DEFAULT_ROW_LIMIT)
+        self.assertEqual(block["rowsTotal"], presence.DEFAULT_ROW_LIMIT + 5)
+        self.assertEqual([row["ageMinutes"] for row in block["rows"]],
+                         list(range(presence.DEFAULT_ROW_LIMIT)))
+        self.assertEqual(build(list(reversed(rows)))["rows"], block["rows"],
+                         "the capped list depends on the input order")
+
+    def test_a_journal_under_the_cap_sends_the_payload_it_always_did(self):
+        # No truncation fields at all: `/api/state`'s golden pins this shape, and
+        # a payload that grew three keys for a journal of three rows would move
+        # every small deployment's document for nothing.
+        rows = [session("young", 2), session("idle", 30), session("unknown")]
+        block = build(rows)
+        self.assertEqual(len(block["rows"]), 3)
+        for field in ("truncated", "rowLimit", "rowsTotal"):
+            self.assertNotIn(field, block, "an uncapped payload grew %r" % field)
+        self.assertEqual([row["agent"] for row in block["rows"]],
+                         ["backend"] * 3)
+
+    def test_every_live_row_survives_the_cut_and_the_order_holds(self):
+        # 250 idle sessions and 9 live ones: the active rows sort to the head of
+        # the one order, so the cap can never drop a session that works right now.
+        rows = [session("idle%03d" % i, 20 + i) for i in range(250)]
+        rows += [session("live%d" % i, i, spec="live") for i in range(9)]
+        block = build(rows)
+        self.assertEqual(len(block["rows"]), presence.DEFAULT_ROW_LIMIT)
+        self.assertTrue(block["truncated"])
+        self.assertEqual(block["rowsTotal"], 259)
+        kept = [row["spec"] for row in block["rows"]]
+        self.assertEqual(kept.count("live"), 9, "the cap dropped a live session")
+        ages = [row["ageMinutes"] for row in block["rows"]]
+        self.assertEqual(ages, sorted(ages), "the kept rows lost the order")
+        self.assertLessEqual(ages[-1], 210, "a younger idle row was dropped")
+
+    def test_the_matrix_still_counts_every_session(self):
+        # The cut is the list's, not the project map's: `matrix[]` counts the whole
+        # pass, so a repository's session count does not shrink with the cap.
+        rows = [session("s%03d" % i, i, repo=("alpha" if i % 2 else "beta"))
+                for i in range(presence.DEFAULT_ROW_LIMIT + 10)]
+        block = build(rows)
+        self.assertEqual(len(block["rows"]), presence.DEFAULT_ROW_LIMIT)
+        self.assertTrue(block["truncated"])
+        self.assertEqual(sum(cell["sessions"] for cell in block["matrix"]),
+                         len(rows))
+        # Ages 0..10 are active: 11 rows, split over the two repositories.
+        self.assertEqual(sum(cell["live"] for cell in block["matrix"]), 11)
 
 
 if __name__ == "__main__":
