@@ -1122,7 +1122,7 @@ cancelled: 361, error: 87}`. Токенов нет ни в одном ключе
 |---|---|---|---|---|---|
 | `envelope` конверт | source:resource:harness.dispatch_id / harness.task_key | source:resource:harness.dispatch_id / harness.task_key | source:resource:harness.dispatch_id / harness.task_key | source:resource:harness.dispatch_id / harness.task_key | missing (doc says ✅) |
 | `turns` ходы | source:metric:claude_code_message_count_total | source:transcript:turn_start | source:transcript:assistant | source:transcript:token_count | missing |
-| `ttft` TTFT | source:store:opencode.db/session_message (firstToken − created, наблюдение клиента; 29.11.2026, n = 400) | source:estimated:turn_start->assistant | source:estimated:api-request->assistant | source:transcript:time_to_first_token_ms | missing |
+| `ttft` TTFT | source:store:opencode.db/session_message (firstToken − created, наблюдение клиента; артефакт от 30.11.2026: kept = 399, p50 1557 мс, p90 2273 мс) | source:estimated:turn_start->assistant | source:estimated:api-request->assistant | source:transcript:time_to_first_token_ms | missing |
 | `tokens_in_out` токены in/out | source:metric:claude_code_token_usage_tokens_total{type=input\|output} | missing (doc says — (только кредиты)) | source:transcript:usage.* | source:transcript:token_count.info | missing |
 | `cache` cache | source:metric:claude_code_token_usage_tokens_total{type=cacheRead\|cacheCreation} | missing | source:transcript:usage.cache_* | source:transcript:token_count.info.cached | missing |
 | `reasoning` reasoning | source:metric:claude_code_token_usage_tokens_total{type=reasoning} | missing | source:transcript:thinking_tokens | source:transcript:token_count.info.reasoning | missing |
@@ -1243,9 +1243,11 @@ hermes    skills           missing
 `claude_code_cost_usage_USD_total`, то есть USD; рублёвая стоимость `cost_rub` живёт в леджере (`DD:`).
 Это ответ про серию и возможность рантайма, а не про доступность числа: измеренный TTFT opencode —
 `source:store:opencode.db/session_message`, то есть `firstToken − created` по двум штампам **одной**
-записи, наблюдение клиента (первое измерение 29.11.2026 на этом стенде: p50 ≈ 1810 мс, p90 ≈ 2646 мс,
-выборка 400 новейших сообщений ассистента; артефакт пробы — `ops/otel/ttft-measured.json`, и число
-доходит до панели именно им, а не через OTel). `credits` — `missing`: opencode платит токенами, не
+записи, наблюдение клиента. Рабочая проба 29.11.2026 дала p50 ≈ 1810 мс, p90 ≈ 2646 мс на выборке
+в 400 новейших сообщений ассистента; закоммиченный артефакт пробы
+(`ops/otel/ttft-measured.json`, 30.11.2026) несёт свои числа — `kept = 399`, p50 1557 мс, p90 2273 мс —
+и это норма для пробы по живому стору: файл перезаписывается каждым запуском. Число доходит до панели
+именно артефактом, а не через OTel. `credits` — `missing`: opencode платит токенами, не
 кредитами.
 
 ## Откуда числа
