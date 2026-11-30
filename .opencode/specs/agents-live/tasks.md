@@ -4,6 +4,8 @@ Mode: stabilize
 
 _Tests: mvp
 
+Status: superseded by `agents-presence` / `agents-page` (owner order 2026-11-30) - the text held two independent units (a presence block and an agents page), the second gate round named that as a blocker, and the owner's rule is to cut rather than edit a third time. This file is history: no gate, no dispatch, no new tasks here. The one live thing it carried - task 1, already being executed as the presence block - lives on as `agents-presence` task 1, unchanged.
+
 ## Overview
 
 Три задачи, две волны. Волна 0 — бэкенд: блок `agents.presence`, собранный из журнала, и его регистрация (переменные пути в `VOLATILE`, золотой снимок, таблица блоков). Волна 1 — два независимых поддерева: страница `#/agents` с четырьмя секциями (`web/**`) и документация (`docs/**`).
@@ -14,7 +16,7 @@ _Tests: mvp
 
 ## Tasks
 
-- [ ] 1. Блок `agents.presence`: сессии, возраст, матрица «агент × проект»
+- [~] 1. Блок `agents.presence`: сессии, возраст, матрица «агент × проект»
   - Файлы: `harness/views/presence.py` (**новый**), `harness/app/blocks/collectors/presence.py` (**новый**), `harness/app/blocks/registry.py`, `harness/views/volatile.py`, `tests/test_views_presence.py` (**новый**), `tests/test_blocks_complete.py`, `tests/test_http.py`, `tests/fixtures/golden/state.json`, `tests/fixtures/golden/selftest.txt`. Строка `agents.presence` в таблице `.opencode/specs/live-dashboard/design.md` в файлы задачи **не входит**: её пишет architect (pre-commit hook не пускает `design.md` под другой личностью), она уже лежит на ветке сразу после `agents.summary`, и здесь она — ожидание теста, а не место правки.
   - Шаг 1. Вид `presence.py`: из строк `journal.data["sessions"]` (широкое чтение, `SELECT *` — поля `last_event_at`, `liveness`, `repo`, `spec`, `task_key`, `parent_session_id` есть только там) собрать `rows[]` по контракту `design.md` (`agent`, `role`, `runtime`, `models`, `repo` или `(catalog)`, `spec`, `taskKey`, `ageMinutes`, `active`, `subagent`, `parentSessionId`, `liveness`) и `matrix[]` (`agent`, `repo`, `sessions`, `live`). Берутся все строки с известным `last_event_at`, включая простаивающие. Возраст — из `last_event_at` и переданного `now`; порог — аргумент с дефолтом 10 (R2.2). Живость не пересчитывается: `liveness` печатается как есть (R2.6, D-2). Отрицательный возраст (метка впереди `now`) даёт `active: false` и прочерк вместо минут, а не «-5 мин».
   - Шаг 2. Субагент: `parent_session_id` непустой → `subagent: true` и `parentSessionId`; в `matrix[]` он учитывается как обычная сессия, отдельной роли в продуктивности не появляется (R2.4, D-3).
