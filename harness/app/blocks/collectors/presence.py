@@ -21,8 +21,10 @@ six, so a block declared on it would print every row without an age; reading
 
 `clock="minute"`: the age of a session is "now minus `last_event_at`", so the
 threshold crosses a row with no write to any source. The three clock-derived
-paths are masked out of the revision (`views/volatile.HASH_MASKS`), so a tick
-that only moves the age frames nothing.
+paths (`rows[].ageMinutes`, `rows[].active`, `matrix[].live`) are masked out of
+the revision (`views/volatile.HASH_MASKS`), so those scalars alone do not move
+it - but the row order is clock-derived too, so two rows whose ages cross can
+swap places on a tick that changes no data, and that does move the revision.
 
 Read-only by construction: one guarded read, no file of its own.
 """

@@ -132,11 +132,12 @@ def _matrix(rows):
 
 
 def _models(value):
-    """A `models_json` cell as a list of model names; the same rule as `kiro`.
+    """A `models_json` cell as a list of model names; blank names are dropped.
 
-    `views/kiro.py:_models` reads the cell the same way - a JSON list, a bare
-    name as a one-model list, an empty cell as none - so a session row printed
-    here names exactly the models the journal recorded.
+    `views/kiro.py:_models` parses the same cell to a list but returns it as it
+    was parsed (a bare name as a one-model list, a JSON list unchanged); this one
+    goes further and trims every item, dropping the empty ones, so a row printed
+    here names only the non-empty models the journal recorded.
     """
     if value is None or value == "":
         return []

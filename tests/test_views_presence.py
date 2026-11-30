@@ -116,6 +116,24 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(block["matrix"][0]["repo"], presence.CATALOG_LABEL)
 
 
+class NullIdentityTests(unittest.TestCase):
+    """3b. A session with no `agent`/`role` keeps a null identity, not a probe."""
+
+    def test_a_row_without_agent_or_role_keeps_null_identity(self):
+        # The implementation prints `_text(None)` as `None` for both columns and
+        # still counts the row in its own `("", repo)` cell (agent `None`); a
+        # row is never dropped or relabelled for lacking an identity.
+        block = build([session("ghost", 3, agent=None, role=None)])
+        self.assertEqual(len(block["rows"]), 1, "an identity-less session vanished")
+        row = block["rows"][0]
+        self.assertIsNone(row["agent"])
+        self.assertIsNone(row["role"])
+        self.assertEqual(row["ageMinutes"], 3)
+        self.assertTrue(row["active"])
+        self.assertIn({"agent": None, "repo": "harness-dashboard",
+                       "sessions": 1, "live": 1}, block["matrix"])
+
+
 class MissingStampTests(unittest.TestCase):
     """4. No stamp means no age: a dash, inactive, last in the list."""
 
@@ -136,16 +154,23 @@ class MatrixTests(unittest.TestCase):
     """5. The matrix is built from the same rows and counts them all."""
 
     def test_the_matrix_and_the_rows_are_one_pass(self):
-        rows = [session("a", 2), session("b", 4),
+        # One cell holds both an active and an idle row, so a mis-wired `live`
+        # (counting every row, or none) cannot pass: `sessions` and `live` differ.
+        rows = [session("a", 2), session("b", 30),
                 session("c", 30, agent="architect"), session("d", 6, repo=None)]
         block = build(rows)
         self.assertEqual(sum(cell["sessions"] for cell in block["matrix"]),
                          len(block["rows"]))
         self.assertEqual(sum(cell["live"] for cell in block["matrix"]),
                          len([row for row in block["rows"] if row["active"]]))
-        live = {cell["agent"]: cell["live"] for cell in block["matrix"]}
-        self.assertEqual(live["backend"], 2, "one idle backend row was counted live")
-        self.assertEqual(live["architect"], 0)
+        self.assertEqual(block["matrix"], [
+            {"agent": "architect", "repo": "harness-dashboard",
+             "sessions": 1, "live": 0},
+            {"agent": "backend", "repo": presence.CATALOG_LABEL,
+             "sessions": 1, "live": 1},
+            {"agent": "backend", "repo": "harness-dashboard",
+             "sessions": 2, "live": 1},
+        ], "a cell counted the wrong live rows")
 
 
 class OrderTests(unittest.TestCase):
@@ -157,6 +182,17 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(build(rows)["rows"], build(list(reversed(rows)))["rows"])
         ids = [row["agent"] for row in build(rows)["rows"]]
         self.assertEqual(ids, ["backend", "aaa", "backend", "ui-polisher"])
+
+    def test_rows_tied_on_age_and_agent_are_ordered_by_id(self):
+        # R1.6's third key: these two rows share age and agent and differ only in
+        # `id` ("a" < "b"). `spec` is printed but not sorted on, so it keeps the
+        # rows distinguishable in the output; dropping or inverting the `id` key
+        # reorders them (the build is otherwise stable on input order).
+        rows = [session("b", 5, spec="second"), session("a", 5, spec="first")]
+        block = build(rows)
+        self.assertEqual([row["spec"] for row in block["rows"]],
+                         ["first", "second"])
+        self.assertEqual(build(list(reversed(rows)))["rows"], block["rows"])
 
 
 class EmptyTests(unittest.TestCase):
