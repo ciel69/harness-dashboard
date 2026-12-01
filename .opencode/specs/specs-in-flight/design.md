@@ -44,11 +44,13 @@
 
 **D-12. Порог простоя берётся у `stall`, но «простаивает» — подпись, а факт — точный возраст.** `GAP_MIN_HOURS = 0.5` (`views/stall.py:58`) в `stall` означает «дыру в занятости внутри семидневного окна», а не «тревогу по спеке»; переносить его смысл было бы подменой. Поэтому карточка печатает точное число минут последнего события **всегда**, а подпись «простаивает» появляется после того же порога — как единственное число в репозитории, которым уже названо «здесь ничего не происходило». Своего числа блок не заводит, смысл чужого не растягивает, и читатель видит факт (минуты), а не только ярлык.
 
-**D-13. Один файл масок, две группы, и путь принадлежит ровно одной.** `mask_for_hash` начинается с `normalize`, то есть применяет `VOLATILE` раньше `HASH_MASKS` (`views/volatile.py:220-230`), а `mask_for_block` применяет `mask_for_hash` первым (`:257-268`). Значит путь, попавший в `VOLATILE`, уже замаскирован и в хэше, и в ревизии блока, и вторая запись в `HASH_MASKS` для него была бы no-op; поэтому группы различаются не «силой», а тем, **маскируется ли значение в снимке**: `VOLATILE` — да (значение в фикстуре не воспроизводится), `HASH_MASKS` — нет (снимок его утверждает, ревизия не видит). Правило наследования: **что выведено из переменного, то тоже переменное**. `summary.specsOnDisk.items[].mtime` уже в `VOLATILE` («a checkout stamps files differently»), поэтому в `VOLATILE` идут три полных пути: `summary.specsInFlight.cards[].lastEventAt` (максимум включает `mtime`), `…cards[].idle.minutes` и `…cards[].idle.idle` (выведены из `lastEventAt`). `cards[].worker.minutes` и `cards[].worker.stuck` считаются только от `dispatches.started_at`, который журнал хранит, и при замороженном `now` воспроизводятся, поэтому они идут в `HASH_MASKS` (`…cards[].worker.minutes`, `…cards[].worker.stuck`) — ровно как `ledger[].claim.minutesSinceStart` и `summary.sync.state`, у которых тот же признак: значение движется, данные стоят. `worker.stuck` маскировать обязательно: флаг переключается на границе шести часов без единой правки данных, и без маски ревизия менялась бы на ровном месте — то, ради чего `HASH_MASKS` и существует. `closedLast24h[].closedAt` в маски **не** входит: после R2.7 он строится только из журнальных меток и потому стабилен — падение на `mtime` убрано именно затем, чтобы не тащить в маску лишнее поле. Прежняя редакция держала четыре пути в одном `VOLATILE` и не маскировала `stuck` вовсе; обе половины были следствием одной ошибки — «список один» вместо «путь в одной группе».
+**D-13. Один файл масок, две группы, и путь принадлежит ровно одной.** `mask_for_hash` начинается с `normalize`, то есть применяет `VOLATILE` раньше `HASH_MASKS` (`views/volatile.py:220-230`), а `mask_for_block` применяет `mask_for_hash` первым (`:257-268`). Значит путь, попавший в `VOLATILE`, уже замаскирован и в хэше, и в ревизии блока, и вторая запись в `HASH_MASKS` для него была бы no-op; поэтому группы различаются не «силой», а тем, **маскируется ли значение в снимке**: `VOLATILE` — да (значение в фикстуре не воспроизводится), `HASH_MASKS` — нет (снимок его утверждает, ревизия не видит). Правило наследования: **что выведено из переменного, то тоже переменное**. `summary.specsOnDisk.items[].mtime` уже в `VOLATILE` («a checkout stamps files differently»), поэтому в `VOLATILE` идут три полных пути: `summary.specsInFlight.cards[].lastEventAt` (максимум включает `mtime`), `…cards[].idle.minutes` и `…cards[].idle.idle` (выведены из `lastEventAt`). `cards[].worker.minutes`, `cards[].worker.others`, `cards[].tasks[].worker.minutes`, `cards[].stuck.count` и `cards[].stuck.oldestMinutes` считаются только от `dispatches.started_at`, который журнал хранит, и при замороженном `now` воспроизводятся, поэтому они идут в `HASH_MASKS` — ровно как `ledger[].claim.minutesSinceStart` и `summary.sync.state`, у которых тот же признак: значение движется, данные стоят. `stuck.count` и `stuck.oldestMinutes` маскировать обязательно: множество переключается на границе шести часов без единой правки данных, и без маски ревизия менялась бы на ровном месте — то, ради чего `HASH_MASKS` и существует. Перечень путей сверен с `views/volatile.py` после отгрузки (`:138-146`), а не выведен заново (D-16): своего списка эта спека больше не держит. `closedLast24h[].closedAt` в маски **не** входит: после R2.7 он строится только из журнальных меток и потому стабилен — падение на `mtime` убрано именно затем, чтобы не тащить в маску лишнее поле. Прежняя редакция держала четыре пути в одном `VOLATILE` и не маскировала `stuck` вовсе; обе половины были следствием одной ошибки — «список один» вместо «путь в одной группе».
 
 **D-14. Этапа «закрыта» в степпере нет, и это снимает противоречие.** Карточка существует только пока у спеки есть работа (`openRequired > 0` или `inProgress > 0`), а «закрыта» — это ровно отсутствие работы (`openRequired == 0`, `inProgress == 0`); значит этап «закрыта» внутри карточки не мог бы стать `proven` никогда, и `R2.7` в прежней редакции противоречил `R1.2`. Поэтому степпер о четырёх этапах, а закрытие — состояние строки `closedLast24h` с признаком `converged`: «закрыта без сверки» видно там же, где видно сам факт закрытия. Наработка (draft) в степпере отсутствует по решению владельца.
 
 **D-15. `Mode: feature` не годится — режим спеки обязан быть тем, который принимает харнесс.** `Get-ModeFromSpec` берёт первое `Mode:` в файле через `Select-String` (не «первые 40 строк»: это `SPEC_MODE_LINES` в `sources/specs_on_disk.py:31`, другое место), а `Resolve-Mode` считает валидными только `experiment` и `stabilize`, и диспатч с любым другим значением падает на `bad-mode`. Номера строк в `orca-orch.ps1` не цитируются намеренно: файл живёт вне репозитория и правится между диспатчами, поэтому ориентир — имена функций (`Get-ModeFromSpec`, `Resolve-Mode`), а не строки. Поэтому `tasks.md` объявляет `Mode: stabilize`, и это же значение описывает D-10. «Feature» как ярлык работы живёт в прозе спеки, а не в строке, которую читает оркестратор.
+
+**D-16. Форму блока задаёт отгруженный код, а не прежняя редакция этого текста: `stuck` — поле карточки, `idle` приходит всегда.** Решение по противоречию, найденному 01.12.2026: воркер отказался рендерить блок «по старому тексту», потому что это ломает живую страницу. Авторитетная форма — та, которую отдаёт `_card` (`harness/app/blocks/collectors/specs.py:241-263`) и читает отгруженный виджет: `stuck` — **верхнеуровневый** объект `{count, oldestMinutes}` или `null` (`:258`, `_stuck_field :319-335`), `idle` — **всегда** `{minutes, idle}` (`:259-261`), `tasks[]` — строка на задачу (`:256-257`, владелец формы — `specs_view.task_marks`). Прежняя редакция (`worker.stuck`, `idle: null` при живом воркере) не просто устарела — она **неверна по арифметике**: живой диспатч по правилу синхронизации ограничен часом (`sync.running_dispatch_keys`, `DISPATCH_AGE_SECONDS = 3600`), а зависший начинается после шести (`stall._stuck`, `STUCK_HOURS = 6`), поэтому `worker.stuck` был бы всегда `false`; и `idle`, выключенный при живом воркере, запрещал бы карточке одновременно сказать «идущих нет, последнее событие 41 мин назад» и «зависло 1, старейший 421 мин» — два независимых факта, которые обязаны стоять рядом (формулировка владельца формы: «`stuck` — отдельное поле карточки, а не свойство `worker`», `sif-block/requirements.md` R3.3). Это решение реализовано в отгруженной странице: коммит `88e80b5`, мерж `04f406c`; базовые прогоны 01.12.2026 — `tests/test_blocks_complete.py` 5 OK, `tests/test_views_specs_in_flight.py` 22 OK, `model/cards.test.ts` 20 passed. Поэтому «текст против кода» решается в пользу кода: альтернатива означала бы сломать живую страницу ради прежней редакции. Следствия в этом файле: «Форма блока» приведена к отгруженной, D-13 исправлен по маскам, изменены R1.1, R3.3, R3.4, R3.7, R5.4 в `requirements.md`, а задача 4 в `tasks.md` переписана под остаток против текущего кода.
 
 ## Architecture
 
@@ -64,14 +66,16 @@ harness.db: tasks/dispatches/spec_items ── journal ──► reads["journal"
                                         ▼
                         block data → /api/state + /api/live
                                         │
-                             widgets/specs-in-flight/  (карточка + степпер)
+                             widgets/specs-in-flight/  (доска: точка на задачу + четыре маркера + цифры)
                                         │
-                        pages/tasks/index.ts  blocks: ["tasks.rows", "specs.in-flight"]
+                        pages/specs/index.ts  blocks: ["specs.in-flight"]   ← D-16: поверхность на #/specs
 ```
+
+Маршрут `#/tasks` блок больше не объявляет: страница журнала держит одну ссылку на `#/specs` (`pages/tasks/index.ts:30`, `TASKS_BLOCKS = ["tasks.rows"]`), и это проверено её тестом (`TasksPage.test.ts:207` утверждает, что виджета там нет).
 
 ### Форма блока (контракт)
 
-Блок несёт один путь `summary.specsInFlight`, и в данных ровно два ключа: карточки и список закрытых за сутки. Предупреждения — не ключ данных, а `BlockResult.warnings` (как в `collectors/tasks.py:40`). Всё, что не названо здесь, воркеру не позволено придумывать.
+Блок несёт один путь `summary.specsInFlight`, и в данных ровно два ключа: карточки и список закрытых за сутки. Предупреждения — не ключ данных, а `BlockResult.warnings` (как в `collectors/tasks.py:40`). Всё, что не названо здесь, воркеру не позволено придумывать. **Владелец формы — `sif-block` (D-2, R3.1-R3.4), и здесь она повторена ровно как отгружена**, а не как была задумана в первой редакции этого текста (D-16): расхождение с кодом читалось бы как разрешение придумать третью форму.
 
 ```jsonc
 { "summary": { "specsInFlight": {
@@ -89,9 +93,15 @@ harness.db: tasks/dispatches/spec_items ── journal ──► reads["journal"
       ],
       "verdicts": { "gate": null, "converge": null },  // текст вердикта, если он был
       "worker": { "agent": "backend", "role": "backend", "runtime": "opencode",
-                  "model": "…", "taskNum": 2, "minutes": 7, "stuck": false, "others": 1 },
-                                                       // null, если идущего диспатча нет (R3.7)
-      "idle": { "minutes": 41, "idle": true },         // null, когда worker не null (R3.7)
+                  "model": "…", "taskNum": 2, "minutes": 7, "others": 1 },
+                                                       // null, если ЖИВОГО диспатча нет (D-16)
+      "tasks": [ { "num": 2, "title": "…", "state": "…",
+                   "worker": { "role": "backend", "model": "…", "minutes": 7 },
+                   "gateVerdict": null, "key": "…" } ],
+                                                       // строка на задачу; поля — те, что читает виджет
+                                                       // (`model/cards.ts:328-352`), владелец формы — `specs_view.task_marks`
+      "stuck": { "count": 1, "oldestMinutes": 421 },  // null, когда зависших нет (D-16); поле карточки, не `worker`
+      "idle": { "minutes": 41, "idle": true },        // приходит всегда, в том числе при живом воркере (D-16)
       "lastEventAt": "2026-11-30T05:12:00Z"
     }
   ],
@@ -104,7 +114,7 @@ harness.db: tasks/dispatches/spec_items ── journal ──► reads["journal"
 
 `stages[].state`: `proven` — доказательство есть; `missing` — доказательства нет и оно не появится задним числом («не зафиксировано»); `gaps` — запись есть, но она говорит не «пройдено»: любой не-`APPROVED` вердикт гейта и `converge` с `GAPS n`. Три состояния, а не два: «не одобрено» и «неизвестно» — разные вещи.
 
-`worker` и `idle` — взаимоисключающая пара, и это единственное правило их связи: `worker` не `null` ровно тогда, когда у спеки есть идущий диспатч (R3.7), и тогда `idle` равен `null`; иначе `worker: null`, а `idle` считается от `lastEventAt`. Идущим считается диспатч со `status: "running"` и пустым `finished_at` — то же условие, что у `sync.running_dispatch_keys`, без его 60-минутного окна свежести (иначе зависший по R3.3 диспатч исчезал бы вместо того, чтобы быть помеченным). Пять состояний диспатча разобраны в R3.7; здесь важно следствие для контракта: у не-идущего диспатча нет ни `minutes`, ни `stuck`, ни флага «упал» — завершённый прогон живёт в строке журнала, а не в карточке.
+`worker`, `stuck` и `idle` — три независимых поля, и это единственное правило их связи. `worker` не `null` ровно тогда, когда у спеки есть **живой** диспатч, а «живой» — не своё определение, а вызов `running_dispatch_keys` (`harness/views/sync.py:37-72`): `status: "running"`, пустой `finished_at`, `started_at` не старше `DISPATCH_AGE_SECONDS` (3600 с, `harness/util/dispatch_age.py:14`) и исход задачи не `merged`/`closed`. `stuck` считается по `stall._stuck` (`views/stall.py:329-343`): `running`, `started_at` есть, возраст больше `STUCK_HOURS` (6 ч); `finished_at` в это правило **не** входит, потому что `reconcile` намеренно оставляет `running` у строки с печатью, пока задача открыта (`journal_writer/backfill.py:51-63`). Живой и зависший не пересекаются — час против шести, — поэтому карточка не может одновременно сказать «идёт 7 часов» и «завис», и поля `worker.stuck` не существует (D-16). `idle` приходит всегда: `minutes` — возраст `lastEventAt`, `idle` — флаг по `GAP_MIN_HOURS`; печатается он в строке «последнее событие», когда `worker` равен `null`, но **вычисляется** независимо, чтобы рядом со простоем мог стоять `stuck`. Пять состояний диспатча разобраны в R3.7; здесь важно следствие для контракта: у не-живого диспатча нет ни `minutes`, ни флага «упал» — завершённый прогон живёт в строке журнала и в `lastEventAt`, а не в карточке.
 
 `lastEventAt` — максимум из `dispatches.started_at` этой спеки, `spec_items.updated_at` (`PRIMARY KEY (repo, spec, num)`), `tasks.closed_at`/`merged_at` и `mtime` из `specsOnDisk`; ни одного другого источника. `closedLast24h` строится по `closedAt = max(tasks.closed_at, tasks.merged_at, spec_items.updated_at)` — **без `mtime`** — за 24 часа от `now`: одна строка на пару (repo, spec), `converged` — есть ли запись `CONVERGED` по R4.2, сортировка по `closedAt` по убыванию, в шапке печатается счёт строк. `mtime` в дату закрытия не входит намеренно: он принадлежит checkout'у, а не работе, и от него же зависит воспроизводимость золотого снимка (`now` в фикстуре — фиксированная дата). Спека, закрытая простановкой галочек, датируется `spec_items.updated_at`; если журнальных меток нет вовсе, `closedAt` равен `null` и спека в список не попадает — выдуманная дата хуже её отсутствия.
 
@@ -121,13 +131,13 @@ harness/sources/specs_on_disk.py         +hasRequirements/hasDesign/hasTasks, +w
 harness/views/specs.py                   проксирует новые поля; счётчики не пересчитывает
 harness/app/blocks/collectors/specs.py   новый: блок specs.in-flight
 harness/app/blocks/registry.py           +"specs" в COLLECTOR_MODULES и EXPECTED
-harness/views/volatile.py                маски: `VOLATILE` — три пути из mtime, `HASH_MASKS` — `worker.minutes`/`worker.stuck` (R5.4, D-13)
+harness/views/volatile.py                маски: `VOLATILE` — три пути из mtime, `HASH_MASKS` — `worker.minutes`/`worker.others`/`tasks[].worker.minutes`/`stuck.count`/`stuck.oldestMinutes` (R5.4, D-13, D-16)
 .opencode/specs/live-dashboard/design.md таблица блоков: строка `specs.in-flight` (её пишет architect, не воркер)
 tests/test_sources_role_calls.py         новый: читатель
 tests/test_views_specs_in_flight.py      новый: этапы, простой, порядок
 web/src/widgets/specs-in-flight/**       новый виджет (Vue + i18n ru/en + model/)
-web/src/pages/tasks/index.ts             blocks: ["tasks.rows", "specs.in-flight"]
-web/src/pages/tasks/TasksPage.vue        рендер блока над таблицей + клик → filters.spec
+web/src/pages/specs/index.ts             маршрут `#/specs`, `blocks: ["specs.in-flight"]` (поверхность переехала сюда, D-16)
+web/src/pages/specs/SpecsPage.vue        монтирует виджет; своего запроса у страницы нет
 ```
 
 **Поля «написана» и «волна» рождаются в источнике, а не в виде.** `views/specs.py:22-69` — чистая сборка из готовых dict-ов: он не видит файлов и не может проверить их наличие. Наличие `requirements.md`/`design.md` и разбор `## Task Dependency Graph` — работа `scan_spec_dir` (`harness/sources/specs_on_disk.py:131-189`), которая уже читает `tasks.md` и уже возвращает `mode`. Вид новые поля только проксирует (и ничего не пересчитывает), иначе появится второй читатель тех же файлов.
@@ -148,11 +158,11 @@ web/src/pages/tasks/TasksPage.vue        рендер блока над табл
 | запись `spec` не сводится ни к одному известному `repos` (не уцелел ни один свидетель после `worktree rm`) | этап `missing` + предупреждение в `BlockResult.warnings` с путём записи; «одобрено» из неё не выводится (R2.8) |
 | `## Task Dependency Graph` не разбирается | `wave: null`, карточка показывает «волна не определяется», счётчики на месте |
 | ни одной незакрытой задачи в графе | `wave: null` (волн больше нет), счётчики остаются источником |
-| у спеки нет идущего диспатча (не было ни разу или последний уже завершился) | `worker: null`, `idle` считается от последнего события; если событий нет вовсе — карточка не появляется (R1.4) |
+| у спеки нет **живого** диспатча (по правилу `sync.running_dispatch_keys`: не было ни разу, завершился, либо `started_at` старше часа) | `worker: null`, `idle` приходит всё равно и считается от последнего события; если событий нет вовсе — карточка не появляется (R1.4, D-16) |
 | последний диспатч завершён успешно (`exited`, `exit_code: 0`) | `worker: null`: завершённый прогон не изображается идущим, его минуты не растут; он остаётся в `lastEventAt` и в журнале |
 | последний диспатч завершён неуспешно (`crashed`/`unknown`/`exit_code ≠ 0`) | `worker: null`, отдельного состояния «упал» в карточке нет: провал виден строкой журнала ниже (R3.7) |
-| диспатч `running`, но `finished_at` заполнен, либо `status: "active"` | идущим не считается (R3.7): `worker: null` и `idle`, как у завершённого; фантомные строки прежнего писателя не делают карточку живой |
-| диспатч `running` дольше 6 ч | `worker.stuck: true` по `STUCK_HOURS`; проверяется один `running`, второго правила нет (R3.3) |
+| диспатч `running`, но `finished_at` заполнен, либо `status: "active"` | живым не считается (R3.7): `worker: null`, `idle` как у завершённого; фантомные строки прежнего писателя не делают карточку живой. В `stuck` такая строка попасть **может** — правило зависания `finished_at` не смотрит (R3.3) |
+| диспатч `running` старше `STUCK_HOURS` (6 ч) | попадает во множество `stuck` — `{count, oldestMinutes}`; `worker` при этом `null`, потому что живой ограничен часом: два поля не конфликтуют, а отвечают на разные вопросы (R3.3, D-16) |
 | спека закрыта, журнальных меток нет (нет `closed_at`/`merged_at`/`spec_items.updated_at`) | `closedAt: null`, спека в `closedLast24h` не попадает; дата не выдумывается (R2.7) |
 | спека закрыта, записи converge нет | её нет в `cards`; она в строке `closedLast24h` с `converged: false`, а её `stages[converge]` в карточке не существует — этап «закрыта» из степпера убран (D-14) |
 | гейт вернул не-`APPROVED` вердикт | `gate.state = "gaps"`, `verdicts.gate` несёт текст; «не зафиксировано» остаётся только для `status: "failed"`/`verdict: null` |
@@ -168,9 +178,9 @@ web/src/pages/tasks/TasksPage.vue        рендер блока над табл
 | простой и зависание берут пороги `stall`, а не свои | он же: числа сверяются с `GAP_MIN_HOURS`/`STUCK_HOURS`, импортированными из `stall` |
 | порядок карточек детерминирован | он же (два прогона с разным порядком входа дают тот же выход) |
 | отсутствие второй арифметики | он же (`done/open/total/mode` равны значениям `specsOnDisk`) |
-| карточка и клик по фильтру | `web/src/widgets/specs-in-flight/*.test.ts` + `web/src/pages/tasks/TasksPage.test.ts` |
-| семантика `worker`/`idle` по R3.7: завершённый, проваленный и `active`-диспатч не дают `worker`, `stuck` только у идущего | `tests/test_views_specs_in_flight.py` |
-| минутные величины не участвуют ни в хэше, ни в ревизии: пять путей, каждый в своей группе (`VOLATILE` — три, `HASH_MASKS` — `worker.minutes` и `worker.stuck`) | существующий тест масок (`tests/test_http.py`, сверка `present`/`replace_path`), дополненный фикстурой с полезной нагрузкой блока; отдельных тестов на маску не заводится |
+| карточка и клик по фильтру | `web/src/widgets/specs-in-flight/model/cards.test.ts` + `web/src/pages/tasks/TasksPage.test.ts` |
+| семантика `worker`/`stuck`/`idle` по R3.7: завершённый, проваленный и `active`-диспатч не дают `worker`; `stuck` — поле карточки, а не `worker`; `idle` приходит и при живом воркере | `tests/test_views_specs_in_flight.py` (22 OK на 01.12.2026) |
+| минутные величины не участвуют ни в хэше, ни в ревизии: восемь путей, каждый в своей группе (`VOLATILE` — `lastEventAt`, `idle.minutes`, `idle.idle`; `HASH_MASKS` — `worker.minutes`, `worker.others`, `tasks[].worker.minutes`, `stuck.count`, `stuck.oldestMinutes`) | существующий тест масок (`tests/test_http.py`, сверка `present`/`replace_path`), дополненный фикстурой с полезной нагрузкой блока; отдельных тестов на маску не заводится |
 | регистрация блока | `tests/test_blocks_registry.py`, `tests/test_blocks_complete.py` (перечень и таблица `live-dashboard/design.md` пересчитаны осознанно) |
 
 Команды приёмки: `npm test`, `npm run typecheck`, `npm run check:fsd`, `npm run build`, `py -3 tests/<затронутый>.py`, `py -3 -m harness --selftest`.
