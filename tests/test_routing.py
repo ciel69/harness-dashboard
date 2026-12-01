@@ -34,14 +34,15 @@ that consumes the route or the budget guard: the two launchers (`Set-WorktreeMod
 model that dispatch resolves to, the gate's `$gateModel` and one spec call - because a refusal that
 lives only in a copy nobody calls refuses nothing.
 
-Two of those call sites are guards whose id is not the one the caller typed, and they are read as a
-sequence, not as a bag of lines: `Invoke-Start` guards `$effectiveModel`, bound from the resolver,
-and `Invoke-Gate` guards its own `$gateModel`. A guard lifted above its binding, or handed the raw
+Three of those call sites are guards whose id is not the one the caller typed, and they are read as
+a sequence, not as a bag of lines: `Invoke-Start` guards `$effectiveModel`, bound from the resolver,
+`Invoke-Gate` guards its own `$gateModel`, and `Invoke-Spec` guards `$modelId`, resolved from
+`-Model` (an absent id becomes the `plusvibe/deepseek-v4.1-flash-1017` default, a bare one gets the
+`plusvibe/` prefix) before the guard runs. A guard lifted above its binding, or handed the raw
 argument again, is the same defect as no guard at all - it passes while a paid call goes out on
-another id - so `test_a_guard_receives_the_id_it_exists_to_check` fails on either. The spec call is
-quoted too, and the copy states what it does not cover: `Invoke-Spec` guards the `-Model` as typed,
-and only afterwards gives a bare or absent one its `plusvibe/` prefix, so that one path is a
-follow-up rather than something this file may claim.
+another id - so `test_a_guard_receives_the_id_it_exists_to_check` fails on any of the three.
+`tests/test_spec_cap_order.py` pins the same order in the spec block as a flat script, so it also
+runs where pytest is not installed.
 
 The call sites are counted out of the live script, not assumed: every `Get-ModelRoute` /
 `Assert-PlusVibeBudget` call in `orca-orch.ps1` has to be quoted by the copy, and the one exception
@@ -95,18 +96,25 @@ CALL_SITES = [
     ("call-site: start budget guard", 3311, "Assert-PlusVibeBudget ([string]$Model)"),
     ("call-site: start resolved budget guard", 3349, "Assert-PlusVibeBudget $effectiveModel"),
     ("call-site: gate budget guard", 3669, "Assert-PlusVibeBudget $gateModel"),
-    ("call-site: spec budget guard", 4156, "Assert-PlusVibeBudget ([string]$Model)"),
+    ("call-site: spec budget guard", 4156, "Assert-PlusVibeBudget ([string]$modelId)"),
 ]
 
-# The two guards whose id is not the one the caller typed, and the binding each has to follow:
+# The three guards whose id is not the one the caller typed, and the binding each has to follow:
 # `(call site, binding, guard)`. A guard above its own binding checks `$null`; a guard handed the raw
 # argument checks an id the dispatch may not run on. Both are the same defect - a cap that passes
 # while a paid call goes out - so the drift test reads the block as a sequence, not as a bag of lines.
+# The spec call has two bindings that matter: the resolved `$modelId`, and the prefixing that turns a
+# bare id into a `plusvibe/` one - the guard has to follow both.
 GUARDS = [
     ("call-site: start resolved budget guard", "$effectiveModel = $resolved.model",
      "Assert-PlusVibeBudget $effectiveModel"),
     ("call-site: gate budget guard", "$gateModel = $Model",
      "Assert-PlusVibeBudget $gateModel"),
+    ("call-site: spec budget guard", "$modelId = $Model",
+     "Assert-PlusVibeBudget ([string]$modelId)"),
+    ("call-site: spec budget guard",
+     "elseif ($modelId -notlike '*/*') { $modelId = 'plusvibe/' + $modelId }",
+     "Assert-PlusVibeBudget ([string]$modelId)"),
 ]
 
 # A call of the two entry points, never their definition: `function Assert-PlusVibeBudget(...)` has no

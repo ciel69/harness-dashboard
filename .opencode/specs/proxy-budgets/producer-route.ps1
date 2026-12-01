@@ -6,11 +6,12 @@
 # tests/test_routing.py compares this copy against the live script and fails when the two drift,
 # runs the lane table and the PlusVibe cap out of this copy (so both are provable without the live
 # file and without a network call), and checks that the route's answer really reaches a dispatch and
-# a `--model` argument, that the `route` command answers it, and that the gate and start paths guard
-# the id they are about to spend: `$effectiveModel` (bound from the resolver) in Invoke-Start,
-# `$gateModel` in Invoke-Gate. The spec path is quoted and guarded, but its guard runs before the
-# opencode branch gives an absent or bare `-Model` its `plusvibe/` prefix - see the note on that
-# call site below; closing that is a follow-up, not part of this round.
+# a `--model` argument, that the `route` command answers it, and that the gate, start and spec paths
+# guard the id they are about to spend: `$effectiveModel` (bound from the resolver) in Invoke-Start,
+# `$gateModel` in Invoke-Gate, and `$modelId` (resolved from `-Model` before the guard) in
+# Invoke-Spec. The spec path was the one uncovered case in task 6 - its guard ran before the branch
+# that gives an absent or bare id its `plusvibe/` prefix; task 9 closed it, and the order is now
+# asserted here by GUARDS and by the flat `tests/test_spec_cap_order.py`.
 #
 #   Get-PlusVibeSpendTodayRub  today's PlusVibe spend in RUB; ORCA_ORCH_PLUSVIBE_SPEND_RUB pins it
 #   Assert-PlusVibeBudget      refuses at/over the daily cap with code plusvibe-daily-cap
@@ -261,17 +262,20 @@ function Set-WorktreeModel($Rec, [string]$ModelId) {
 #   live :3669  Invoke-Gate    `$gateModel` (its own id, from -Model or the deep-gate default) is
 #                              guarded at :3683, before the gate - the most expensive call the
 #                              harness makes - is launched
-#   live :4156  Invoke-Spec    one spec call is guarded at :4161, before it reaches the provider.
-#                              The guard receives the `-Model` as typed; the opencode branch only
-#                              then gives a bare id the `plusvibe/` prefix (:4200) and an absent one
-#                              the `plusvibe/deepseek-v4.1-flash-1017` default (:4199), so that one
-#                              path spends without the cap - a follow-up, recorded by the gate
+#   live :4156  Invoke-Spec    the `spec` call is guarded at :4176, after `$modelId` is resolved at
+#                              :4163-4170 (an absent id becomes `plusvibe/deepseek-v4.1-flash-1017`,
+#                              a bare one gets the `plusvibe/` prefix) and before the branches run
+#                              their side effects - the `$DispatchRoot` creation and the `$briefFile`
+#                              write at :4194-4196 and :4218-4220. The guard receives `$modelId`,
+#                              never `[string]$Model`: measured 02.12.2026, the raw form let a spec
+#                              call without `-Model` reach PlusVibe with the cap unread
 #
 # The gate measured `Assert-PlusVibeBudget $effectiveModel` at :3341 and `$gateModel` at :3663; both
 # sit at :3361 and :3683 now, because this round added the `model-unknown-provider` refusal above
-# them in Get-ModelLane. Same statements, same guards. The resolved one lives in Invoke-Start
-# (`function Invoke-Start` at :3307), not in Invoke-Spec, which starts at :4040 and guards the
-# `-Model` it was handed before that function resolves it.
+# them in Get-ModelLane. Same statements, same guards. All three guarded calls check the id they are
+# made with: Invoke-Start's `$effectiveModel` (`function Invoke-Start` at :3307), Invoke-Gate's
+# `$gateModel`, and Invoke-Spec's own `$modelId`, resolved at :4163-4170 in the function that starts
+# at :4040 - no caller's argument is guarded in its place.
 function Show-CallSites {
 # live orca-orch.ps1:2415 (Invoke-Start: the -Launcher worker path)
 #=== call-site: worker launcher ===
@@ -398,13 +402,73 @@ function Show-CallSites {
   Assert-PlusVibeBudget $gateModel
 #=== end call-site: gate budget guard ===
 
-# live orca-orch.ps1:4156 (Invoke-Spec: the -Model of one spec call, the call at :4161)
+# live orca-orch.ps1:4156 (Invoke-Spec: from `$modelId = $null` through the second $briefFile write,
+# the guard at :4176 between the resolution at :4163-4170 and the side effects at :4194-4196 / :4218-4220)
 #=== call-site: spec budget guard ===
   $modelId = $null
 
+  # The model is resolved before the cap is checked: the cap exists to stop the id that is actually
+  # billed. Measured 02.12.2026: the guard ran on the -Model as typed and returned for a bare or
+  # absent id, so the opencode branch below then gave it a `plusvibe/` prefix and the call reached
+  # PlusVibe with the daily ceiling never read. No branch has run a side effect yet (no
+  # $DispatchRoot, no $briefFile), so a refusal here leaves no brief behind.
+  if ($runtimePick -eq 'kiro') {
+    $modelId = $Model
+    if (-not $modelId) { $modelId = 'claude-sonnet-4.5' }
+  } else {
+    $modelId = $Model
+    if (-not $modelId) { $modelId = 'plusvibe/deepseek-v4.1-flash-1017' }
+    elseif ($modelId -notlike '*/*') { $modelId = 'plusvibe/' + $modelId }
+  }
+
   # The owner's daily PlusVibe ceiling, before this call is paid for. Measured 01.12.2026: a spec
   # probe with the cap set to 1 RUB still reached the provider and cost 4.2 RUB, because the guard
-  # had been wired into start only and not into spec.
-  Assert-PlusVibeBudget ([string]$Model)
+  # had been wired into start only and not into spec. It receives the resolved $modelId, never
+  # `-Model` as typed: a bare or absent id only becomes `plusvibe/*` in the resolution above.
+  Assert-PlusVibeBudget ([string]$modelId)
+
+  if ($runtimePick -eq 'kiro') {
+    $ap = [pscustomobject]@{ arg = ''; profile = 'none' }
+    if ($effRole) { $ap = Get-KiroAgentProfile $effRole $dir }
+    if ($effRole -and $ap.profile -ne 'applied') {
+      $rec = [ordered]@{
+        at = (Get-NowIso); kind = $roleKey; role = $effRole; caller = $callerId
+        runtime = 'kiro'; model = $modelId; dir = $dirResolved; spec = $specArg
+        exit = $null; status = 'failed'; verdict = $null; credits = $null
+        rub = $null; tokensIn = $null; tokensOut = $null; cacheRead = $null
+        durationSec = $null; sessionId = $(if ($sessionEnv) { $sessionEnv } else { $null }); fallback = $fallback
+      }
+      $wf = -not (Write-RoleCall $rec)
+      Fail 'role-profile-missing' ("role profile '" + $effRole + "' is not available on kiro") 'declare the profile (opencode.jsonc agent, or ~/.kiro/agents for kiro) or call without -Role' @{ role = $effRole; runtime = 'kiro'; status = 'failed'; writeFailed = $wf }
+    }
+    $outAgent = $(if ($effRole) { $effRole } else { $null })
+    $outAgentProfile = $ap.profile
+    if (-not (Test-Path -LiteralPath $DispatchRoot)) { New-Item -ItemType Directory -Force -Path $DispatchRoot | Out-Null }
+    $briefFile = Join-Path $DispatchRoot ('spec-' + [guid]::NewGuid().ToString('N') + '.txt')
+    [IO.File]::WriteAllText($briefFile, $briefText, $Utf8NoBom)
+    $effortLevel = $Effort
+    if (-not $effortLevel) { $effortLevel = 'medium' }
+    $outEffort = $effortLevel
+    $kargs = @('chat', '--no-interactive', '--trust-all-tools', '--model', $modelId)
+    if ($modelId -like 'claude-sonnet-*' -or $modelId -like 'claude-opus-*') { $kargs += @('--effort', $effortLevel) }
+    if ($ap.profile -eq 'applied') { $kargs += @('--agent', $effRole) }
+    $kargs += "Read the brief file at $briefFile and follow every instruction in it exactly. Work only inside the current directory."
+    $started = Get-NowIso
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-Native $kiroExe $kargs $dir
+    $sw.Stop()
+    $finished = Get-NowIso
+    $cr = Get-KiroCredits $dir $started $finished $false
+  } else {
+    $launchRole = $effRole
+    if (-not $launchRole) {
+      $launchRole = 'architect'
+      Add-Warning 'implicit-role: running under architect (edit: allow), pass -Role spec-check for a read-only gate'
+    }
+    $outAgent = $launchRole
+    $outAgentProfile = 'applied'
+    if (-not (Test-Path -LiteralPath $DispatchRoot)) { New-Item -ItemType Directory -Force -Path $DispatchRoot | Out-Null }
+    $briefFile = Join-Path $DispatchRoot ('spec-' + [guid]::NewGuid().ToString('N') + '.txt')
+    [IO.File]::WriteAllText($briefFile, $briefText, $Utf8NoBom)
 #=== end call-site: spec budget guard ===
 }
