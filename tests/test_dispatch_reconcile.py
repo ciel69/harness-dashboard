@@ -339,6 +339,100 @@ class TableTests(ReconcileCase):
         self.assertEqual(self.row("d-finished")["finished_at"], _at(295))
 
 
+class MarkerTests(ReconcileCase):
+    """The second reading: an `unknown` row whose exit marker names a code.
+
+    Every rule above reads `status = 'running'`, so a row the pass wrote as
+    `unknown` was never revisited - measured 01.12.2026, 107 of 146 `unknown`
+    rows had a marker on disk, the local coder's merged `perf-facts` among them.
+    The launcher's marker (`<state>/dispatch/<repo>-<task>/exit-<id>.txt`) is the
+    evidence the first pass was missing.
+    """
+
+    def marker(self, task_key, dispatch_id, code):
+        """Write the launcher's marker exactly where the pass looks for it."""
+        repo, _, task = task_key.partition("/")
+        folder = os.path.join(self.tmp, "dispatch", "%s-%s" % (repo, task))
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "exit-%s.txt" % dispatch_id), "w",
+                  encoding="utf-8") as handle:
+            handle.write("%s\n" % code)
+
+    def unknown(self, dispatch_id, task_key, started_at):
+        """A dispatch the first pass settled to `unknown`, as the live journal had it."""
+        self.task(task_key, "active")
+        self.dispatch(dispatch_id, task_key, started_at,
+                      status="unknown", finished_at=_at(started_at and 90))
+
+    def test_exit_zero_settles_the_row_as_exited(self):
+        """A zero marker is a real completion, with the code and the marker's stamp."""
+        self.unknown("d-a", "demo/perf-facts", 60)
+        self.marker("demo/perf-facts", "d-a", 0)
+
+        counts = self.reconcile([])
+
+        row = self.row("d-a")
+        self.assertEqual(row["status"], "exited")
+        self.assertEqual(row["exit_code"], 0)
+        self.assertIsNotNone(row["finished_at"])
+        self.assertEqual(counts["byReason"], {"exit-marker": 1})
+        events = self.events()
+        self.assertEqual([p["reason"] for _key, p in events], ["exit-marker"])
+
+    def test_a_non_zero_marker_settles_the_row_as_crashed(self):
+        """The worker's failure stays visible as a failure, never as a clean exit."""
+        self.unknown("d-b", "demo/broken", 60)
+        self.marker("demo/broken", "d-b", 1)
+
+        self.reconcile([])
+
+        self.assertEqual(self.row("d-b")["status"], "crashed")
+        self.assertEqual(self.row("d-b")["exit_code"], 1)
+
+    def test_a_row_with_no_marker_is_left_unknown(self):
+        """No evidence is no verdict: the row stays where a human can see it."""
+        self.unknown("d-c", "demo/local-only", 60)
+
+        counts = self.reconcile([])
+
+        self.assertEqual(self.row("d-c")["status"], "unknown")
+        self.assertIsNone(self.row("d-c")["exit_code"])
+        self.assertEqual(counts["byReason"], {})
+
+    def test_a_marker_without_a_code_proves_nothing(self):
+        """A half-written file is not an exit code."""
+        self.unknown("d-d", "demo/half", 60)
+        self.marker("demo/half", "d-d", "not-a-number")
+
+        self.reconcile([])
+
+        self.assertEqual(self.row("d-d")["status"], "unknown")
+
+    def test_the_second_pass_changes_nothing(self):
+        """Idempotence: the row leaves `unknown`, so the next pass matches nothing."""
+        self.unknown("d-e", "demo/once", 60)
+        self.marker("demo/once", "d-e", 0)
+
+        first = self.reconcile([])
+        stamp = self.row("d-e")["finished_at"]
+        second = self.reconcile([])
+
+        self.assertEqual(first["byReason"], {"exit-marker": 1})
+        self.assertEqual(second["byReason"], {})
+        self.assertEqual(self.row("d-e")["finished_at"], stamp)
+        self.assertEqual(len(self.events()), 1)
+
+    def test_a_running_row_is_not_touched_by_the_marker_pass(self):
+        """A live dispatch keeps its `running`: only `unknown` is re-read here."""
+        self.task("demo/live", "active")
+        self.dispatch("d-f", "demo/live", _at(10))
+        self.marker("demo/live", "d-f", 0)
+
+        self.reconcile([])
+
+        self.assertEqual(self.row("d-f")["status"], "running")
+
+
 class BoundaryTests(ReconcileCase):
     """Requirement 2.3: the four boundary cases, and the one number behind them.
 

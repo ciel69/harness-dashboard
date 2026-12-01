@@ -62,6 +62,23 @@ RECONCILE_STUCK_SQL = (
     "WHERE id = ? AND status = 'running' AND finished_at IS NOT NULL"
 )
 
+# The second reading of a finished dispatch: the exit marker the launcher writes
+# next to its briefs (`<state>/dispatch/<repo>-<task>/exit-<id>.txt`). It exists
+# for a dispatch that ran through `orca-orch.ps1` whether or not the launcher got
+# to report its own end, so it is the strongest evidence available for a row the
+# first pass left `unknown`. Measured 01.12.2026: 146 rows were `unknown` and 107
+# of them had a marker on disk naming a real exit code, including the local
+# coder's `perf-facts` (exit 0, merged) - the dashboard showed finished work as
+# unfinished, which is the one thing a journal may not do.
+RECONCILE_MARKER_SQL = (
+    "UPDATE dispatches "
+    "SET status = ?, exit_code = ?, finished_at = COALESCE(finished_at, ?) "
+    "WHERE id = ? AND status = 'unknown' AND exit_code IS NULL"
+)
+
+# The directory under the state dir that holds one folder per `<repo>-<task>`.
+MARKER_DIR = "dispatch"
+
 # The warning a pass carries when `~/.kiro/sessions` is not there. A missing store
 # is a fact about this machine, not a failure of the ingest: the requirement says
 # `kiro-store-missing`, no rows, and everything else still processed.
@@ -640,6 +657,13 @@ def reconcile(conn, now=None, titles=None, ask_titles=None):
         }, sort_keys=True))
         counts["settled"] += 1
         counts["byReason"][reason] = counts["byReason"].get(reason, 0) + 1
+    # Second reading, after the `running` table: a row the settle already wrote
+    # `unknown` (this pass or an earlier one) is not revisited by any rule above,
+    # so a finished dispatch with a marker on disk stayed unfinished for ever.
+    markers = _settle_markers(conn)
+    if markers:
+        counts["settled"] += markers
+        counts["byReason"]["exit-marker"] = markers
     return counts
 
 
@@ -721,6 +745,98 @@ def _blind(found, live, now=None):
         # and settles nothing.
         return {row["id"] for row in aged}
     return None
+
+
+def _settle_markers(conn):
+    """Settle the `unknown` rows whose exit marker on disk names a real code.
+
+    A `running` row the table leaves `unknown` is a row the pass could not prove
+    finished - and a later pass never revisits it, because every rule above reads
+    `status = 'running'`. The launcher's own marker is the missing evidence:
+    `orca-orch.ps1` writes `<state>/dispatch/<repo>-<task>/exit-<id>.txt` with the
+    exit code after the worker ends, whether or not the launcher reported its own
+    finish to the journal. Exit `0` is `exited`; anything else is `crashed`, the
+    two statuses the hooks themselves write.
+
+    The stamp is the marker's mtime, which is when that dispatch actually ended,
+    and `COALESCE` keeps a `finished_at` the row already had. `exit_code IS NULL`
+    in the `WHERE` is the idempotence rule: once settled, a row matches nothing,
+    so a second pass appends nothing.
+
+    Returns the number of rows settled. A journal whose directory holds no
+    `dispatch` folder (a fixture, a machine that never ran the orchestrator) asks
+    nothing and settles nothing.
+    """
+    root = _marker_root(conn)
+    if root is None:
+        return 0
+    settled = 0
+    for row in _unresolved_rows(conn):
+        found = _marker(root, row["task_key"], row["id"])
+        if found is None:
+            continue
+        code, stamp = found
+        status = "exited" if code == 0 else "crashed"
+        cursor = conn.execute(RECONCILE_MARKER_SQL, (status, code, stamp, row["id"]))
+        if cursor.rowcount != 1:
+            continue
+        append_event(conn, "dispatch-reconciled", row["task_key"], json.dumps({
+            "dispatch": row["id"], "reason": "exit-marker",
+            "before": {"status": row["status"], "finished_at": row["finished_at"]},
+            "after": {"status": status, "finished_at": stamp, "exitCode": code},
+        }, sort_keys=True))
+        settled += 1
+    return settled
+
+
+def _marker_root(conn):
+    """`<state_dir>/dispatch` for the journal this connection holds, or None.
+
+    Read from SQLite itself (`PRAGMA database_list` names the file the `main`
+    schema was opened from), so no caller has to pass a state dir through three
+    layers to reach this function, and a fixture journal in a temp directory is
+    told to look in its own directory.
+    """
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+    except Exception:  # noqa: BLE001 - an unreadable pragma is "no evidence"
+        return None
+    for row in rows:
+        if len(row) >= 3 and row[1] == "main" and row[2]:
+            root = os.path.join(os.path.dirname(os.path.abspath(row[2])), MARKER_DIR)
+            return root if os.path.isdir(root) else None
+    return None
+
+
+def _unresolved_rows(conn):
+    """Every `unknown` row that carries no exit code yet, in dispatch order."""
+    cursor = conn.execute(
+        "SELECT id, task_key, status, finished_at FROM dispatches "
+        " WHERE status = 'unknown' AND exit_code IS NULL "
+        " ORDER BY started_at, id")
+    names = [column[0] for column in cursor.description]
+    return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+
+def _marker(root, task_key, dispatch_id):
+    """`(exit_code, finished_at)` from the launcher's marker file, or None.
+
+    A marker with no integer in it proves nothing and is None: one unreadable
+    file must not invent a code, and the row stays `unknown` where a human can
+    see it.
+    """
+    repo, _, task = (task_key or "").partition("/")
+    if not repo or not task:
+        return None
+    path = os.path.join(root, "%s-%s" % (repo, task), "exit-%s.txt" % dispatch_id)
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            text = handle.read().strip()
+        code = int(text)
+        stamp = dt.datetime.fromtimestamp(os.stat(path).st_mtime, dt.timezone.utc)
+    except (OSError, ValueError):
+        return None
+    return code, iso(stamp)
 
 
 def _running_rows(conn):
