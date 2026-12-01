@@ -325,4 +325,20 @@ describe("the cost axis", () => {
     // A fraction below one keeps the trio's third decimal.
     expect(axis.axisLabel.formatter(0.5)).toBe("0,500");
   });
+
+  it("prints the tooltip through the same money formatter as the axis under it", () => {
+    const option = toCostOption(
+      [{ metric: { currency: "USD" }, values: [[0, "1234.56"]] }] as unknown as Parameters<typeof toCostOption>[0],
+    );
+    const tooltip = (option as unknown as { tooltip: { valueFormatter: (value: unknown) => string } }).tooltip;
+
+    // A lone stack part carries the number itself; a rounded top carries
+    // `{ value, itemStyle }`. Both read the way the axis prints them - grouped,
+    // comma, U+00A0 - never the raw float the tooltip showed before.
+    expect(tooltip.valueFormatter(1234.56)).toBe("1\u00a0234,56");
+    expect(tooltip.valueFormatter({ value: 1234.56 })).toBe("1\u00a0234,56");
+    expect(tooltip.valueFormatter(0.43)).toBe("0,430");
+    // A gap is not a zero: the formatter's dash, and no unit.
+    expect(tooltip.valueFormatter(null)).toBe("\u2014");
+  });
 });

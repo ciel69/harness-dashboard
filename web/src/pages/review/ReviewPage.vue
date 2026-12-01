@@ -133,12 +133,12 @@
         <BlockError v-if="reviewsError !== null" :code="reviewsError" />
       </section>
 
-      <section class="panel bucket" :class="{ 'bucket--empty': regressions.length === 0 }">
+      <section class="panel bucket" :class="{ 'bucket--empty': regressionCount === 0 }">
         <h3>
           {{ t("review.regressions") }}
-          <span class="chip" :class="regressions.length > 0 ? 'chip-red' : 'chip-neutral'">{{ int(regressions.length) }}</span>
+          <span class="chip" :class="regressionCount > 0 ? 'chip-red' : 'chip-neutral'">{{ int(regressionCount) }}</span>
         </h3>
-        <p v-if="regressions.length === 0" class="nothing">{{ t("review.noRegressions") }}</p>
+        <p v-if="regressionCount === 0" class="nothing">{{ t("review.noRegressions") }}</p>
         <p v-else class="bucket__line">
           <span class="dim" aria-hidden="true">→</span>
           <a class="bucket__link" href="#/evals">{{ t("tab.evals") }}</a>
@@ -165,7 +165,7 @@ import { computed } from "vue";
 
 import { useAppState } from "@/entities/app-state";
 import { t } from "@/shared/i18n";
-import { DASH, int, moneyCell, num } from "@/shared/lib";
+import { DASH, int, num } from "@/shared/lib";
 import { BlockError } from "@/shared/ui/empty";
 
 /** A payload block as a record, or `{}` for anything that is not one. */
@@ -402,25 +402,16 @@ const revert = computed<RevertView[]>(() =>
   }),
 );
 
-/** `regressions`: the eval rows the report was written with. */
-interface RegressionView {
-  task: string;
-  run: string;
-  minutes: string;
-  credits: string;
-}
-
-const regressions = computed<RegressionView[]>(() =>
-  board.asArray(review.value?.regressions).map((raw) => {
-    const item = record(raw);
-    return {
-      task: text(item.task) || DASH,
-      run: text(item.run) || DASH,
-      minutes: num(item.minutes, 1),
-      credits: moneyCell(item.credits),
-    };
-  }),
-);
+/**
+ * `regressions`: how many rows the report was written with, and nothing else.
+ *
+ * The table itself left this page for the Evals page (R13.2), so not one cell
+ * of a row is drawn here any more - the bucket counts them and links across.
+ * Building `minutes`/`credits` strings for rows no template reads would put two
+ * formatted numbers on the board with no reader, and the point table has no row
+ * for either (R3.1: a row that is not in the code does not stay in the table).
+ */
+const regressionCount = computed<number>(() => board.asArray(review.value?.regressions).length);
 
 /**
  * The legacy `derivedActions`: what the registry and the summary say when the

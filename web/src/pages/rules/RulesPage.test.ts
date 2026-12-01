@@ -235,6 +235,28 @@ describe("the counters go through the shared formatter", () => {
     expect(row.text()).toContain("n=52\u00a0543");
   });
 
+  it("prints a decision count that is not a number as it came, never as the dash", () => {
+    // The error table (design.md): a value without a builder's mark that does
+    // not parse must reach the reader unchanged - a `—` would hide the answer
+    // the report actually recorded. Only `null`/`undefined`/`NaN` print the dash.
+    const wrapper = mountRules([
+      frame("rules.list", {
+        rules: [{ id: "probe", status: "active", metric: "violations:probe" }],
+      }),
+      frame("review.list", {
+        reviews: [
+          {
+            date: "2026-11-18",
+            decide: [{ id: "probe", verdict: "keep", before: "n/a", after: "n/a", tasks_after: 0, reason: "x" }],
+          },
+        ],
+      }),
+    ]);
+    const counter = wrapper.find('[data-rule="probe"] td.num');
+    expect(counter.text()).toContain("n/a → n/a");
+    expect(counter.text()).not.toContain("\u2014");
+  });
+
   it("groups the registry count inside its sentence", () => {
     // The head sentence interpolates the formatter's string, so 1 015 rules read
     // grouped in both places the count appears - the total and the by-status

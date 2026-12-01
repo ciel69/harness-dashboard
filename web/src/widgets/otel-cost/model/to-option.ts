@@ -97,6 +97,22 @@ function stackData(
 }
 
 /**
+ * The money string a tooltip line prints for one stacked part.
+ *
+ * ECharts hands the tooltip the point exactly as it sits in `data`, and the
+ * rounded top of a stack is an object (`{ value, itemStyle }`), so the value is
+ * unwrapped before the shared trio sees it. A gap is `null` and prints the
+ * formatter's dash, never `undefined`.
+ */
+function tooltipValue(value: unknown): string {
+  if (Array.isArray(value)) return moneyCell(value[value.length - 1]);
+  if (typeof value === "object" && value !== null) {
+    return moneyCell((value as { value?: unknown }).value);
+  }
+  return moneyCell(value);
+}
+
+/**
  * Turns a Prometheus matrix answer into an ECharts stacked bar option with one
  * series per distinct `currency` value and no summed total series.
  *
@@ -189,6 +205,10 @@ export function toCostOption(
       borderWidth: 1,
       textStyle: { color: INK.tooltipInk, fontSize: 11 },
       extraCssText: TOOLTIP_CSS,
+      // The tooltip prints the point in the same digits as the axis under it:
+      // without this ECharts shows the raw value (`0.0045`), so one number
+      // would read two ways on one panel (R2.7).
+      valueFormatter: tooltipValue,
     },
     // The legend keeps its own band above the plot (`grid.top`), and its
     // swatches are dots: nothing on this board keeps a square corner. Its

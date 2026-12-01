@@ -512,16 +512,19 @@ describe("the regressions panel (R13.2)", () => {
       orcaSpaces: [],
       evals: [
         { run: "run_a", task: "1.1", result: "pass", minutes: 12.5, credits: null, atParsed: "2026-11-01T10:00:00+00:00" },
-        { run: "run_b", task: "1.1", result: "fail", minutes: 30, credits: 0.5, atParsed: "2026-11-02T10:00:00+00:00" },
+        { run: "run_b", task: "1.1", result: "fail", minutes: 30, credits: 1234.56, atParsed: "2026-11-02T10:00:00+00:00" },
       ],
     });
     const panel = wrapper.find('[data-panel="evals-regressions"]');
     expect(panel.exists()).toBe(true);
     expect(panel.findAll("thead th").map((cell) => cell.text())).toEqual(["Task", "Run", "Minutes", "Credits"]);
     expect(panel.findAll("tbody tr")).toHaveLength(1);
-    // The amount keeps the matrix's formatter and adds the unit separately.
-    expect(panel.find("tbody tr").text()).toContain("0,500");
-    expect(panel.find("tbody .unit").text()).toBe("₽");
+    // The amount is the money formatter's digits plus the markup's single unit:
+    // the model builds `moneyCell`, never `money`, so a grouped total reads
+    // `1 234,56 ₽` once instead of `1 234,56 ₽ ₽` (R2.3).
+    const credits = panel.find("tbody td.num:last-child");
+    expect(credits.text()).toBe("1\u00a0234,56\u20bd");
+    expect(credits.findAll(".unit")).toHaveLength(1);
 
     // The matrix panel no longer carries a second copy of it.
     const matrixPanel = wrapper.find('[data-panel="evals-matrix"]');
