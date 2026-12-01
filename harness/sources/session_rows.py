@@ -15,7 +15,8 @@ derivation as its fallback, because the ingest itself calls that reader with
 `window_days=None` to *discover* sessions: a reader that served the ingest its
 own table could never learn about a new session.
 
-Two rules of the fallback path are kept, and one cannot be:
+Three rules of the fallback path are kept, one of them cannot be, and the table
+adds one signal of its own:
 
 * **the mapping is the fact contract's**, one column per key (`turns` ->
   `turn_count`, `models_json` -> `models`, the last name of that list ->
@@ -36,6 +37,12 @@ Two rules of the fallback path are kept, and one cannot be:
   materialised, so neither can change a verdict: 0 of the 18 archived and 0 of
   the 2 701 terminal-idle sessions in that window were inside the window's five
   minutes.
+* **the read says when it is stale.** The page prints money, and an empty
+  window over a table nobody is writing any more renders exactly like an
+  honestly empty one - the same empty «Агенты». So the newest
+  `last_event_at` of the whole table is aged against the caller's `now`, and a
+  lag past `STALE_MINUTES` answers `journal-stale: <n> min` in `warnings`: a
+  stated absence instead of a silent blank.
 
 The population is the one the reader has always answered with: the `opencode`
 runtime. The table also carries every other runtime the registry writes (Kiro,
@@ -47,8 +54,9 @@ from __future__ import annotations
 import datetime as dt
 import os
 import sqlite3
+from typing import NamedTuple
 
-from harness.sources.journal import DB_FILE, db_rows_if_present, open_db
+from harness.sources.journal import DB_FILE, db_rows, open_db
 from harness.sources.session_facts import _json, _now_utc, liveness_of, priced_only
 from harness.util.timeutil import parse_ts
 
@@ -68,6 +76,22 @@ FACT_COLUMNS = (
     "last_event_at", "turns", "tool_calls", "tool_errors", "cost_rub", "cost_kind",
     "models_json", "parent_session_id", "capability",
 )
+
+
+class Served(NamedTuple):
+    """What the materialised read answers: the facts, and the warnings on them."""
+
+    facts: list
+    warnings: list
+
+
+# Minutes the table may lag behind the caller's clock before the read says so.
+# The ingest is a fifteen-minute timer (`scripts/harness-ingest.py`), so this is
+# four consecutive passes that wrote nothing: long enough that a merely idle
+# machine - one where no session produces an event either - does not warn about
+# a healthy screen, and short enough that a stopped producer is named while the
+# reader is still looking at a page that prints money.
+STALE_MINUTES = 60
 
 
 def _ms(stamp):
@@ -163,12 +187,15 @@ def money_totals(costs):
 
 
 def _rows(path):
-    """Every `sessions` row of this runtime, or None when the table cannot serve.
+    """Every `sessions` row of this runtime; empty when the table holds none.
 
-    None is each "read the store instead": no file, no `sessions` table (a
-    version 1 journal), a table whose shape moved under this reader, or one that
-    holds no row of this runtime at all - a page must not go blank because the
-    ingest has not run on this machine yet.
+    Each inability to read is "read the store instead" (None): no file, no
+    `sessions` table (a version 1 journal), or a table whose shape moved under
+    this reader. An **empty answer is not** an inability: a table that exists and
+    holds no row of this runtime is the ingest's own answer - it wrote nothing
+    for the store this read serves - and the store derivation must not be paid
+    for to second-guess it (a stopped ingest is reported by `stale_warning`, not
+    hidden behind a four-second read).
     """
     if not path:
         return None
@@ -176,25 +203,64 @@ def _rows(path):
     if connection is None:
         return None
     try:
-        rows = db_rows_if_present(
-            connection, FACTS_TABLE,
+        rows = db_rows(
+            connection,
             "select %s from %s" % (", ".join(FACT_COLUMNS), FACTS_TABLE))
     except sqlite3.Error:
+        # No `sessions` table (a version 1 journal) or a shape that moved: the
+        # table cannot serve, which is the store's turn, not an empty answer.
         return None
     finally:
         connection.close()
-    return [row for row in rows if row.get("runtime") == FACTS_RUNTIME] or None
+    return [row for row in rows if row.get("runtime") == FACTS_RUNTIME]
 
 
-def read_facts(state_dir=None, now=None, window_days=None, costs=None):
-    """The materialised facts, priced and ordered as the reader orders them.
+def newest_event(rows):
+    """The newest `last_event_at` of `rows` as an aware UTC datetime, or None.
+
+    `None` is "no row carries an event" - an empty table, or rows that are
+    start-less and event-less alike. That is not staleness: there is no stamp to
+    age, so the read stays quiet rather than inventing a lag.
+    """
+    stamps = [moment for moment in (parse_ts(row.get("last_event_at")) for row in rows)
+              if moment is not None]
+    return max(stamps) if stamps else None
+
+
+def stale_warning(rows, now=None):
+    """`journal-stale: <n> min` when the table's newest event is older than the bound.
+
+    The one signal that separates a stopped ingest from an honestly empty
+    window: the page prints money, and both render the same empty «Агенты»
+    otherwise. Aged from the caller's `now`, so a replay is deterministic; the
+    rule is `STALE_MINUTES` over the whole table, never the window, because it is
+    the producer's lag that is measured and not the age of the rows the window
+    drops.
+    """
+    newest = newest_event(rows)
+    if newest is None:
+        return None
+    age = (_now_utc(now) - newest).total_seconds() / 60.0
+    if age < STALE_MINUTES:
+        return None
+    return "journal-stale: %d min" % int(age)
+
+
+def read_served(state_dir=None, now=None, window_days=None, costs=None):
+    """`Served(facts, warnings)`, or None when the journal cannot answer at all.
+
+    The facts are priced and ordered as the reader orders them. Both halves are
+    built here so a caller cannot take the facts and lose the staleness the read
+    is obliged to state: `read_facts` is the facts-only half for the `--selftest`
+    row-count comparison.
 
     `None` means the journal could not answer and the caller derives from the
-    store (`sessions.read_session_facts`); an empty list is a real answer - the
-    table has rows, the window holds none of them. `costs` is the money read's
-    own rows, applied exactly as the store path applies them (`priced_only`):
-    only a fact the money read carries is priced, and a dispatch it does not
-    carry stays `None`, never zero.
+    store (`sessions.read_session_facts`); an empty facts list is a real answer -
+    the table holds no row of this runtime, or every row it holds is outside the
+    window - and the staleness half says which of the two it is when the table
+    stopped being written. `costs` is the money read's own rows, applied exactly
+    as the store path applies them (`priced_only`): only a fact the money read
+    carries is priced, and a dispatch it does not carry stays `None`, never zero.
     """
     rows = _rows(os.path.join(state_dir, DB_FILE) if state_dir else None)
     if rows is None:
@@ -204,4 +270,16 @@ def read_facts(state_dir=None, now=None, window_days=None, costs=None):
     if costs is not None:
         facts = priced_only(facts, money_totals(costs))
     facts.sort(key=lambda row: (row.get("repo") or "", row.get("session_id") or ""))
-    return facts
+    stale = stale_warning(rows, now=now)
+    return Served(facts, [stale] if stale else [])
+
+
+def read_facts(state_dir=None, now=None, window_days=None, costs=None):
+    """`read_served`'s facts alone, or None when the journal cannot answer.
+
+    Kept because `--selftest` compares the materialised row count against the
+    store's; a caller that has to state the read's lag takes `read_served` and
+    cannot silently drop the warning.
+    """
+    served = read_served(state_dir, now=now, window_days=window_days, costs=costs)
+    return None if served is None else served.facts

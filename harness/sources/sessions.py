@@ -212,7 +212,7 @@ from harness.sources.session_facts import (  # noqa: E402  (the fact helpers)
     _columns, _dedupe, _fold_message, _json, _model_name, _now_utc, _selected_sql,
     _text, cost_kind_of, dispatch_of, liveness_of, origin_of, priced_only, purpose_of)
 from harness.sources.session_rows import (  # noqa: E402  (the materialised facts)
-    money_totals, read_facts as materialised_facts)
+    money_totals, read_served)
 
 
 def _cost_of(money, currency_of=None):
@@ -283,19 +283,23 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
     session outside it has no row here at all - a stated absence, not a drop.
 
     `materialised=True` serves the facts the ingest already wrote into
-    `harness.db` (`session_rows.read_facts`) instead of re-deriving them from
+    `harness.db` (`session_rows.read_served`) instead of re-deriving them from
     the store: 0.030-0.056 s for the whole history against 4-5 s for the
     thirty-day store pass. It is opt-in, not the default, because the ingest
     calls this reader with `window_days=None` to *discover* sessions - a reader
     that answered it from its own table could never learn about a new one. The
     store derivation below stays the fallback, unchanged, whenever the journal
-    is absent, has no `sessions` table, or holds no row of this runtime.
+    is absent or has no `sessions` table.
+
+    The materialised read carries the one warning the store path never needs:
+    `journal-stale: <n> min` when the table's newest event is older than
+    `session_rows.STALE_MINUTES`. Without it a stopped ingest renders the same
+    empty page as an honestly empty window - on a block that prints money.
     """
     if materialised:
-        served = materialised_facts(state_dir, now=now, window_days=window_days,
-                                    costs=costs)
+        served = read_served(state_dir, now=now, window_days=window_days, costs=costs)
         if served is not None:
-            return {"sessions": served, "warnings": []}
+            return {"sessions": served.facts, "warnings": served.warnings}
     path = resolve_store(store, state_dir)
     if not path or not os.path.isfile(path):
         return {"sessions": [], "warnings": [UNAVAILABLE]}

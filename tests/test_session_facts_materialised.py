@@ -3,10 +3,10 @@
 
     py -3 tests/test_session_facts_materialised.py
 
-`sources/session_rows.read_facts` serves the facts the ingest already wrote into
+`sources/session_rows.read_served` serves the facts the ingest already wrote into
 `harness.db.sessions` instead of re-deriving them from 785.8 MB of message
 payloads (measured 2026-12-01: 5.458 s for the thirty-day store pass against
-0.030-0.056 s for the table read). This file owns four things that read may not
+0.030-0.056 s for the table read). This file owns five things that read may not
 get wrong:
 
 1. **the contract** - the materialised fact carries every key of the store
@@ -15,9 +15,12 @@ get wrong:
    the stored verdict, which is stale by definition;
 3. **the window** - `window_days=None` is all history, a window cuts on the
    start and places a start-less session by its last event;
-4. **the fallback** - no journal, a journal without the `sessions` table and a
-   journal with no row of this runtime all answer today's store derivation,
-   unchanged, so the page never goes blank.
+4. **the fallback** - no journal and a journal without the `sessions` table
+   answer today's store derivation, unchanged, so the page never goes blank;
+5. **the staleness** - a table whose newest event stopped moving answers
+   `journal-stale: <n> min` in `warnings` (an empty window over a stopped
+   ingest must not look like an honestly empty one), while a table with no
+   stamp at all stays silent and empty - there is nothing to age.
 
 The bound is the owner's: the read must stay under 1.5 s at thirty days. On the
 measured machine it is 0.05 s, so the fixture below (3 000 rows) is a smoke
@@ -230,7 +233,7 @@ class ContractTests(unittest.TestCase):
         """The page's population is the OpenCode store's; Kiro is another read."""
         with tempfile.TemporaryDirectory() as tmp:
             make_journal(tmp, [fact_row(id="kiro:k-1", runtime="kiro", session_id="k-1")])
-            self.assertIsNone(read_facts(tmp, now=NOW, window_days=None))
+            self.assertEqual(read_facts(tmp, now=NOW, window_days=None), [])
 
     def test_a_dispatch_fact_is_priced_only_from_the_money_read(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -305,7 +308,11 @@ class WindowTests(unittest.TestCase):
 
 
 class FallbackTests(unittest.TestCase):
-    """4. No journal, no table and no row all answer the store derivation."""
+    """4. No journal and no table both answer the store derivation.
+
+    A table that exists and holds no row of this runtime is not one of them: it
+    is the ingest's own answer (see `StalenessTests`).
+    """
 
     def facts(self, tmp, store):
         return read_session_facts(store=store, state_dir=tmp, now=NOW,
@@ -329,13 +336,6 @@ class FallbackTests(unittest.TestCase):
             result = self.facts(tmp, store)
         self.assertEqual([row["session_id"] for row in result["sessions"]], ["ses_a"])
 
-    def test_a_journal_with_no_row_of_this_runtime_answers_the_store(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = make_store(tmp)
-            make_journal(tmp, [fact_row(id="kiro:k-1", runtime="kiro", session_id="k-1")])
-            result = self.facts(tmp, store)
-        self.assertEqual([row["session_id"] for row in result["sessions"]], ["ses_a"])
-
     def test_the_fallback_carries_the_contract_keys(self):
         """The one shape both paths answer: a key missing from either is a defect."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -354,8 +354,62 @@ class FallbackTests(unittest.TestCase):
         self.assertIn("sessions-unavailable", result["warnings"])
 
 
+class StalenessTests(unittest.TestCase):
+    """5. A stopped ingest is stated; a table with nothing in it is not stale.
+
+    The page prints money: an empty window over a table nobody writes any more
+    must not render exactly like an honestly empty window.
+    """
+
+    def facts(self, tmp, rows):
+        make_journal(tmp, rows)
+        return read_session_facts(store=os.path.join(tmp, "absent.db"), state_dir=tmp,
+                                  now=NOW, window_days=30, materialised=True)
+
+    def test_a_stopped_ingest_is_named_with_its_lag(self):
+        """Three hours without a write: the rows still come, with their lag."""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.facts(tmp, [fact_row(
+                started_at=iso(NOW - dt.timedelta(hours=4)),
+                last_event_at=iso(NOW - dt.timedelta(hours=3)))])
+        self.assertEqual([row["session_id"] for row in result["sessions"]], ["ses_a"])
+        self.assertEqual(result["warnings"], ["journal-stale: 180 min"])
+
+    def test_a_fresh_table_carries_no_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.facts(tmp, [fact_row(
+                started_at=iso(NOW - dt.timedelta(hours=2)),
+                last_event_at=iso(NOW - dt.timedelta(minutes=1)))])
+        self.assertEqual(result["warnings"], [])
+
+    def test_an_empty_window_over_a_stopped_table_is_named_not_silent(self):
+        """The gate's case: nothing in thirty days while the table stopped.
+
+        `{"sessions": [], "warnings": []}` here is the silent empty «Агенты» the
+        store path never printed (it answered `sessions-unavailable`); the lag is
+        what makes the absence readable.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.facts(tmp, [fact_row(
+                started_at=iso(NOW - dt.timedelta(days=40)),
+                last_event_at=iso(NOW - dt.timedelta(days=45)))])
+        self.assertEqual(result["sessions"], [])
+        self.assertEqual(result["warnings"], ["journal-stale: 64800 min"])
+
+    def test_an_empty_table_is_neither_stale_nor_a_store_read(self):
+        """No stamp to age, and the store is not paid for to second-guess it.
+
+        The store below holds a session, so a row here would prove a fallback;
+        the answer stays empty and silent - the ingest's own empty answer.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            make_store(tmp)
+            result = self.facts(tmp, [])
+        self.assertEqual(result, {"sessions": [], "warnings": []})
+
+
 class CostTests(unittest.TestCase):
-    """5. The bound: thirty days of a real-shaped table stays well under 1.5 s."""
+    """6. The bound: thirty days of a real-shaped table stays well under 1.5 s."""
 
     def test_three_thousand_rows_are_read_well_under_the_bound(self):
         rows = [fact_row(id="opencode:ses_%d" % index, session_id="ses_%d" % index,

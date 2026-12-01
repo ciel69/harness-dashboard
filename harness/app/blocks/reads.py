@@ -198,9 +198,18 @@ class Reads:
         if label == "ccusage":
             return self.clock_bucket(CCUSAGE_BUCKET_SECONDS)
         if label == "sessionFacts":
-            # The store file `sessions` keys on: one answer to "which file is read".
-            return file_fingerprint(sessions_source.resolve_store(
-                store=paths.get("store"), state_dir=paths.get("state_dir")))
+            # Two files answer this read: the store the derivation falls back
+            # to, and `harness.db`, whose `sessions` table is what the block is
+            # actually served from (`session_rows.read_served`). A write by the
+            # ingest moves the journal and nothing else, so a key on the store
+            # alone would answer the table from before that write; both stamps
+            # are here, and the journal's path is part of it because the read
+            # opens the file `state_dir` names, not the store's own directory.
+            state_dir = paths.get("state_dir")
+            db = os.path.join(state_dir, DB_FILE) if state_dir else None
+            return (file_fingerprint(sessions_source.resolve_store(
+                        store=paths.get("store"), state_dir=state_dir)),
+                    (db, file_fingerprint(db) if db else None))
         if label == "profiles":
             return profiles_source.fingerprint(self.repo_root, self.kiro_dir)
         if label == "journalSessions":
@@ -275,7 +284,9 @@ class Reads:
             # `materialised=True` serves the facts the ingest already wrote into
             # `harness.db` (0.030-0.056 s for the whole history, against 4-5 s
             # for this window over the store); the store derivation stays the
-            # fallback for a machine whose journal cannot serve.
+            # fallback for a machine whose journal cannot serve. The read also
+            # names its own lag (`journal-stale: <n> min`) in `warnings`, so the
+            # block states a stopped ingest instead of printing an empty tab.
             return _rendered(sessions_source.read_session_facts(
                 store=self.paths.get("store"), state_dir=self.paths.get("state_dir"),
                 now=self.now(), window_days=sessions_source.WINDOW_DAYS,

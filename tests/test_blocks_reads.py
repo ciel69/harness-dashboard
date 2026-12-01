@@ -150,11 +150,15 @@ class FingerprintKeyTests(ReadsTestCase):
 
 
 class SessionFactsCacheTests(ReadsTestCase):
-    """The `sessionFacts` label is keyed on the store file it reads.
+    """The `sessionFacts` label is keyed on both files it reads.
 
-    Without that key the section would answer the process's first read until a
-    restart: `count`, `byCaller` and `liveness` would freeze while the store moves
-    under them (metrics-caller 1+2, deep-gate round 1).
+    The store is where the derivation falls back to, and `harness.db` is where
+    the table the block is served from actually lives. Without the store in the
+    key the section would answer the process's first read until a restart:
+    `count`, `byCaller` and `liveness` would freeze while the store moves under
+    them (metrics-caller 1+2, deep-gate round 1); without the journal an ingest
+    write moves nothing the key can see, and the tab keeps the table from before
+    it (deep-gate round 2).
     """
 
     def setUp(self):
@@ -182,6 +186,18 @@ class SessionFactsCacheTests(ReadsTestCase):
         reads = self.reads()
         reads.read("sessionFacts")
         self.store.write_text("a longer store file", encoding="utf-8")
+        self.assertEqual(reads.read("sessionFacts").data["sessions"][0]["id"], "ses_2")
+
+    def test_a_moved_journal_is_read_again(self):
+        """The ingest's write to `harness.db` moves the key on its own.
+
+        The store does not move here, so an answer other than the first one can
+        only come from the journal being part of the fingerprint - which is what
+        an ingest write changes and nothing else does.
+        """
+        reads = self.reads()
+        self.assertEqual(reads.read("sessionFacts").data["sessions"][0]["id"], "ses_1")
+        Path(self.paths["db"]).write_text("the ingest wrote a row", encoding="utf-8")
         self.assertEqual(reads.read("sessionFacts").data["sessions"][0]["id"], "ses_2")
 
     def test_the_block_asks_for_the_thirty_day_window_and_only_it_does(self):
