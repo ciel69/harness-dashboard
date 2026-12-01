@@ -49,7 +49,9 @@
         {{
           t("obs.ttft.caption", {
             at: localDateTime(ttftMeasured.measuredAt),
-            n: ttftMeasured.sample.kept,
+            // The caption's sample size is a count: formatted at the call site,
+            // so 1 557 kept messages read grouped rather than as `1557`.
+            n: formatCount(ttftMeasured.sample.kept),
           })
         }}
       </p>
