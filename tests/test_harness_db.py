@@ -192,6 +192,66 @@ class EventTests(DbTestCase):
         self.assertEqual(sql(self.db, "SELECT COUNT(*) AS n FROM events")[0]["n"], 0)
 
 
+class ProxyBudgetEventTests(DbTestCase):
+    """`proxy-budgets` task 2: `killed` and `fx-refresh` are data, not a schema move.
+
+    The watchdog and the daily ruble refresh (`requirements.md` 9.1, 2.5) write
+    through the existing `event` CLI and the existing `append_event`; `harness/**`
+    carries no change, so the proof is that both kinds land in `events` with their
+    whole payload intact and that `PRAGMA table_info(events)` is the same list
+    before and after.
+    """
+
+    TASK_KEY = "harness-dashboard/proxy-budgets"
+
+    def event_columns(self):
+        return [row["name"] for row in sql(self.db, "PRAGMA table_info(events)")]
+
+    def row_of(self, kind):
+        rows = sql(self.db, "SELECT * FROM events WHERE kind = ?", (kind,))
+        self.assertEqual(len(rows), 1, "exactly one %s row, got %r" % (kind, rows))
+        return rows[0]
+
+    def test_killed_event_reads_back_with_reason_threshold_and_dispatch(self):
+        _, payload, _ = self.cli("event", "--kind", "killed", "--task", self.TASK_KEY,
+                                 "--payload-json",
+                                 '{"reason":"minutes","threshold":40,"dispatch":"d-20261201-1"}')
+        self.assertEqual((payload["table"], payload["ok"]), ("events", True))
+        row = self.row_of("killed")
+        self.assertEqual(row["task_key"], self.TASK_KEY)
+        body = json.loads(row["payload"])
+        self.assertEqual(body, {"reason": "minutes", "threshold": 40,
+                                "dispatch": "d-20261201-1"})
+        # the watchdog compares `threshold` with a number, so a coerced "40" is a defect
+        self.assertIsInstance(body["threshold"], int, body)
+
+    def test_fx_refresh_event_reads_back_with_date_rate_and_effective_rate(self):
+        _, payload, _ = self.cli("event", "--kind", "fx-refresh", "--task", self.TASK_KEY,
+                                 "--payload-json",
+                                 '{"date":"2026-12-01","rate":78.5,"effectiveRate":80.855}')
+        self.assertEqual((payload["table"], payload["ok"]), ("events", True))
+        row = self.row_of("fx-refresh")
+        self.assertEqual(row["task_key"], self.TASK_KEY)
+        body = json.loads(row["payload"])
+        self.assertEqual(sorted(body), ["date", "effectiveRate", "rate"])
+        self.assertEqual(body["date"], "2026-12-01")
+        self.assertAlmostEqual(body["rate"], 78.5)
+        # the journal keeps the 3% margin as the watchdog computed it, not re-derived
+        self.assertAlmostEqual(body["effectiveRate"], 80.855)
+
+    def test_the_two_new_event_kinds_do_not_change_the_events_schema(self):
+        before = self.event_columns()
+        self.assertTrue({"at", "kind", "task_key", "payload"} <= set(before), before)
+        self.cli("event", "--kind", "killed", "--task", self.TASK_KEY,
+                 "--payload-json", '{"reason":"turns","threshold":60,"dispatch":"d-1"}')
+        self.cli("event", "--kind", "fx-refresh", "--task", self.TASK_KEY,
+                 "--payload-json", '{"date":"2026-12-01","rate":78.5,"effectiveRate":80.855}')
+        self.assertEqual(self.event_columns(), before)
+        self.assertEqual([row["kind"] for row in sql(self.db, "SELECT kind FROM events "
+                                                             "ORDER BY id")],
+                         ["killed", "fx-refresh"])
+
+
 class PayloadFileTests(DbTestCase):
     """`--payload-file`: PowerShell 5.1 splits an inline two-word JSON value."""
 
