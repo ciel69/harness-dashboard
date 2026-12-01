@@ -12,6 +12,7 @@
 // primary and takes the accent, rework is its comparison and takes
 // `--series-2`. Nothing here is a status, so nothing here is green or red.
 
+import { int } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 
 import { chartMotion, INK, TOOLTIP_CSS } from "./spend";
@@ -108,8 +109,8 @@ export function toMergedFixOption(
           `<div><dt style="opacity:.75">${label}</dt><dd>${value}</dd></div>`;
         return `<div style="display:flex;justify-content:space-between;gap:14px;font-weight:600">${bucket.key}</div><div style="display:grid;grid-template-columns:auto auto;gap:2px 10px;font-size:11px">${row(
           texts.mergedLegend,
-          String(numberOrZero(bucket.merged)),
-        )}${row(texts.fixLegend, String(numberOrZero(bucket.fix)))}</div>`;
+          int(numberOrZero(bucket.merged)),
+        )}${row(texts.fixLegend, int(numberOrZero(bucket.fix)))}</div>`;
       },
     },
     // The legend sits in its own band above the plot. Without `top` ECharts
@@ -138,7 +139,7 @@ export function toMergedFixOption(
       type: "value",
       minInterval: 1,
       splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
-      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => int(value) },
     },
     series: [
       {

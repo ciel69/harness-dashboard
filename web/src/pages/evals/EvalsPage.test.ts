@@ -650,3 +650,22 @@ describe("the paid run: the guard and the bill (R14.2)", () => {
     expect(panel.text()).toContain("The amount appears in the matrix after the run");
   });
 });
+
+describe("the spaces count groups through the shared formatter", () => {
+  it("prints a thousand spaces as `1 234`, never `1234`", () => {
+    const spaces = Array.from({ length: 1234 }, (_, index) => ({
+      task: `space-${index}`,
+      status: "open",
+      path: `/tmp/space-${index}`,
+      exists: false,
+    }));
+    const wrapper = mountEvals({
+      evals: [],
+      orcaSpaces: spaces,
+      evalTasks: [],
+      allowRun: false,
+      sources: {},
+    } as unknown as Board);
+    expect(wrapper.find('[data-panel="evals-spaces"] .panel-head .muted').text()).toBe("1\u00a0234");
+  });
+});

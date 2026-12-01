@@ -25,6 +25,7 @@ import { BAR_TOP_RADIUS, type EChartsType } from "@/shared/ui/chart";
 import enMessages from "./i18n/en.json";
 import ruMessages from "./i18n/ru.json";
 import OtelCost from "./OtelCost.vue";
+import { toCostOption } from "./model/to-option";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -311,5 +312,17 @@ describe("otel-cost", () => {
       notMerge: false,
       replaceMerge: ["series"],
     });
+  });
+});
+
+describe("the cost axis", () => {
+  it("prints the value axis through the money formatter, not a raw float", () => {
+    const option = toCostOption(
+      [{ metric: { currency: "USD" }, values: [[0, "1234.56"]] }] as unknown as Parameters<typeof toCostOption>[0],
+    );
+    const axis = (option as unknown as { yAxis: { axisLabel: { formatter: (value: number) => string } } }).yAxis;
+    expect(axis.axisLabel.formatter(1234.56)).toBe("1\u00a0234,56");
+    // A fraction below one keeps the trio's third decimal.
+    expect(axis.axisLabel.formatter(0.5)).toBe("0,500");
   });
 });

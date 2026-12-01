@@ -11,7 +11,7 @@
 // tooltip) sits on the panel's own scale.
 
 import type { PromSeries } from "@/shared/api";
-import { localClock } from "@/shared/lib";
+import { localClock, moneyCell } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 import { BAR_TOP_RADIUS, chartMotion, INK, rampStep, TOOLTIP_CSS } from "@/shared/ui/chart";
 
@@ -221,7 +221,9 @@ export function toCostOption(
     yAxis: {
       type: "value",
       splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
-      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
+      // Money on the axis: the shared trio's digit half (grouping, comma,
+      // three decimals below one), never a raw float like `0.0045`.
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => moneyCell(value) },
     },
     series: echartsSeries,
   };

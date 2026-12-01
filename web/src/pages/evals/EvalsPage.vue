@@ -214,7 +214,7 @@
       <section class="panel" data-panel="evals-spaces">
         <header class="panel-head">
           <h2>{{ t("evals.spacesHead") }}</h2>
-          <span class="muted mono">{{ spaces.length }}</span>
+          <span class="muted mono">{{ int(spaces.length) }}</span>
         </header>
         <p class="caption">{{ t("evals.spacesHint") }}</p>
         <p v-if="spacesStale" class="caption warn-line">{{ t("evals.spacesStale") }}</p>
@@ -268,7 +268,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useAppState } from "@/entities/app-state";
 import { useEvalRun } from "@/features/eval-run";
 import { t } from "@/shared/i18n";
-import { DASH, localDateTime, money, moneyCell, num } from "@/shared/lib";
+import { DASH, int, localDateTime, money, moneyCell, num } from "@/shared/lib";
 import { BlockError } from "@/shared/ui/empty";
 
 /** A payload block as a record, or `{}` for anything that is not one. */

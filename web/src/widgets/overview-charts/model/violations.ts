@@ -12,6 +12,7 @@
 // violations is a value, and a value may carry a status - the same precedence
 // rule the KPI dots follow (foundation, "Чернила графиков", пункт 3).
 
+import { int } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 
 import { chartMotion, INK, TOOLTIP_CSS } from "./spend";
@@ -152,7 +153,7 @@ export function toViolationsOption(
         const bar = (params as { dataIndex?: number }).dataIndex ?? 0;
         const entry = reversed[bar];
         if (entry === undefined) return "";
-        const head = entry.computable ? String(entry.count ?? 0) : texts.nA;
+        const head = entry.computable ? int(entry.count ?? 0) : texts.nA;
         const rules = entry.ruleIds.length > 0 ? entry.ruleIds.join(", ") : texts.ownerNone;
         const row = (label: string, value: string) =>
           `<div><dt style="opacity:.75">${label}</dt><dd>${value}</dd></div>`;
@@ -170,7 +171,7 @@ export function toViolationsOption(
       max: maxCount,
       minInterval: 1,
       splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
-      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => int(value) },
     },
     yAxis: {
       type: "category",

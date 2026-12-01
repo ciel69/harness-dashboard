@@ -122,3 +122,14 @@ describe("buildProjectChart", () => {
     expect(rows[0].costReported).toBe(1);
   });
 });
+
+describe("the merge-count axis", () => {
+  it("prints the y axis through the shared formatter, grouped with U+00A0", () => {
+    const option = buildProjectChart({
+      rows: [row({ createdAtParsed: "2026-11-05T10:00:00Z", outcome: "merged" })],
+      names: { merged: "merged" },
+    }).option;
+    const axis = (option as unknown as { yAxis: { axisLabel: { formatter: (value: number) => string } } }).yAxis;
+    expect(axis.axisLabel.formatter(1234)).toBe("1\u00a0234");
+  });
+});

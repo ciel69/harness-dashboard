@@ -682,3 +682,16 @@ describe("the sticky band", () => {
     );
   });
 });
+
+describe("the count line groups through the shared formatter", () => {
+  it("prints a four-digit ledger as `1 001`, never `1001`", async () => {
+    noGrafana();
+    const base = (golden["ledger"] as Record<string, unknown>[])[0];
+    const ledger = Array.from({ length: 1001 }, (_, index) => ({
+      ...base,
+      key: `bench-task-${index}`,
+    }));
+    const { wrapper } = await mountPage("/tasks", ledger);
+    expect(wrapper.find(".tasks-count").text()).toContain("1\u00a0001 of 1\u00a0001 rows");
+  });
+});

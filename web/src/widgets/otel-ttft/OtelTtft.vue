@@ -71,7 +71,7 @@
 <script lang="ts">
 import type { SeriesMap } from "@/entities/otel";
 import type { PromSeries, Range } from "@/shared/api";
-import { localClock, type QueryState } from "@/shared/lib";
+import { int, localClock, type QueryState } from "@/shared/lib";
 import type { ChartSize, EChartsOption } from "@/shared/ui/chart";
 import { chartMotion, INK, TOOLTIP_CSS } from "@/shared/ui/chart";
 import type { Ref } from "vue";
@@ -207,7 +207,9 @@ export function toTtftOption(
     yAxis: {
       type: "value",
       splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
-      axisLabel: { color: INK.axisLabel, fontSize: 10.5 },
+      // Latency in milliseconds, grouped by the shared formatter: the rows
+      // above print the same unit, so the axis and the figure agree.
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => int(value) },
     },
     series,
   };

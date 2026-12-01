@@ -427,3 +427,65 @@ describe("the error frame (R17.3)", () => {
     expect(actions.find('[data-block-error="collector_failed"]').exists()).toBe(true);
   });
 });
+
+describe("the bucket counts group through the shared formatter", () => {
+  it("prints a four-digit proposal count as `1 234`, never `1234`", () => {
+    const payload = {
+      reviews: [
+        {
+          date: "2026-11-18",
+          history: {},
+          propose: Array.from({ length: 1234 }, (_, index) => ({ rule: `rule-${index}`, count: 1 })),
+          decide: [],
+          revert: [],
+          regressions: [],
+        },
+      ],
+    } as unknown as StatePayload;
+    const wrapper = mountReview(payload);
+    expect(wrapper.findAll(".bucket")[0].find(".chip-neutral").text()).toBe("1\u00a0234");
+  });
+
+  it("prints the row's own occurrence count grouped, the same as the chip", () => {
+    const payload = {
+      reviews: [
+        {
+          date: "2026-11-18",
+          history: {},
+          propose: [{ rule: "first-gate", count: 1234 }],
+          decide: [],
+          revert: [],
+          regressions: [],
+        },
+      ],
+    } as unknown as StatePayload;
+    const wrapper = mountReview(payload);
+    // The builder formats the count, so the sentence arrives with the same
+    // no-break separator the chip uses - never a raw `1234` beside it.
+    expect(wrapper.findAll(".bucket")[0].find("ul li").text()).toBe(
+      "first-gate · 1\u00a0234 occurrence(s)",
+    );
+  });
+
+  it("prints an unparseable value as-is, not as the formatter's dash", () => {
+    // A decision's before/after are pass-through strings: a value that is not a
+    // number keeps its own text, because replacing it with "—" would hide the
+    // answer the report actually recorded.
+    const payload = {
+      reviews: [
+        {
+          date: "2026-11-18",
+          history: {},
+          propose: [],
+          decide: [{ id: "r1", status: "keep", before: "n/a", after: "n/a", verdict: "keep", tasks_after: 0, reason: "x" }],
+          revert: [],
+          regressions: [],
+        },
+      ],
+    } as unknown as StatePayload;
+    const wrapper = mountReview(payload);
+    const cell = wrapper.find('[data-decision="r1"]');
+    expect(cell.text()).toContain("n/a");
+    expect(cell.text()).not.toContain("\u2014");
+  });
+});

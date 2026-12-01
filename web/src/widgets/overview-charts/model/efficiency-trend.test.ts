@@ -425,3 +425,12 @@ describe("efficiencyStatsOf", () => {
     expect(noCost.pricedTasks).toBeNull();
   });
 });
+
+describe("the trend axis", () => {
+  it("prints the percentage axis through the shared formatter, grouped and signed", () => {
+    const option = toTrendOption(rubricView(), facts(), TEXTS);
+    const axis = (option!.yAxis as { axisLabel: { formatter: (value: number) => string } }).axisLabel;
+    expect(axis.formatter(1234.5)).toBe("1\u00a0235%");
+    expect(axis.formatter(0)).toBe("0%");
+  });
+});

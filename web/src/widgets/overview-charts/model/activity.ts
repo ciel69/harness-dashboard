@@ -416,11 +416,11 @@ export function toActivityOption(
         if (value !== null && value > 0) rows.push([label, `${approx}${moneyCell(value)} ${texts.unit}`]);
       }
     }
-    rows.push([texts.dispatches, day.dispatches === null ? DASH : String(day.dispatches)]);
-    rows.push([texts.merged, day.merged === null ? DASH : String(day.merged)]);
-    rows.push([texts.sessions, day.sessions === null ? DASH : String(day.sessions)]);
-    rows.push([texts.requests, day.requests === null ? DASH : int(day.requests)]);
-    rows.push([texts.gates, day.gates === null ? DASH : String(day.gates)]);
+    rows.push([texts.dispatches, int(day.dispatches)]);
+    rows.push([texts.merged, int(day.merged)]);
+    rows.push([texts.sessions, int(day.sessions)]);
+    rows.push([texts.requests, int(day.requests)]);
+    rows.push([texts.gates, int(day.gates)]);
     rows.push([texts.creditsLabel, day.credits === null ? DASH : num(day.credits, 1)]);
     if (day.topRepos.length > 0) {
       rows.push([texts.topRepos, day.topRepos.slice(0, 3).join(", ")]);

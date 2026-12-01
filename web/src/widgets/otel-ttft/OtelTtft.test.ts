@@ -35,7 +35,7 @@ import { OtelUnavailableError, type OtelQueryResult, type Range } from "@/shared
 import * as api from "@/shared/api";
 import { setLanguage } from "@/shared/i18n";
 
-import OtelTtft, { TTFT_QUANTILES } from "./OtelTtft.vue";
+import OtelTtft, { TTFT_QUANTILES, toTtftOption } from "./OtelTtft.vue";
 
 /**
  * The mutable carrier. The `vi.mock` factory is hoisted and runs once per
@@ -372,5 +372,16 @@ describe("OtelTtft: measured TTFT (R4.1-R4.5, R5.1-R5.2)", () => {
     expect(text).not.toMatch(/\d/);
     expect(text).not.toContain("измерено");
     expect(text).not.toContain("оценка");
+  });
+});
+
+describe("the latency axis", () => {
+  it("prints the y axis through the shared formatter, grouped with U+00A0", () => {
+    const option = toTtftOption(
+      [{ metric: { quantile: "p50" }, values: [[0, "1557"]] }] as unknown as Parameters<typeof toTtftOption>[0],
+    );
+    const axis = (option as unknown as { yAxis: { axisLabel: { formatter: (value: number) => string } } }).yAxis;
+    expect(axis.axisLabel.formatter(1557)).toBe("1\u00a0557");
+    expect(axis.axisLabel.formatter(Number.NaN)).toBe("\u2014");
   });
 });
