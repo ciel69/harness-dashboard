@@ -127,8 +127,26 @@ export interface SpecsSection {
   closed: ClosedRow[];
 }
 
-/** How many specs of one repository stay visible before the inline expansion. */
-export const VISIBLE_PER_PROJECT = 3;
+/**
+ * How many specs of one repository stay visible before the inline expansion.
+ *
+ * One, not three: the strip is an overview of what is in flight, and at this
+ * height the reader's question is "which projects are moving", not "every spec
+ * of this project". Three cards of one project inside a 250 px band is a
+ * keyhole into a long list - the shape the owner rejected twice as a second
+ * wall - while one card plus «ещё N» answers the question and keeps the next
+ * project inside the first screen.
+ */
+export const VISIBLE_PER_PROJECT = 1;
+
+/**
+ * How many repositories stay visible before the same inline expansion.
+ *
+ * Two project blocks fill the strip's port; the rest sit behind one more
+ * «ещё N», so the strip never becomes a scrolling list of repositories the
+ * reader has to walk one at a time.
+ */
+export const VISIBLE_PROJECTS = 2;
 
 /** How many closed-day rows stay visible before the same inline expansion. */
 export const VISIBLE_CLOSED = 5;
@@ -149,9 +167,24 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** A finite number, or `null`; absence is not a measurement of zero. */
+/**
+ * A finite number, or `null`; absence is not a measurement of zero.
+ *
+ * A numeric string counts as the number it spells: the graph a block parses is
+ * JSON written by hand, and `"done": "3"` there is still a count. The string is
+ * never printed as it came - it is handed to the formatter like any number, so
+ * `"1234"` prints `1 234` and not `1234`. A string that is not a number is no
+ * measurement and prints the dash.
+ */
 function numOrNull(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (!/^[+-]?\d+(?:[.,]\d+)?$/.test(text)) return null;
+    const n = Number(text.replace(",", "."));
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 /** A trimmed string, or `""`. */
@@ -284,24 +317,34 @@ function stuckText(card: Record<string, unknown>): string | null {
   });
 }
 
-/** The wave line: the number the block named, or the sentence that it cannot be told. */
-function waveText(card: Record<string, unknown>): string {
+/** The wave's own id: a number, or the text the graph spelled (a wave may be `T1`). */
+function waveIdOf(card: Record<string, unknown>): number | string | null {
   const wave = record(card["wave"]);
   const id = numOrNull(wave?.["id"]);
-  return id === null ? t("card.waveUnknown") : t("card.wave", { n: exactNum(id) });
+  if (id !== null) return id;
+  const text = str(wave?.["id"]);
+  return text === "" ? null : text;
+}
+
+/** The wave line: the number the block named, or the sentence that it cannot be told. */
+function waveText(card: Record<string, unknown>): string {
+  const id = waveIdOf(card);
+  if (id === null) return t("card.waveUnknown");
+  return t("card.wave", { n: typeof id === "number" ? exactNum(id) : id });
 }
 
 /** The wave's tooltip: the task numbers the wave holds, when the block named them. */
 function waveTitle(card: Record<string, unknown>): string {
   const wave = record(card["wave"]);
-  const id = numOrNull(wave?.["id"]);
+  const id = waveIdOf(card);
   const numbers = Array.isArray(wave?.["numbers"]) ? wave["numbers"] : [];
   const listed = numbers
     .map((item) => (typeof item === "string" ? item.trim() : numOrNull(item) === null ? "" : exactNum(item)))
     .filter((item) => item !== "");
   if (id === null) return t("card.waveUnknown");
-  if (listed.length === 0) return t("card.wave", { n: exactNum(id) });
-  return t("card.waveTitle", { n: exactNum(id), numbers: listed.join(", ") });
+  const name = typeof id === "number" ? exactNum(id) : id;
+  if (listed.length === 0) return t("card.wave", { n: name });
+  return t("card.waveTitle", { n: name, numbers: listed.join(", ") });
 }
 
 /** One card of the block, printed; `null` when the entry does not name a spec. */
@@ -415,6 +458,30 @@ export function groupsOf(cards: readonly CardView[], cap: number = VISIBLE_PER_P
       visible: group.slice(0, Math.max(0, cap)),
       hidden: Math.max(0, group.length - Math.max(0, cap)),
     }));
+}
+
+/** The projects drawn, and how many wait behind the strip's own expansion. */
+export interface ProjectHead {
+  groups: ProjectGroup[];
+  hidden: number;
+}
+
+/**
+ * The head of the project list: two repositories, and the rest behind «ещё N».
+ *
+ * A project's own cap (above) keeps each block short; this cap keeps the strip
+ * from stacking one project after another into the same wall. Both are opened
+ * by the inline expansion the reader already uses, so nothing is hidden for
+ * good - only moved one click away.
+ */
+export function projectHead(
+  groups: readonly ProjectGroup[],
+  expanded: boolean,
+  cap: number = VISIBLE_PROJECTS,
+): ProjectHead {
+  if (expanded) return { groups: [...groups], hidden: 0 };
+  const head = groups.slice(0, Math.max(0, cap));
+  return { groups: head, hidden: Math.max(0, groups.length - head.length) };
 }
 
 /**

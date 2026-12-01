@@ -8,11 +8,14 @@
 
     * **Grouped by project, only what is active.** One heading per repository
       with its specs under it, never one flat list: the reader reads progress
-      project first. A group shows its first `VISIBLE_PER_PROJECT` cards and the
-      rest behind an inline «ещё N» - a heading with a hundred rows under it is
-      the same wall as one flat list, only taller. A project with nothing in
-      flight renders nothing at all (the block does not send such a card), and a
-      block with nothing at all renders no strip, so the table keeps the page.
+      project first. Two projects are drawn (`VISIBLE_PROJECTS`) and each shows
+      its first `VISIBLE_PER_PROJECT` cards, the rest behind an inline «ещё N» -
+      a heading with a hundred rows under it is the same wall as one flat list,
+      only taller. A project with nothing in flight renders nothing at all (the
+      block does not send such a card), and a block with nothing at all renders
+      no strip, so the table keeps the page. The closed list is a disclosure
+      line under the projects, not rows printed after every card: seventeen
+      closes under two project blocks is the same wall one level down.
 
     * **The bar shows the tasks, not just the four stages.** One mark per task of
       the spec, filled by the state the block reports (`done`, `inProgress`,
@@ -46,7 +49,7 @@
     </header>
 
     <div class="sif__scroll" data-sif-scroll>
-      <section v-for="group in groups" :key="group.repo" class="sif__group" data-sif-group>
+      <section v-for="group in projectPage.groups" :key="group.repo" class="sif__group" data-sif-group>
         <h4 class="sif__repo" data-sif-repo>{{ group.repo }}</h4>
 
         <article
@@ -116,16 +119,40 @@
           type="button"
           class="sif__more"
           data-sif-more
+          :title="t('sif.moreSpecs', { n: exactNum(group.hidden) })"
           @click="expand(group.repo)"
         >
           {{ t("sif.more", { n: exactNum(group.hidden) }) }}
         </button>
       </section>
 
-      <section v-if="closed.length > 0" class="sif__closed" data-sif-closed>
-        <h4 class="sif__repo sif__repo--closed" data-sif-closed-title>
-          {{ t("closed.title", { n: exactNum(closed.length) }) }}
-        </h4>
+      <!-- The projects the strip did not draw: one more click, never a wall. -->
+      <button
+        v-if="projectPage.hidden > 0"
+        type="button"
+        class="sif__more sif__more--projects"
+        data-sif-more-projects
+        @click="expand(PROJECTS_KEY)"
+      >
+        {{ t("sif.moreProjects", { n: exactNum(projectPage.hidden) }) }}
+      </button>
+    </div>
+
+    <section v-if="closed.length > 0" class="sif__closed" data-sif-closed>
+      <!-- One disclosure line *under the port*, not the port's own tail: inside
+           it, it sat 40 px below the fold and the strip looked finished without
+           it. The rows it opens stay bounded - a day of closes is a list, and a
+           list under the projects is the same wall one level down. -->
+      <button
+        type="button"
+        class="sif__repo sif__repo--closed"
+        data-sif-closed-title
+        :aria-expanded="closedOpen"
+        @click="closedOpen = !closedOpen"
+      >
+        {{ t("closed.title", { n: exactNum(closed.length) }) }}
+      </button>
+      <div v-if="closedOpen" class="sif__closed-list">
         <p
           v-for="row in closedPage.rows"
           :key="row.key"
@@ -144,8 +171,8 @@
         >
           {{ t("sif.more", { n: exactNum(closedPage.hidden) }) }}
         </button>
-      </section>
-    </div>
+      </div>
+    </section>
   </section>
 </template>
 
@@ -161,6 +188,7 @@ import ru from "./i18n/ru.json";
 import {
   closedHead,
   groupsOf,
+  projectHead,
   specsInFlightSection,
   type CardView,
   type ProjectGroup,
@@ -196,14 +224,23 @@ const section = computed(() => specsInFlightSection(board.data));
 const groups = computed<ProjectGroup[]>(() => groupsOf(section.value.cards));
 const closed = computed(() => section.value.closed);
 
-/** A strip exists only when the block named something: otherwise the table is the page. */
+/** The strip exists only when the block named something: otherwise the table is the page. */
 const shown = computed(() => groups.value.length > 0 || closed.value.length > 0);
 
 /** The repositories whose inline expansion the reader opened, this session. */
 const expanded = ref<Set<string>>(new Set());
 
+/** Whether the reader opened the closed list under the projects. */
+const closedOpen = ref(false);
+
 /** The key the closed-day list expands under; no repository name starts with `*`. */
 const CLOSED_KEY = "*closed";
+
+/** The key the whole project list expands under. */
+const PROJECTS_KEY = "*projects";
+
+/** The projects drawn: two, and the rest behind «ещё N» (`projectHead`). */
+const projectPage = computed(() => projectHead(groups.value, expanded.value.has(PROJECTS_KEY)));
 
 /** The cards of one group: the head, or all of them once expanded. */
 function cardsOf(group: ProjectGroup): CardView[] {
@@ -292,7 +329,7 @@ const sumText = computed(() =>
  * of the list from scrolling the document abruptly.                   */
 
 .sif__scroll {
-  max-height: 224px;
+  max-height: 320px;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -301,6 +338,19 @@ const sumText = computed(() =>
 .sif__group + .sif__group,
 .sif__closed {
   margin-top: var(--space-2);
+}
+
+/* The heading and its "ещё N" sit on one line: a block heading would push the
+   expansion onto a line of its own and double the head's height. */
+.sif__group-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.sif__group-head .sif__repo {
+  flex: 1 1 auto;
+  margin-bottom: 0;
 }
 
 .sif__repo {
@@ -577,13 +627,50 @@ const sumText = computed(() =>
   }
 }
 
+/* The projects' own expansion sits on the strip's own left edge, outside any
+   group: it adds projects, not specs of one. It names its scope in words -
+   «ещё 3» under a project heading means that project's own tail, and two bare
+   counts one under the other would be two controls nobody can tell apart. */
+.sif__more--projects {
+  display: block;
+  margin-top: var(--space-1);
+}
+
 .sif__closed {
   padding-top: var(--space-2);
   border-top: 1px solid var(--line-soft);
 }
 
+/* The opened day of closes: bounded, so seventeen rows cannot turn the strip
+   into the column the table sits under. */
+.sif__closed-list {
+  max-height: 132px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-top: var(--space-1);
+}
+
 .sif__repo--closed {
   position: static;
+  display: block;
+  width: 100%;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* The disclosure's own caret: the label says what closes, the caret says that
+   there is more behind it. Colour repeats what the caret already states. */
+.sif__repo--closed::after {
+  content: "▸";
+  margin-left: var(--space-2);
+  color: var(--dim);
+}
+
+.sif__repo--closed[aria-expanded="true"]::after {
+  content: "▾";
 }
 
 /* One line per closed spec, not a card: the count is the heading, and the row
@@ -603,8 +690,11 @@ const sumText = computed(() =>
  * ------------------------------------------------------------------ */
 
 @media (max-width: 639px) {
+  /* Two project blocks and the strip's own expansions measure 343 px at 390:
+     the cap sits just above that, so the default view never drags a scrollbar
+     for three pixels of padding while an expanded list still wins the scroll. */
   .sif__scroll {
-    max-height: 200px;
+    max-height: 352px;
   }
 
   .sif__card {

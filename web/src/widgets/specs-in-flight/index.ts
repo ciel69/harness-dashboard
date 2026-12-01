@@ -15,10 +15,12 @@ export type { SpecsInFlightProps } from "./SpecsInFlight.vue";
 export {
   VISIBLE_CLOSED,
   VISIBLE_PER_PROJECT,
+  VISIBLE_PROJECTS,
   cardViews,
   closedHead,
   closedRows,
   groupsOf,
+  projectHead,
   specsInFlightSection,
 } from "./model/cards";
 export type {
@@ -28,6 +30,7 @@ export type {
   MarkState,
   MarkView,
   ProjectGroup,
+  ProjectHead,
   SpecRequest,
   SpecsSection,
   StageState,

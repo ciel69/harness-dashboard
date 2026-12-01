@@ -2,6 +2,8 @@
   "sif.title": "Specs in flight",
   "sif.counts": "{busy} in flight · {closed} closed in the last 24 h",
   "sif.more": "{n} more",
+  "sif.moreProjects": "{n} more projects",
+  "sif.moreSpecs": "more specs in this project: {n}",
   "sif.showTitle": "show the rows of spec {spec} in the table",
   "card.countsTitle": "{done} of {total} done · {open} open · {optional} optional",
   "card.wave": "wave {n}",

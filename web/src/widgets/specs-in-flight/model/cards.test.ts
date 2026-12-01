@@ -24,7 +24,7 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { registerMessages, setLanguage } from "@/shared/i18n";
+import { registerMessages, setLanguage, t } from "@/shared/i18n";
 import { exactNum, localDateTime } from "@/shared/lib";
 
 import en from "../i18n/en.json";
@@ -32,10 +32,12 @@ import ru from "../i18n/ru.json";
 import {
   VISIBLE_CLOSED,
   VISIBLE_PER_PROJECT,
+  VISIBLE_PROJECTS,
   cardViews,
   closedHead,
   closedRows,
   groupsOf,
+  projectHead,
   specsInFlightSection,
 } from "./cards";
 
@@ -167,6 +169,31 @@ describe("the numbers beside the bar", () => {
     expect(printed.counts).toBe(`${exactNum(null)} / ${exactNum(null)}`);
     expect(printed.counts).not.toContain("0");
   });
+
+  it("reads a count the graph spelled as text as the number it names", () => {
+    // The wave block is JSON written by hand, and `"done": "1234"` there is
+    // still a count: the string is formatted like any number, never printed as
+    // it came - `1234` on the screen is the defect the owner order names.
+    const printed = view({ done: "1234", total: "2000" });
+    expect(printed.counts).toBe(`${exactNum(1234)} / ${exactNum(2000)}`);
+    expect(printed.counts).toContain("\u2009");
+    expect(printed.counts).not.toContain("1234");
+    // A string that is not a number is no measurement at all.
+    expect(view({ done: "—", total: "много" }).counts).toBe(`${exactNum(null)} / ${exactNum(null)}`);
+  });
+});
+
+describe("the wave", () => {
+  it("prints a wave id the graph spelled as text as it was written", () => {
+    // A wave is `{id, tasks}` in the spec's own graph; its id is the author's
+    // and may be a name. The card repeats it instead of answering "cannot be
+    // determined" over a wave it was handed.
+    const printed = view({ wave: { id: "T1", numbers: ["3", "4"] } });
+    expect(printed.wave).toBe("волна T1");
+    expect(printed.waveTitle).toBe("волна T1: задачи 3, 4");
+    // A zero is a real wave, not "unknown".
+    expect(view({ wave: { id: 0, numbers: [] } }).wave).toBe("волна 0");
+  });
 });
 
 describe("who moves the spec", () => {
@@ -233,9 +260,15 @@ describe("the task bar", () => {
       "open",
     ]);
     // Every mark carries its own sentence, the same one aria-label and tooltip read.
-    expect(printed.marks[0].label).toBe(`выполнена · ${exactNum(1)} из ${exactNum(5)}`);
-    expect(printed.marks[2].label).toBe(`идёт · ${exactNum(3)} из ${exactNum(5)}`);
-    expect(printed.marks[3].label).toBe(`зависла · ${exactNum(4)} из ${exactNum(5)}`);
+    expect(printed.marks[0].label).toBe(
+      t("mark.done", { n: exactNum(1), total: exactNum(5) }),
+    );
+    expect(printed.marks[2].label).toBe(
+      t("mark.progress", { n: exactNum(3), total: exactNum(5) }),
+    );
+    expect(printed.marks[3].label).toBe(
+      t("mark.blocked", { n: exactNum(4), total: exactNum(5) }),
+    );
     expect(printed.railLabel).toBe(
       `полоса задач: ${exactNum(2)} выполнено, ${exactNum(1)} идёт, ${exactNum(1)} зависло, ${exactNum(1)} не начато`,
     );
@@ -277,12 +310,11 @@ describe("grouping by repository", () => {
     expect(dashboard.cards).toHaveLength(4);
     expect(dashboard.visible).toHaveLength(VISIBLE_PER_PROJECT);
     expect(dashboard.hidden).toBe(4 - VISIBLE_PER_PROJECT);
-    // The visible head is the block's own order, not a re-sort.
-    expect(dashboard.visible.map((printed) => printed.spec)).toEqual([
-      "sif-cards",
-      "sif-block",
-      "sif-reader",
-    ]);
+    // The visible head is the block's own order, not a re-sort, and it is the
+    // head of that order for whatever the cap is set to.
+    expect(dashboard.visible.map((printed) => printed.spec)).toEqual(
+      dashboard.cards.slice(0, VISIBLE_PER_PROJECT).map((printed) => printed.spec),
+    );
   });
 
   it("renders nothing for a project with nothing in flight", () => {
@@ -290,6 +322,30 @@ describe("grouping by repository", () => {
     const groups = groupsOf(cardViews([card({ repo: "harness-dashboard" })]));
     expect(groups.map((group) => group.repo)).toEqual(["harness-dashboard"]);
     expect(groupsOf([])).toEqual([]);
+  });
+
+  it("draws two projects at a time and keeps the rest one click away", () => {
+    // Fifteen projects in flight is the live board; printing all of them under
+    // the first heading is the wall the owner order names, only taller.
+    const cards = cardViews(
+      ["a", "b", "c", "d"].flatMap((repo) => [
+        card({ repo, spec: `${repo}-one` }),
+        card({ repo, spec: `${repo}-two` }),
+      ]),
+    );
+    const groups = groupsOf(cards);
+    expect(groups).toHaveLength(4);
+
+    const head = projectHead(groups, false);
+    expect(head.groups.map((group) => group.repo)).toEqual(["a", "b"]);
+    expect(head.hidden).toBe(4 - VISIBLE_PROJECTS);
+
+    // Opened, nothing is hidden for good: every project is drawn, each still
+    // capped by its own `VISIBLE_PER_PROJECT`.
+    const opened = projectHead(groups, true);
+    expect(opened.groups).toHaveLength(4);
+    expect(opened.hidden).toBe(0);
+    expect(opened.groups[3].visible).toHaveLength(VISIBLE_PER_PROJECT);
   });
 });
 

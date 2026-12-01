@@ -2,6 +2,8 @@
   "sif.title": "Спеки в работе",
   "sif.counts": "{busy} в работе · {closed} закрыто за сутки",
   "sif.more": "ещё {n}",
+  "sif.moreProjects": "ещё проектов: {n}",
+  "sif.moreSpecs": "ещё спек в этом проекте: {n}",
   "sif.showTitle": "показать строки спеки {spec} в таблице",
   "card.countsTitle": "выполнено {done} из {total} · открыто {open} · необязательных {optional}",
   "card.wave": "волна {n}",
