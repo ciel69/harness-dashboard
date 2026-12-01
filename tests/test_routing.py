@@ -23,11 +23,15 @@ Three things are pinned here, and none of them opens a socket:
 copy `.opencode/specs/proxy-budgets/producer-route.ps1`: the functions are extracted from it and
 dot-sourced into a scratch script whose only other content is the two helpers they call
 (`Add-Warning`, `Fail`). The scratch script needs no network and no live file, and the copy itself
-is compared against the live script so the two cannot drift - the functions *and* the two dispatch
-call sites (`Set-WorktreeModel` from the `-Launcher worker` path, and the terminal launcher's
-`--model`), because a refusal that lives only in a copy nobody calls refuses nothing. The
-end-to-end `route` command is additionally driven as the CLI a conductor actually calls, and
-skipped when the live script is not on this machine.
+is compared against the live script so the two cannot drift - the functions *and* every call site
+that consumes the route or the budget guard: the two launchers (`Set-WorktreeModel` from the
+`-Launcher worker` path and the terminal launcher's `--model`), the `-Model` of a dispatch and the
+model that dispatch resolves to, the gate's `$gateModel` and one spec call - because a refusal that
+lives only in a copy nobody calls refuses nothing. The call sites are counted out of the live
+script, not assumed: every `Get-ModelRoute` / `Assert-PlusVibeBudget` call in `orca-orch.ps1` has to
+be quoted by the copy, and the one exception is the `route` command, which `RouteCommandTests`
+drives end to end as the CLI a conductor actually calls. Those comparisons are skipped when the
+live script is not on this machine.
 
 The PlusVibe counter is read from the provider (`GET /api/key/usage`) and is therefore not
 testable offline - `ORCA_ORCH_PLUSVIBE_SPEND_RUB` pins it, and the tests assert that the pinned
@@ -65,10 +69,28 @@ FUNCTIONS = [
     "Set-WorktreeModel",
 ]
 
-# The two dispatch call sites (Requirement 1.1, design.md:120). They are statements, not functions,
-# so the copy carries them as marker-delimited blocks and this test proves each block is still the
-# live text: the routing answer has to reach a worktree config and a `--model` argument.
-CALL_SITES = ["call-site: worker launcher", "call-site: terminal launcher"]
+# The call sites that consume the route or the budget guard (Requirement 1.1, design.md:120). They
+# are statements, not functions, so the copy carries each one as a marker-delimited block and this
+# test proves the block is still the live text: `(marker, live line the block starts on, a statement
+# the block has to show)`. The line is the one the copy's own header comment quotes, so a block that
+# stays verbatim while the live script moved is caught instead of quietly wrong.
+CALL_SITES = [
+    ("call-site: worker launcher", 2395, "Set-WorktreeModel $Rec $ModelId"),
+    ("call-site: terminal launcher", 2439, "$routed = Get-ModelRoute $ModelId"),
+    ("call-site: start budget guard", 3291, "Assert-PlusVibeBudget ([string]$Model)"),
+    ("call-site: start resolved budget guard", 3329, "Assert-PlusVibeBudget $effectiveModel"),
+    ("call-site: gate budget guard", 3649, "Assert-PlusVibeBudget $gateModel"),
+    ("call-site: spec budget guard", 4136, "Assert-PlusVibeBudget ([string]$Model)"),
+]
+
+# A call of the two entry points, never their definition: `function Assert-PlusVibeBudget(...)` has no
+# space before its argument list, and `Get-ModelRouting` is a different name.
+CALL_RX = re.compile(r"(?<![\w-])(Assert-PlusVibeBudget|Get-ModelRoute)(?![\w-])\s+\S")
+
+# The one call site the copy does not quote. `'route' { ... }` is a fragment of the command switch in
+# the live script and is not valid PowerShell on its own, so the copy cannot carry it as a block;
+# RouteCommandTests runs that command against the live script instead, which fails if it disappears.
+UNQUOTED_CALL = "Write-Json (Get-ModelRoute $Model) 4"
 
 # The lane pairs opencode.jsonc declares. The copy's table has to agree with the config in both
 # directions (Requirement 4.7): the config is what the provider actually answers, and the copy is
@@ -138,6 +160,31 @@ def extract_block(text, name):
     if end < 0:
         raise AssertionError("%s has no closing marker in the producer copy" % name)
     return text[body_start:end].rstrip("\n")
+
+
+def live_call_sites(text):
+    """Every call of the route or the guard in a PowerShell file, as `(line number, statement)`.
+
+    Definitions and comments are not calls: the copy's header prose names both functions, and a test
+    that counted those would count its own description. Everything else is a call site the copy has
+    to account for, so a new caller in the live script cannot slip past this file.
+    """
+    sites = []
+    for number, line in enumerate(text.split("\n"), 1):
+        statement = line.strip()
+        if statement.startswith("#"):
+            continue
+        if CALL_RX.search(statement):
+            sites.append((number, statement))
+    return sites
+
+
+def line_of(text, fragment):
+    """The 1-based line a fragment starts on, or an assertion failure when it is not there."""
+    index = text.find(fragment)
+    if index < 0:
+        raise AssertionError("not in the live script: %r" % fragment[:80])
+    return text.count("\n", 0, index) + 1
 
 
 def lane_table(text):
@@ -334,15 +381,44 @@ class ProducerCopyTests(unittest.TestCase):
 
     @unittest.skipUnless(ORCH.exists(), "orca-orch.ps1 lives outside this repository")
     def test_the_call_sites_are_the_live_ones(self):
-        # The refusal is only worth what reaches a dispatch: both consumers of Get-ModelRoute are
-        # compared with the live launcher, so a copy that keeps the old, unrouted `--model` fails.
+        # The refusal is only worth what reaches a dispatch: every consumer of Get-ModelRoute and of
+        # Assert-PlusVibeBudget is compared with the live script at the line it claims, so a copy
+        # that keeps the old, unrouted `--model` - or a budget check that only start performs - fails.
+        live = ORCH.read_text(encoding="utf-8").replace("\r\n", "\n")
+        live_lines = live.split("\n")
+        body = producer_text()
+
+        for name, start, statement in CALL_SITES:
+            with self.subTest(call_site=name):
+                block = extract_block(body, name)
+                size = len(block.split("\n"))
+                self.assertIn(statement, block,
+                              "%s no longer shows the call it exists to prove" % name)
+                self.assertEqual(block, "\n".join(live_lines[start - 1:start - 1 + size]),
+                                 "%s is not the live text at orca-orch.ps1:%d" % (name, start))
+
+    @unittest.skipUnless(ORCH.exists(), "orca-orch.ps1 lives outside this repository")
+    def test_no_call_site_is_left_out_of_the_copy(self):
+        # The copy used to quote a subset: the two launchers were there, the gate and spec paths
+        # were not, so the gate could not see whether a paid call gets past the cap. Every call the
+        # live script makes is now accounted for - quoted by a block or by a function this file
+        # compares verbatim - and the only remainder is the `route` command's own answer, which
+        # RouteCommandTests drives end to end.
         live = ORCH.read_text(encoding="utf-8").replace("\r\n", "\n")
         body = producer_text()
 
-        for name in CALL_SITES:
-            block = extract_block(body, name)
-            with self.subTest(call_site=name):
-                self.assertIn(block, live, "%s drifted from the live dispatch path" % name)
+        quoted = set()
+        for name in FUNCTIONS:
+            function = extract_function(live, name)
+            start = line_of(live, function)
+            quoted.update(range(start, start + len(function.split("\n"))))
+        for name, start, _statement in CALL_SITES:
+            quoted.update(range(start, start + len(extract_block(body, name).split("\n"))))
+
+        uncovered = [statement for number, statement in live_call_sites(live)
+                     if number not in quoted]
+        self.assertEqual(uncovered, [UNQUOTED_CALL],
+                         "a call site of the route or the budget guard is not shown in the copy")
 
 
 class LaneTableTests(unittest.TestCase):

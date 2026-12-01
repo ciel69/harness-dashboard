@@ -1,11 +1,13 @@
 # producer-route.ps1 - proxy-budgets task 6, review copy of the routing functions and their callers.
 #
 # This file is NOT executed: the live code is C:\Users\alex4\.config\opencode\scripts\orca-orch.ps1,
-# which is outside git. Every function and both dispatch call sites below are copied from it verbatim
-# so the diff gate can read what actually shipped; tests/test_routing.py compares this copy against
-# the live script and fails when the two drift, runs the lane table and the PlusVibe cap out of this
-# copy (so both are provable without the live file and without a network call), and checks that the
-# route's answer really reaches a dispatch and a `--model` argument.
+# which is outside git. Every function and every call site that consumes the route or the budget
+# guard is copied from it verbatim so the diff gate can read what actually shipped;
+# tests/test_routing.py compares this copy against the live script and fails when the two drift,
+# runs the lane table and the PlusVibe cap out of this copy (so both are provable without the live
+# file and without a network call), and checks that the route's answer really reaches a dispatch and
+# a `--model` argument, that the `route` command answers it, and that the gate and spec paths check
+# the same daily cap before they spend it.
 #
 #   Get-PlusVibeSpendTodayRub  today's PlusVibe spend in RUB; ORCA_ORCH_PLUSVIBE_SPEND_RUB pins it
 #   Assert-PlusVibeBudget      refuses at/over the daily cap with code plusvibe-daily-cap
@@ -13,8 +15,9 @@
 #   Get-ModelLane              the model -> lane table (Requirement 4), resolved against what the lane declares
 #   Get-ModelRoute             {"in","out","lane","routing"} - the `orca-orch.ps1 route` answer and its refusals
 #   Set-WorktreeModel          writes the routed id into the worktree config (`-Launcher worker` path)
-#   Show-DispatchCallSites     never called: the two launcher call sites, copied so this file shows
-#                              where Set-WorktreeModel and `--model` consume the answer
+#   Show-CallSites             never called: every call site that consumes the answer or the guard,
+#                              copied so this file shows where the route reaches a dispatch and where
+#                              the cap fires (the two launchers, Invoke-Start, Invoke-Gate, Invoke-Spec)
 #
 # Requirement 4.7 (the row this table follows): the two routing mechanisms must agree - opencode.jsonc
 # routes an interactive session, `orca-orch.ps1 route` routes a dispatch, and under
@@ -215,12 +218,24 @@ function Set-WorktreeModel($Rec, [string]$ModelId) {
   } catch { Add-Warning ('could not exclude .opencode from git: ' + $_.Exception.Message) }
 }
 
-# The two call sites the routing answer has to reach, copied from the live dispatch path so the gate
-# can read them here (Requirement 1.1, design.md:120: Set-WorktreeModel, the `-Launcher worker` path
-# and the terminal launcher's `--model`). They are wrapped in a function that is never called only so
-# this review copy stays valid PowerShell on its own; the body is the live text, line for line, and
-# tests/test_routing.py fails when either block stops matching the live script.
-function Show-DispatchCallSites {
+# Every call site that consumes the routing answer or the budget guard, copied from the live script
+# so the gate can read them here (Requirement 1.1, design.md:120). They are wrapped in a function that
+# is never called only so this review copy stays valid PowerShell on its own; each block between its
+# markers is the live text, line for line, starting on the live line its header names, and
+# tests/test_routing.py fails when a block stops matching the live script, when the live line it
+# claims is no longer where it starts, or when the live script grows a call site this file does not
+# quote.
+#
+#   live :2395  Invoke-Start   the `-Launcher worker` path: Set-WorktreeModel writes the routed id
+#   live :2439  Invoke-Start   the opencode terminal launcher: `--model` carries the routed id (:2460)
+#   live :3291  Invoke-Start   the model argument is guarded before a dispatch spends it (:3293)
+#   live :3329  Invoke-Start   the resolved model is guarded again - the id the dispatch will run on,
+#                              after Resolve-DispatchModel, at :3341
+#   live :3649  Invoke-Gate    $gateModel comes from -Model and is guarded at :3663, before the gate
+#                              - the most expensive call the harness makes - is launched
+#   live :4136  Invoke-Spec    one spec call is guarded at :4141, before it reaches the provider
+function Show-CallSites {
+# live orca-orch.ps1:2395 (Invoke-Start: the -Launcher worker path)
 #=== call-site: worker launcher ===
   if ($LauncherName -eq 'worker' -and $RuntimeName -eq 'opencode') {
     # Orca's own launcher: the agent is supervised and sends worker_done, so no false
@@ -263,6 +278,7 @@ function Show-DispatchCallSites {
   }
 #=== end call-site: worker launcher ===
 
+# live orca-orch.ps1:2439 (Invoke-Start: the opencode terminal launcher, the call at :2460)
 #=== call-site: terminal launcher ===
   if ($RuntimeName -eq 'kiro') {
     $exe = Get-KiroExe
@@ -300,4 +316,57 @@ function Show-DispatchCallSites {
     Fail 'bad-runtime' "unknown runtime '$RuntimeName'" 'use -Runtime opencode or -Runtime kiro'
   }
 #=== end call-site: terminal launcher ===
+
+# live orca-orch.ps1:3291 (Invoke-Start: the -Model the caller typed, the call at :3293)
+#=== call-site: start budget guard ===
+  $briefText = Resolve-Text $Brief
+  # Same ceiling for spec gates: a T3 gate on PlusVibe is a paid call like any other.
+  Assert-PlusVibeBudget ([string]$Model)
+#=== end call-site: start budget guard ===
+
+# live orca-orch.ps1:3329 (Invoke-Start: the resolved model, the call at :3341)
+#=== call-site: start resolved budget guard ===
+  # Money attribution needs the model: without it the provider window cannot be filtered and the
+  # task stays unpriceable for good. The resolver is pure, so it can be tested on its own.
+  $resolved = Resolve-DispatchModel -ModelArg ([string]$Model) -RuntimeName ([string]$Runtime) -WorktreePath ([string]$rec.path)
+  if (-not $resolved.ok -and $AllowNoModel) {
+    Add-Warning ("no -Model for an opencode dispatch of '{0}': the task will be unpriceable (modelGap)" -f $rec.key)
+  }
+  if (-not $resolved.ok -and -not $AllowNoModel) {
+    Fail $resolved.code $resolved.message $resolved.hint
+  }
+  $effectiveModel = $resolved.model
+  $modelSource = $resolved.source
+  # The owner's daily PlusVibe ceiling is enforced here, before a paid dispatch is launched.
+  Assert-PlusVibeBudget $effectiveModel
+#=== end call-site: start resolved budget guard ===
+
+# live orca-orch.ps1:3649 (Invoke-Gate: $gateModel from -Model, the call at :3663)
+#=== call-site: gate budget guard ===
+  $gateModel = $Model
+  $scopeText = ''
+  if ($Kind -eq 'deep') {
+    if ([string]::IsNullOrWhiteSpace($Scope)) { Fail 'bad-args' 'gate -Kind deep requires -Scope (files/hunks or @file)' 'pass -Scope "<files and hunks>" or -Scope @file' }
+    $scopeText = Resolve-Text $Scope
+  }
+  $gateAgent = $Agent
+  if (-not $gateAgent) { if ($Kind -eq 'deep') { $gateAgent = 'reviewer-deep' } else { $gateAgent = 'reviewer' } }
+  if ($gateRuntime -eq 'opencode' -and -not $gateModel) {
+    Add-Warning ("no -Model for the {0} gate of '{1}': the cost window cannot be filtered by model" -f $Kind, $rec.key)
+  }
+  if ($Kind -eq 'deep' -and $gateRuntime -eq 'kiro' -and -not $gateModel) { $gateModel = 'claude-sonnet-5.5' }
+  # The daily PlusVibe ceiling covers gates too: a deep gate is the most expensive call the harness
+  # makes, so it is the first thing the cap must stop.
+  Assert-PlusVibeBudget $gateModel
+#=== end call-site: gate budget guard ===
+
+# live orca-orch.ps1:4136 (Invoke-Spec: the -Model of one spec call, the call at :4141)
+#=== call-site: spec budget guard ===
+  $modelId = $null
+
+  # The owner's daily PlusVibe ceiling, before this call is paid for. Measured 01.12.2026: a spec
+  # probe with the cap set to 1 RUB still reached the provider and cost 4.2 RUB, because the guard
+  # had been wired into start only and not into spec.
+  Assert-PlusVibeBudget ([string]$Model)
+#=== end call-site: spec budget guard ===
 }
