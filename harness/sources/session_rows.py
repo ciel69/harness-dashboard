@@ -120,18 +120,19 @@ def fact_of(row, now=None):
 def in_window(row, since=None):
     """True when the row is inside the window that starts at `since`.
 
-    The rule of `sessions._window`, as closely as the materialised columns
-    allow: a session is placed by its start, a session without one by the last
-    event it has, and one with neither stamp is unknown rather than old - it
-    stays. `since` is `None` for all history.
+    The rule of `sessions._window`, exactly: a session is placed by its start
+    (epoch milliseconds, the store integer comparison), a session whose
+    start is missing or non-positive is placed by the last event it has, and
+    one with neither stamp is unknown rather than old - it stays. `since` is
+    `None` for all history; a timestamp is placed by `_ms`.
     """
     if since is None:
         return True
-    started = parse_ts(row.get("started_at"))
-    if started is not None:
-        return started >= since
-    last = parse_ts(row.get("last_event_at"))
-    return last is None or last >= since
+    started = _ms(row.get("started_at"))
+    if started is not None and started > 0:
+        return started >= int(since.timestamp() * 1000)
+    last = _ms(row.get("last_event_at"))
+    return last is None or last <= 0 or last >= int(since.timestamp() * 1000)
 
 
 def money_totals(costs):

@@ -370,5 +370,32 @@ class CostTests(unittest.TestCase):
         self.assertLess(spent, 1.5, "%.3f s for 3 000 rows at 30 days" % spent)
 
 
+
+
+class BoundaryWindowTests(unittest.TestCase):
+    """The window cuts on the integer-millisecond boundary, the store's rule.
+
+    Two rows are placed exactly at the thirty-day cut: one two seconds inside it
+    and one two seconds outside it. Both answers must match the store arm's own
+    millisecond rule, not a rounding of it.
+    """
+
+    def ids(self):
+        rows = [
+            fact_row(id='opencode:inside', session_id='inside',
+                     started_at=iso(NOW - dt.timedelta(days=30) + dt.timedelta(seconds=2))),
+            fact_row(id='opencode:outside', session_id='outside',
+                     started_at=iso(NOW - dt.timedelta(days=30) - dt.timedelta(seconds=2))),
+            fact_row(id='opencode:exactly', session_id='exactly',
+                     started_at=iso(NOW - dt.timedelta(days=30))),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            make_journal(tmp, rows)
+            return sorted(row['session_id'] for row in read_facts(tmp, now=NOW, window_days=30))
+
+    def test_the_inside_row_survives_and_the_outside_row_does_not(self):
+        self.assertEqual(self.ids(), ['exactly', 'inside'])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
