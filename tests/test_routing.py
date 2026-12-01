@@ -3,7 +3,7 @@
 
     uv run --with pytest --with pyyaml python -m pytest tests/test_routing.py -q
 
-Three things are pinned here, and none of them opens a socket:
+Four things are pinned here, and none of them opens a socket:
 
 * `orca-orch.ps1 route -Model <id>` answers `{"in","out","lane","routing"}` and, under `proxy`,
   the model -> lane pair is exactly the table of Requirement 4: `claude-sonnet-*`/`claude-opus-*`
@@ -12,10 +12,15 @@ Three things are pinned here, and none of them opens a socket:
   goes out exactly as it came in, and `opencode-go/*` (the subscription) is never rerouted either
   way.
 * The table is total. A paid id (`plusvibe/*`, `deepseek/*`, `litellm-*`) that no rule places is
-  refused with `model-no-lane`, and a family sibling that the lane does not declare
+  refused with `model-no-lane`, a family sibling that the lane does not declare
   (`google/gemini-4-argon`, `claude-sonnet-6.0`, `litellm-flash/deepseek-flash`) is refused with
-  `model-not-in-lane`. Neither may pass through to the provider outside the daily budgets, and
+  `model-not-in-lane`, and a prefixed id naming a provider no route declares (`foo/bar`) is refused
+  with `model-unknown-provider`. None may pass through to a provider outside the daily budgets, and
   `direct` remains the documented escape. Requirement 4.7 is the row that says so.
+* The providers that are billed elsewhere - `opencode-go` (the subscription), `lmstudio` and
+  `llama-local` (local runtimes), `routerai` (audio only) - are on an explicit allow-list and pass
+  through untouched: the third refusal is deliberately total, and an allow-list kept in the same
+  function as the table is what stops it from shooting a provider the config really declares.
 * `Assert-PlusVibeBudget` still refuses a PlusVibe call once the day's spend reaches the cap, with
   code `plusvibe-daily-cap`, and the guard is skipped for a model that is not `plusvibe/*`.
 
@@ -27,11 +32,21 @@ is compared against the live script so the two cannot drift - the functions *and
 that consumes the route or the budget guard: the two launchers (`Set-WorktreeModel` from the
 `-Launcher worker` path and the terminal launcher's `--model`), the `-Model` of a dispatch and the
 model that dispatch resolves to, the gate's `$gateModel` and one spec call - because a refusal that
-lives only in a copy nobody calls refuses nothing. The call sites are counted out of the live
-script, not assumed: every `Get-ModelRoute` / `Assert-PlusVibeBudget` call in `orca-orch.ps1` has to
-be quoted by the copy, and the one exception is the `route` command, which `RouteCommandTests`
-drives end to end as the CLI a conductor actually calls. Those comparisons are skipped when the
-live script is not on this machine.
+lives only in a copy nobody calls refuses nothing.
+
+Two of those call sites are guards whose id is not the one the caller typed, and they are read as a
+sequence, not as a bag of lines: `Invoke-Start` guards `$effectiveModel`, bound from the resolver,
+and `Invoke-Gate` guards its own `$gateModel`. A guard lifted above its binding, or handed the raw
+argument again, is the same defect as no guard at all - it passes while a paid call goes out on
+another id - so `test_a_guard_receives_the_id_it_exists_to_check` fails on either. The spec call is
+quoted too, and the copy states what it does not cover: `Invoke-Spec` guards the `-Model` as typed,
+and only afterwards gives a bare or absent one its `plusvibe/` prefix, so that one path is a
+follow-up rather than something this file may claim.
+
+The call sites are counted out of the live script, not assumed: every `Get-ModelRoute` /
+`Assert-PlusVibeBudget` call in `orca-orch.ps1` has to be quoted by the copy, and the one exception
+is the `route` command, which `RouteCommandTests` drives end to end as the CLI a conductor actually
+calls. Those comparisons are skipped when the live script is not on this machine.
 
 The PlusVibe counter is read from the provider (`GET /api/key/usage`) and is therefore not
 testable offline - `ORCA_ORCH_PLUSVIBE_SPEND_RUB` pins it, and the tests assert that the pinned
@@ -75,12 +90,23 @@ FUNCTIONS = [
 # the block has to show)`. The line is the one the copy's own header comment quotes, so a block that
 # stays verbatim while the live script moved is caught instead of quietly wrong.
 CALL_SITES = [
-    ("call-site: worker launcher", 2395, "Set-WorktreeModel $Rec $ModelId"),
-    ("call-site: terminal launcher", 2439, "$routed = Get-ModelRoute $ModelId"),
-    ("call-site: start budget guard", 3291, "Assert-PlusVibeBudget ([string]$Model)"),
-    ("call-site: start resolved budget guard", 3329, "Assert-PlusVibeBudget $effectiveModel"),
-    ("call-site: gate budget guard", 3649, "Assert-PlusVibeBudget $gateModel"),
-    ("call-site: spec budget guard", 4136, "Assert-PlusVibeBudget ([string]$Model)"),
+    ("call-site: worker launcher", 2415, "Set-WorktreeModel $Rec $ModelId"),
+    ("call-site: terminal launcher", 2459, "$routed = Get-ModelRoute $ModelId"),
+    ("call-site: start budget guard", 3311, "Assert-PlusVibeBudget ([string]$Model)"),
+    ("call-site: start resolved budget guard", 3349, "Assert-PlusVibeBudget $effectiveModel"),
+    ("call-site: gate budget guard", 3669, "Assert-PlusVibeBudget $gateModel"),
+    ("call-site: spec budget guard", 4156, "Assert-PlusVibeBudget ([string]$Model)"),
+]
+
+# The two guards whose id is not the one the caller typed, and the binding each has to follow:
+# `(call site, binding, guard)`. A guard above its own binding checks `$null`; a guard handed the raw
+# argument checks an id the dispatch may not run on. Both are the same defect - a cap that passes
+# while a paid call goes out - so the drift test reads the block as a sequence, not as a bag of lines.
+GUARDS = [
+    ("call-site: start resolved budget guard", "$effectiveModel = $resolved.model",
+     "Assert-PlusVibeBudget $effectiveModel"),
+    ("call-site: gate budget guard", "$gateModel = $Model",
+     "Assert-PlusVibeBudget $gateModel"),
 ]
 
 # A call of the two entry points, never their definition: `function Assert-PlusVibeBudget(...)` has no
@@ -398,6 +424,27 @@ class ProducerCopyTests(unittest.TestCase):
                                  "%s is not the live text at orca-orch.ps1:%d" % (name, start))
 
     @unittest.skipUnless(ORCH.exists(), "orca-orch.ps1 lives outside this repository")
+    def test_a_guard_receives_the_id_it_exists_to_check(self):
+        # Drift of the *meaning*, not the bytes: the resolved-model guard has to follow the binding it
+        # checks and receive that binding, and the gate guard has to receive its own `$gateModel`.
+        # A guard moved above its binding, or handed `[string]$Model` instead, is a cap that passes
+        # while the dispatch runs on another id - the exact defect the two hunks are quoted for.
+        body = producer_text()
+
+        for name, binding, guard in GUARDS:
+            with self.subTest(call_site=name):
+                lines = [line.strip() for line in extract_block(body, name).split("\n")]
+                self.assertIn(binding, lines,
+                              "%s no longer binds the id its guard checks" % name)
+                self.assertIn(guard, lines, "%s no longer guards with %r" % (name, guard))
+                self.assertLess(lines.index(binding), lines.index(guard),
+                                "%s guards before the id it checks is bound" % name)
+                other = [line for line in lines
+                         if CALL_RX.search(line) and line != guard]
+                self.assertEqual(other, [],
+                                 "%s calls the route or the guard with another id as well" % name)
+
+    @unittest.skipUnless(ORCH.exists(), "orca-orch.ps1 lives outside this repository")
     def test_no_call_site_is_left_out_of_the_copy(self):
         # The copy used to quote a subset: the two launchers were there, the gate and spec paths
         # were not, so the gate could not see whether a paid call gets past the cap. Every call the
@@ -476,6 +523,49 @@ class LaneTableTests(unittest.TestCase):
         # `^google/gemini-` matched every gemini, but `pv-deep` declares only gemini-4-carbon:
         # `litellm-deep/google/gemini-4-argon` is an id the provider does not have.
         self.assertEqual(route_refusal("plusvibe/google/gemini-4-argon"), "CODE=model-not-in-lane")
+
+    def test_an_unknown_provider_is_refused(self):
+        # `foo/bar` used to fall out of both refusals: no rule named a lane, Get-ModelLane returned
+        # `$null`, and the id went out as typed - a provider nobody declared, outside every daily
+        # budget. It is now the third refusal, and it fires before the two lane ones: the provider is
+        # checked first, so the message names the real problem instead of "belongs to no lane".
+        self.assertEqual(route_refusal("foo/bar"), "CODE=model-unknown-provider")
+        self.assertEqual(route_refusal("litellm-foo/deepseek-flash"), "CODE=model-unknown-provider")
+
+    def test_a_provider_the_route_does_not_bill_passes_through(self):
+        # The allow-list that keeps the refusal from breaking what it must not touch: the
+        # subscription, the two local runtimes and the audio-only provider are never routed and never
+        # refused, because their calls were never sized against a PlusVibe lane.
+        for model in ("opencode-go/deepseek-v4.1-flash",
+                      "lmstudio/inkling-2-mini",
+                      "lmstudio/openai/gpt-oss-20b",
+                      "llama-local/inkling-2-mini",
+                      "routerai/google/lyria-3-clip-preview"):
+            with self.subTest(model=model):
+                answer = route(model, "proxy")
+                self.assertEqual(answer["out"], model)
+                self.assertEqual(answer["lane"], "")
+
+    def test_an_unknown_provider_is_left_alone_under_direct(self):
+        # `direct` is the escape hatch for a dead proxy (Requirement 3.6), so the route does not
+        # inspect a provider it is not rewriting: the refusal above is proxy-only.
+        self.assertEqual(route_refusal("foo/bar", "direct"), "NO-FAIL:foo/bar")
+
+    def test_direct_leaves_a_proxy_id_where_it_is(self):
+        # Decision (proxy-budgets 6): under `direct` a `litellm-*` id stays exactly as typed, lane
+        # still reported - it is not rewritten back to `plusvibe/*` and it is not refused. The id
+        # already names the proxy's own provider, so rewriting it would turn a loopback lane call
+        # into a directly billed provider call: a change of destination, not an escape hatch. The
+        # comment in Get-ModelRouting carries the reason; this test is what pins it.
+        for lane, (provider, models) in LANE_PAIRS.items():
+            for model in sorted(models):
+                passthrough = provider + "/" + model
+                with self.subTest(model=passthrough):
+                    answer = route(passthrough, "direct")
+                    self.assertEqual(answer["in"], passthrough)
+                    self.assertEqual(answer["out"], passthrough)
+                    self.assertEqual(answer["routing"], "direct")
+                    self.assertEqual(answer["lane"], lane)
 
     def test_a_version_bump_inside_a_family_is_refused(self):
         # A new Sonnet version must be added to the lane before it can be dispatched; otherwise the
@@ -556,6 +646,24 @@ class ConfigAgreementTests(unittest.TestCase):
                 self.assertIn(provider, providers, "%s is not declared in opencode.jsonc" % provider)
                 self.assertEqual(set((providers[provider].get("models") or {}).keys()), models,
                                  "%s and %s disagree about %s" % (provider, lane, sorted(models)))
+
+    def test_every_declared_provider_is_known_to_the_route(self):
+        # `model-unknown-provider` must not shoot a provider this machine actually declares: each one
+        # is either a paid provider the table places or a member of the untouched allow-list. A
+        # provider added to opencode.jsonc and forgotten in Get-ModelLane fails here, not on the next
+        # dispatch - the same reason the two tables above are compared instead of trusted.
+        providers = providers_of(jsonc_load(CONFIG))
+
+        self.assertTrue(providers, "no provider is declared in opencode.jsonc")
+        for name, entry in providers.items():
+            models = sorted((entry.get("models") or {}).keys())
+            if not models:
+                continue
+            with self.subTest(provider=name):
+                outcome = route_refusal(name + "/" + models[0], "proxy")
+                self.assertNotIn("model-unknown-provider", outcome,
+                                 "%s is declared in opencode.jsonc and the route calls it unknown"
+                                 % name)
 
 
 class PlusVibeGuardTests(unittest.TestCase):
@@ -657,6 +765,14 @@ class RouteCommandTests(unittest.TestCase):
                                                    env_extra={"ORCA_ORCH_MODEL_ROUTING": "proxy"}))
                 self.assertFalse(payload["ok"])
                 self.assertEqual(payload["code"], code)
+
+    def test_the_command_refuses_an_unknown_provider(self):
+        # The third refusal has to live in the command a conductor runs, not only in the review copy:
+        # `foo/bar` used to come back as a routed id and went out at a provider nobody declared.
+        payload = json.loads(self.run_route("-Model", "foo/bar", expect=1,
+                                            env_extra={"ORCA_ORCH_MODEL_ROUTING": "proxy"}))
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["code"], "model-unknown-provider")
 
     def test_a_missing_model_is_refused(self):
         payload = json.loads(self.run_route(expect=1))

@@ -6,8 +6,11 @@
 # tests/test_routing.py compares this copy against the live script and fails when the two drift,
 # runs the lane table and the PlusVibe cap out of this copy (so both are provable without the live
 # file and without a network call), and checks that the route's answer really reaches a dispatch and
-# a `--model` argument, that the `route` command answers it, and that the gate and spec paths check
-# the same daily cap before they spend it.
+# a `--model` argument, that the `route` command answers it, and that the gate and start paths guard
+# the id they are about to spend: `$effectiveModel` (bound from the resolver) in Invoke-Start,
+# `$gateModel` in Invoke-Gate. The spec path is quoted and guarded, but its guard runs before the
+# opencode branch gives an absent or bare `-Model` its `plusvibe/` prefix - see the note on that
+# call site below; closing that is a follow-up, not part of this round.
 #
 #   Get-PlusVibeSpendTodayRub  today's PlusVibe spend in RUB; ORCA_ORCH_PLUSVIBE_SPEND_RUB pins it
 #   Assert-PlusVibeBudget      refuses at/over the daily cap with code plusvibe-daily-cap
@@ -28,8 +31,11 @@
 # Under `proxy` a paid id that the table cannot place is refused rather than sent to the provider
 # directly: `model-no-lane` when no rule matches the model at all (`plusvibe/gpt-6.1-sol`,
 # `deepseek/deepseek-v4-pro`), `model-not-in-lane` when a family rule matches but that lane does not
-# declare the concrete id (`google/gemini-4-argon`, `claude-sonnet-6.0`). `direct` is the documented
-# escape hatch (Requirement 3.6) and leaves a paid id exactly as the caller typed it.
+# declare the concrete id (`google/gemini-4-argon`, `claude-sonnet-6.0`), and
+# `model-unknown-provider` when the id names a provider no route declares at all (`foo/bar`).
+# Providers that are billed elsewhere - `opencode-go` (the subscription), the two local runtimes and
+# the audio-only `routerai` - are on an explicit allow-list and pass through untouched. `direct` is
+# the documented escape hatch (Requirement 3.6) and leaves a paid id exactly as the caller typed it.
 #
 # Everything below the "model routing" comment is also the source of the pair comparison against
 # opencode.jsonc: the config rewrites a session's model, this rewrites a dispatch's model, and
@@ -83,6 +89,12 @@ function Assert-PlusVibeBudget([string]$ModelId) {
 # `paid` is "proxy" (the model is called through the LiteLLM proxy and billed to its lane) or
 # "direct" (the model is called on its own provider). The value lives in modelRouting.paid of
 # ~/.config/opencode/opencode.jsonc and ORCA_ORCH_MODEL_ROUTING overrides it for one run.
+#
+# Decision (proxy-budgets 6, pinned by `test_direct_leaves_a_proxy_id_where_it_is`): under `direct`
+# a `litellm-*` id is left exactly as typed, its lane still reported. It already names the proxy's
+# own provider, so rewriting it back to `plusvibe/*` would turn a loopback lane call into a directly
+# billed provider call - a change of destination, not the escape hatch of Requirement 3.6, which
+# exists for a proxy that is down (and then nobody asks for a `litellm-*` id in the first place).
 function Get-ModelRouting() {
   if ($env:ORCA_ORCH_MODEL_ROUTING) {
     $override = ([string]$env:ORCA_ORCH_MODEL_ROUTING).Trim().ToLowerInvariant()
@@ -112,8 +124,10 @@ function Get-ModelRouting() {
 # (`claude-sonnet-6.0`) or a family sibling (`google/gemini-4-argon`) would be routed into a lane
 # under an id the provider does not carry, and the proxy would answer 400.
 #
-# Returns $null for a model no paid provider bills; a `problem` record for a paid one the table
-# cannot place. Get-ModelRoute turns the problem into a refusal instead of a silent direct call.
+# Returns $null for a model no paid provider bills and for a provider the allow-list below marks as
+# untouched; a `problem` record for a paid one the table cannot place and for a provider no route
+# declares at all (`model-unknown-provider`). Get-ModelRoute turns each problem into a refusal
+# instead of a silent direct call.
 function Get-ModelLane([string]$ModelId) {
   if ([string]::IsNullOrWhiteSpace($ModelId)) { return $null }
   $provider = ''
@@ -123,6 +137,18 @@ function Get-ModelLane([string]$ModelId) {
   # a bare Kiro id (`claude-sonnet-4.5`, no slash) stay exactly as asked: routing them would bill a
   # lane for a call that was never meant to be paid from one.
   $proxies = @{ 'litellm-deep' = 'pv-deep'; 'litellm-flash' = 'pv-flash'; 'litellm-bots' = 'bots' }
+  # The allow-list of providers a dispatch may name without a lane: the subscription, the two local
+  # runtimes and the audio-only provider are billed by somebody else (or not at all), so `proxy`
+  # passes them through untouched. Every other prefixed id names a provider no route declares, and
+  # under `proxy` it would be called at that provider directly, outside every daily budget - so it
+  # is refused (`model-unknown-provider`) instead of falling through the two lane refusals below.
+  $untouched = @('opencode-go', 'lmstudio', 'llama-local', 'routerai')
+  if ($provider -and @('plusvibe', 'deepseek') -notcontains $provider -and -not $proxies.ContainsKey($provider) -and $untouched -notcontains $provider) {
+    return [pscustomobject]@{ problem = 'model-unknown-provider'; lane = ''; provider = $provider; model = $model
+      message = ("model '{0}' names provider '{1}', which no route declares: under proxy it would be called at that provider directly, outside every daily budget" -f $ModelId, $provider)
+      hint = 'add the provider to the untouched list in Get-ModelLane when it is not paid, or dispatch with ORCA_ORCH_MODEL_ROUTING=direct'
+    }
+  }
   if (@('plusvibe', 'deepseek') -notcontains $provider -and -not $proxies.ContainsKey($provider)) { return $null }
   $lanes = @{
     'pv-deep'  = @{ provider = 'litellm-deep';  models = @('claude-sonnet-5.5', 'claude-opus-5.5', 'google/gemini-4-carbon') }
@@ -226,16 +252,28 @@ function Set-WorktreeModel($Rec, [string]$ModelId) {
 # claims is no longer where it starts, or when the live script grows a call site this file does not
 # quote.
 #
-#   live :2395  Invoke-Start   the `-Launcher worker` path: Set-WorktreeModel writes the routed id
-#   live :2439  Invoke-Start   the opencode terminal launcher: `--model` carries the routed id (:2460)
-#   live :3291  Invoke-Start   the model argument is guarded before a dispatch spends it (:3293)
-#   live :3329  Invoke-Start   the resolved model is guarded again - the id the dispatch will run on,
-#                              after Resolve-DispatchModel, at :3341
-#   live :3649  Invoke-Gate    $gateModel comes from -Model and is guarded at :3663, before the gate
-#                              - the most expensive call the harness makes - is launched
-#   live :4136  Invoke-Spec    one spec call is guarded at :4141, before it reaches the provider
+#   live :2415  Invoke-Start   the `-Launcher worker` path: Set-WorktreeModel writes the routed id
+#   live :2459  Invoke-Start   the opencode terminal launcher: `--model` carries the routed id (:2480)
+#   live :3311  Invoke-Start   the model argument is guarded before a dispatch spends it (:3313)
+#   live :3349  Invoke-Start   the resolved model is guarded again: `$effectiveModel`, bound from
+#                              `$resolved.model` at :3358 (after Resolve-DispatchModel at :3351), is
+#                              what :3361 receives - never the `$Model` the caller typed
+#   live :3669  Invoke-Gate    `$gateModel` (its own id, from -Model or the deep-gate default) is
+#                              guarded at :3683, before the gate - the most expensive call the
+#                              harness makes - is launched
+#   live :4156  Invoke-Spec    one spec call is guarded at :4161, before it reaches the provider.
+#                              The guard receives the `-Model` as typed; the opencode branch only
+#                              then gives a bare id the `plusvibe/` prefix (:4200) and an absent one
+#                              the `plusvibe/deepseek-v4.1-flash-1017` default (:4199), so that one
+#                              path spends without the cap - a follow-up, recorded by the gate
+#
+# The gate measured `Assert-PlusVibeBudget $effectiveModel` at :3341 and `$gateModel` at :3663; both
+# sit at :3361 and :3683 now, because this round added the `model-unknown-provider` refusal above
+# them in Get-ModelLane. Same statements, same guards. The resolved one lives in Invoke-Start
+# (`function Invoke-Start` at :3307), not in Invoke-Spec, which starts at :4040 and guards the
+# `-Model` it was handed before that function resolves it.
 function Show-CallSites {
-# live orca-orch.ps1:2395 (Invoke-Start: the -Launcher worker path)
+# live orca-orch.ps1:2415 (Invoke-Start: the -Launcher worker path)
 #=== call-site: worker launcher ===
   if ($LauncherName -eq 'worker' -and $RuntimeName -eq 'opencode') {
     # Orca's own launcher: the agent is supervised and sends worker_done, so no false
@@ -278,7 +316,7 @@ function Show-CallSites {
   }
 #=== end call-site: worker launcher ===
 
-# live orca-orch.ps1:2439 (Invoke-Start: the opencode terminal launcher, the call at :2460)
+# live orca-orch.ps1:2459 (Invoke-Start: the opencode terminal launcher, the call at :2480)
 #=== call-site: terminal launcher ===
   if ($RuntimeName -eq 'kiro') {
     $exe = Get-KiroExe
@@ -317,14 +355,14 @@ function Show-CallSites {
   }
 #=== end call-site: terminal launcher ===
 
-# live orca-orch.ps1:3291 (Invoke-Start: the -Model the caller typed, the call at :3293)
+# live orca-orch.ps1:3311 (Invoke-Start: the -Model the caller typed, the call at :3313)
 #=== call-site: start budget guard ===
   $briefText = Resolve-Text $Brief
   # Same ceiling for spec gates: a T3 gate on PlusVibe is a paid call like any other.
   Assert-PlusVibeBudget ([string]$Model)
 #=== end call-site: start budget guard ===
 
-# live orca-orch.ps1:3329 (Invoke-Start: the resolved model, the call at :3341)
+# live orca-orch.ps1:3349 (Invoke-Start: the resolved model, the call at :3361)
 #=== call-site: start resolved budget guard ===
   # Money attribution needs the model: without it the provider window cannot be filtered and the
   # task stays unpriceable for good. The resolver is pure, so it can be tested on its own.
@@ -341,7 +379,7 @@ function Show-CallSites {
   Assert-PlusVibeBudget $effectiveModel
 #=== end call-site: start resolved budget guard ===
 
-# live orca-orch.ps1:3649 (Invoke-Gate: $gateModel from -Model, the call at :3663)
+# live orca-orch.ps1:3669 (Invoke-Gate: $gateModel from -Model, the call at :3683)
 #=== call-site: gate budget guard ===
   $gateModel = $Model
   $scopeText = ''
@@ -360,7 +398,7 @@ function Show-CallSites {
   Assert-PlusVibeBudget $gateModel
 #=== end call-site: gate budget guard ===
 
-# live orca-orch.ps1:4136 (Invoke-Spec: the -Model of one spec call, the call at :4141)
+# live orca-orch.ps1:4156 (Invoke-Spec: the -Model of one spec call, the call at :4161)
 #=== call-site: spec budget guard ===
   $modelId = $null
 
