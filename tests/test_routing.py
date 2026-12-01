@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Owner test for the dispatch model route and the model -> lane table (proxy-budgets task 6).
+"""Owner test for the dispatch model route, the lane table and its callers (proxy-budgets task 6).
 
     uv run --with pytest --with pyyaml python -m pytest tests/test_routing.py -q
 
-Two things are pinned here, and neither of them opens a socket:
+Three things are pinned here, and none of them opens a socket:
 
 * `orca-orch.ps1 route -Model <id>` answers `{"in","out","lane","routing"}` and, under `proxy`,
   the model -> lane pair is exactly the table of Requirement 4: `claude-sonnet-*`/`claude-opus-*`
-  -> `litellm-deep`/`pv-deep`, `deepseek-v4.1-flash*` -> `litellm-flash`/`pv-flash`,
-  `deepseek-flash` -> `litellm-bots`/`bots`. Under `direct` the model goes out exactly as it came
-  in, and `opencode-go/*` (the subscription) is never rerouted either way.
+  and `google/gemini-*` -> `litellm-deep`/`pv-deep`, `deepseek-v4.1-flash*` ->
+  `litellm-flash`/`pv-flash`, `deepseek-flash` -> `litellm-bots`/`bots`. Under `direct` the model
+  goes out exactly as it came in, and `opencode-go/*` (the subscription) is never rerouted either
+  way.
+* The table is total. A paid id (`plusvibe/*`, `deepseek/*`, `litellm-*`) that no rule places is
+  refused with `model-no-lane`, and a family sibling that the lane does not declare
+  (`google/gemini-4-argon`, `claude-sonnet-6.0`, `litellm-flash/deepseek-flash`) is refused with
+  `model-not-in-lane`. Neither may pass through to the provider outside the daily budgets, and
+  `direct` remains the documented escape. Requirement 4.7 is the row that says so.
 * `Assert-PlusVibeBudget` still refuses a PlusVibe call once the day's spend reaches the cap, with
   code `plusvibe-daily-cap`, and the guard is skipped for a model that is not `plusvibe/*`.
 
@@ -17,9 +23,11 @@ Two things are pinned here, and neither of them opens a socket:
 copy `.opencode/specs/proxy-budgets/producer-route.ps1`: the functions are extracted from it and
 dot-sourced into a scratch script whose only other content is the two helpers they call
 (`Add-Warning`, `Fail`). The scratch script needs no network and no live file, and the copy itself
-is compared against the live script so the two cannot drift. The end-to-end `route` command is
-additionally driven as the CLI a conductor actually calls, and skipped when the live script is not
-on this machine.
+is compared against the live script so the two cannot drift - the functions *and* the two dispatch
+call sites (`Set-WorktreeModel` from the `-Launcher worker` path, and the terminal launcher's
+`--model`), because a refusal that lives only in a copy nobody calls refuses nothing. The
+end-to-end `route` command is additionally driven as the CLI a conductor actually calls, and
+skipped when the live script is not on this machine.
 
 The PlusVibe counter is read from the provider (`GET /api/key/usage`) and is therefore not
 testable offline - `ORCA_ORCH_PLUSVIBE_SPEND_RUB` pins it, and the tests assert that the pinned
@@ -54,7 +62,22 @@ FUNCTIONS = [
     "Get-ModelRouting",
     "Get-ModelLane",
     "Get-ModelRoute",
+    "Set-WorktreeModel",
 ]
+
+# The two dispatch call sites (Requirement 1.1, design.md:120). They are statements, not functions,
+# so the copy carries them as marker-delimited blocks and this test proves each block is still the
+# live text: the routing answer has to reach a worktree config and a `--model` argument.
+CALL_SITES = ["call-site: worker launcher", "call-site: terminal launcher"]
+
+# The lane pairs opencode.jsonc declares. The copy's table has to agree with the config in both
+# directions (Requirement 4.7): the config is what the provider actually answers, and the copy is
+# what a dispatch is routed by.
+LANE_PAIRS = {
+    "pv-deep": ("litellm-deep", {"claude-sonnet-5.5", "claude-opus-5.5", "google/gemini-4-carbon"}),
+    "pv-flash": ("litellm-flash", {"deepseek-v4.1-flash-1017"}),
+    "bots": ("litellm-bots", {"deepseek-flash"}),
+}
 
 # The two helpers the extracted functions call. They are the live ones' contract, not the live
 # code: a stub that throws with `Data['code']` is exactly what `Fail` does, so a test can read the
@@ -78,6 +101,7 @@ function Fail {
 TABLE = [
     ("plusvibe/claude-sonnet-5.5", "litellm-deep/claude-sonnet-5.5", "pv-deep"),
     ("plusvibe/claude-opus-5.5", "litellm-deep/claude-opus-5.5", "pv-deep"),
+    ("plusvibe/google/gemini-4-carbon", "litellm-deep/google/gemini-4-carbon", "pv-deep"),
     ("plusvibe/deepseek-v4.1-flash-1017", "litellm-flash/deepseek-v4.1-flash-1017", "pv-flash"),
     ("deepseek/deepseek-flash", "litellm-bots/deepseek-flash", "bots"),
 ]
@@ -95,6 +119,42 @@ def extract_function(text, name):
         if index and line == "}":
             return "\n".join(lines[:index + 1])
     raise AssertionError("%s has no closing brace in column 0" % name)
+
+
+def extract_block(text, name):
+    """One marker-delimited verbatim block of the producer copy, body only.
+
+    `#=== <name> ===` opens it and `#=== end <name> ===` closes it. The markers exist only in the
+    copy: the body between them is the live script's text, and comparing it with the live file is
+    what proves the call site in the review copy is the call site that runs.
+    """
+    opening = "#=== %s ===" % name
+    closing = "#=== end %s ===" % name
+    start = text.find(opening)
+    if start < 0:
+        raise AssertionError("%s is missing from the producer copy" % name)
+    body_start = text.find("\n", start) + 1
+    end = text.find(closing, body_start)
+    if end < 0:
+        raise AssertionError("%s has no closing marker in the producer copy" % name)
+    return text[body_start:end].rstrip("\n")
+
+
+def lane_table(text):
+    """`{lane: (provider, {model, ...})}` out of the copy's Get-ModelLane table.
+
+    Read as text on purpose: the table is the one place Requirement 4.7 writes the pairs down in the
+    dispatch path, and a test that cannot see it cannot prove it agrees with opencode.jsonc.
+    """
+    row = re.compile(
+        r"'(?P<lane>pv-deep|pv-flash|bots)'\s*=\s*@\{\s*provider\s*=\s*'(?P<provider>litellm-[a-z]+)';\s*"
+        r"models\s*=\s*@\((?P<models>[^)]*)\)"
+    )
+    table = {}
+    for match in row.finditer(text):
+        models = {item.strip().strip("'") for item in match.group("models").split(",") if item.strip()}
+        table[match.group("lane")] = (match.group("provider"), models)
+    return table
 
 
 def producer_text():
@@ -141,6 +201,26 @@ def route(model, routing=None):
     if proc.returncode != 0:
         raise AssertionError("harness failed for %r:\n%s\n%s" % (model, proc.stdout, proc.stderr))
     return last_json_line(proc.stdout)
+
+
+def route_refusal(model, routing="proxy"):
+    """The machine code `Get-ModelRoute` refuses `model` with, or NO-FAIL:<out> if it does not.
+
+    The code travels on `Exception.Data['code']` because that is what `Fail` writes; a test that
+    read the message would pin prose, and prose is allowed to improve.
+    """
+    driver = """
+try {
+  $r = Get-ModelRoute '%s'
+  Write-Output ('NO-FAIL:' + [string]$r['out'])
+} catch {
+  Write-Output ('CODE=' + [string]$_.Exception.Data['code'])
+}
+""" % model
+    proc = run_ps(script_with(driver), {"ORCA_ORCH_MODEL_ROUTING": routing})
+    if proc.returncode != 0:
+        raise AssertionError("harness failed for %r:\n%s\n%s" % (model, proc.stdout, proc.stderr))
+    return proc.stdout.strip().splitlines()[-1]
 
 
 def budget(model="plusvibe/claude-opus-5.5", spend=None, cap=None):
@@ -221,8 +301,15 @@ def model_lines(doc):
     return found
 
 
+def providers_of(doc):
+    """Both spellings of the provider map, merged: the config uses each for its own block."""
+    merged = dict(doc.get("provider") or {})
+    merged.update(doc.get("providers") or {})
+    return merged
+
+
 class ProducerCopyTests(unittest.TestCase):
-    """The review copy must carry every function the live script routes with, verbatim."""
+    """The review copy must carry every function the live script routes with, and its callers."""
 
     def test_the_copy_defines_every_routing_function(self):
         body = producer_text()
@@ -244,6 +331,18 @@ class ProducerCopyTests(unittest.TestCase):
                     extract_function(live, name).replace("\r\n", "\n"),
                     "%s drifted between the review copy and the live script" % name,
                 )
+
+    @unittest.skipUnless(ORCH.exists(), "orca-orch.ps1 lives outside this repository")
+    def test_the_call_sites_are_the_live_ones(self):
+        # The refusal is only worth what reaches a dispatch: both consumers of Get-ModelRoute are
+        # compared with the live launcher, so a copy that keeps the old, unrouted `--model` fails.
+        live = ORCH.read_text(encoding="utf-8").replace("\r\n", "\n")
+        body = producer_text()
+
+        for name in CALL_SITES:
+            block = extract_block(body, name)
+            with self.subTest(call_site=name):
+                self.assertIn(block, live, "%s drifted from the live dispatch path" % name)
 
 
 class LaneTableTests(unittest.TestCase):
@@ -286,13 +385,46 @@ class LaneTableTests(unittest.TestCase):
         self.assertEqual(answer["out"], "claude-sonnet-4.5")
         self.assertEqual(answer["lane"], "")
 
-    def test_a_paid_model_without_a_lane_is_not_invented(self):
-        # `plusvibe/gpt-6.1-sol` is in the PlusVibe catalogue but no lane carries it; the route
-        # says so by leaving the id alone instead of naming a provider the proxy would 400 on.
-        answer = route("plusvibe/gpt-6.1-sol", "proxy")
+    def test_a_paid_model_without_a_rule_is_refused(self):
+        # `plusvibe/gpt-6.1-sol` is a documented manual-escalation model and no lane carries it.
+        # Sent straight to PlusVibe it would sit outside every daily budget, so under `proxy` the
+        # route refuses instead: Requirement 4.7, the same row the table is read from.
+        self.assertEqual(route_refusal("plusvibe/gpt-6.1-sol"), "CODE=model-no-lane")
 
-        self.assertEqual(answer["out"], "plusvibe/gpt-6.1-sol")
-        self.assertEqual(answer["lane"], "")
+    def test_a_direct_provider_model_without_a_rule_is_refused(self):
+        # The same hole on the other paid provider: `deepseek/deepseek-v4-pro` used to leave for
+        # api.deepseek.com with `lane=""`, where `Assert-PlusVibeBudget` never looks.
+        self.assertEqual(route_refusal("deepseek/deepseek-v4-pro"), "CODE=model-no-lane")
+
+    def test_a_family_sibling_the_lane_does_not_declare_is_refused(self):
+        # `^google/gemini-` matched every gemini, but `pv-deep` declares only gemini-4-carbon:
+        # `litellm-deep/google/gemini-4-argon` is an id the provider does not have.
+        self.assertEqual(route_refusal("plusvibe/google/gemini-4-argon"), "CODE=model-not-in-lane")
+
+    def test_a_version_bump_inside_a_family_is_refused(self):
+        # A new Sonnet version must be added to the lane before it can be dispatched; otherwise the
+        # family rule would route an id no provider carries.
+        for model in ("plusvibe/claude-sonnet-6.0", "plusvibe/deepseek-v4.1-flash-2000"):
+            with self.subTest(model=model):
+                self.assertEqual(route_refusal(model), "CODE=model-not-in-lane")
+
+    def test_a_proxy_id_may_not_cross_lanes(self):
+        # `deepseek-flash` lives in `bots`; asking for it through `litellm-flash` would have the
+        # route silently move the call to another lane, and to a model that lane does not declare.
+        self.assertEqual(route_refusal("litellm-flash/deepseek-flash"), "CODE=model-not-in-lane")
+
+    def test_direct_is_the_escape_hatch_and_is_not_refused(self):
+        # Requirement 3.6: `modelRouting.paid = "direct"` is the documented way to survive a dead
+        # proxy. It leaves a paid id exactly as typed, so the refusal above is proxy-only.
+        for model in ("plusvibe/gpt-6.1-sol", "deepseek/deepseek-v4-pro"):
+            with self.subTest(model=model):
+                self.assertEqual(route_refusal(model, "direct"), "NO-FAIL:" + model)
+
+    def test_the_declared_table_matches_the_pinned_pairs(self):
+        # The lane table is read as text so a change to it is visible here even when the change is
+        # to a model no other test names (a removed entry, a second gemini, a lane pointed at the
+        # wrong provider). The config side of the same agreement is ConfigAgreementTests.
+        self.assertEqual(lane_table(producer_text()), LANE_PAIRS)
 
     def test_routing_is_idempotent(self):
         # Set-WorktreeModel routes, then the launcher routes again; a double prefix would be a
@@ -334,6 +466,20 @@ class ConfigAgreementTests(unittest.TestCase):
                                  "%s has no lane in the route table" % value)
                 self.assertEqual(answer["out"], value,
                                  "%s is already a proxy id and must not be rerouted" % value)
+
+    def test_the_route_table_and_the_config_declare_the_same_models(self):
+        # Requirement 4.7 puts the pair in two places - the config an interactive session reads and
+        # the table a dispatch is routed by - so the two are compared, not trusted. A model this
+        # table adds is an id the proxy would 400 on; one it drops is a dispatch that refuses.
+        providers = providers_of(jsonc_load(CONFIG))
+        table = lane_table(producer_text())
+
+        self.assertTrue(table, "the route table could not be read out of the producer copy")
+        for lane, (provider, models) in table.items():
+            with self.subTest(lane=lane):
+                self.assertIn(provider, providers, "%s is not declared in opencode.jsonc" % provider)
+                self.assertEqual(set((providers[provider].get("models") or {}).keys()), models,
+                                 "%s and %s disagree about %s" % (provider, lane, sorted(models)))
 
 
 class PlusVibeGuardTests(unittest.TestCase):
@@ -423,6 +569,18 @@ class RouteCommandTests(unittest.TestCase):
 
         self.assertEqual(answer["out"], "plusvibe/claude-opus-5.5")
         self.assertEqual(answer["routing"], "direct")
+
+    def test_the_command_refuses_a_model_no_lane_carries(self):
+        # The refusal has to be the live command's, not only the copy's: a conductor that runs
+        # `orca-orch.ps1 route` must get exit 1 and the code, never an id to pass on.
+        for model, code in (("plusvibe/gpt-6.1-sol", "model-no-lane"),
+                            ("deepseek/deepseek-v4-pro", "model-no-lane"),
+                            ("plusvibe/google/gemini-4-argon", "model-not-in-lane")):
+            with self.subTest(model=model):
+                payload = json.loads(self.run_route("-Model", model, expect=1,
+                                                   env_extra={"ORCA_ORCH_MODEL_ROUTING": "proxy"}))
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["code"], code)
 
     def test_a_missing_model_is_refused(self):
         payload = json.loads(self.run_route(expect=1))
