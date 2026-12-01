@@ -35,7 +35,6 @@
   "sif.tip.headingNoNum": "“{title}”",
   "sif.tip.headingNone": "a task with no number and no title",
   "sif.tip.link": "open the task →",
-  "sif.tip.noLink": "the journal has no record of this task",
   "sif.stuck": "stuck {n}, oldest {m} min",
   "sif.bar.label": "tasks: {done} of {total} done, {active} in progress, {blocked} blocked, {open} not started",
   "sif.bar.unknown": "tasks: the spec did not record a task count",

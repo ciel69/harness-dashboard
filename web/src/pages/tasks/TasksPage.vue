@@ -424,6 +424,16 @@ const filters = reactive<TaskFilters>({
   maxMax: "",
 });
 
+/* The card and the dot link here with the filter already in the address
+   (`#/tasks?spec=…&repo=…`). It is applied once, at mount, into the same
+   `filters` the panel edits - so `filteredRows` stays the only predicate, and
+   nothing watches `route.query` (R3.3, D-6). A non-string or empty value is no
+   filter, and never clears one. */
+const specParam = route.query["spec"];
+const repoParam = route.query["repo"];
+if (typeof specParam === "string" && specParam !== "") filters.spec = specParam;
+if (typeof repoParam === "string" && repoParam !== "") filters.repo = repoParam;
+
 /** The distinct values a select offers, from the rows as they are derived. */
 function uniqueValues(key: string): string[] {
   const values = new Set<string>();
@@ -436,9 +446,15 @@ function uniqueValues(key: string): string[] {
 
 /* A select with no values is a dead control; the ledger simply has no such
    field filled. Repo, outcome and runtime need a choice to be worth their
-   pixel; spec and mode render as soon as one value exists (legacy rules). */
-const repoValues = computed(() => uniqueValues("repo"));
-const specValues = computed(() => uniqueValues("specName"));
+   pixel; spec and mode render as soon as one value exists (legacy rules). A
+   filter that arrived in the address but names no row is kept in its own list,
+   so the control shows what is filtering and the reader can clear it. */
+function withActive(values: string[], active: string): string[] {
+  return active === "" || values.includes(active) ? values : [...values, active];
+}
+
+const repoValues = computed(() => withActive(uniqueValues("repo"), filters.repo));
+const specValues = computed(() => withActive(uniqueValues("specName"), filters.spec));
 const outcomeValues = computed(() => uniqueValues("outcome"));
 const modeValues = computed(() => uniqueValues("mode"));
 const runtimeValues = computed(() => uniqueValues("runtime"));
@@ -847,12 +863,16 @@ const unknownKey = computed<string | null>(() => {
 /** Selects a row: the URL is the selection, so the back button agrees. */
 function select(key: string): void {
   if (key === "" || key === selectedKey.value) return;
-  void router.replace({ name: "tasks", params: { key } });
+  /* The query travels with the selection: the filter a link brought survives
+     picking a task, and `clearSelection` gives it back unchanged (R3.4, D-5). */
+  void router.replace({ name: "tasks", params: { key }, query: route.query });
 }
 
 /** Closes the panel by leaving the key out of the address. */
 function clearSelection(): void {
-  if (selectedKey.value !== null) void router.replace({ name: "tasks", params: {} });
+  if (selectedKey.value !== null) {
+    void router.replace({ name: "tasks", params: {}, query: route.query });
+  }
 }
 
 /* A key whose row the filters have hidden closes the panel - the legacy rule.

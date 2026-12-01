@@ -7,7 +7,8 @@
 //   * four stages, always four, `missing` as words rather than a silent gap;
 //   * a dot per task, in the file's order, each answering `#3 — «Название»`,
 //     its state, the worker's role and model, the minutes and its own verdict;
-//   * the deep link into the ledger, with the key's slash encoded;
+//   * the deep link into the ledger, with the key's slash encoded and the
+//     card's own filter (`?spec=…&repo=…`) carried on both the card and the dot;
 //   * the card's state line: the run's parts, or the idle sentence, and the
 //     whole card saying what is stuck - a dot no longer carries the hang;
 //   * the figures beside the bar through the project formatter;
@@ -193,14 +194,41 @@ describe("one dot per task, and the dot is the task", () => {
     expect(mark.factsLine).toBe("minutes not recorded \u00b7 gate: not recorded");
   });
 
-  it("links into the ledger with the key's slash encoded, and says so when there is no key", () => {
-    const linked = cardOf(card({ tasks: [task({ key: "demo-showcase/1.1" })] }))!.marks[0];
-    // `#/tasks/<key>` is the page's own deep link; a key carries a slash and the
-    // router matches one segment, so it travels percent-encoded.
-    expect(linked.href).toBe(`#/tasks/${encodeURIComponent("demo-showcase/1.1")}`);
+  it("links into the ledger with the key's slash encoded, and keeps the card's filter", () => {
+    const view = cardOf(
+      card({
+        repo: "harness-dashboard",
+        spec: "демо показ",
+        tasks: [task({ key: "demo-showcase/1.1" })],
+      }),
+    )!;
+    const filter = `spec=${encodeURIComponent("демо показ")}&repo=${encodeURIComponent("harness-dashboard")}`;
 
+    // `#/tasks/<key>?spec=…&repo=…` is the page's own deep link plus the filter
+    // the card brought; the key carries a slash and the router matches one
+    // segment, so it travels percent-encoded, and so do the filter's parts.
+    expect(view.marks[0].href).toBe(`#/tasks/${encodeURIComponent("demo-showcase/1.1")}?${filter}`);
+
+    // A key the journal has no row for is a link to the filtered journal, not a
+    // sentence: the filter still answers the reader's question (R3.2, D-4).
     const bare = cardOf(card({ tasks: [task({ key: null })] }))!.marks[0];
-    expect(bare.href).toBeNull();
+    expect(bare.href).toBe("#/tasks?spec=sif-cards&repo=harness-dashboard");
+  });
+
+  it("gives the card its own address, already filtered to the spec and encoded", () => {
+    const view = cardOf(card({ repo: "harness-dashboard", spec: "правка карточки" }))!;
+
+    expect(view.ledgerHref).toBe(
+      `#/tasks?spec=${encodeURIComponent("правка карточки")}&repo=${encodeURIComponent("harness-dashboard")}`,
+    );
+    // A space travels percent-encoded: the address is one token, not two filters.
+    expect(view.ledgerHref).toContain("%20");
+
+    // An empty part is dropped, never printed as `spec=`.
+    expect(cardOf(card({ repo: "", spec: "sif-cards" }))!.ledgerHref).toBe(
+      `#/tasks?spec=${encodeURIComponent("sif-cards")}`,
+    );
+    expect(cardOf(card({ repo: "", spec: "" }))!.ledgerHref).toBe("#/tasks");
   });
 
   it("no longer carries the hang: its sentence is the task's own, and nothing else", () => {
@@ -232,7 +260,8 @@ describe("one dot per task, and the dot is the task", () => {
     expect(view.marks).toHaveLength(3);
     expect(view.marks.map((mark) => mark.state)).toEqual(["done", "active", "blocked"]);
     expect(view.marks[0].heading).toBe("a task with no number and no title");
-    expect(view.marks[0].href).toBeNull();
+    // No row means no key, but the card's filter still has somewhere to go.
+    expect(view.marks[0].href).toBe("#/tasks?spec=sif-cards&repo=harness-dashboard");
   });
 
   it("draws no dot at all when the payload published neither rows nor a count", () => {

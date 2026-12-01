@@ -60,9 +60,11 @@ export interface StageView {
  *
  * The dot is the unit the owner's rule asks about (`#3 — «Название»`, state,
  * worker, minutes, gate), so every field here is either answered or explicitly
- * said to be missing. `href` is the deep link into the ledger, built with the
- * key the block supplies and `encodeURIComponent`, because a task key carries a
- * slash (`repo/task`) and the router matches one segment.
+ * said to be missing. `href` is the deep link into the ledger: the task's own
+ * key plus the card's filter, `encodeURIComponent` on the key, because a task
+ * key carries a slash (`repo/task`) and the router matches one segment. A key
+ * the journal has no row for falls back to the card's filtered address - the
+ * link always exists (R3.2, D-4).
  */
 export interface MarkView {
   /** Stable inside one card: the block's number, or `state-index` without rows. */
@@ -74,8 +76,8 @@ export interface MarkView {
   stateLine: string;
   /** "12 мин · гейт: APPROVED", every part either answered or said to be missing. */
   factsLine: string;
-  /** `#/tasks/<encoded key>`, or `null` when the journal has no such task. */
-  href: string | null;
+  /** `#/tasks/<encoded key>?spec=…&repo=…`, or the card's own address without a key. */
+  href: string;
   /** The whole tooltip as one sentence: the dot's `aria-label`, link aside. */
   label: string;
 }
@@ -86,6 +88,8 @@ export interface CardView {
   key: string;
   spec: string;
   repo: string;
+  /** `#/tasks?spec=…&repo=…` - the journal already filtered to this spec (R3.1). */
+  ledgerHref: string;
   /** `3 / 7`, each side through `exactNum` - the figure beside the bar. */
   progress: string;
   /** "гейт: APPROVED", the sentence the bar cannot draw. */
@@ -300,10 +304,37 @@ function minutesText(raw: unknown): string {
   return minutes === null ? t("sif.mark.minutesMissing") : t("sif.mark.minutes", { m: numberText(minutes) });
 }
 
-/** The deep link into the ledger; a key with a slash is one segment, encoded. */
-function taskHref(raw: unknown): string | null {
+/**
+ * The ledger's query for one card: `spec=…&repo=…`, each part encoded.
+ *
+ * An empty part is dropped, never printed as `spec=`: an empty filter is no
+ * filter, and the address should say what it means (R3.1).
+ */
+function ledgerQuery(repoKey: string, specKey: string): string {
+  const parts: string[] = [];
+  if (specKey !== "") parts.push(`spec=${encodeURIComponent(specKey)}`);
+  if (repoKey !== "") parts.push(`repo=${encodeURIComponent(repoKey)}`);
+  return parts.length === 0 ? "" : `?${parts.join("&")}`;
+}
+
+/** The card's address: the journal filtered to this spec of this repo (R3.1). */
+function ledgerHref(repoKey: string, specKey: string): string {
+  return `#/tasks${ledgerQuery(repoKey, specKey)}`;
+}
+
+/**
+ * The dot's address: the task's own key plus the card's filter, so the journal
+ * opens filtered *and* with the task selected.
+ *
+ * A key the journal has no row for is not a dead end any more: the card's
+ * address keeps the filter useful and the tooltip's link stays true (R3.2, D-4).
+ * The key carries a slash (`repo/task`) and the router matches one segment, so
+ * it travels percent-encoded.
+ */
+function taskHref(raw: unknown, repoKey: string, specKey: string): string {
   const key = text(raw);
-  return key === "" ? null : `#/tasks/${encodeURIComponent(key)}`;
+  const query = ledgerQuery(repoKey, specKey);
+  return key === "" ? `#/tasks${query}` : `#/tasks/${encodeURIComponent(key)}${query}`;
 }
 
 /** The tooltip's own headline: number and title, each either answered or said to be missing. */
@@ -382,8 +413,16 @@ function workerLineOf(card: Record<string, unknown>): string {
  * The row's own `gateVerdict` is used, never the spec's: the block joins each
  * task to its own diff-gate rows, and repeating the spec-level approval here
  * would claim an approval for a task nobody approved.
+ *
+ * The filter comes from the card, not from the row: `repo` and `spec` are the
+ * card's facts, and a row carries neither (R3.2).
  */
-function markOf(row: Record<string, unknown>, index: number): MarkView {
+function markOf(
+  row: Record<string, unknown>,
+  index: number,
+  repoKey: string,
+  specKey: string,
+): MarkView {
   const num = text(row["num"]);
   const title = text(row["title"]);
   const state = markState(row["state"]);
@@ -406,7 +445,7 @@ function markOf(row: Record<string, unknown>, index: number): MarkView {
     heading,
     stateLine,
     factsLine,
-    href: taskHref(row["key"]),
+    href: taskHref(row["key"], repoKey, specKey),
     label: [heading, stateLine, factsLine].filter((part) => part !== "").join(" \u00b7 "),
   };
 }
@@ -441,10 +480,11 @@ function markCounts(card: Record<string, unknown>): MarkCounts {
 }
 
 /** One dot per counted task, each saying its number and title were not recorded. */
-function fallbackMarks(card: Record<string, unknown>): MarkView[] {
+function fallbackMarks(card: Record<string, unknown>, repoKey: string, specKey: string): MarkView[] {
   const counts = count(card["total"]);
   if (counts === null) return [];
   const split = markCounts(card);
+  const href = ledgerHref(repoKey, specKey);
   const marks: MarkView[] = [];
   for (const state of ["done", "active", "blocked", "open"] as const) {
     for (let index = 0; index < split[state]; index += 1) {
@@ -460,7 +500,7 @@ function fallbackMarks(card: Record<string, unknown>): MarkView[] {
         heading,
         stateLine,
         factsLine,
-        href: null,
+        href,
         label: [heading, stateLine, factsLine].join(" \u00b7 "),
       });
     }
@@ -509,8 +549,8 @@ export function cardOf(value: unknown): CardView | null {
   const rows = Array.isArray(card["tasks"]) ? card["tasks"] : null;
   const marks =
     rows === null
-      ? fallbackMarks(card)
-      : rows.map((row, index) => markOf(record(row) ?? {}, index));
+      ? fallbackMarks(card, repo, spec)
+      : rows.map((row, index) => markOf(record(row) ?? {}, index, repo, spec));
   /* The block's own membership rule (R1.1), as the owner restated it: a spec is
      in flight while `open > 0` or `inProgress > 0`. A counter the payload did not
      answer is unknown, not zero - an unreadable card is never silently dropped. */
@@ -521,6 +561,7 @@ export function cardOf(value: unknown): CardView | null {
     key: `${repo}/${spec}`,
     spec: specText,
     repo: repo === "" ? DASH : repo,
+    ledgerHref: ledgerHref(repo, spec),
     progress: `${numberText(card["done"])} / ${numberText(card["total"])}`,
     gate: gateText(stages, verdicts),
     wave: waveOf(card["wave"]),
