@@ -8,12 +8,15 @@
     1. the project - a pinned heading, because the board reports across
        repositories and a flat run of six projects is not a board;
     2. the spec's name - "which spec" is the question the reader came with;
-    3. the bar of work units: one dot per task of `tasks.md`, filled by that
+    3. the state line: who is on it (agent, role, runtime, model, task, minutes,
+       and how many more runs are live), or, when nothing runs, how long ago the
+       spec was last heard from - with "idle" and the hang as their own captions;
+    4. the bar of work units: one dot per task of `tasks.md`, filled by that
        task's own state (done, in progress, blocked, not started), with the four
        lifecycle stages as thin markers above it - reached ones filled;
-    4. the figures beside the bar: `3/7 · гейт: APPROVED · волна 2`, every number
+    5. the figures beside the bar: `3/7 · гейт: APPROVED · волна 2`, every number
        through the shared formatter;
-    5. the day's closures, folded below everything: history, not work.
+    6. the day's closures, folded below everything: history, not work.
 
   Every dot is a task and answers for itself on hover or focus: `#3 — «Название»`,
   its state and (when a run is live) the worker's role and model, the minutes on
@@ -50,6 +53,16 @@
         <ul class="sif-rows">
           <li v-for="card in rowsOf(group)" :key="card.key" class="sif-row" :data-spec="card.specKey">
             <p class="sif-row__spec">{{ card.spec }}</p>
+
+            <!-- Who is on the spec, or why nobody is: the run's own identities and
+                 minutes, else the idle sentence. Read, not hunted - both captions
+                 are plain text, never a `title`, and "stalled" and the hang are
+                 separate facts where neither silences the other (R1.7, R2.2). -->
+            <p class="sif-row__state">
+              <span class="sif-row__worker" data-sif-worker>{{ card.workerLine }}</span>
+              <span v-if="card.stalled" class="sif-row__stalled" data-sif-stalled>{{ t("sif.card.stalled") }}</span>
+              <span v-if="card.stuck" class="sif-row__stuck" data-sif-stuck>{{ card.stuck }}</span>
+            </p>
 
             <div class="sif-row__line">
               <div class="sif-row__bar">
@@ -110,7 +123,6 @@
                       <span class="sif-tip__head">{{ mark.heading }}</span>
                       <span class="sif-tip__line">{{ mark.stateLine }}</span>
                       <span class="sif-tip__line">{{ mark.factsLine }}</span>
-                      <span v-if="mark.stuck" class="sif-tip__line sif-tip__line--warn">{{ mark.stuck }}</span>
                       <a v-if="mark.href" class="sif-tip__link" :href="mark.href" @click="close">
                         {{ t("sif.tip.link") }}
                       </a>
@@ -539,6 +551,37 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
+/* Who is on the spec: one quiet line under the name, read as supporting detail
+   rather than as a second title. It wraps instead of truncating - a run's identity
+   chain is long, and half a model name is worse than two lines. */
+.sif-row__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  margin: 0;
+  color: var(--dim);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+}
+
+.sif-row__worker {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Both captions are words first and colour second. "Stalled" is the softer fact
+   (no run, a stale event); a hang is the one that asks to be acted on, so it takes
+   the warning tone the tooltip used to give it. */
+.sif-row__stalled {
+  color: var(--caution);
+}
+
+.sif-row__stuck {
+  color: var(--warn);
+}
+
 /* The bar and its figures are one line: the dots say how far in work units, the
    numbers say of what. They wrap on a phone, where the figures get their own
    line rather than squeezing the dots into a smear. */
@@ -774,10 +817,6 @@ onBeforeUnmount(() => {
 
 .sif-tip__line {
   overflow-wrap: anywhere;
-}
-
-.sif-tip__line--warn {
-  color: var(--warn);
 }
 
 /* The one action of the popover: a link, because a task is a place. */

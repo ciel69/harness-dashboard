@@ -74,8 +74,6 @@ export interface MarkView {
   stateLine: string;
   /** "12 мин · гейт: APPROVED", every part either answered or said to be missing. */
   factsLine: string;
-  /** The hang the stall view found for this spec; only a blocked dot prints it. */
-  stuck: string | null;
   /** `#/tasks/<encoded key>`, or `null` when the journal has no such task. */
   href: string | null;
   /** The whole tooltip as one sentence: the dot's `aria-label`, link aside. */
@@ -94,6 +92,16 @@ export interface CardView {
   gate: string;
   /** "волна 2", or the sentence that says the graph could not place it. */
   wave: string;
+  /**
+   * Who is on the spec - `agent · role · runtime · model · задача N · идёт M мин`,
+   * plus "ещё K в работе" - or, when no run is live, the idle sentence out of
+   * `idle`. One line per spec, visible without a hover (R1.1-R1.3, R1.7).
+   */
+  workerLine: string;
+  /** `worker == null` and the block says the last event is older than its gap. */
+  stalled: boolean;
+  /** "зависло 1, старейший 421 мин" - the card's own hang, or `null` (R2.1). */
+  stuck: string | null;
   /** The four lifecycle markers, in stage order. */
   stages: StageView[];
   /** The stages as one sentence, for a reader who cannot see the markers. */
@@ -318,13 +326,64 @@ function stuckLine(raw: unknown): string | null {
 }
 
 /**
+ * "последнее событие 41 мин назад", or that the journal has no last event.
+ *
+ * `idle` arrives on every card (`{minutes, idle}`), so a spec without a run says
+ * when it was last heard from instead of going silent (R1.3).
+ */
+function idleLineOf(raw: unknown): string {
+  const idle = record(raw);
+  const minutes = idle === null ? null : count(idle["minutes"]);
+  return minutes === null
+    ? t("sif.card.idleMissing")
+    : t("sif.card.idle", { m: numberText(minutes) });
+}
+
+/**
+ * The card's state line: the live run's own parts, or the idle sentence.
+ *
+ * `worker: null` is a fact of its own - nothing is running - and it belongs to
+ * `idle`, never to a row of dashes (R1.3, D-2). An object that arrived with its
+ * identity fields empty is the *other* case: a run exists and its author was not
+ * recorded, so whatever it did carry is kept.
+ *
+ * Parts are the block's, in its order: `agent · role · runtime · model · задача N
+ * · идёт M мин · ещё K в работе`. Empty parts are dropped, so a missing model
+ * never prints a stray separator, and a line that would be nothing but a duration
+ * is anchored with "исполнитель не записан" - a bare number must not read as a
+ * name. A run that recorded neither a name, a task nor a minute is one phrase.
+ */
+function workerLineOf(card: Record<string, unknown>): string {
+  const worker = record(card["worker"]);
+  if (worker === null) return idleLineOf(card["idle"]);
+  const identities = [worker["agent"], worker["role"], worker["runtime"], worker["model"]]
+    .map((value) => text(value))
+    .filter((part) => part !== "");
+  const minutes = count(worker["minutes"]);
+  const taskNum = count(worker["taskNum"]);
+  const others = count(worker["others"]);
+  const more = others !== null && others > 0;
+  const rest: string[] = [];
+  if (taskNum !== null) rest.push(t("sif.card.task", { n: numberText(taskNum) }));
+  rest.push(
+    minutes === null ? t("sif.card.minutesMissing") : t("sif.card.running", { m: numberText(minutes) }),
+  );
+  if (more) rest.push(t("sif.card.others", { k: numberText(others) }));
+  if (identities.length > 0) return [...identities, ...rest].join(" \u00b7 ");
+  /* Nothing but "minutes not recorded" left: the object carries no fact at all,
+     and one phrase says that better than two in a row. */
+  if (minutes === null && taskNum === null && !more) return t("sif.card.workerUnknown");
+  return [t("sif.card.workerUnknown"), ...rest].join(" \u00b7 ");
+}
+
+/**
  * One dot, from one row of `cards[].tasks[]`.
  *
  * The row's own `gateVerdict` is used, never the spec's: the block joins each
  * task to its own diff-gate rows, and repeating the spec-level approval here
  * would claim an approval for a task nobody approved.
  */
-function markOf(row: Record<string, unknown>, index: number, stuck: string | null): MarkView {
+function markOf(row: Record<string, unknown>, index: number): MarkView {
   const num = text(row["num"]);
   const title = text(row["title"]);
   const state = markState(row["state"]);
@@ -341,16 +400,14 @@ function markOf(row: Record<string, unknown>, index: number, stuck: string | nul
     gate === "" ? t("sif.gate.missing") : t("sif.gate.verdict", { verdict: gate }),
   ].join(" \u00b7 ");
   const heading = headingOf(num, title);
-  const hang = state === "blocked" ? stuck : null;
   return {
     key: num === "" ? `${state}-${index}` : num,
     state,
     heading,
     stateLine,
     factsLine,
-    stuck: hang,
     href: taskHref(row["key"]),
-    label: [heading, stateLine, factsLine, hang ?? ""].filter((part) => part !== "").join(" \u00b7 "),
+    label: [heading, stateLine, factsLine].filter((part) => part !== "").join(" \u00b7 "),
   };
 }
 
@@ -384,7 +441,7 @@ function markCounts(card: Record<string, unknown>): MarkCounts {
 }
 
 /** One dot per counted task, each saying its number and title were not recorded. */
-function fallbackMarks(card: Record<string, unknown>, stuck: string | null): MarkView[] {
+function fallbackMarks(card: Record<string, unknown>): MarkView[] {
   const counts = count(card["total"]);
   if (counts === null) return [];
   const split = markCounts(card);
@@ -403,7 +460,6 @@ function fallbackMarks(card: Record<string, unknown>, stuck: string | null): Mar
         heading,
         stateLine,
         factsLine,
-        stuck: state === "blocked" ? stuck : null,
         href: null,
         label: [heading, stateLine, factsLine].join(" \u00b7 "),
       });
@@ -441,12 +497,20 @@ export function cardOf(value: unknown): CardView | null {
   const verdicts = record(card["verdicts"]) ?? {};
   const stages = stagesOf(card["stages"], verdicts);
   const specText = spec === "" ? DASH : spec;
+  /* The hang is the card's own fact (R2.1): it is not attached to a dot, because
+     "this task is blocked" and "a dispatch has been silent for six hours" are
+     different sets and the dot cannot speak for both. */
   const stuck = stuckLine(card["stuck"]);
+  const worker = record(card["worker"]);
+  /* A run in flight is never called idle, whatever the flag says: `idle.idle` is
+     a fact about the last event, not permission to name a working spec idle (D-2,
+     R1.4). */
+  const stalled = worker === null && record(card["idle"])?.["idle"] === true;
   const rows = Array.isArray(card["tasks"]) ? card["tasks"] : null;
   const marks =
     rows === null
-      ? fallbackMarks(card, stuck)
-      : rows.map((row, index) => markOf(record(row) ?? {}, index, stuck));
+      ? fallbackMarks(card)
+      : rows.map((row, index) => markOf(record(row) ?? {}, index));
   /* The block's own membership rule (R1.1), as the owner restated it: a spec is
      in flight while `open > 0` or `inProgress > 0`. A counter the payload did not
      answer is unknown, not zero - an unreadable card is never silently dropped. */
@@ -460,6 +524,9 @@ export function cardOf(value: unknown): CardView | null {
     progress: `${numberText(card["done"])} / ${numberText(card["total"])}`,
     gate: gateText(stages, verdicts),
     wave: waveOf(card["wave"]),
+    workerLine: workerLineOf(card),
+    stalled,
+    stuck,
     stages,
     stagesLabel: t("sif.stage.summary", { stages: stages.map((stage) => stage.caption).join(" \u00b7 ") }),
     marks,

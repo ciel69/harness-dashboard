@@ -8,7 +8,8 @@
 //   * a dot per task, in the file's order, each answering `#3 — «Название»`,
 //     its state, the worker's role and model, the minutes and its own verdict;
 //   * the deep link into the ledger, with the key's slash encoded;
-//   * a blocked dot that says what is stuck, and only a blocked dot;
+//   * the card's state line: the run's parts, or the idle sentence, and the
+//     whole card saying what is stuck - a dot no longer carries the hang;
 //   * the figures beside the bar through the project formatter;
 //   * the board read one project at a time, capped at five, active only;
 //   * an empty block that is an empty board, not an error.
@@ -77,6 +78,8 @@ function card(overrides: Record<string, unknown> = {}): Record<string, unknown> 
     wave: { id: 0, numbers: ["1"] },
     stages: stages(),
     verdicts: { gate: null, converge: null },
+    worker: null,
+    idle: { minutes: null, idle: false },
     stuck: null,
     tasks: [task()],
     ...overrides,
@@ -200,7 +203,7 @@ describe("one dot per task, and the dot is the task", () => {
     expect(bare.href).toBeNull();
   });
 
-  it("marks a stuck dispatch blocked, and only a blocked dot prints the hang", () => {
+  it("no longer carries the hang: its sentence is the task's own, and nothing else", () => {
     const view = cardOf(
       card({
         inProgress: 2,
@@ -212,10 +215,11 @@ describe("one dot per task, and the dot is the task", () => {
       }),
     )!;
 
-    expect(view.marks[0].stuck).toBe(`stuck ${exactNum(1)}, oldest ${exactNum(9)} min`);
-    expect(view.marks[1].stuck).toBeNull();
-    // The hang is part of the blocked dot's sentence, not a second vocabulary.
-    expect(view.marks[0].label).toContain("stuck 1, oldest 9 min");
+    // The hang belongs to the card now (R2.3): the dot has no such field at all,
+    // not an always-null one kept for compatibility.
+    expect("stuck" in view.marks[0]).toBe(false);
+    expect(view.marks[0].label).not.toContain("stuck");
+    expect(view.stuck).toBe(`stuck ${exactNum(1)}, oldest ${exactNum(9)} min`);
   });
 
   it("falls back to the counters when a payload published no rows at all", () => {
@@ -237,6 +241,117 @@ describe("one dot per task, and the dot is the task", () => {
     expect(view.marks).toEqual([]);
     expect(view.marks[0]).toBeUndefined();
     expect(view.marksLabel).toBe("tasks: the spec did not record a task count");
+  });
+});
+
+describe("the card's state line", () => {
+  it("builds the run's line out of every part the block published", () => {
+    const view = cardOf(
+      card({
+        worker: {
+          agent: "opencode-go",
+          role: "backend",
+          runtime: "opencode",
+          model: "deepseek-v4.1-flash",
+          taskNum: 3,
+          minutes: 12,
+          others: 2,
+        },
+        idle: { minutes: 12, idle: true },
+      }),
+    )!;
+
+    expect(view.workerLine).toBe(
+      [
+        "opencode-go",
+        "backend",
+        "opencode",
+        "deepseek-v4.1-flash",
+        `task ${exactNum(3)}`,
+        `running ${exactNum(12)} min`,
+        `${exactNum(2)} more running`,
+      ].join(" \u00b7 "),
+    );
+    // A live run is never called idle, whatever the flag says (R1.4, D-2).
+    expect(view.stalled).toBe(false);
+  });
+
+  it("drops the parts the block did not publish, and appends nothing for others: 0", () => {
+    const view = cardOf(
+      card({
+        worker: {
+          agent: null,
+          role: "backend",
+          runtime: "",
+          model: "deepseek-v4.1-flash",
+          taskNum: null,
+          minutes: 12,
+          others: 0,
+        },
+      }),
+    )!;
+
+    expect(view.workerLine).toBe(
+      `backend \u00b7 deepseek-v4.1-flash \u00b7 running ${exactNum(12)} min`,
+    );
+  });
+
+  it("anchors a bare duration with «worker not recorded»", () => {
+    const view = cardOf(card({ worker: { minutes: 7 } }))!;
+
+    expect(view.workerLine).toBe(`worker not recorded \u00b7 running ${exactNum(7)} min`);
+  });
+
+  it("says the minutes were not recorded, and is one phrase when the run carried nothing", () => {
+    expect(cardOf(card({ worker: { role: "backend", minutes: null } }))!.workerLine).toBe(
+      "backend \u00b7 minutes not recorded",
+    );
+    expect(
+      cardOf(card({ worker: { agent: null, role: null, runtime: null, model: null, minutes: null } }))!
+        .workerLine,
+    ).toBe("worker not recorded");
+  });
+
+  it("prints the idle sentence when no run is live, and marks the spec stalled by the block's flag", () => {
+    const stalled = cardOf(card({ worker: null, idle: { minutes: 41, idle: true } }))!;
+    expect(stalled.workerLine).toBe(`last event ${exactNum(41)} min ago`);
+    expect(stalled.stalled).toBe(true);
+
+    const quiet = cardOf(card({ worker: null, idle: { minutes: null, idle: false } }))!;
+    expect(quiet.workerLine).toBe("no last event in the journal");
+    expect(quiet.stalled).toBe(false);
+
+    // A finished run in the journal is not a live one: `worker: null` prints the
+    // idle sentence, never "running" (R1.5).
+    const finished = cardOf(
+      card({ worker: null, idle: { minutes: 3, idle: false }, tasks: [task({ state: "done" })] }),
+    )!;
+    expect(finished.workerLine).toBe(`last event ${exactNum(3)} min ago`);
+  });
+
+  it("prints the hang on the card beside the idle sentence, and nothing when there is none", () => {
+    const hung = cardOf(
+      card({ worker: null, idle: { minutes: 41, idle: true }, stuck: { count: 1, oldestMinutes: 421 } }),
+    )!;
+    expect(hung.workerLine).toBe(`last event ${exactNum(41)} min ago`);
+    expect(hung.stuck).toBe(`stuck ${exactNum(1)}, oldest ${exactNum(421)} min`);
+    expect(hung.stalled).toBe(true);
+
+    expect(cardOf(card({ stuck: null }))!.stuck).toBeNull();
+    // The hang does not depend on the dots: the same card with no task rows at all
+    // still prints it.
+    expect(cardOf(card({ tasks: [], stuck: { count: 2, oldestMinutes: 9 } }))!.stuck).toBe(
+      `stuck ${exactNum(2)}, oldest ${exactNum(9)} min`,
+    );
+  });
+
+  it("formats every number it prints, a four-digit minute count included", () => {
+    const view = cardOf(card({ worker: { role: "backend", minutes: 1500, others: 1200 } }))!;
+
+    expect(view.workerLine).toBe(
+      `backend \u00b7 running ${exactNum(1500)} min \u00b7 ${exactNum(1200)} more running`,
+    );
+    expect(view.workerLine).toContain("\u2009");
   });
 });
 
@@ -362,6 +477,12 @@ describe("the catalogue the board prints", () => {
     expect(view.marks[0].heading).toBe("#3 — «Живая»");
     expect(view.marks[0].stateLine).toBe("в работе");
     expect(view.marks[0].factsLine).toBe("минуты не записаны \u00b7 гейт: APPROVED");
+    // The card's own line: no run here, so it says when the spec was last heard
+    // from - and with a run it prints the run's parts in the same order.
+    expect(view.workerLine).toBe("последнего события нет в журнале");
+    expect(
+      cardOf(card({ worker: { role: "backend", taskNum: 3, minutes: 12, others: 1 } }))!.workerLine,
+    ).toBe(`backend \u00b7 задача ${exactNum(3)} \u00b7 идёт ${exactNum(12)} мин \u00b7 ещё ${exactNum(1)} в работе`);
     expect(boardOf(undefined).count).toBe("0 в работе");
   });
 });
