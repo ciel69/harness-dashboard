@@ -10,7 +10,7 @@ _Tests: mvp
 
 ## Tasks
 
-- [ ] 1. Числа на борде: таблица точек, форматтер по роду величины, правило в документации
+- [x] 1. Числа на борде: таблица точек, форматтер по роду величины, правило в документации
   - Файлы: `web/src/pages/overview/OverviewPage.vue`, `web/src/pages/overview/OverviewPage.test.ts`, `web/src/pages/money/MoneyPage.vue`, `web/src/pages/money/MoneyPage.test.ts`, `web/src/pages/projects/ProjectsPage.vue`, `web/src/pages/projects/ProjectsPage.test.ts`, `web/src/pages/tasks/TasksPage.vue`, `web/src/pages/tasks/TasksPage.test.ts`, `web/src/pages/evals/EvalsPage.vue`, `web/src/pages/evals/EvalsPage.test.ts`, `web/src/pages/review/ReviewPage.vue`, `web/src/pages/review/ReviewPage.test.ts`, `web/src/pages/rules/RulesPage.vue`, `web/src/pages/rules/RulesPage.test.ts`, `web/src/pages/session/SessionPage.vue`, `web/src/pages/session/SessionPage.test.ts`, `web/src/widgets/overview-charts/SpendChart.vue`, `web/src/widgets/overview-charts/EfficiencyTrend.vue`, `web/src/widgets/overview-charts/MergedFixChart.vue`, `web/src/widgets/overview-charts/ViolationsChart.vue`, `web/src/widgets/overview-charts/ActivityHeatmap.vue`, `web/src/widgets/overview-charts/model/spend.ts`, `web/src/widgets/overview-charts/model/spend.test.ts`, `web/src/widgets/overview-charts/model/efficiency-trend.ts`, `web/src/widgets/overview-charts/model/efficiency-trend.test.ts`, `web/src/widgets/overview-charts/model/merged-fix.ts`, `web/src/widgets/overview-charts/model/merged-fix.test.ts`, `web/src/widgets/overview-charts/model/violations.ts`, `web/src/widgets/overview-charts/model/violations.test.ts`, `web/src/widgets/overview-charts/model/activity.ts`, `web/src/widgets/overview-charts/model/activity.test.ts`, `web/src/widgets/money-charts/CostChart.vue`, `web/src/widgets/money-charts/ProjectChart.vue`, `web/src/widgets/money-charts/model/cost.ts`, `web/src/widgets/money-charts/model/cost.test.ts`, `web/src/widgets/money-charts/model/project.ts`, `web/src/widgets/money-charts/model/project.test.ts`, `web/src/widgets/otel-sessions/OtelSessions.vue`, `web/src/widgets/otel-sessions/OtelSessions.test.ts`, `web/src/widgets/otel-sessions/model/totals.ts`, `web/src/widgets/otel-tokens/OtelTokens.vue`, `web/src/widgets/otel-tokens/OtelTokens.test.ts`, `web/src/widgets/otel-tokens/model/rows.ts`, `web/src/widgets/otel-tool-latency/OtelToolLatency.vue`, `web/src/widgets/otel-tool-latency/OtelToolLatency.test.ts`, `web/src/widgets/otel-tool-latency/model/to-option.ts`, `web/src/widgets/otel-tool-latency/model/to-ranking.ts`, `web/src/widgets/otel-tool-latency/model/window-value.ts`, `web/src/widgets/otel-ttft/OtelTtft.vue`, `web/src/widgets/otel-ttft/OtelTtft.test.ts`, `web/src/widgets/otel-retries/OtelRetries.vue`, `web/src/widgets/otel-retries/OtelRetries.test.ts`, `web/src/widgets/otel-cost/OtelCost.vue`, `web/src/widgets/otel-cost/OtelCost.test.ts`, `web/src/widgets/otel-cost/model/to-option.ts`, `web/src/widgets/otel-session-list/OtelSessionList.vue`, `web/src/widgets/otel-session-list/OtelSessionList.test.ts`, `web/src/widgets/otel-session-list/model/rows.ts`, `web/src/widgets/task-panel/TaskPanel.vue`, `web/src/widgets/task-panel/TaskPanel.test.ts`, `web/src/widgets/task-panel/model/scroll-lock.ts`, `docs/frontend.md`.
   - Шаг 0. **Не трогать `web/src/pages/money/MoneyPage.vue:1061`** (`tokensTitle: exactNum(tokens)`): `.opencode/specs/redesign-money/tasks.md:78` замораживает эту строку, и это единственный производственный вызов `exactNum` в коде. Прочие вхождения `exactNum` — определение (`format.ts:206`), реэкспорт (`shared/lib/index.ts:15`) и два теста (`format.test.ts:107,194`); новых не заводится (R2.5, R3.3).
   - Шаг 1. **Построить таблицу точек** (R3.1): обход перечня из `design.md` — страницы, виджеты, модели опций. Строка на каждую точку: файл, место (маркер/селектор/ключ), род величины, функция. Поиск — только наводка (D-4): `rg -n "\{\{[^}]*\}\}"` по перечню, каждое совпадение либо попадает в таблицу, либо объясняется как строка-строитель (R1.2). Точка в файле вне перечня — вопрос кондуктору, файл не правится (R1.3).
@@ -27,12 +27,25 @@ _Tests: mvp
   - _Type: ui_
   - _Tests: mvp_
 
+- [ ] 2. Остаточные сырые числа: счётчики строки решений и ставка прохождения
+  - Файлы: `web/src/pages/review/ReviewPage.vue`, `web/src/pages/review/ReviewPage.test.ts`, `web/src/pages/rules/RulesPage.vue`, `web/src/pages/rules/RulesPage.test.ts`, `web/src/pages/evals/EvalsPage.vue`, `web/src/pages/evals/EvalsPage.test.ts`
+  - Откуда задача: converge по волне 0 (задача 1 влита `edc637d`) нашёл две точки, где число всё ещё доходит до разметки без форматтера; обе — в файлах перечня R1.3, обе проверяются без запуска игры.
+  - Шаг 1. **Счётчики строки решений (R1.1, D-1).** `ReviewPage.vue:367-368,372` и `RulesPage.vue:285-292,312-315` печатают `before`, `after`, `tasks_after` через `String(<число>)`; значения выходят в разметку в `ReviewPage.vue:103,105` и `RulesPage.vue:73,74`. Заменить на `int(...)`; `null`/`undefined` — `DASH`; строку без признака строителя, которая не разбирается в число (`"n/a"`), печатать как есть и назвать в отчёте (таблица ошибок `design.md`). Артефакт подтверждает, что это числа: `harness-review-*.json` → `decide[].before|after|tasks_after` — JSON numbers. Проверяемый случай: счётчик из четырёх знаков печатается с группировкой (`10 154`, не `10154`).
+  - Шаг 2. **Ставка прохождения (R1.1, R2.4).** `EvalsPage.vue:75` передаёт `rate: number` (объявление `:433`, сборка `:530`) прямо в `t("evals.passRate", { n: column.rate })`. Род величины — проценты, брать `num(column.rate, 0)`.
+  - Шаг 3. Тесты (R2.4, D-6): на каждую из трёх страниц утвердить строку форматтера с разделителем `U+00A0` — четырёхзначный счётчик с группировкой, `DASH` для отсутствующего значения, ставка через `num`.
+  - Проверки: `npm test`, `npm run typecheck`, `npm run check:fsd`, `npm run build` — код 0.
+  - Не делать: правку `web/src/shared/lib/format.ts`; правку страниц и виджетов вне списка «Файлы»; переименование строк-строителей (`*Text`, `*Label`, …), чтобы «догнать поиск до нуля» (D-4); правку `exactNum` и `MoneyPage.vue:1061`.
+  - _Requirements: 1.1, 1.2, 2.1, 2.4, 3.2_
+  - _Type: ui_
+  - _Tests: mvp_
+
 ## Task Dependency Graph
 
 ```json
 {
   "waves": [
-    { "id": 0, "tasks": ["1"], "dependsOn": ["coverage-panel-surface", "agents-live", "sif-cards"] }
+    { "id": 0, "tasks": ["1"], "dependsOn": ["coverage-panel-surface", "agents-live", "sif-cards"] },
+    { "id": 1, "tasks": ["2"], "dependsOn": [] }
   ]
 }
 ```
