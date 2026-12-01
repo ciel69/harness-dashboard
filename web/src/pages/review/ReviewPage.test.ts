@@ -467,23 +467,38 @@ describe("the bucket counts group through the shared formatter", () => {
     );
   });
 
-  it("prints an unparseable value as-is, not as the formatter's dash", () => {
-    // A decision's before/after are pass-through strings: a value that is not a
-    // number keeps its own text, because replacing it with "—" would hide the
-    // answer the report actually recorded.
+  it("formats a decision's count through `int` and keeps an unparseable value as it came", () => {
+    // A JSON number is a count, so it goes through `int`: `10154` prints
+    // `10 154`, grouped with the formatter's no-break separator. A value that
+    // is not a number keeps its own text, because replacing it with "—" would
+    // hide the answer the report actually recorded.
     const payload = {
       reviews: [
         {
           date: "2026-11-18",
           history: {},
           propose: [],
-          decide: [{ id: "r1", status: "keep", before: "n/a", after: "n/a", verdict: "keep", tasks_after: 0, reason: "x" }],
+          decide: [
+            {
+              id: "counted",
+              status: "keep",
+              before: 10154,
+              after: 3,
+              verdict: "keep",
+              tasks_after: 1250,
+              reason: "x",
+            },
+            { id: "r1", status: "keep", before: "n/a", after: "n/a", verdict: "keep", tasks_after: 0, reason: "x" },
+          ],
           revert: [],
           regressions: [],
         },
       ],
     } as unknown as StatePayload;
     const wrapper = mountReview(payload);
+    const counted = wrapper.find('[data-decision="counted"]');
+    expect(counted.text()).toContain("10\u00a0154 → 3");
+    expect(counted.text()).toContain("1\u00a0250");
     const cell = wrapper.find('[data-decision="r1"]');
     expect(cell.text()).toContain("n/a");
     expect(cell.text()).not.toContain("\u2014");

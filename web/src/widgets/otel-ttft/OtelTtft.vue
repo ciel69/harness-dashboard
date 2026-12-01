@@ -222,7 +222,7 @@ import { computed, ref, unref } from "vue";
 import { seriesMap, ttftMeasured, ttftQuery, ttftRows } from "@/entities/otel";
 import { otelQueryRange, type OtelQueryResult } from "@/shared/api";
 import { registerMessages, t } from "@/shared/i18n";
-import { localDateTime, useRangeQuery } from "@/shared/lib";
+import { int as formatCount, localDateTime, useRangeQuery } from "@/shared/lib";
 import { BaseChart, type EChartsType } from "@/shared/ui/chart";
 
 import en from "./i18n/en.json";
@@ -256,7 +256,21 @@ const isAbsent = computed<boolean>(
 );
 
 /** Rows from the measured artifact, shape-checked and ordered by the entity. */
-const measured = computed(() => ttftRows(ttftMeasured));
+const measured = computed(() =>
+  // The figures are formatted where the row is built, the way the axis above
+  // does it: counters and whole milliseconds through `int` (R2.1, R2.6), so a
+  // p50 of 1557 prints `1 557` and not `1557`. `int` is bound here under its
+  // own name because the axis builder in the file's other `<script>` block
+  // already imports it, and one module cannot declare one name twice.
+  ttftRows(ttftMeasured).map((row) => ({
+    runtime: row.runtime,
+    provenance: row.provenance,
+    mechanism: row.mechanism,
+    p50: formatCount(row.p50),
+    p90: formatCount(row.p90),
+    n: formatCount(row.n),
+  })),
+);
 
 /**
  * The catalog outranks the artifact (D-4): measured rows are the fallback for a

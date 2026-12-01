@@ -227,8 +227,8 @@ describe("OtelTtft: measured TTFT (R4.1-R4.5, R5.1-R5.2)", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].attributes("data-ttft-runtime")).toBe("opencode");
     expect(rows[0].attributes("data-ttft-provenance")).toBe("measured");
-    expect(rows[0].text()).toContain("p50 1557 мс");
-    expect(rows[0].text()).toContain("p90 2273 мс");
+    expect(rows[0].text()).toContain("p50 1\u00a0557 мс");
+    expect(rows[0].text()).toContain("p90 2\u00a0273 мс");
     expect(rows[0].text()).toContain("399 сообщений");
   });
 
