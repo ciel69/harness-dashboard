@@ -429,6 +429,8 @@ class IdleTests(Case):
                          (41, 10))
         self.assertIs(card(result, "slow")["idle"]["idle"], 41 > threshold)
         self.assertIs(card(result, "fast")["idle"]["idle"], 10 > threshold)
+        self.assertTrue(card(result, "slow")["idle"]["idle"])
+        self.assertFalse(card(result, "fast")["idle"]["idle"])
         self.assertEqual(card(result, "slow")["lastEventAt"], stamp(NOW - 41 * MINUTE))
 
 

@@ -185,9 +185,12 @@ def gate_verdicts(rows):
 
     One row per diff-gate run of a dispatch (`gates`), and the verdict is the
     row's own `verdict`: a row without one (a failed or unread run) records no
-    verdict, so the newest row that carries one is the answer. Nothing is read
-    off the spec-level role call - that verdict belongs to the spec, and copying
-    it here would claim an approval for a task nobody approved (R2.3, D-6).
+    verdict, so the newest row that carries one is the answer. Rows that share
+    a moment - or none at all - are ordered by their own `id` (a string is a
+    stable tie-break, so the result never depends on input order). Nothing is
+    read off the spec-level role call - that verdict belongs to the spec, and
+    copying it here would claim an approval for a task nobody approved (R2.3,
+    D-6).
     """
     found, newest = {}, {}
     for row in rows or ():
@@ -198,8 +201,9 @@ def gate_verdicts(rows):
             continue
         moment = parse_ts(row.get("started_at")) or parse_ts(row.get("updated_at"))
         key = row.get("task_key")
-        if key not in newest or (moment or EPOCH) >= newest[key]:
-            newest[key] = moment or EPOCH
+        sort = (moment or EPOCH, str(row.get("id") or ""))
+        if key not in newest or sort >= newest[key]:
+            newest[key] = sort
             found[key] = verdict
     return found
 
@@ -216,6 +220,9 @@ def task_marks(rows, dispatches, journal_rows, tasks, verdicts, now):
     only `blocked` overrides it. A task the journal never dispatched keeps
     `worker: null` and its own verdict (or none) - a `null` is a fact here, never
     a zero.
+    `blocked` over-`done` is deliberate: a task marked `[x]` whose dispatch is
+    hung still renders `blocked`, because a stuck dispatch is the one fact a
+    reader must act on.
     """
     key_of_num = {}
     for row in tasks or ():

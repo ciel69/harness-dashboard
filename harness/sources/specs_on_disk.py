@@ -37,8 +37,10 @@ SPEC_STALE_DAYS = 30
 SPEC_TASK_NUMBER = re.compile(r"\s*(\d+(?:\.\d+)*)")
 
 # A checkbox line's row: the number (an optional `*` before it skipped) and the
-# title after its dot, which is the mark a card draws (`sif-tasks`).
-SPEC_TASK_ROW = re.compile(r"\s*\*?\s*(\d+(?:\.\d+)*)\s*\.\s*(.*)$")
+# title after its dot. The dot after the number is optional too, so a dotted
+# line like `1.1 Title` parses as num `1.1` with the title intact - with the dot
+# required the regex would match only `1` and swallow `1 Title` as the title.
+SPEC_TASK_ROW = re.compile(r"\s*\*?\s*(\d+(?:\.\d+)*)\s*\.?\s*(.*)$")
 
 # The heading whose JSON block names the waves. Nothing in the repository parsed
 # it before `sif-block`, so the parse lives here, beside the counters it labels,

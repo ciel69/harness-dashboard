@@ -90,6 +90,16 @@ class SpecSourceTests(unittest.TestCase):
         self.assertEqual([p.code for p in found.problems], ["spec-unreadable"])
         self.assertIn("spec-unreadable:", found.problems[0].render())
 
+    def test_dotted_number_keeps_its_title(self):
+        """A line like `- [ ] 1.1 First sub-item` parses as num `1.1`, not `1`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = Path(tmp) / "dotted"
+            spec.mkdir(parents=True)
+            (spec / "tasks.md").write_text("- [ ] 1.1 First sub-item\n")
+            entry, _ = scan_spec_dir(SourceCache(), "demo", tmp, "dotted")
+        self.assertEqual(entry["tasks"], [{"num": "1.1", "marker": " ",
+                                           "title": "First sub-item"}])
+
     def test_journal_markers_are_a_floor(self):
         """A journal marker raises the count, never lowers the file's own."""
         items = [{"repo": "demo", "spec": "demo-green", "done": 1, "inProgress": 0}]
