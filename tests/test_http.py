@@ -157,6 +157,23 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(headers["content-type"].startswith("text/html"), headers)
         self.assertIn(b"<", body)
 
+    def test_a_second_server_is_refused_the_port(self):
+        """One port, one server: a second bind raises instead of sharing.
+
+        Measured 01.12.2026: seven stale `serve.py` processes had each bound
+        8787 successfully, because Python's `allow_reuse_address` is
+        `SO_REUSEADDR` and Windows reads that flag as "another process may bind
+        this port too". The kernel then split incoming connections between them,
+        and a request that landed on a stale process got an empty reply while
+        the dashboard itself was healthy - the owner saw a page that never
+        loaded. `SO_EXCLUSIVEADDRUSE` (Windows) and the POSIX default both make
+        the second bind fail, which is the behaviour this test pins.
+        """
+        with self.assertRaises(OSError) as caught:
+            second = web.make_server("127.0.0.1", self.port, self.context)
+            second.server_close()
+        self.assertIn(caught.exception.errno, (98, 48, 10048), caught.exception)
+
     # -- 2. the deleted snapshot -------------------------------------------- #
 
     def test_state_route_is_gone(self):

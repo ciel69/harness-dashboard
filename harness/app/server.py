@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+import socket
 import sys
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -131,10 +133,27 @@ DEFAULT_CONTEXT = ServerContext()
 
 
 class DashboardServer(ThreadingHTTPServer):
-    """The one HTTP server: a context in, requests answered from it."""
+    """The one HTTP server: a context in, requests answered from it.
+
+    `allow_reuse_address` is POSIX-only on purpose. Windows spells
+    `SO_REUSEADDR` as "let another process bind the same port" rather than
+    "reuse a socket still in TIME_WAIT", so with it on, two servers each bind
+    port 8787 successfully and the kernel splits inbound connections between
+    them: a request that lands on the second one - which may be a stale process
+    holding no data - is answered by nothing at all, and the page looks hung
+    while `curl` reports an empty reply. `SO_EXCLUSIVEADDRUSE` is the Windows
+    answer: the second bind fails with `address in use`, so the mistake is loud
+    at start-up instead of invisible in the browser.
+    """
 
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        """Bind the port, refusing a second owner of it on Windows."""
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def __init__(self, address, handler_class=None, context=None):
         super().__init__(address, handler_class or DashboardHandler)
