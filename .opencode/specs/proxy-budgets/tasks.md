@@ -14,7 +14,7 @@ _Tests: mvp_
 
 ## Tasks
 
-- [ ] 1. Конфиг LiteLLM: три полосы, период `1d`, USD-цены и бюджеты, виртуальные ключи
+- [x] 1. Конфиг LiteLLM: три полосы, период `1d`, USD-цены и бюджеты, виртуальные ключи
   - Файлы: `.opencode/specs/proxy-budgets/litellm.config.yaml` (новый, копия для ревью в папке спеки), `C:\Users\alex4\.config\opencode\scripts\litellm.config.yaml` (новый, рабочий конфиг вне git), `C:\Users\alex4\.config\opencode\secrets\litellm-deep.key`, `C:\Users\alex4\.config\opencode\secrets\litellm-flash.key`, `C:\Users\alex4\.config\opencode\secrets\litellm-bots.key` (новые, вне git).
   - Три полосы: `pv-deep` (модели `openai/claude-sonnet-5.5` **и** `openai/claude-opus-5.5`, `input_cost_per_token`/`output_cost_per_token` USD, `api_key = os.environ/LITELLM_DEEP_KEY` = ключ провайдера PlusVibe, `api_base = https://plusvibeapi.ru/v1`), `pv-flash` (`openai/deepseek-v4.1-flash-1017`), `bots` (`deepseek/deepseek-flash`, `api_base` DeepSeek); три элемента `budget` с `max_budget` (120 ₽ / 180 ₽ / `BOTS_MAX_BUDGET_RUB` = 20 ₽, переведённые в USD **без запаса**) и **обязательным** `budget_duration: "1d"`.
   - Ключ полосы — виртуальный ключ LiteLLM (`/key/generate` с `budget_id` и `models`), отличный от ключа провайдера; `database_url` (`sqlite:///<state>/litellm.db`) обязателен, иначе бюджетам негде жить. Каждый ключ пишется в `secrets/litellm-<lane>.key`.
@@ -24,7 +24,7 @@ _Tests: mvp_
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 3.1, 3.2, 3.3, 3.4, 3.5, 4.1, 4.3, 4.4, 4.5, 4.8_
   - _Tests: mvp_
 
-- [ ] 2. Журнал: два новых вида события — `killed` и `fx-refresh`
+- [x] 2. Журнал: два новых вида события — `killed` и `fx-refresh`
   - Файлы: `tests/test_harness_db.py`.
   - Использует существующий `append_event(conn, kind, task_key, payload)` (`harness/journal_writer/tables.py:169`) и существующий CLI `scripts/harness-db.py event --kind K [--task KEY] [--payload-json JSON]` (`scripts/harness-db.py:42`). **Кода в `harness/**` не меняется**, новых столбцов и таблиц нет.
   - Тест вызывает CLI дважды — `--kind killed` и `--kind fx-refresh` — и читает строки обратно из `events`, сверяя `task_key` и `payload` (`reason`, `threshold`, `dispatch` для `killed`; `date`, `rate`, `effectiveRate` для `fx-refresh`).
@@ -33,7 +33,7 @@ _Tests: mvp_
   - _Requirements: 6.3, 9.1, 9.2, 9.5_
   - _Tests: mvp_
 
-- [ ] 3. `fx-config.py`: RUB → USD для цен и бюджетов, источник цен — лента `/v1/usage`
+- [x] 3. `fx-config.py`: RUB → USD для цен и бюджетов, источник цен — лента `/v1/usage`
   - Файлы: `scripts/fx-config.py` (новый), `tests/test_fx_config.py` (новый). Цель записи — `C:\Users\alex4\.config\opencode\scripts\litellm.config.yaml` (данные, не diff; создан задачей 1), отметка `C:\Users\alex4\.config\opencode\state\fx-config.json` (создаётся при первом успешном прогоне; поля `lastRunAt`, `lastErrorAt`, `rubPrice.<model>.in|out`).
   - Курс ЦБ РФ: `https://www.cbr.ru/scripts/XML_daily.asp`, RUB за 1 USD. Рублёвые цены: `GET https://plusvibeapi.ru/v1/usage?from=..&to=..&limit=1000` с `Authorization: Bearer <plusvibe.key>`, окно 30 дней; `rub_per_1m = priceRub / (promptTokens + completionTokens + cacheReadTokens) * 1e6` по медиане строк модели (совпадение по `model` или `requestedModel`); `in` и `out` получают одну ставку, и это пишется в `payload.warnings`.
   - Пишет в конфиг прокси и `input_cost_per_token`/`output_cost_per_token`, и `max_budget` каждой полосы: цена — `rub_per_1m / rate / 1e6 * 1.03`, бюджет — `rub_per_day / rate` (**без** запаса и **без** деления на 1e6). Модель без строк в ленте — прежняя цена из отметки, цена `0` запрещена.
@@ -44,7 +44,7 @@ _Tests: mvp_
   - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 3.3, 9.5_
   - _Tests: mvp_
 
-- [ ] 4. Запуск прокси как сервиса: `litellm-run.ps1` и журнал `state/litellm.log`
+- [~] 4. Запуск прокси как сервиса: `litellm-run.ps1` и журнал `state/litellm.log`
   - Файлы: `C:\Users\alex4\.config\opencode\scripts\litellm-run.ps1` (новый, вне git), `.opencode/specs/proxy-budgets/producer-litellm-run.ps1` (копия для ревью).
   - `start` запускает `litellm --config <litellm.config.yaml> --port 4000`, перенаправляет stdout и stderr в `C:\Users\alex4\.config\opencode\state\litellm.log`, пишет pid в `state/litellm.pid`; `stop` гасит процесс по pid; `status` печатает JSON `{"port":4000,"pid":<pid>,"healthy":true|false,"config":"<путь>"}` и выходит с кодом 1 при `healthy:false`.
   - Ключи `LITELLM_DEEP_KEY`/`LITELLM_FLASH_KEY`/`LITELLM_BOTS_KEY` загружаются из `secrets/litellm-<lane>.key` в окружение процесса до старта; конфиг секретов не содержит.

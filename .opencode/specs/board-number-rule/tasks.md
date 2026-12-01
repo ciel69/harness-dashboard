@@ -27,7 +27,7 @@ _Tests: mvp
   - _Type: ui_
   - _Tests: mvp_
 
-- [ ] 2. Остаточные сырые числа: счётчики строки решений и ставка прохождения
+- [x] 2. Остаточные сырые числа: счётчики строки решений и ставка прохождения
   - Файлы: `web/src/pages/review/ReviewPage.vue`, `web/src/pages/review/ReviewPage.test.ts`, `web/src/pages/rules/RulesPage.vue`, `web/src/pages/rules/RulesPage.test.ts`, `web/src/pages/evals/EvalsPage.vue`, `web/src/pages/evals/EvalsPage.test.ts`
   - Откуда задача: converge по волне 0 (задача 1 влита `edc637d`) нашёл две точки, где число всё ещё доходит до разметки без форматтера; обе — в файлах перечня R1.3, обе проверяются без запуска игры.
   - Шаг 1. **Счётчики строки решений (R1.1, D-1).** `ReviewPage.vue:367-368,372` и `RulesPage.vue:285-292,312-315` печатают `before`, `after`, `tasks_after` через `String(<число>)`; значения выходят в разметку в `ReviewPage.vue:103,105` и `RulesPage.vue:73,74`. Заменить на `int(...)`; `null`/`undefined` — `DASH`; строку без признака строителя, которая не разбирается в число (`"n/a"`), печатать как есть и назвать в отчёте (таблица ошибок `design.md`). Артефакт подтверждает, что это числа: `harness-review-*.json` → `decide[].before|after|tasks_after` — JSON numbers. Проверяемый случай: счётчик из четырёх знаков печатается с группировкой (`10 154`, не `10154`).
