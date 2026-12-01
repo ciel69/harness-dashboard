@@ -236,6 +236,71 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(masked["rows"][0]["liveness"], "live")
         self.assertEqual(masked["thresholdMinutes"], 10)
 
+    def test_the_specs_in_flight_clock_paths_are_masked_by_their_own_group(self):
+        """`sif-block` 8: three paths in `VOLATILE`, four in `HASH_MASKS`.
+
+        The idle group is derived from `mtime` and cannot be reproduced by a
+        fixture, so the golden masks it; the worker/stuck group is computed from
+        `dispatches.started_at`, which the journal keeps, so the golden pins it
+        and only the revision masks it. Every path is asserted on its own group,
+        so a path that migrated would fail here instead of quietly moving the
+        golden - and `worker.others` is one of them because it is the same
+        count over live rows as `stuck.count`, flipping at its own clock cut.
+        """
+        from harness.views import volatile
+
+        state = {"summary": {"specsInFlight": {"cards": [{
+            "repo": "harness-dashboard",
+            "spec": "sif-block",
+            "lastEventAt": "2026-11-30T09:12:00Z",
+            "idle": {"minutes": 41, "idle": True},
+            "worker": {"agent": "backend", "minutes": 7, "others": 1},
+            "stuck": {"count": 1, "oldestMinutes": 421},
+            "verdicts": {"gate": None, "converge": None},
+        }]}}}
+        # The idle age and the flag that reads the same age: `VOLATILE`.
+        from_mtime = {
+            "summary.specsInFlight.cards[].lastEventAt": "lastEventAt",
+            "summary.specsInFlight.cards[].idle.minutes": "idle.minutes",
+            "summary.specsInFlight.cards[].idle.idle": "idle.idle",
+        }
+        # Counted from the journal's own stamps: the golden keeps them.
+        from_journal = {
+            "summary.specsInFlight.cards[].worker.minutes": "worker.minutes",
+            "summary.specsInFlight.cards[].worker.others": "worker.others",
+            "summary.specsInFlight.cards[].stuck.count": "stuck.count",
+            "summary.specsInFlight.cards[].stuck.oldestMinutes": "stuck.oldestMinutes",
+        }
+
+        def card_of(document):
+            return document["summary"]["specsInFlight"]["cards"][0]
+
+        def value_of(document, accessor):
+            current = card_of(document)
+            for key in accessor.split("."):
+                current = current[key]
+            return current
+
+        normalised = volatile.normalize(state)
+        hashed = volatile.mask_for_hash(state)
+
+        for path, accessor in from_mtime.items():
+            with self.subTest(path=path, group="VOLATILE"):
+                self.assertIn(path, volatile.VOLATILE)
+                self.assertEqual(value_of(normalised, accessor),
+                                 volatile.PLACEHOLDER)
+                self.assertEqual(value_of(hashed, accessor), volatile.PLACEHOLDER)
+        for path, accessor in from_journal.items():
+            with self.subTest(path=path, group="HASH_MASKS"):
+                self.assertIn(path, volatile.HASH_MASKS)
+                # The golden keeps the value: `normalize` leaves it alone ...
+                self.assertEqual(value_of(normalised, accessor),
+                                 value_of(state, accessor))
+                # ... and the revision never reads it.
+                self.assertEqual(value_of(hashed, accessor), volatile.PLACEHOLDER)
+        # A card that lost its verdicts would make every mask above a no-op.
+        self.assertEqual(card_of(normalised)["verdicts"], {"gate": None, "converge": None})
+
     # -- 4. health ---------------------------------------------------------- #
 
     def test_health_is_json(self):

@@ -49,6 +49,13 @@ VOLATILE = {
     "summary.specsOnDisk.items[].mtime": "file mtime in this checkout",
     "summary.specsOnDisk.items[].stale": "that mtime against 'today'",
     "summary.specsOnDisk.stale": "count of the same",
+    # `specs.in-flight`'s clock: `lastEventAt` is the newest stamp of the spec,
+    # `mtime` among them, and `idle` is "now minus lastEventAt" with the flag the
+    # same age decides at the `GAP_MIN_HOURS` cut. Neither is reproduced by the
+    # fixture - it belongs to the checkout, not to the data (R4.4, D-6).
+    "summary.specsInFlight.cards[].lastEventAt": "newest stamp, mtime included",
+    "summary.specsInFlight.cards[].idle.minutes": "now minus lastEventAt",
+    "summary.specsInFlight.cards[].idle.idle": "that age at the idle threshold",
     "orcaSpaces": "reads the machine's orca-orch.json, not a file of the fixture",
     "evalTasks": "reads the harness-lab tasks.json, not a file of the fixture",
 }
@@ -116,6 +123,22 @@ HASH_MASKS = (
     "summary.presence.rows[].ageMinutes",
     "summary.presence.rows[].active",
     "summary.presence.matrix[].live",
+    # `specs.in-flight`'s values over `dispatches.started_at`: the journal keeps
+    # the start, so a dump at a frozen `--now` reproduces them - which is why they
+    # are hash-only rather than `VOLATILE`. The idle group above is the other
+    # half of the answer: it comes from `mtime` and cannot be reproduced.
+    # Masked here are exactly the values the collector computes from `now`:
+    # the worker's age, and the count and oldest age of the stuck set, whose
+    # membership (past `STUCK_HOURS`) flips at the six hour boundary without a
+    # byte of data changing - and `worker.others`, the same count over the live
+    # dispatches, which flips the same way at the one hour cut. Nothing else in
+    # the card moves on the clock alone: the presence of `worker`/`stuck` and the
+    # membership of `closedLast24h` are the card's content, so a worker appearing
+    # or going silent still moves the revision (R4.4, D-6).
+    "summary.specsInFlight.cards[].worker.minutes",
+    "summary.specsInFlight.cards[].worker.others",
+    "summary.specsInFlight.cards[].stuck.count",
+    "summary.specsInFlight.cards[].stuck.oldestMinutes",
     # The whole `summary.logs` block: nothing but counters per error class and per
     # scope over runtime log files that unrelated processes append to. Measured on
     # the live board: two requests a second apart differed in 513 paths, every one

@@ -6,6 +6,11 @@ moves `build_specs_on_disk` verbatim and adds `build_specs_on_disk_block`:
 the scanned items, the ledger rows and the join key all come off the
 `Snapshot`, and only the clock and the problem strings stay explicit because
 they describe the request rather than the read.
+
+The converge evidence (`_converge`, `_gap_count`) lives here too: it is view
+shaped - one role-call row in, `(state, gaps, text)` out - and the collector
+that asks it carries the 400-line budget of `tests/test_module_budget.py`, so
+the helper belongs beside the other spec views instead of inside the block.
 """
 from __future__ import annotations
 
@@ -30,6 +35,12 @@ def build_specs_on_disk(items, rows, warnings=None, now=None):
     row of one repository must never label the same-named spec of another.
     `dispatched` is "the ledger knows this spec in this repository"; a plan
     untouched for 30 days without a dispatch is marked stale.
+
+    The `sif-block` fields (`hasRequirements`, `hasDesign`, `hasTasks`, `wave`,
+    `openOptional`, `openRequired`) are proxied as the scan answered them and
+    never recounted: the counts have one owner, `scan_spec_dir` (R4.1, R4.2). An
+    item that does not carry one (a caller's hand-built entry) answers `None`,
+    which is what "the scan did not say" means - never a second sum.
     """
     counts = {}
     for row in rows:
@@ -56,6 +67,12 @@ def build_specs_on_disk(items, rows, warnings=None, now=None):
             "inProgress": item["inProgress"],
             "done": item["done"],
             "optional": item["optional"],
+            "openOptional": item.get("openOptional"),
+            "openRequired": item.get("openRequired"),
+            "hasRequirements": item.get("hasRequirements"),
+            "hasDesign": item.get("hasDesign"),
+            "hasTasks": item.get("hasTasks"),
+            "wave": item.get("wave"),
             "ledgerRows": ledger_rows,
             "dispatched": dispatched,
             "stale": stale,
@@ -78,4 +95,57 @@ def build_specs_on_disk_block(snapshot, items, warnings, now):
     describe this request and not the read. The ledger rows are the snapshot's.
     """
     return build_specs_on_disk(items or [], snapshot.ledger, warnings, now=now)
+
+
+# -- the converge evidence: one verdict row as the stage it proves ---------- #
+
+# `CONVERGED` proves the stage and `GAPS` carries its count; the writer records
+# both beside the text (`harness/sources/role_calls.py` normalises the row).
+CONVERGED = "CONVERGED"
+
+
+def _converge(row):
+    """`(state, gaps, text)` of the converge stage from its newest row (R2.5).
+
+    The evidence is the pair the writer records, `verdict` beside `gaps`
+    (`harness/sources/role_calls.py` normalises both): `verdict: "GAPS"` and
+    `gaps: 2` answer two, `verdict: "CONVERGED"` and `gaps: 0` answer zero. The
+    count is read off the `gaps` field, never out of the verdict text; only a
+    pre-canon line, which carries the count inside the text (`"GAPS 2"`) and no
+    `gaps` at all, is read as that text - the same fact in one shape older, and
+    never a reason to answer "unknown".
+    """
+    if row is None:
+        return "missing", None, None
+    verdict = str(row.get("verdict") or "").strip() or None
+    if str(row.get("status") or "").strip().lower() == "failed" or verdict is None:
+        return "missing", None, verdict
+    upper = verdict.upper()
+    if upper == CONVERGED:
+        return "proven", 0, verdict
+    if upper.startswith("GAPS"):
+        return "gaps", _gap_count(row, verdict), verdict
+    return "gaps", None, verdict
+
+
+def _gap_count(row, verdict):
+    """`GAPS`'s `n`: the structured `gaps` field first, the verdict text after.
+
+    `bool` first, because `True` is an `int` in Python and a stray flag must not
+    turn into a count of one.
+    """
+    gaps = row.get("gaps")
+    if isinstance(gaps, bool):
+        gaps = None
+    elif isinstance(gaps, float) and gaps.is_integer():
+        gaps = int(gaps)
+    if isinstance(gaps, int):
+        return gaps
+    parts = verdict.split()
+    if len(parts) > 1:
+        try:
+            return int(parts[1])
+        except ValueError:
+            return None
+    return None
 

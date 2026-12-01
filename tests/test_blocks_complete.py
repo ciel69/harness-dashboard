@@ -8,8 +8,8 @@
 Task 2 shipped the registry able to hold a partial table while later tasks
 filled their modules; this file is the task that closes it. Three behaviours:
 
-1. **exactly fourteen** - `registry.ids()` is the design's list, in the design's
-   order, with no duplicate. A fifteenth block is a new table row and a new
+1. **the design's list, in order** - `registry.ids()` is the design's list, in the
+   design's order, with no duplicate. A further block is a new table row and a new
    owner, not something a collector may add on its own;
 2. **the configuration is `design.md`'s** - for every row, `carries`, `needs`,
    `clock`, `slow` and `inline` are read back out of the "Реестр блоков" table
@@ -116,9 +116,12 @@ class CompleteRegistryTests(unittest.TestCase):
     is the sixteenth, added by `metrics-sections` 2 for `summary.agents`, and
     `stall.summary` is the seventeenth, added by `metrics-sections` 3 for
     `summary.stall`, `kiro.summary` is the eighteenth, added by
-    `metrics-sections` 4 for `summary.kiro`, and `budget.summary` is the
-    nineteenth, added by `spec-budget` 2 for `summary.specBudget` (all rows are in
-    the design table with the same note).
+    `metrics-sections` 4 for `summary.kiro`, `budget.summary` is the nineteenth,
+    added by `spec-budget` 2 for `summary.specBudget`, `agents.presence` is the
+    twentieth, added by `agents-live` for `summary.presence`, and
+    `specs.in-flight` is the twenty-first, added by `sif-block` 1 for
+    `summary.specsInFlight` (all rows are in the design table with the same
+    note).
     """
 
     @classmethod
@@ -126,8 +129,8 @@ class CompleteRegistryTests(unittest.TestCase):
         cls.text = DESIGN.read_text(encoding="utf-8")
         cls.rows, cls.order = table_rows(cls.text)
 
-    def test_the_design_table_has_nineteen_rows(self):
-        self.assertEqual(len(self.order), 19, "the design's table moved")
+    def test_the_design_table_has_twenty_one_rows(self):
+        self.assertEqual(len(self.order), 21, "the design's table moved")
         self.assertEqual(len(set(self.order)), len(self.order), "a row is written twice")
 
     def test_the_registry_is_exactly_the_design_list_in_order(self):

@@ -21,6 +21,7 @@ directory that cannot be listed is `spec-unreadable` for that directory: an
 absent plan is not a defect, an unreadable one is.
 """
 import datetime as dt
+import json
 import os
 import re
 
@@ -30,6 +31,20 @@ SPEC_TASK_LINE = re.compile(r"^- \[([ x~*])\]")
 SPEC_DIRS = (".kiro/specs", ".opencode/specs")
 SPEC_MODE_LINES = 40
 SPEC_STALE_DAYS = 30
+
+# A checkbox's task number (`1`, `2.3`) - the identity `spec_items.num` and the
+# dependency graph both use, taken from the text after the box.
+SPEC_TASK_NUMBER = re.compile(r"\s*(\d+(?:\.\d+)*)")
+
+# The heading whose JSON block names the waves. Nothing in the repository parsed
+# it before `sif-block`, so the parse lives here, beside the counters it labels,
+# and it answers `None` instead of raising on any shape it does not recognise.
+GRAPH_HEADING = "## Task Dependency Graph"
+
+# The three files a "spec is written" stage is proven by (R2.2).
+SPEC_FILES = (("hasRequirements", "requirements.md"),
+              ("hasDesign", "design.md"),
+              ("hasTasks", "tasks.md"))
 
 
 def spec_problem(code, detail, source=""):
@@ -128,6 +143,77 @@ def _spec_item_key(repo, spec, num):
     return ((repo or "").strip().lower(), _spec_join_name(spec).lower(), number)
 
 
+def _task_number(rest):
+    """The number a checkbox line carries (`1`, `2.3`), or None when it has none."""
+    match = SPEC_TASK_NUMBER.match(rest)
+    return match.group(1) if match else None
+
+
+def _graph_object(text):
+    """The JSON object under `## Task Dependency Graph`, or None.
+
+    The object is the first `{` after the heading; `raw_decode` ends at its own
+    matching brace and handles braces inside strings itself. Anything that does
+    not parse answers None, never an exception: a plan's prose is not allowed to
+    raise into the board (D-4).
+    """
+    lines = text.splitlines()
+    start = next((index + 1 for index, line in enumerate(lines)
+                  if line.strip().startswith(GRAPH_HEADING)), None)
+    if start is None:
+        return None
+    body = "\n".join(lines[start:])
+    begin = body.find("{")
+    if begin < 0:
+        return None
+    try:
+        value, _ = json.JSONDecoder().raw_decode(body[begin:])
+    except ValueError:
+        return None
+    return value
+
+
+def _current_wave(text, open_numbers):
+    """`{id, numbers}` for the wave holding an unclosed task, or None.
+
+    `open_numbers` are the tasks that are not `[x]` and not optional; the wave is
+    the one, in the graph's own order, that names any of them. A graph that does
+    not parse, has no `waves`, leaves no unclosed number, or puts one number in
+    two waves answers None - an ambiguous wave is worse than no wave (R2.4, D-4).
+    """
+    wanted = [number for number in open_numbers if number]
+    if not wanted:
+        return None
+    graph = _graph_object(text)
+    if not isinstance(graph, dict):
+        return None
+    waves = graph.get("waves")
+    if not isinstance(waves, list):
+        return None
+    wanted_set = set(wanted)
+    owners = {}
+    for wave in waves:
+        if not isinstance(wave, dict) or not isinstance(wave.get("tasks"), list):
+            continue
+        for task in wave["tasks"]:
+            name = str(task).strip()
+            if name in wanted_set:
+                owners.setdefault(name, []).append(wave)
+    if any(len(owners.get(name) or ()) > 1 for name in wanted_set):
+        return None
+    for wave in waves:
+        if not isinstance(wave, dict) or not isinstance(wave.get("tasks"), list):
+            continue
+        numbers = []
+        for task in wave["tasks"]:
+            name = str(task).strip()
+            if name in wanted_set and name not in numbers:
+                numbers.append(name)
+        if numbers:
+            return {"id": wave.get("id"), "numbers": numbers}
+    return None
+
+
 def scan_spec_dir(cache, repo, root, name):
     """One entry for `<root>/<name>/tasks.md`, plus the warnings it produced.
 
@@ -135,6 +221,14 @@ def scan_spec_dir(cache, repo, root, name):
     checkbox are counted. A file that cannot be decoded still gets an entry with
     zeros and a `spec-unreadable` warning instead of an exception, so one broken
     plan never hides the rest of the board.
+
+    Additive fields (`sif-block` 1, R1.1, R2.2, R2.4, R4.2): `hasRequirements`/
+    `hasDesign`/`hasTasks` (the three files - the "written" stage's only evidence,
+    because a `check-spec.mjs` run is never saved); `openOptional`, the *open*
+    items with the optional flag, which the older `optional` cannot answer because
+    it counts the flag in any state; `openRequired` = `open - openOptional`, the
+    predicate of "this spec has work"; and `wave`, the `{id, numbers}` of the wave
+    holding an unclosed task, or None.
     """
     path = os.path.join(root, name, "tasks.md")
     if not os.path.isfile(path):
@@ -152,7 +246,8 @@ def scan_spec_dir(cache, repo, root, name):
         detail = "spec-unreadable:%s" % path
         problems.append(spec_problem("spec-unreadable", detail, path))
         text = ""
-    total = open_tasks = in_progress = done = optional = 0
+    total = open_tasks = in_progress = done = optional = open_optional = 0
+    open_numbers = []
     mode = None
     mode_seen = False
     for index, line in enumerate(text.splitlines()):
@@ -164,16 +259,27 @@ def scan_spec_dir(cache, repo, root, name):
             continue
         mark = match.group(1)
         total += 1
+        rest = line[match.end():]
+        is_optional = (mark == "*" or rest.lstrip().startswith("*")
+                       or "(optional)" in rest.lower())
+        if is_optional:
+            optional += 1
         if mark == "x":
             done += 1
-        elif mark == "~":
+            continue
+        if mark == "~":
             in_progress += 1
         else:
             # ` ` is open; `*` is the same state with the optional flag on it.
             open_tasks += 1
-        rest = line[match.end():]
-        if mark == "*" or rest.lstrip().startswith("*") or "(optional)" in rest.lower():
-            optional += 1
+            if is_optional:
+                open_optional += 1
+        # A wave is found by the unclosed, non-optional tasks only: an optional
+        # item never holds the wave open (R2.4).
+        if not is_optional:
+            number = _task_number(rest)
+            if number:
+                open_numbers.append(number)
     entry = {
         "repo": repo,
         "spec": name,
@@ -185,7 +291,12 @@ def scan_spec_dir(cache, repo, root, name):
         "inProgress": in_progress,
         "done": done,
         "optional": optional,
+        "openOptional": open_optional,
+        "openRequired": open_tasks - open_optional,
+        "wave": _current_wave(text, open_numbers),
     }
+    for field, filename in SPEC_FILES:
+        entry[field] = os.path.isfile(os.path.join(root, name, filename))
     return entry, SourceResult(data=[], problems=problems, present=True)
 
 
