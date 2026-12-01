@@ -14,9 +14,11 @@
         the same bar as markers of their own, then the point count and the wave
         as figures, then one sentence naming the stage the spec stands on
         (`gate: CHANGES REQUESTED`) - the words the fill cannot say. Every mark
-        is focusable and carries its own detail in `title`/`aria-label`: what it
-        is, the spec's live run (role, model, minutes) and the gate's last
-        verdict, with no fetch behind it;
+        is focusable and carries its own detail in `title`/`aria-label`: the six
+        facts the owner's rule names - task number and title (said to be
+        unrecorded, because the block publishes counters, not rows), state, the
+        run's role and model, the minutes it has (labelled as the span it really
+        is) and the gate's last verdict - with no fetch behind it;
     4. the live run and the stuck line - two separate answers (`worker` and
         `stuck`), never derived from one another;
     5. the day's closures, one folded row below everything: history, not work.

@@ -55,7 +55,12 @@ export interface MarkView {
   state: MarkState;
   /** "done 2 of 5" - which slice of one state this mark stands for. */
   ordinal: string;
-  /** Everything the mark answers on hover or focus, one sentence. */
+  /**
+   * Everything the mark answers on hover or focus, one sentence: the six facts
+   * the owner's rule names (task number, task title, state, worker role and
+   * model, minutes, last gate verdict), each either answered or explicitly said
+   * to be missing.
+   */
   caption: string;
 }
 
@@ -322,17 +327,75 @@ const MARK_STATES: ReadonlyArray<{ state: MarkState; label: string }> = [
   { state: "open", label: "sif.mark.open" },
 ];
 
+/** Everything a mark can say besides its own state, already in words. */
+interface MarkDetail {
+  /** "worker: backend · deepseek-v4.1-flash · on task 2", or why there is none. */
+  worker: string;
+  /** The minutes the payload has, labelled as the span it really is. */
+  minutes: string;
+  /** "gate: CHANGES REQUESTED" - the gate's own words, or "gate: not recorded". */
+  gate: string;
+  /** The hang the stall view found; drawn on a blocked mark, `null` otherwise. */
+  stuck: string | null;
+}
+
+/**
+ * The worker a mark names: its role and its model - the two facts the owner's
+ * rule asks of a mark - plus the task the run is on, when the block names one.
+ *
+ * "Nothing is running" is said out loud, never left out: a field a reader cannot
+ * see is a field they cannot tell from an empty one.
+ */
+function workerPart(worker: Record<string, unknown> | null): string {
+  if (worker === null) return t("sif.mark.workerNone");
+  const parts: string[] = [];
+  const role = text(worker["role"]) || text(worker["agent"]);
+  if (role !== "") parts.push(role);
+  const model = text(worker["model"]);
+  if (model !== "") parts.push(model);
+  const task = count(worker["taskNum"]);
+  if (task !== null) parts.push(t("sif.mark.onTask", { n: numberText(task) }));
+  return parts.length === 0
+    ? t("sif.mark.workerUnknown")
+    : t("sif.mark.worker", { worker: parts.join(" \u00b7 ") });
+}
+
+/**
+ * The minutes a mark can honestly print.
+ *
+ * The block publishes no per-task minutes (`sif-block` R1.5), so a mark never
+ * calls the spec's span "the task's minutes": it prints the span it has and
+ * labels it - the live run's own minutes, or the spec's idle span - and says
+ * "not recorded" when there is neither.
+ */
+function minutesPart(worker: Record<string, unknown> | null, idle: Record<string, unknown>): string {
+  const minutes = count(worker === null ? idle["minutes"] : worker["minutes"]);
+  if (minutes === null) return t("sif.mark.minutesUnknown");
+  return worker === null
+    ? t("sif.mark.minutesIdle", { m: numberText(minutes) })
+    : t("sif.mark.minutesRun", { m: numberText(minutes) });
+}
+
 /**
  * One mark per task, each carrying its own detail.
  *
- * `run`, `stuck` and `gate` are the spec's own answers, repeated on every mark
- * of the card because the block names no task: a mark says what it *is* ("done
- * 2 of 5") plus what the spec is doing (the live dispatch, or the quiet line -
- * and, for a blocked mark, the hang the stall view found) and what its gate said
- * last. A blocked mark shows the hang rather than the run, because that is the
- * fact a reader chasing it needs.
+ * The owner's rule asks a mark to answer six things on hover or focus: the
+ * task's number, its title, its state, the worker's role and model, the minutes
+ * on it and the gate's last verdict (owner rule, 01.12.2026). The block publishes
+ * counters, not rows (`sif-block` R1.5), so the mark's own number and title
+ * cannot be answered from a card - and the mark says *that* rather than dropping
+ * the field: a reader can tell "not recorded" from a value, and cannot tell a
+ * missing field from an empty one.
+ *
+ * The run, the span and the gate are the spec's own answers, repeated on every
+ * mark of the card because the block names no task: a mark says what it *is*
+ * ("done 2 of 5") plus what the spec is doing (the live dispatch, or the quiet
+ * line - and, for a blocked mark, the hang the stall view found) and what its
+ * gate said last. A blocked mark shows the hang rather than the run, because that
+ * is the fact a reader chasing it needs.
  */
-function marksOf(counts: MarkCounts, run: string, stuck: string | null, gate: string): MarkView[] {
+function marksOf(counts: MarkCounts, detail: MarkDetail): MarkView[] {
+  const task = t("sif.mark.task");
   const marks: MarkView[] = [];
   for (const { state, label } of MARK_STATES) {
     const size = counts[state];
@@ -342,12 +405,20 @@ function marksOf(counts: MarkCounts, run: string, stuck: string | null, gate: st
         n: exactNum(index),
         m: exactNum(size),
       });
-      const doing = state === "blocked" && stuck !== null ? stuck : run;
       marks.push({
         key: `${state}-${index}`,
         state,
         ordinal,
-        caption: [ordinal, doing, gate].filter((part) => part !== "").join(" \u00b7 "),
+        caption: [
+          task,
+          ordinal,
+          detail.worker,
+          detail.minutes,
+          detail.gate,
+          state === "blocked" ? (detail.stuck ?? "") : "",
+        ]
+          .filter((part) => part !== "")
+          .join(" \u00b7 "),
       });
     }
   }
@@ -440,11 +511,19 @@ export function cardOf(value: unknown): CardView | null {
   const stages = stagesOf(card["stages"], verdicts);
   const specText = spec === "" ? DASH : spec;
   const counts = markCounts(card);
-  const run = worker === null ? idleLine(idle) : workerLine(worker);
   const stuck = stuckLine(card["stuck"]);
   /* `STAGES[1]` is the gate: the last verdict is the one fact the rule asks a
      mark to carry besides its state and the run. */
   const gate = stages[1]?.caption ?? "";
+  /* The mark's own detail is built once per card, not once per mark: the block
+     names no task, so every mark of this card answers with the same run, span
+     and verdict. */
+  const marks = marksOf(counts, {
+    worker: workerPart(worker),
+    minutes: minutesPart(worker, idle),
+    gate,
+    stuck,
+  });
   const openRequired = count(card["openRequired"]);
   const openOptional = count(card["openOptional"]);
   const inProgress = count(card["inProgress"]);
@@ -462,7 +541,7 @@ export function cardOf(value: unknown): CardView | null {
     progress: `${numberText(card["done"])} / ${numberText(card["total"])}`,
     wave: waveOf(card["wave"]),
     stages,
-    marks: marksOf(counts, run, stuck, gate),
+    marks,
     marksLabel: marksLabelOf(counts),
     /* `known.length < counters.length` means the payload did not answer every
        counter, and an unanswered counter is not a finished spec. */
@@ -513,14 +592,6 @@ export function closedRowsOf(payload: unknown): ClosedView[] {
   return rows.map(closedOf).filter((row): row is ClosedView => row !== null);
 }
 
-/**
- * The board's cards, one run per project.
- *
- * The order is the block's own: a project takes the place of its first card and
- * its remaining cards join it there, so grouping never reorders the board the
- * producer already sorted. Each group carries its own formatted count, which is
- * what the heading prints - the number is the project's, never the board's.
- */
 /**
  * How many plates a project draws before its own inline expansion.
  *

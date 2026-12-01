@@ -6,6 +6,9 @@
 //   * four stages, three states - and `missing` is words, not a gap or a tick;
 //   * the bar's four segments and the sentence naming the stage the spec stands
 //     on (owner order 01.12.2026: a bar, not a row of ticks);
+//   * the mark's six facts on hover or focus - task number, task title, state,
+//     worker role and model, minutes, last gate verdict - with "not recorded"
+//     printed where the block has no answer instead of a dropped field;
 //   * the board grouped by project, in the order the block sorted it;
 //   * `gaps` prints the gate's own verdict, and the converge stage prints the
 //     count it was given ("converge found 3");
@@ -307,7 +310,12 @@ describe("the bar of work units: one mark per task, never four anonymous ticks",
     // A mark says what it is and carries the spec's own answers: no fetch, no
     // guess at which numbered task it is.
     expect(view.marks[0].ordinal).toBe(`done ${exactNum(1)} of ${exactNum(2)}`);
-    expect(view.marks[0].caption).toContain("last event 41 min ago");
+    // The six facts the owner's rule names, each answered or said to be absent:
+    // the mark's own number and title are not in the payload, nothing is running,
+    // and the minutes are the spec's idle span, labelled as the span it is.
+    expect(view.marks[0].caption).toContain("task: number and title not recorded");
+    expect(view.marks[0].caption).toContain("worker: no run yet");
+    expect(view.marks[0].caption).toContain(`minutes: not per task — idle ${exactNum(41)} min`);
     expect(view.marks[0].caption).toContain("gate: not recorded");
     expect(view.marks[3].ordinal).toBe(`blocked ${exactNum(1)} of ${exactNum(1)}`);
     expect(view.marks[3].caption).toContain(`stuck ${exactNum(1)}, oldest ${exactNum(5)} min`);
@@ -327,12 +335,32 @@ describe("the bar of work units: one mark per task, never four anonymous ticks",
       }),
     )!;
 
-    // Role, model and the minutes on it - three of the four facts the rule asks
-    // a mark to expose, and the gate verdict is the fourth.
-    expect(view.marks[1].caption).toContain("ui-polisher");
+    // Role, model, the task the run is on and the run's own minutes - the facts
+    // the owner's rule asks a mark to expose, plus the gate verdict below.
+    expect(view.marks[1].caption).toContain("worker: ui-polisher");
     expect(view.marks[1].caption).toContain("deepseek");
-    expect(view.marks[1].caption).toContain(`running ${exactNum(4)} min`);
+    expect(view.marks[1].caption).toContain(`on task ${exactNum(2)}`);
+    // The run's span is the run's, and the caption labels it as such.
+    expect(view.marks[1].caption).toContain(`minutes: not per task — run ${exactNum(4)} min`);
     expect(view.marks[1].caption).toContain("gate: not recorded");
+  });
+
+  it("names the gate's own verdict on the mark, and its state beside it", () => {
+    const view = cardOf(
+      card({
+        done: 1,
+        total: 3,
+        stages: stages(["proven", "gaps", "proven", "missing"]),
+        verdicts: { gate: "CHANGES REQUESTED", converge: null },
+      }),
+    )!;
+
+    // The gate's words reach the mark itself, not a second vocabulary.
+    expect(view.marks[0].caption).toContain("gate: CHANGES REQUESTED");
+    // The mark's own state is on it, and so is the sentence that says the block
+    // publishes no per-task rows (owner rule, 01.12.2026).
+    expect(view.marks[0].caption).toContain(`done ${exactNum(1)} of ${exactNum(1)}`);
+    expect(view.marks[0].caption).toContain("task: number and title not recorded");
   });
 
   it("never draws more marks than the spec has tasks, and never hides a live run", () => {
@@ -440,6 +468,9 @@ describe("the catalogue the widget prints", () => {
     expect(view.wave).toBe("волна 0");
     expect(view.idle).toBe("последнее событие 41 мин назад");
     expect(view.idleTag).toBe("простаивает");
+    // The mark's own detail is a sentence of the catalogue too, not a literal.
+    expect(view.marks[0].caption).toContain("задача: номер и название не записаны");
+    expect(view.marks[0].caption).toContain("исполнитель: прогона ещё нет");
     expect(boardOf(undefined).count).toBe("0 в работе");
   });
 });
