@@ -504,3 +504,34 @@ describe("the bucket counts group through the shared formatter", () => {
     expect(cell.text()).not.toContain("\u2014");
   });
 });
+
+describe("the counters a sentence carries group through the shared formatter", () => {
+  it("groups the report's age, the derived action counts and the files caption", () => {
+    // 10 154 whole UTC days after the report's own date: the age sentence is the
+    // one place the page prints a day count, and `t()` would pass `10154` through.
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse("2026-11-18T00:00:00Z") + 10154 * 86400000);
+
+    const payload = {
+      rules: [
+        ...Array.from({ length: 1234 }, () => ({ status: "legacy" })),
+        ...Array.from({ length: 1234 }, () => ({ status: "proposed" })),
+      ],
+      reviews: Array.from({ length: 1234 }, (_, index) => ({
+        date: "2026-11-18",
+        file: `r-${index}.json`,
+        parsed: {},
+        history: {},
+      })),
+    } as unknown as StatePayload;
+
+    const wrapper = mountReview(payload);
+    expect(wrapper.find("[data-review-age]").text()).toBe("10\u00a0154 d ago");
+    // Both derived actions take their count from the registry, formatted before
+    // the substitution: the reader sees `1 234`, never `1234`.
+    expect(wrapper.text()).toContain("1\u00a0234 legacy rule(s) are in force");
+    expect(wrapper.text()).toContain("1\u00a0234 proposed rule(s) await a lab probe");
+    // The files caption counts the reviews the same way.
+    expect(wrapper.text()).toContain("1\u00a0234 review files present; this is the newest (2026-11-18).");
+  });
+});

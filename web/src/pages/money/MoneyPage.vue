@@ -1067,14 +1067,14 @@ const projectRows = computed<ProjectSpendRow[]>(() =>
         // The kind is a vocabulary id: translated when the dictionary knows
         // it, as itself when it does not - never the key with its prefix.
         kind: message(`money.projKind.${kind}`) ?? kind,
-        unpricedTitle: unpriced > 0 ? t("money.projUnpriced", { n: unpriced }) : null,
+        unpricedTitle: unpriced > 0 ? t("money.projUnpriced", { n: int(unpriced) }) : null,
       },
     ];
   }),
 );
 
 const projectCountText = computed(() =>
-  projectRows.value.length > 0 ? t("money.projCount", { n: projectRows.value.length }) : null,
+  projectRows.value.length > 0 ? t("money.projCount", { n: int(projectRows.value.length) }) : null,
 );
 
 const allocText = computed(() => {

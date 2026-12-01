@@ -842,3 +842,38 @@ describe("the quiet state", () => {
     expect(wrapper.find("[data-money-hero]").exists()).toBe(false);
   });
 });
+
+describe("the project counters inside a sentence group through the shared formatter", () => {
+  /** The golden's `spendByProject`, with its rows replaced by `count` copies. */
+  function projectBoard(count: number, unpriced: number): Board {
+    const summary = summaryOf(golden);
+    const spend = (summary["spendByProject"] ?? {}) as Board;
+    const rows = Array.from({ length: count }, (_, index) => ({
+      project: `project-${index}`,
+      kind: "measured",
+      sessions: 2,
+      unpricedSessions: unpriced,
+      rub: 1,
+      tokens: 1000,
+      parts: { RUB: 1 },
+    }));
+    return { ...golden, summary: { ...summary, spendByProject: { ...spend, rows } } };
+  }
+
+  it("prints a four-digit project count as `1 234` and the unpriced title grouped", async () => {
+    const wrapper = mountMoney(projectBoard(1234, 1234));
+    await settle();
+
+    // The count arrives at `t("money.projCount")` as the formatter's string, so
+    // the caption reads `1 234 project(s)`, never `1234 project(s)`.
+    expect(wrapper.find("[data-projects-count]").text()).toBe("1\u00a0234 project(s)");
+    // The sessions cell's title is the same sentence form: the count is grouped
+    // before it is substituted.
+    const title = wrapper
+      .find("[data-projects-table]")
+      .findAll("tbody tr")[0]
+      .find("td.num")
+      .attributes("title");
+    expect(title).toBe("1\u00a0234 session(s) without a price");
+  });
+});
