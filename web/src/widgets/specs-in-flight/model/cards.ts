@@ -37,6 +37,28 @@ import { DASH, exactNum, localDateTime } from "@/shared/lib";
 /** The three states a stage can carry (`sif-block` R1.3). */
 export type StageState = "proven" | "missing" | "gaps";
 
+/**
+ * The four states one work-unit mark can carry (owner rule, 01.12.2026).
+ *
+ * A mark is a *task*, not a stage: `done` (`[x]`), `active` (`[~]`), `blocked`
+ * (a stuck dispatch the block counted for this spec) and `open` (neither).
+ * The card's counters are the only evidence the block publishes - it sends no
+ * per-task rows - so a mark answers with its state and the spec's live run, and
+ * never claims to know which numbered task it is.
+ */
+export type MarkState = "done" | "active" | "blocked" | "open";
+
+/** One mark of the task bar: one task, its own state and its own detail. */
+export interface MarkView {
+  /** `done-2` - unique inside the card. */
+  key: string;
+  state: MarkState;
+  /** "done 2 of 5" - which slice of one state this mark stands for. */
+  ordinal: string;
+  /** Everything the mark answers on hover or focus, one sentence. */
+  caption: string;
+}
+
 /** One segment of the progress bar: its label, its state and the state's words. */
 export interface StageView {
   /** The stage id the payload uses: `written` / `gate` / `waves` / `converge`. */
@@ -76,6 +98,12 @@ export interface CardView {
   wave: string;
   /** The bar's four segments, in stage order. */
   stages: StageView[];
+  /** One mark per task, in state order: done, in progress, blocked, not started. */
+  marks: MarkView[];
+  /** The task bar as one sentence, for a reader who cannot see it. */
+  marksLabel: string;
+  /** Whether the block still counts this spec as work (its own R1.1 membership). */
+  active: boolean;
   /** The sentence under the bar: the stage the spec is standing on. */
   standing: StandingView;
   /** The bar as one sentence, for a screen reader. */
@@ -115,7 +143,12 @@ export interface CardGroup {
   count: string;
   /** What that figure counts, for the heading's tooltip. */
   title: string;
+  /** Every active card of the project, in the block's order. */
   cards: CardView[];
+  /** The first `GROUP_CAP` of them: what the group draws while it is folded. */
+  shown: CardView[];
+  /** "show 4 more", or `""` when the project fits under the cap. */
+  more: string;
 }
 
 /** One row of `closedLast24h`, already assembled. */
@@ -236,6 +269,103 @@ function stagesOf(raw: unknown, verdicts: Record<string, unknown>): StageView[] 
   });
 }
 
+/** How many marks one state contributes, read from the card's own counters. */
+interface MarkCounts {
+  done: number;
+  active: number;
+  blocked: number;
+  open: number;
+  total: number;
+  /** Whether the block published a task count at all: no count is no bar. */
+  known: boolean;
+}
+
+/** A whole number inside a range; a broken counter never draws a negative mark. */
+function whole(value: number, low: number, high: number): number {
+  return Math.min(Math.max(Math.trunc(value), low), high);
+}
+
+/**
+ * The task population of a card, split by state.
+ *
+ * The block publishes counters, not rows (`sif-block` R1.5): `done` is `[x]`,
+ * `inProgress` is `[~]`, `stuck.count` is what the stall view found for this
+ * spec, and the rest is not started. Each counter is clamped so a payload that
+ * disagrees with itself (a `done` past `total`) can never draw more marks than
+ * the spec has tasks.
+ */
+function markCounts(card: Record<string, unknown>): MarkCounts {
+  const published = count(card["total"]);
+  const total = Math.max(0, Math.trunc(published ?? 0));
+  /* The live work is reserved first: a spec the journal marked `[x]` and a live
+     dispatch on the same task is inconsistent data, and the one fact that must
+     never be hidden by that inconsistency is "something is running now". */
+  const active = whole(count(card["inProgress"]) ?? 0, 0, total);
+  const done = whole(count(card["done"]) ?? 0, 0, total - active);
+  const stuck = record(card["stuck"]);
+  const blocked = whole(count(stuck?.["count"]) ?? 0, 0, total - active - done);
+  return {
+    done,
+    active,
+    blocked,
+    open: total - done - active - blocked,
+    total,
+    known: published !== null,
+  };
+}
+
+/** The four states in the order the bar draws them: the frontier sits mid-track. */
+const MARK_STATES: ReadonlyArray<{ state: MarkState; label: string }> = [
+  { state: "done", label: "sif.mark.done" },
+  { state: "active", label: "sif.mark.active" },
+  { state: "blocked", label: "sif.mark.blocked" },
+  { state: "open", label: "sif.mark.open" },
+];
+
+/**
+ * One mark per task, each carrying its own detail.
+ *
+ * `run`, `stuck` and `gate` are the spec's own answers, repeated on every mark
+ * of the card because the block names no task: a mark says what it *is* ("done
+ * 2 of 5") plus what the spec is doing (the live dispatch, or the quiet line -
+ * and, for a blocked mark, the hang the stall view found) and what its gate said
+ * last. A blocked mark shows the hang rather than the run, because that is the
+ * fact a reader chasing it needs.
+ */
+function marksOf(counts: MarkCounts, run: string, stuck: string | null, gate: string): MarkView[] {
+  const marks: MarkView[] = [];
+  for (const { state, label } of MARK_STATES) {
+    const size = counts[state];
+    for (let index = 1; index <= size; index += 1) {
+      const ordinal = t("sif.mark.count", {
+        state: t(label),
+        n: exactNum(index),
+        m: exactNum(size),
+      });
+      const doing = state === "blocked" && stuck !== null ? stuck : run;
+      marks.push({
+        key: `${state}-${index}`,
+        state,
+        ordinal,
+        caption: [ordinal, doing, gate].filter((part) => part !== "").join(" \u00b7 "),
+      });
+    }
+  }
+  return marks;
+}
+
+/** The task bar as one sentence: every state with its count, zeros included. */
+function marksLabelOf(counts: MarkCounts): string {
+  if (!counts.known) return t("sif.bar.marksUnknown");
+  return t("sif.bar.marks", {
+    done: exactNum(counts.done),
+    total: exactNum(counts.total),
+    active: exactNum(counts.active),
+    blocked: exactNum(counts.blocked),
+    open: exactNum(counts.open),
+  });
+}
+
 /**
  * The stage the spec is standing on: the first one without evidence, or the
  * sentence that says there is nothing left in front of it.
@@ -309,6 +439,21 @@ export function cardOf(value: unknown): CardView | null {
   const idle = record(card["idle"]) ?? {};
   const stages = stagesOf(card["stages"], verdicts);
   const specText = spec === "" ? DASH : spec;
+  const counts = markCounts(card);
+  const run = worker === null ? idleLine(idle) : workerLine(worker);
+  const stuck = stuckLine(card["stuck"]);
+  /* `STAGES[1]` is the gate: the last verdict is the one fact the rule asks a
+     mark to carry besides its state and the run. */
+  const gate = stages[1]?.caption ?? "";
+  const openRequired = count(card["openRequired"]);
+  const openOptional = count(card["openOptional"]);
+  const inProgress = count(card["inProgress"]);
+  /* The block's own membership rule (R1.1): a spec is in flight while it has open
+     required work, open optional work or a task in progress. Missing counters are
+     unknown, not zero - a card is only called finished when every counter said
+     zero, so an unreadable payload never silently empties the board. */
+  const counters = [openRequired, openOptional, inProgress];
+  const known = counters.filter((value): value is number => value !== null);
   return {
     key: `${repo}/${spec}`,
     spec: specText,
@@ -317,13 +462,18 @@ export function cardOf(value: unknown): CardView | null {
     progress: `${numberText(card["done"])} / ${numberText(card["total"])}`,
     wave: waveOf(card["wave"]),
     stages,
+    marks: marksOf(counts, run, stuck, gate),
+    marksLabel: marksLabelOf(counts),
+    /* `known.length < counters.length` means the payload did not answer every
+       counter, and an unanswered counter is not a finished spec. */
+    active: known.length < counters.length || known.some((value) => value > 0),
     standing: standingOf(stages),
     barLabel: barLabelOf(stages),
     worker: worker === null ? null : workerLine(worker),
     others: worker === null ? "" : othersLine(worker),
     idle: worker === null ? idleLine(idle) : "",
     idleTag: worker === null && idle["idle"] === true ? t("sif.worker.idle") : "",
-    stuck: stuckLine(card["stuck"]),
+    stuck,
     specKey: spec,
     repoKey: repo,
     title: t("sif.card.openTitle", { spec: specText }),
@@ -371,10 +521,34 @@ export function closedRowsOf(payload: unknown): ClosedView[] {
  * producer already sorted. Each group carries its own formatted count, which is
  * what the heading prints - the number is the project's, never the board's.
  */
+/**
+ * How many plates a project draws before its own inline expansion.
+ *
+ * Three is one desktop row: with the first `GROUP_CAP` cards on screen the next
+ * project is still within the first screen of the bounded board, which is what
+ * the owner's rule asks for ("inside a project the visible set is capped with an
+ * inline expansion, so the next project is always within the first screen").
+ */
+export const GROUP_CAP = 3;
+
+/**
+ * The board's cards, one run per project.
+ *
+ * The order is the block's own: a project takes the place of its first card and
+ * its remaining cards join it there, so grouping never reorders the board the
+ * producer already sorted. Each group carries its own formatted count, which is
+ * what the heading prints - the number is the project's, never the board's.
+ *
+ * Only **active** cards are grouped (owner rule, 01.12.2026): a finished card is
+ * history and is read in the day's closures, never as a heading with a hundred
+ * finished rows under it. A project with nothing active therefore draws no
+ * heading at all - it is absent from `order`, not an empty section.
+ */
 export function groupsOf(cards: CardView[]): CardGroup[] {
   const order: string[] = [];
   const byRepo = new Map<string, CardView[]>();
   for (const card of cards) {
+    if (!card.active) continue;
     const bucket = byRepo.get(card.repoKey);
     if (bucket === undefined) {
       byRepo.set(card.repoKey, [card]);
@@ -387,12 +561,16 @@ export function groupsOf(cards: CardView[]): CardGroup[] {
     const bucket = byRepo.get(repoKey) ?? [];
     const repo = bucket[0]?.repo ?? DASH;
     const count = exactNum(bucket.length);
+    const shown = bucket.slice(0, GROUP_CAP);
+    const hidden = bucket.length - shown.length;
     return {
       repo,
       repoKey,
       count,
       title: t("sif.group.title", { repo, n: count }),
       cards: bucket,
+      shown,
+      more: hidden > 0 ? t("sif.group.more", { n: exactNum(hidden) }) : "",
     };
   });
 }
@@ -401,12 +579,13 @@ export function groupsOf(cards: CardView[]): CardGroup[] {
 export function boardOf(payload: unknown): BoardView {
   const cards = cardsOf(payload);
   const closed = closedRowsOf(payload);
+  const active = cards.filter((card) => card.active);
   return {
     cards,
     groups: groupsOf(cards),
-    count: t("sif.count", { n: numberText(cards.length) }),
+    count: t("sif.count", { n: exactNum(active.length) }),
     closedCount: numberText(closed.length),
     closed,
-    empty: cards.length === 0,
+    empty: active.length === 0,
   };
 }

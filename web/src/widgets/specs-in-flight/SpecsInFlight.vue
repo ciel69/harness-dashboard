@@ -9,19 +9,25 @@
        01.12.2026);
     2. the spec's name, because "which spec" is the question the reader came
        with;
-    3. the segmented progress bar with its counts beside it, because "how far"
-       is the second question and a row of labels with ticks does not answer it:
-       four segments, filled to the stage reached, then the point count and the
-       wave as figures, then one sentence naming the stage the spec stands on
-       (`gate: CHANGES REQUESTED`) - the words the fill cannot say;
+    3. the bar of work units: one mark per task, coloured by that task's own
+        state (done, in progress, blocked, not started), the four stages riding
+        the same bar as markers of their own, then the point count and the wave
+        as figures, then one sentence naming the stage the spec stands on
+        (`gate: CHANGES REQUESTED`) - the words the fill cannot say. Every mark
+        is focusable and carries its own detail in `title`/`aria-label`: what it
+        is, the spec's live run (role, model, minutes) and the gate's last
+        verdict, with no fetch behind it;
     4. the live run and the stuck line - two separate answers (`worker` and
-       `stuck`), never derived from one another;
-    5. the day's closures, one line per spec, below everything: history, not work.
+        `stuck`), never derived from one another;
+    5. the day's closures, one folded row below everything: history, not work.
 
-  The board is **bounded**: it scrolls inside its own box with the project
-  headings pinned to its top, so eighty specs on a busy machine never grow the
-  page under the ledger (owner order, 01.12.2026). The page itself scrolls the
-  document; this is the one collection longer than a screen.
+  The board is **bounded and capped**: it scrolls inside its own box with the
+  project headings pinned to its top, so eighty specs on a busy machine never
+  grow the page under the ledger, and each project draws at most three plates
+  with the rest one inline click away (owner rule, 01.12.2026) - the next project
+  is always within the first screen. A project with nothing in flight draws no
+  heading at all. The page itself scrolls the document; this is the one
+  collection longer than a screen.
 
   Everything numeric is printed through `exactNum` (owner order, 30.11.2026): the
   grouping and the dash for a missing value are the project's, not this widget's.
@@ -82,7 +88,7 @@
             </h4>
 
             <ul class="sif__grid">
-              <li v-for="card in group.cards" :key="card.key" class="sif__cell">
+              <li v-for="card in platesOf(group)" :key="card.key" class="sif__cell">
                 <!-- The whole plate is the filter target; the button below is
                      the same action for a keyboard, so the pointer convenience
                      never becomes the only way to reach it. -->
@@ -97,20 +103,56 @@
                     <span class="sif-card__mode" :title="card.mode">{{ card.mode }}</span>
                   </header>
 
-                  <!-- The bar and its figures are one line: the fill says how
-                       far, the numbers beside it say of what. -->
+                  <!-- The bar and its figures are one line: the marks say how
+                       far in work units, the stage ticks beside them say which
+                       stage the spec reached, the numbers say of what. -->
                   <div class="sif-progress">
-                    <div class="sif-bar" role="img" :aria-label="card.barLabel">
+                    <!-- One mark per task (owner rule, 01.12.2026), coloured by
+                         that task's own state. Each mark is focusable and carries
+                         its own detail in `title` and `aria-label`: no tooltip
+                         layer inside a scrolling board, nothing to clip. -->
+                    <div class="sif-bar__track" role="group" :aria-label="card.marksLabel">
+                      <span
+                        v-for="mark in card.marks"
+                        :key="mark.key"
+                        class="sif-bar__mark"
+                        :data-state="mark.state"
+                        role="img"
+                        tabindex="0"
+                        :title="mark.caption"
+                        :aria-label="mark.caption"
+                      />
+                      <!-- No counter is no bar: one hollow slot says "this spec
+                           did not say how many tasks it has", not "zero tasks". -->
+                      <span
+                        v-if="card.marks.length === 0"
+                        class="sif-bar__blank"
+                        role="img"
+                        tabindex="0"
+                        :title="card.marksLabel"
+                        :aria-label="card.marksLabel"
+                      />
+                    </div>
+                    <!-- The four stages ride the same bar as markers of their
+                         own: the lifecycle guard beside the work units. -->
+                    <div
+                      class="sif-bar__stages"
+                      role="group"
+                      :aria-label="card.barLabel"
+                      data-sif-stages
+                    >
                       <span
                         v-for="stage in card.stages"
                         :key="stage.id"
                         class="sif-bar__seg"
                         :data-state="stage.state"
+                        role="img"
+                        tabindex="0"
                         :title="stage.caption"
+                        :aria-label="stage.caption"
                       />
                     </div>
                     <p class="sif-progress__facts">
-                      <span class="sif-progress__unit">{{ t("sif.steps") }}</span>
                       <span class="sif-progress__count num">{{ card.progress }}</span>
                       <span class="sif-progress__wave">{{ card.wave }}</span>
                     </p>
@@ -151,25 +193,48 @@
                 </article>
               </li>
             </ul>
+
+            <!-- The cap, and the way past it in place: a project with twelve
+                 specs shows three and offers the rest here, so the next project
+                 is always within the first screen of the board. -->
+            <button
+              v-if="group.more"
+              type="button"
+              class="btn sif-group__more"
+              :aria-expanded="expanded.includes(group.repoKey) ? 'true' : 'false'"
+              @click="toggleGroup(group.repoKey)"
+            >
+              {{ expanded.includes(group.repoKey) ? t("sif.group.less") : group.more }}
+            </button>
           </section>
         </div>
 
-        <!-- History, not work: a count and one line per spec, so "closed and
-             converged" can be told from "closed without a converge pass". -->
+        <!-- History, not work: the count is on screen, the rows wait behind one
+             toggle. A finished population printed in full is the same wall as a
+             flat list, only taller (owner rule, 01.12.2026). -->
         <footer class="sif-closed">
-          <p class="sif-closed__head">
-            <span class="sif-closed__label">{{ t("sif.closed.title") }}</span>
-            <span class="sif-closed__count num" data-sif-closed-count>{{ board.closedCount }}</span>
-          </p>
-          <ul v-if="board.closed.length" class="sif-closed__rows">
-            <li v-for="row in board.closed" :key="row.key" class="sif-closed__row">
-              <span class="sif-closed__text">{{ row.text }}</span>
-              <span class="sif-closed__state" :data-converged="row.converged ? 'true' : 'false'">
-                {{ row.state }}
-              </span>
-            </li>
-          </ul>
-          <p v-else class="sif-closed__none">{{ t("sif.closed.none") }}</p>
+          <p v-if="!board.closed.length" class="sif-closed__none">{{ t("sif.closed.none") }}</p>
+          <template v-else>
+            <button
+              type="button"
+              class="sif-closed__head"
+              :aria-expanded="closedOpen ? 'true' : 'false'"
+              aria-controls="sif-closed-rows"
+              @click="closedOpen = !closedOpen"
+            >
+              <span class="sif-closed__label">{{ t("sif.closed.title") }}</span>
+              <span class="sif-closed__count num" data-sif-closed-count>{{ board.closedCount }}</span>
+              <span class="sif-closed__cue">{{ closedOpen ? t("sif.collapse") : t("sif.expand") }}</span>
+            </button>
+            <ul v-if="closedOpen" id="sif-closed-rows" class="sif-closed__rows">
+              <li v-for="row in board.closed" :key="row.key" class="sif-closed__row">
+                <span class="sif-closed__text">{{ row.text }}</span>
+                <span class="sif-closed__state" :data-converged="row.converged ? 'true' : 'false'">
+                  {{ row.state }}
+                </span>
+              </li>
+            </ul>
+          </template>
         </footer>
       </template>
     </div>
@@ -186,7 +251,7 @@ import { registerMessages, t } from "@/shared/i18n";
 
 import en from "./i18n/en.json";
 import ru from "./i18n/ru.json";
-import { boardOf, type CardView } from "./model/cards";
+import { boardOf, type CardGroup, type CardView } from "./model/cards";
 
 registerMessages("en", en);
 registerMessages("ru", ru);
@@ -224,6 +289,24 @@ const board = computed(() => boardOf(payload.value));
 
 /** Whether the plates are on screen; the head's count answers when they are not. */
 const open = ref(true);
+
+/** The projects whose plates are all on screen; the cap itself lives in the model. */
+const expanded = ref<string[]>([]);
+
+/** The day's closures are history: the count shows, the rows wait for one click. */
+const closedOpen = ref(false);
+
+/** What a project draws now: its visible set, or all of it once expanded. */
+function platesOf(group: CardGroup): CardView[] {
+  return expanded.value.includes(group.repoKey) ? group.cards : group.shown;
+}
+
+/** Opens or folds one project's remaining plates; the cap is never lifted globally. */
+function toggleGroup(repoKey: string): void {
+  expanded.value = expanded.value.includes(repoKey)
+    ? expanded.value.filter((key) => key !== repoKey)
+    : [...expanded.value, repoKey];
+}
 
 /** Asks the page to filter the ledger; the page owns the filter object (D-4). */
 function pick(card: CardView): void {
@@ -347,6 +430,15 @@ function pick(card: CardView): void {
   list-style: none;
 }
 
+/* The cap's way past itself, in place: a quiet text button at the project's foot,
+   aligned with the plates it adds to. */
+.sif-group__more {
+  margin-top: var(--space-2);
+  height: 24px;
+  padding: 0 var(--space-2);
+  font-size: var(--type-micro-size);
+}
+
 .sif__cell {
   min-width: 0;
 }
@@ -411,10 +503,11 @@ function pick(card: CardView): void {
   white-space: nowrap;
 }
 
-/* ---------- progress: a segmented bar, not a row of ticks ---------- */
+/* ---------- progress: a bar of work units, stages riding it ---------- */
 
-/* The bar takes the room it can and the figures keep their own: on a 300 px
-   plate the four segments still read as four, and the counts stay unbroken. */
+/* The bar, its stage ticks and the figures are one line: on a 300 px plate the
+   marks still read as marks, the four stage ticks stay their own width, and the
+   counts keep their own. */
 .sif-progress {
   display: flex;
   align-items: center;
@@ -422,22 +515,72 @@ function pick(card: CardView): void {
   min-width: 0;
 }
 
-/* Four equal segments with a hair of air between them: filled up to the stage
-   the spec reached, hollow after it. The states are the status ramp's, and the
-   sentence under the bar repeats them in words, so the fill is never the only
-   signal. */
-.sif-bar {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 2px;
+/* One slot per task, hair of air between them: filled by the task's own state.
+   `min-width: 1px` keeps a forty-task spec a bar and not a smear. */
+.sif-bar__track {
+  display: flex;
+  align-items: stretch;
   flex: 1 1 auto;
-  min-width: 64px;
-  height: 6px;
+  gap: 2px;
+  min-width: 40px;
+  height: 8px;
+}
+
+.sif-bar__mark {
+  flex: 1 1 0;
+  min-width: 1px;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+
+/* Done: the "done" green, the same one the stage words use. */
+.sif-bar__mark[data-state="done"] {
+  background: var(--pos);
+}
+
+/* In progress: the info blue. Deliberately not the lime accent - lime against
+   the done green is two greens at a glance, and the one distinction this bar
+   exists for is "finished" against "being worked on right now". */
+.sif-bar__mark[data-state="active"] {
+  background: var(--info);
+}
+
+/* Blocked: the negative, the tone the stuck line prints. */
+.sif-bar__mark[data-state="blocked"] {
+  background: var(--neg);
+}
+
+/* Not started: the rail's own line, so the empty part of the bar reads as track. */
+.sif-bar__mark[data-state="open"] {
+  background: var(--line);
+}
+
+/* The block published no task count: one hollow slot, never a full green bar. */
+.sif-bar__blank {
+  flex: 1 1 auto;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+
+/* The stages ride the same bar at its right end: four ticks in lifecycle order,
+   each coloured by its own state. They are taller than the marks and sit behind
+   a hairline, so they read as markers on the bar rather than as more work units;
+   the sentence under the bar repeats them in words. */
+.sif-bar__stages {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  gap: 3px;
+  height: 12px;
+  margin-left: 2px;
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--line-soft);
 }
 
 .sif-bar__seg {
-  border-radius: var(--radius-pill);
-  background: var(--line);
+  width: 3px;
+  border-radius: 1px;
+  background: var(--line-2);
 }
 
 /* Passed: the "done" green, the same one the stage words use. */
@@ -448,6 +591,15 @@ function pick(card: CardView): void {
 /* A record that does not approve: caution, the same tone the chips use. */
 .sif-bar__seg[data-state="gaps"] {
   background: var(--caution);
+}
+
+/* The marks are focusable, so the ring has to be stronger than the mark itself:
+   one accent outline around the 8 px slot, never a colour change. */
+.sif-bar__mark:focus-visible,
+.sif-bar__seg:focus-visible,
+.sif-bar__blank:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .sif-progress__facts {
@@ -462,7 +614,7 @@ function pick(card: CardView): void {
   white-space: nowrap;
 }
 
-/* The number is the fact; its unit and the wave are the labels around it. */
+/* The number is the fact; the wave is the label beside it. */
 .sif-progress__count {
   color: var(--text);
 }
@@ -556,7 +708,8 @@ function pick(card: CardView): void {
   margin-top: auto;
 }
 
-/* The day's closures: a header line with the count, then one line per spec. */
+/* The day's closures: one disclosure row (a count and a cue), and the rows only
+   when the reader asks for them. */
 .sif-closed {
   display: flex;
   flex-direction: column;
@@ -564,18 +717,46 @@ function pick(card: CardView): void {
   margin-top: var(--space-3);
 }
 
+/* A word-like button, not a panel: no fill at rest, the accent only on focus, and
+   the count stays readable so a folded history still says how much it holds. */
 .sif-closed__head {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  margin: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--muted);
   font-size: var(--type-small-size);
   line-height: var(--type-small-line);
+  text-align: left;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sif-closed__head:hover .sif-closed__cue {
+    color: var(--text);
+    border-color: var(--line-2);
+  }
+}
+
+.sif-closed__head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .sif-closed__count {
   color: var(--text);
+}
+
+/* The cue reads as an affordance only: the count is the fact. */
+.sif-closed__cue {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-xs);
+  color: var(--dim);
+  font-size: var(--type-micro-size);
+  line-height: 1.6;
 }
 
 .sif-closed__rows {
@@ -625,9 +806,9 @@ function pick(card: CardView): void {
   line-height: var(--type-micro-line);
 }
 
-/* A phone: one plate per line, and the figures beside the bar may take the line
-   under it - a 300 px plate holds the bar and the counts together, a 350 px
-   screen with the page's padding does not always. */
+/* A phone: one plate per line, and the bar takes its own line - a 350 px screen
+   with the page's padding cannot hold six marks, four stage ticks and the
+   figures on one row. */
 @media (max-width: 639px) {
   .sif__grid {
     grid-template-columns: minmax(0, 1fr);
@@ -638,7 +819,7 @@ function pick(card: CardView): void {
     gap: var(--space-1) var(--space-2);
   }
 
-  .sif-bar {
+  .sif-bar__track {
     flex: 1 1 100%;
   }
 

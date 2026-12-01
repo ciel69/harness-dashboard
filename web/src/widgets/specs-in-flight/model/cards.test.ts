@@ -288,6 +288,72 @@ describe("the bar: four stages filled to the one reached, counts beside it", () 
   });
 });
 
+describe("the bar of work units: one mark per task, never four anonymous ticks", () => {
+  it("draws a mark for every task, coloured by that task's own state", () => {
+    const view = cardOf(
+      card({ done: 2, total: 7, inProgress: 1, stuck: { count: 1, oldestMinutes: 5 } }),
+    )!;
+
+    // Seven tasks, seven marks: done, done, in progress, blocked, three open.
+    expect(view.marks.map((mark) => mark.state)).toEqual([
+      "done",
+      "done",
+      "active",
+      "blocked",
+      "open",
+      "open",
+      "open",
+    ]);
+    // A mark says what it is and carries the spec's own answers: no fetch, no
+    // guess at which numbered task it is.
+    expect(view.marks[0].ordinal).toBe(`done ${exactNum(1)} of ${exactNum(2)}`);
+    expect(view.marks[0].caption).toContain("last event 41 min ago");
+    expect(view.marks[0].caption).toContain("gate: not recorded");
+    expect(view.marks[3].ordinal).toBe(`blocked ${exactNum(1)} of ${exactNum(1)}`);
+    expect(view.marks[3].caption).toContain(`stuck ${exactNum(1)}, oldest ${exactNum(5)} min`);
+    // The bar as one sentence, every counter formatted, zeros included.
+    expect(view.marksLabel).toBe(
+      `tasks: ${exactNum(2)} of ${exactNum(7)} done, ${exactNum(1)} in progress, ${exactNum(1)} blocked, ${exactNum(3)} not started`,
+    );
+  });
+
+  it("carries the live run on the marks while a dispatch is running", () => {
+    const view = cardOf(
+      card({
+        done: 1,
+        total: 2,
+        inProgress: 1,
+        worker: { agent: "ui-polisher", role: "ui-polisher", model: "deepseek", taskNum: 2, minutes: 4, others: 0 },
+      }),
+    )!;
+
+    // Role, model and the minutes on it - three of the four facts the rule asks
+    // a mark to expose, and the gate verdict is the fourth.
+    expect(view.marks[1].caption).toContain("ui-polisher");
+    expect(view.marks[1].caption).toContain("deepseek");
+    expect(view.marks[1].caption).toContain(`running ${exactNum(4)} min`);
+    expect(view.marks[1].caption).toContain("gate: not recorded");
+  });
+
+  it("never draws more marks than the spec has tasks, and never hides a live run", () => {
+    // A payload that disagrees with itself is clamped, not trusted: `done` past
+    // `total` cannot draw a longer bar than the spec has units - and the live
+    // work is the last thing that may be dropped, because it is what is happening.
+    const view = cardOf(card({ done: 9, total: 3, inProgress: 4, stuck: { count: 2, oldestMinutes: 1 } }))!;
+
+    expect(view.marks).toHaveLength(3);
+    expect(view.marks.map((mark) => mark.state)).toEqual(["active", "active", "active"]);
+  });
+
+  it("draws no mark at all when the block published no task count", () => {
+    const view = cardOf(card({ done: null, total: null }))!;
+
+    // No count is no bar: one hollow slot says "not recorded", never a full bar.
+    expect(view.marks).toEqual([]);
+    expect(view.marksLabel).toBe("tasks: the spec did not record a task count");
+  });
+});
+
 describe("the board is read one project at a time", () => {
   it("groups the cards by repository, keeping the order the block sorted them in", () => {
     const board = boardOf({
@@ -318,6 +384,49 @@ describe("the board is read one project at a time", () => {
   it("draws no group at all for an empty board", () => {
     expect(boardOf({ cards: [], closedLast24h: [] }).groups).toEqual([]);
     expect(boardOf(undefined).groups).toEqual([]);
+  });
+
+  it("keeps only the active entries, and no heading for a project without them", () => {
+    const board = boardOf({
+      cards: [
+        card({ repo: "harness-dashboard", spec: "sif-cards" }),
+        // Every counter says zero: this spec is finished, and history belongs to
+        // the day's closures, not to a project heading.
+        card({
+          repo: "done-app",
+          spec: "done-spec",
+          done: 2,
+          total: 2,
+          open: 0,
+          openRequired: 0,
+          openOptional: 0,
+          inProgress: 0,
+        }),
+      ],
+      closedLast24h: [],
+    });
+
+    expect(board.groups.map((group) => group.repoKey)).toEqual(["harness-dashboard"]);
+    expect(board.count).toBe(`${exactNum(1)} in flight`);
+    // The card itself is not thrown away - it is simply not drawn as work.
+    expect(board.cards).toHaveLength(2);
+  });
+
+  it("caps a project's visible set and offers the rest in place", () => {
+    const cards = ["a", "b", "c", "d", "e"].map((spec) => card({ spec }));
+    const board = boardOf({ cards, closedLast24h: [] });
+    const group = board.groups[0];
+
+    // Three plates on screen, and the heading still counts all five.
+    expect(group.shown.map((item) => item.spec)).toEqual(["a", "b", "c"]);
+    expect(group.cards).toHaveLength(5);
+    expect(group.count).toBe(exactNum(5));
+    expect(group.more).toBe(`show ${exactNum(2)} more`);
+
+    // A project under the cap offers nothing to expand.
+    const small = boardOf({ cards: [card({ spec: "a" }), card({ spec: "b" })], closedLast24h: [] });
+    expect(small.groups[0].shown).toHaveLength(2);
+    expect(small.groups[0].more).toBe("");
   });
 });
 

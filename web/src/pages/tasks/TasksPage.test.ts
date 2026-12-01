@@ -323,28 +323,140 @@ describe("the specs board above the ledger", () => {
     expect(groups[0].find(".sif-group__count").text()).toBe("2");
   });
 
-  it("draws progress as a bar with its counts beside it, not as a row of ticks", async () => {
+  it("draws one mark per task, with the stages riding the same bar", async () => {
     noGrafana();
     const { wrapper } = await mountPage("/tasks", twoReposLedger());
-    seedSpecs({ cards: [CARD], closedLast24h: [] });
+    seedSpecs({
+      cards: [{ ...CARD, done: 1, total: 4, inProgress: 1, stuck: { count: 1, oldestMinutes: 9 } }],
+      closedLast24h: [],
+    });
     await nextTick();
 
-    // Four segments, one per stage, each carrying its state - the fill says how
-    // far; the sentence under it says where the spec stopped and why.
-    const bar = wrapper.find('[data-widget="specs-in-flight"] .sif-bar');
-    expect(bar.attributes("role")).toBe("img");
-    expect(bar.attributes("aria-label")).toContain("gate: not recorded");
-    expect(bar.findAll(".sif-bar__seg").map((seg) => seg.attributes("data-state"))).toEqual([
+    // One mark per task, coloured by that task's own state (owner rule,
+    // 01.12.2026): done, in progress, blocked, then not started.
+    const marks = wrapper.findAll('[data-widget="specs-in-flight"] .sif-bar__mark');
+    expect(marks.map((mark) => mark.attributes("data-state"))).toEqual([
+      "done",
+      "active",
+      "blocked",
+      "open",
+    ]);
+    // Every mark is focusable and carries its own detail: no fetch, no tooltip
+    // layer - `title` for the pointer and `aria-label` for the keyboard reader.
+    for (const mark of marks) {
+      expect(mark.attributes("tabindex")).toBe("0");
+      expect(mark.attributes("title")).toContain("gate: not recorded");
+      expect(mark.attributes("aria-label")).toBe(mark.attributes("title"));
+    }
+    expect(marks[2].attributes("title")).toContain("blocked 1 of 1");
+    expect(marks[2].attributes("title")).toContain("stuck 1, oldest 9 min");
+
+    // The four stages ride the same bar as markers of their own, each with the
+    // state and the words the block gave it.
+    const stages = wrapper.find('[data-widget="specs-in-flight"] [data-sif-stages]');
+    expect(stages.attributes("role")).toBe("group");
+    expect(stages.attributes("aria-label")).toContain("gate: not recorded");
+    expect(stages.findAll(".sif-bar__seg").map((seg) => seg.attributes("data-state"))).toEqual([
       "proven",
       "missing",
       "proven",
       "missing",
     ]);
     // The counts are the block's own figures, printed beside the bar.
-    expect(wrapper.find(".sif-progress__count").text()).toBe("0 / 1");
+    expect(wrapper.find(".sif-progress__count").text()).toBe("1 / 4");
     expect(wrapper.find(".sif-card__standing").text()).toBe("gate: not recorded");
     // The rejected pattern is gone: no stage labels in a row of ticks.
     expect(wrapper.find(".sif-steps").exists()).toBe(false);
+  });
+
+  it("caps a project's plates and opens the rest in place", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+    seedSpecs({
+      cards: [
+        CARD,
+        { ...CARD, spec: "spec-a" },
+        { ...CARD, spec: "spec-b" },
+        { ...CARD, spec: "spec-c" },
+        { ...CARD, spec: "spec-d" },
+        { ...CARD, repo: "demo-showcase", spec: "demo-green" },
+      ],
+      closedLast24h: [],
+    });
+    await nextTick();
+
+    // Five specs in one project, three plates on screen: the next project is
+    // still within the first screen of the board.
+    const group = wrapper.find('[data-project="harness-dashboard"]');
+    expect(group.findAll(".sif-card")).toHaveLength(3);
+    expect(wrapper.find('[data-project="demo-showcase"] .sif-card').exists()).toBe(true);
+
+    const more = group.find(".sif-group__more");
+    expect(more.attributes("aria-expanded")).toBe("false");
+    expect(more.text()).toBe("show 2 more");
+
+    await more.trigger("click");
+    await nextTick();
+    // Expanded in place: the same heading, five plates, and the way back.
+    expect(wrapper.find('[data-project="harness-dashboard"]').findAll(".sif-card")).toHaveLength(5);
+    const less = wrapper.find('[data-project="harness-dashboard"] .sif-group__more');
+    expect(less.attributes("aria-expanded")).toBe("true");
+    expect(less.text()).toBe("show fewer");
+
+    await less.trigger("click");
+    await nextTick();
+    expect(wrapper.find('[data-project="harness-dashboard"]').findAll(".sif-card")).toHaveLength(3);
+  });
+
+  it("draws no heading for a project with nothing in flight", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+    seedSpecs({
+      cards: [
+        CARD,
+        {
+          ...CARD,
+          repo: "demo-showcase",
+          spec: "demo-green",
+          done: 2,
+          total: 2,
+          openRequired: 0,
+          openOptional: 0,
+          inProgress: 0,
+        },
+      ],
+      closedLast24h: [],
+    });
+    await nextTick();
+
+    // One project is in flight; the finished one is history, not a heading with
+    // its rows under it.
+    expect(wrapper.findAll("[data-sif-board] > [data-project]")).toHaveLength(1);
+    expect(wrapper.find('[data-project="demo-showcase"]').exists()).toBe(false);
+    expect(wrapper.find("[data-sif-count]").text()).toBe("1 in flight");
+  });
+
+  it("keeps the day's closures behind one toggle, with their count on screen", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+    seedSpecs({
+      cards: [CARD],
+      closedLast24h: [
+        { repo: "harness-dashboard", spec: "sif-block", closedAt: AT, converged: true },
+      ],
+    });
+    await nextTick();
+
+    // History is folded by default; the count answers for it.
+    expect(wrapper.find("[data-sif-closed-count]").text()).toBe("1");
+    expect(wrapper.find(".sif-closed__row").exists()).toBe(false);
+
+    const head = wrapper.find(".sif-closed__head");
+    expect(head.attributes("aria-expanded")).toBe("false");
+    await head.trigger("click");
+    await nextTick();
+    expect(wrapper.findAll(".sif-closed__row")).toHaveLength(1);
+    expect(wrapper.find(".sif-closed__head").attributes("aria-expanded")).toBe("true");
   });
 });
 
