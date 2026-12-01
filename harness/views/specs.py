@@ -240,6 +240,7 @@ def task_marks(rows, dispatches, journal_rows, tasks, verdicts, now):
             "state": state,
             "worker": _mark_worker(mine, journal_rows, now),
             "gateVerdict": verdicts.get(key) if key is not None else None,
+            "key": key,
         })
     return out
 

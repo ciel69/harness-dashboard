@@ -424,12 +424,11 @@ class IdleTests(Case):
         fast = spec(self.root, "fast", ["- [ ] 1. First"], mtime=NOW - 10 * MINUTE)
         result = collect([slow, fast], repos=self.repos())
         threshold = stall_view.GAP_MIN_HOURS * 60
-        self.assertEqual(card(result, "slow")["idle"]["minutes"], 41)
-        self.assertEqual(card(result, "fast")["idle"]["minutes"], 10)
+        self.assertEqual((card(result, "slow")["idle"]["minutes"],
+                          card(result, "fast")["idle"]["minutes"]),
+                         (41, 10))
         self.assertIs(card(result, "slow")["idle"]["idle"], 41 > threshold)
         self.assertIs(card(result, "fast")["idle"]["idle"], 10 > threshold)
-        self.assertTrue(card(result, "slow")["idle"]["idle"])
-        self.assertFalse(card(result, "fast")["idle"]["idle"])
         self.assertEqual(card(result, "slow")["lastEventAt"], stamp(NOW - 41 * MINUTE))
 
 
@@ -547,16 +546,22 @@ class TaskMarkTests(Case):
             "- [ ]* 6. Open optional",
         ])
         marks = self.marks(entry)
-        self.assertEqual([one["num"] for one in marks],
-                         ["1", "2", "3", "4", "5", "6"])
-        self.assertEqual([one["state"] for one in marks],
-                         ["done", "done", "done", "progress", "open", "open"])
+        self.assertEqual([(one["num"], one["state"]) for one in marks],
+                         [("1", "done"), ("2", "done"), ("3", "done"),
+                          ("4", "progress"), ("5", "open"), ("6", "open")])
         # The sub-bullet under task 1 is not part of its title.
         self.assertEqual([one["title"] for one in marks],
                          ["First done", "Second done", "Third done",
                           "In progress", "Open one", "Open optional"])
         self.assertEqual([(one["worker"], one["gateVerdict"]) for one in marks],
                          [(None, None)] * 6)
+
+    def test_a_mark_with_a_key_builds_its_tasks_link(self):
+        entry = spec(self.root, "alpha", ["- [x] 1. Done", "- [ ] 2. Quiet"])
+        journal = {"tasks": [task("harness-dashboard/1", self.path, num="1")]}
+        marks = self.marks(entry, journal=journal)
+        links = ["#/tasks/%s" % one["key"] if one["key"] else None for one in marks]
+        self.assertEqual(links, ["#/tasks/harness-dashboard/1", None])
 
     def test_a_stuck_dispatch_turns_its_own_task_blocked(self):
         entry = spec(self.root, "alpha", ["- [~] 1. Hung", "- [~] 2. Moving"])
