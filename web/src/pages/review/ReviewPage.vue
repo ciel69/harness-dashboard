@@ -180,6 +180,17 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+/**
+ * A decision's count as text: a JSON number goes through `int`, so `10154`
+ * prints `10 154`; anything else prints as it came, because an unparseable
+ * record must not be replaced by the dash that would hide it (the error table
+ * in `.opencode/specs/board-number-rule/design.md`).
+ */
+function countCell(value: unknown): string {
+  if (value === null || value === undefined) return DASH;
+  return typeof value === "number" ? int(value) : String(value);
+}
+
 /** The chip class a verdict gets - the legacy `VERDICT_CLASS` map, in full. */
 const VERDICT_CLASS: Record<string, string> = {
   keep: "chip-green",
@@ -364,12 +375,13 @@ const decide = computed<DecideView[]>(() =>
     return {
       id: text(entry.id),
       status: text(entry.status) || DASH,
-      before: entry.before === null || entry.before === undefined ? DASH : String(entry.before),
-      after: entry.after === null || entry.after === undefined ? DASH : String(entry.after),
+      before: countCell(entry.before),
+      after: countCell(entry.after),
       verdict,
       verdictChip: chipClass(verdict),
-      // The legacy check is `=== undefined`: an explicit null stays visible.
-      nAfter: entry.tasks_after === undefined ? DASH : String(entry.tasks_after),
+      // Absent and null both print the formatter's dash: `—` says "no value",
+      // where the legacy `String(null)` printed the word `null`.
+      nAfter: countCell(entry.tasks_after),
       reason: text(entry.reason),
     };
   }),

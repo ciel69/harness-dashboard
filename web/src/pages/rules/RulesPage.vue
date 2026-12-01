@@ -108,7 +108,7 @@ import { computed } from "vue";
 
 import { useAppState } from "@/entities/app-state";
 import { t } from "@/shared/i18n";
-import { DASH, num } from "@/shared/lib";
+import { DASH, int, num } from "@/shared/lib";
 import { BlockError } from "@/shared/ui/empty";
 
 /** A payload block as a record, or `{}` for anything that is not one. */
@@ -126,6 +126,17 @@ function text(value: unknown): string {
 /** A value `t()` can interpolate: a number stays a number, the rest reads as "". */
 function tv(value: unknown): string | number {
   return typeof value === "number" ? value : text(value);
+}
+
+/**
+ * A decision's count as text: a JSON number goes through `int`, so `10154`
+ * prints `10 154`; anything else prints as it came, because an unparseable
+ * record must not be replaced by the dash that would hide it (the error table
+ * in `.opencode/specs/board-number-rule/design.md`).
+ */
+function countCell(value: unknown): string {
+  if (value === null || value === undefined) return DASH;
+  return typeof value === "number" ? int(value) : String(value);
 }
 
 /** The chip class a verdict gets - the legacy `VERDICT_CLASS` map, in full. */
@@ -282,14 +293,8 @@ const rows = computed<RuleRow[]>(() =>
     const decision = decisionFor(id);
     const verdict = ruleVerdict(rule, decision);
     const reverted = verdict === "revert";
-    const before =
-      decision !== null && decision.before !== null && decision.before !== undefined
-        ? String(decision.before)
-        : DASH;
-    const after =
-      decision !== null && decision.after !== null && decision.after !== undefined
-        ? String(decision.after)
-        : DASH;
+    const before = countCell(decision?.before);
+    const after = countCell(decision?.after);
     const ledgerCount = byRuleCounts.value.get(id);
     // Absent is not zero: a block that never arrived, and one whose frame
     // failed, print the dash rather than a count nobody measured.
@@ -311,7 +316,7 @@ const rows = computed<RuleRow[]>(() =>
       after,
       nAfter:
         decision !== null && decision.tasks_after !== undefined
-          ? String(decision.tasks_after)
+          ? countCell(decision.tasks_after)
           : null,
       verdict,
       verdictChip: chipClass(verdict),

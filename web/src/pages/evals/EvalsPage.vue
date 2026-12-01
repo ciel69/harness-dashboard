@@ -430,7 +430,8 @@ const dispatched = computed(() => {
 interface RunColumn {
   id: string;
   at: string;
-  rate: number;
+  /** The rate as the formatter's string: a percentage-like ratio, `num(v, 0)`. */
+  rate: string;
 }
 
 /** One matrix cell: a run's outcome for a task. */
@@ -527,7 +528,9 @@ const matrix = computed(() => {
   const columns: RunColumn[] = runs.map((run) => ({
     id: run.id,
     at: run.at,
-    rate: run.total > 0 ? Math.round((100 * run.pass) / run.total) : 0,
+    // A percent is a fractional measurement, and the builder prints it: the
+    // template interpolates the string, never the raw ratio (`num(v, 0)`).
+    rate: num(run.total > 0 ? (100 * run.pass) / run.total : 0, 0),
   }));
 
   const taskRows: TaskView[] = taskNames.map((name) => ({
