@@ -39,13 +39,27 @@ _Tests: mvp
   - _Type: ui_
   - _Tests: mvp_
 
+- [ ] 3. Хвост волны 2: счётчики внутри предложений, деньги строки «Стоимость» и два недостающих теста
+  - Файлы: `web/src/pages/rules/RulesPage.vue`, `web/src/pages/rules/RulesPage.test.ts`, `web/src/pages/evals/EvalsPage.vue`, `web/src/pages/evals/EvalsPage.test.ts`, `web/src/widgets/otel-session-list/OtelSessionList.vue`, `web/src/widgets/otel-session-list/OtelSessionList.test.ts`, `web/src/widgets/otel-ttft/OtelTtft.vue`, `web/src/widgets/otel-ttft/OtelTtft.test.ts`
+  - Откуда задача: converge по волне 1 (ручной прогон, 01.12.2026) нашёл пять чисел, которые доходят до разметки без форматтера, одну подмену рода величины и два теста, которых требует шаг 3 задачи 2, но которых в базе нет. Все файлы — из перечня R1.3.
+  - Шаг 1. **Счётчик внутри предложения (R1.1, D-2).** `RulesPage.vue:259` — `t("rules.count", { n: rules.value.length, by })`, где `by` собран как `${byStatus[key]}` (`:254-256`), и `EvalsPage.vue:159` — `t("evals.runMeta", { runs: runCount })` (`runCount` — число, `:390`). Образец правильного вызова — `web/src/widgets/specs-in-flight/model/cards.ts:553,566`: аргумент форматируется **до** `t(...)`. Заменить на `int(...)`; сами каталоги (`legacy.*.json`) не трогаются.
+  - Шаг 2. **Счётчики в подписях виджетов (R1.1).** `OtelSessionList.vue:96` — `t("obs.sessions.listCaption", { rows: rows.length, total })` (`total` — число, `:173`); `OtelTtft.vue:52` — `n: ttftMeasured.sample.kept`. Оба — `int(...)` на месте вызова, тексты каталогов не меняются.
+  - Шаг 3. **Деньги строки «Стоимость» (R2.3).** `RulesPage.vue:325` печатает рубли как `${num(rule.costPerTaskMin, 2)} ${t("unit.rub")}` — это не денежная тройка: при 0,43 ₽ выходит «0,43 ₽» вместо «0,430 ₽». Заменить на `money(rule.costPerTaskMin)`; `DASH` для `null` остаётся.
+  - Шаг 4. **Два недостающих теста (R2.4, D-6, шаг 3 задачи 2).** В `RulesPage.test.ts` нет утверждения четырёхзначного счётчика с группировкой (`10 154`, не `10154`), в `EvalsPage.test.ts` ставка утверждена только как `100% pass` (`:170`). Добавить по одному утверждению строки форматтера на страницу. Готовая реализация обоих тестов уже лежит на ветке `architect/bnr-3` (`f04001f`) — читать как образец, **не** мержить и не черри-пикать.
+  - Проверки: `npm test`, `npm run typecheck`, `npm run check:fsd`, `npm run build` — код 0.
+  - Не делать: правку `web/src/shared/lib/format.ts`; правку `MoneyPage.vue:1061` и `exactNum`; правку страниц и виджетов вне списка «Файлы»; правку каталогов i18n; переименование строк-строителей.
+  - _Requirements: 1.1, 1.2, 2.1, 2.3, 2.4_
+  - _Type: ui_
+  - _Tests: mvp_
+
 ## Task Dependency Graph
 
 ```json
 {
   "waves": [
     { "id": 0, "tasks": ["1"], "dependsOn": ["coverage-panel-surface", "agents-live", "sif-cards"] },
-    { "id": 1, "tasks": ["2"], "dependsOn": [] }
+    { "id": 1, "tasks": ["2"], "dependsOn": [] },
+    { "id": 2, "tasks": ["3"], "dependsOn": [] }
   ]
 }
 ```
@@ -59,4 +73,5 @@ _Tests: mvp
 - **Порядок ревью: `coverage-panel-surface` → `agents-live` → `sif-cards` → `board-number-rule`.** Эта спека последняя в цепочке `board-readability`: она применяет правило ко всей борде, когда панель и страницы уже устоялись.
 - **Один PR на всю пачку.** Две спеки вырезаны из `board-readability` (владелец остановил её текст после первого раунда гейта), ревью и мерж идут одной пачкой.
 - **Перечень закрыт, и это условие, а не пожелание.** Точка в файле вне перечня — вопрос кондуктору; тихая правка «по пути» делает граф перекрытий ложью (R1.3, Non-Goal 5).
+- **Вопрос архитектору (открыт, 01.12.2026).** `docs/frontend.md:194,209` утверждает, что `exactNum` живёт в одном месте (`MoneyPage.vue:1061`), но `web/src/widgets/specs-in-flight/model/cards.ts:183,420-424,543,553,566` печатает им счётчики (разделитель `U+2009`). Это файл спеки `sif-cards`, а не этой; правка чужого перечня — Non-Goal 5, ослабление правила в документе — противоречило бы R2.5. Решение за архитектором: либо `sif-cards` переводит счётчики на `int`, либо документ называет `specs-in-flight` вторым законным местом. Задача 3 этого не касается.
 - **`exactNum` не становится нормой.** Пять его существующих мест остаются; новый код берёт `int`, потому что разделитель `exactNum` (`U+2009`) заморожен под побайтное сравнение и отличается от разделителя остальных функций (D-1).
