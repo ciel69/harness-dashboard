@@ -189,15 +189,18 @@ class SessionFactsCacheTests(ReadsTestCase):
         self.assertEqual(reads.read("sessionFacts").data["sessions"][0]["id"], "ses_2")
 
     def test_a_moved_journal_is_read_again(self):
-        """The ingest's write to `harness.db` moves the key on its own.
+        """The ingest's write moves `harness.db-wal`, and that alone moves the key.
 
-        The store does not move here, so an answer other than the first one can
-        only come from the journal being part of the fingerprint - which is what
-        an ingest write changes and nothing else does.
+        The journal runs in WAL mode: an append lands in the `-wal` sibling and
+        leaves the main file alone (`sources/journal._stamp`, which is the pair
+        this key uses). The store does not move here and neither does the main
+        file, so an answer other than the first one can only come from the `-wal`
+        stamp being part of the fingerprint - the exact case a key on `harness.db`
+        alone missed.
         """
         reads = self.reads()
         self.assertEqual(reads.read("sessionFacts").data["sessions"][0]["id"], "ses_1")
-        Path(self.paths["db"]).write_text("the ingest wrote a row", encoding="utf-8")
+        Path(self.paths["db"] + "-wal").write_text("the ingest appended a row", encoding="utf-8")
         self.assertEqual(reads.read("sessionFacts").data["sessions"][0]["id"], "ses_2")
 
     def test_the_block_asks_for_the_thirty_day_window_and_only_it_does(self):

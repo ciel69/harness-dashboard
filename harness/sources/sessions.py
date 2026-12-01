@@ -289,7 +289,8 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
     calls this reader with `window_days=None` to *discover* sessions - a reader
     that answered it from its own table could never learn about a new one. The
     store derivation below stays the fallback, unchanged, whenever the journal
-    is absent or has no `sessions` table.
+    is absent, has no `sessions` table, or holds no row of this runtime (an empty
+    table is "I cannot answer", never an empty page).
 
     The materialised read carries the one warning the store path never needs:
     `journal-stale: <n> min` when the table's newest event is older than

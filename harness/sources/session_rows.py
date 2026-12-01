@@ -187,15 +187,15 @@ def money_totals(costs):
 
 
 def _rows(path):
-    """Every `sessions` row of this runtime; empty when the table holds none.
+    """Every `sessions` row of this runtime, or None: "read the store instead".
 
-    Each inability to read is "read the store instead" (None): no file, no
-    `sessions` table (a version 1 journal), or a table whose shape moved under
-    this reader. An **empty answer is not** an inability: a table that exists and
-    holds no row of this runtime is the ingest's own answer - it wrote nothing
-    for the store this read serves - and the store derivation must not be paid
-    for to second-guess it (a stopped ingest is reported by `stale_warning`, not
-    hidden behind a four-second read).
+    Each inability to read is None: no file, no `sessions` table (a version 1
+    journal), or a table whose shape moved under this reader. **An empty answer
+    is one of them**: a fresh journal, a cleared one and a first ingest that has
+    written nothing all look the same, and the store may still hold every session
+    the page prints - so an empty runtime set is "I cannot answer", never the
+    ingest's answer, and the derivation below runs. A stopped ingest with rows in
+    the table is a different case and stays stated by `stale_warning`.
     """
     if not path:
         return None
@@ -212,7 +212,8 @@ def _rows(path):
         return None
     finally:
         connection.close()
-    return [row for row in rows if row.get("runtime") == FACTS_RUNTIME]
+    rows = [row for row in rows if row.get("runtime") == FACTS_RUNTIME]
+    return rows or None
 
 
 def newest_event(rows):
@@ -255,10 +256,12 @@ def read_served(state_dir=None, now=None, window_days=None, costs=None):
     row-count comparison.
 
     `None` means the journal could not answer and the caller derives from the
-    store (`sessions.read_session_facts`); an empty facts list is a real answer -
-    the table holds no row of this runtime, or every row it holds is outside the
-    window - and the staleness half says which of the two it is when the table
-    stopped being written. `costs` is the money read's own rows, applied exactly
+    store (`sessions.read_session_facts`); that includes a table with no row of
+    this runtime at all, because an empty answer is indistinguishable from an
+    ingest that has written nothing yet and the store may still hold the
+    sessions. A non-empty table whose rows all fall outside the window is a real
+    empty answer, and its staleness half says whether the producer stopped
+    (`journal-stale`). `costs` is the money read's own rows, applied exactly
     as the store path applies them (`priced_only`): only a fact the money read
     carries is priced, and a dispatch it does not carry stays `None`, never zero.
     """

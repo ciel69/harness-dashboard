@@ -15,12 +15,14 @@ get wrong:
    the stored verdict, which is stale by definition;
 3. **the window** - `window_days=None` is all history, a window cuts on the
    start and places a start-less session by its last event;
-4. **the fallback** - no journal and a journal without the `sessions` table
-   answer today's store derivation, unchanged, so the page never goes blank;
+4. **the fallback** - no journal, a journal without the `sessions` table and a
+   table holding no row of this runtime all answer today's store derivation,
+   unchanged, so the page never goes blank;
 5. **the staleness** - a table whose newest event stopped moving answers
    `journal-stale: <n> min` in `warnings` (an empty window over a stopped
-   ingest must not look like an honestly empty one), while a table with no
-   stamp at all stays silent and empty - there is nothing to age.
+   ingest must not look like an honestly empty one), while rows outside the
+   window over a live producer stay silent, and an empty table is a fallback
+   rather than an answer (4).
 
 The bound is the owner's: the read must stay under 1.5 s at thirty days. On the
 measured machine it is 0.05 s, so the fixture below (3 000 rows) is a smoke
@@ -230,10 +232,17 @@ class ContractTests(unittest.TestCase):
         self.assertEqual([row["session_id"] for row in result["sessions"]], ["ses_a"])
 
     def test_only_the_store_runtime_is_served(self):
-        """The page's population is the OpenCode store's; Kiro is another read."""
+        """The page's population is the OpenCode store's; Kiro is another read.
+
+        The journal's only row is Kiro's, so the read serves the store's session
+        instead - the Kiro row never reaches the block as a fact.
+        """
         with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp)
             make_journal(tmp, [fact_row(id="kiro:k-1", runtime="kiro", session_id="k-1")])
-            self.assertEqual(read_facts(tmp, now=NOW, window_days=None), [])
+            result = read_session_facts(store=store, state_dir=tmp, now=NOW,
+                                        window_days=None, materialised=True)
+        self.assertEqual([row["session_id"] for row in result["sessions"]], ["ses_a"])
 
     def test_a_dispatch_fact_is_priced_only_from_the_money_read(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -308,10 +317,10 @@ class WindowTests(unittest.TestCase):
 
 
 class FallbackTests(unittest.TestCase):
-    """4. No journal and no table both answer the store derivation.
+    """4. No journal, no table and no row of this runtime answer the store.
 
-    A table that exists and holds no row of this runtime is not one of them: it
-    is the ingest's own answer (see `StalenessTests`).
+    An empty table is one of them: it cannot be told apart from an ingest that
+    has not written yet, and the store may still hold the sessions.
     """
 
     def facts(self, tmp, store):
@@ -355,7 +364,7 @@ class FallbackTests(unittest.TestCase):
 
 
 class StalenessTests(unittest.TestCase):
-    """5. A stopped ingest is stated; a table with nothing in it is not stale.
+    """5. A stopped ingest is stated; a live producer's window stays silent.
 
     The page prints money: an empty window over a table nobody writes any more
     must not render exactly like an honestly empty window.
@@ -396,16 +405,21 @@ class StalenessTests(unittest.TestCase):
         self.assertEqual(result["sessions"], [])
         self.assertEqual(result["warnings"], ["journal-stale: 64800 min"])
 
-    def test_an_empty_table_is_neither_stale_nor_a_store_read(self):
-        """No stamp to age, and the store is not paid for to second-guess it.
+    def test_an_empty_table_answers_the_stores_rows(self):
+        """A fresh, cleared or first-pass journal is "I cannot answer", not a page.
 
-        The store below holds a session, so a row here would prove a fallback;
-        the answer stays empty and silent - the ingest's own empty answer.
+        The store below holds a session: an empty table must fall back to the
+        derivation rather than print the ingest's empty answer, so a journal that
+        has not been written yet never turns the Agents tab blank while the store
+        holds the sessions it prints.
         """
         with tempfile.TemporaryDirectory() as tmp:
-            make_store(tmp)
-            result = self.facts(tmp, [])
-        self.assertEqual(result, {"sessions": [], "warnings": []})
+            store = make_store(tmp)
+            make_journal(tmp, [])
+            result = read_session_facts(store=store, state_dir=tmp, now=NOW,
+                                        window_days=30, materialised=True)
+        self.assertEqual([row["session_id"] for row in result["sessions"]], ["ses_a"])
+        self.assertEqual(result["warnings"], [])
 
 
 class CostTests(unittest.TestCase):

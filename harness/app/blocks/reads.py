@@ -205,11 +205,15 @@ class Reads:
             # alone would answer the table from before that write; both stamps
             # are here, and the journal's path is part of it because the read
             # opens the file `state_dir` names, not the store's own directory.
+            # The journal is in WAL mode, and an append moves its `-wal` sibling
+            # while leaving the main file alone, so the pair is the journal's own
+            # (`journal._stamp`): a key on `harness.db` alone would stay stale in
+            # exactly the case `sessionFacts` exists to serve.
             state_dir = paths.get("state_dir")
             db = os.path.join(state_dir, DB_FILE) if state_dir else None
             return (file_fingerprint(sessions_source.resolve_store(
                         store=paths.get("store"), state_dir=state_dir)),
-                    (db, file_fingerprint(db) if db else None))
+                    (db, journal_source._stamp(db) if db else None))
         if label == "profiles":
             return profiles_source.fingerprint(self.repo_root, self.kiro_dir)
         if label == "journalSessions":
