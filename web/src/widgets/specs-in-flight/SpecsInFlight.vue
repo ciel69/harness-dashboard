@@ -21,7 +21,9 @@
   Every dot is a task and answers for itself on hover or focus: `#3 — «Название»`,
   its state and (when a run is live) the worker's role and model, the minutes on
   it, the last gate verdict for that task, and a link into the ledger that opens
-  the task already selected (`#/tasks/<key>`, the deep link the page owns). The
+  the task already selected (`#/tasks/<key>?spec=…&repo=…`). The row carries the
+  same filter without a task (`#/tasks?spec=…&repo=…`, `data-sif-ledger`), so the
+  journal arrives already narrowed to the spec the reader came from. The
   tooltip is keyboard-reachable - Enter/Space opens it, arrows walk the dots,
   Escape closes it - and the dot's `aria-label` carries the same sentence, so
   nothing here depends on a pointer.
@@ -52,7 +54,14 @@
 
         <ul class="sif-rows">
           <li v-for="card in rowsOf(group)" :key="card.key" class="sif-row" :data-spec="card.specKey">
-            <p class="sif-row__spec">{{ card.spec }}</p>
+            <div class="sif-row__head">
+              <p class="sif-row__spec">{{ card.spec }}</p>
+              <!-- The spec's own way into the journal: the ledger, filtered to this
+                   spec and this repo. One link per row, plain text, not a `title`. -->
+              <a class="sif-row__ledger" data-sif-ledger :href="card.ledgerHref">
+                {{ t("sif.card.ledger") }}
+              </a>
+            </div>
 
             <!-- Who is on the spec, or why nobody is: the run's own identities and
                  minutes, else the idle sentence. Read, not hunted - both captions
@@ -123,12 +132,9 @@
                       <span class="sif-tip__head">{{ mark.heading }}</span>
                       <span class="sif-tip__line">{{ mark.stateLine }}</span>
                       <span class="sif-tip__line">{{ mark.factsLine }}</span>
-                      <a v-if="mark.href" class="sif-tip__link" :href="mark.href" @click="close">
+                      <a class="sif-tip__link" :href="mark.href" @click="close">
                         {{ t("sif.tip.link") }}
                       </a>
-                      <span v-else class="sif-tip__link sif-tip__link--none" data-sif-nolink>
-                        {{ t("sif.tip.noLink") }}
-                      </span>
                     </span>
                   </span>
                   <!-- No task rows and no counter is no bar: one hollow slot says
@@ -540,15 +546,39 @@ onBeforeUnmount(() => {
   }
 }
 
+/* The name and its way into the journal share the row's first line: name left,
+   link right, so the row gains a destination without gaining a line. */
+.sif-row__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
 /* The name is the row's title: one step above the body face and one weight above
    every other word on the line, so a scan reads names, not numbers. */
 .sif-row__spec {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   color: var(--ink);
   font-size: var(--type-body-size);
   font-weight: 600;
   line-height: var(--type-panel-line);
   overflow-wrap: anywhere;
+}
+
+/* The row's one action: the journal, already filtered to this spec. It sits on
+   the name's line so every row keeps its height, and it is quieter than the name
+   - a way out of the row, not a second title. The global `a` style keeps the
+   hairline underline, which is what marks it as a link without a colour. */
+.sif-row__ledger {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
+  white-space: nowrap;
 }
 
 /* Who is on the spec: one quiet line under the name, read as supporting detail
@@ -825,11 +855,6 @@ onBeforeUnmount(() => {
   margin-top: var(--space-1);
   color: var(--ink);
   text-decoration-color: var(--accent);
-}
-
-.sif-tip__link--none {
-  color: var(--dim);
-  text-decoration: none;
 }
 
 /* ---------- the cap and the closures ---------- */

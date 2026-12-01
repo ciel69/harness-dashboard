@@ -35,7 +35,6 @@
   "sif.tip.headingNoNum": "«{title}»",
   "sif.tip.headingNone": "задача без номера и названия",
   "sif.tip.link": "открыть задачу →",
-  "sif.tip.noLink": "в журнале нет записи об этой задаче",
   "sif.stuck": "зависло {n}, старейший {m} мин",
   "sif.bar.label": "задачи: готово {done} из {total}, в работе {active}, заблокировано {blocked}, не начато {open}",
   "sif.bar.unknown": "задачи: число задач не записано",

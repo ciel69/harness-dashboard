@@ -9,7 +9,8 @@
 //   * one dot per task, filled by its own state, with the four lifecycle
 //     markers above the bar and the figures beside it;
 //   * the tooltip: `#3 — «Название»`, the state and the worker, the minutes and
-//     the gate verdict, and the link into the ledger (key encoded);
+//     the gate verdict, and the link into the ledger (key encoded, filter kept);
+//   * the row's own link into the journal, filtered to the spec;
 //   * the tooltip on focus, Escape closing it, arrows walking the dots, and the
 //     dot's `aria-label` carrying the same sentence;
 //   * the three states of the block: waiting, failed, arrived-but-empty.
@@ -375,10 +376,13 @@ describe("the tooltip: the task, its run, its gate and its link", () => {
     expect(tip.text()).toContain("Название задачи");
     expect(tip.text()).toContain("backend · deepseek-v4.1-flash");
 
-    // The link into the ledger: the page's own deep link, the key encoded.
+    // The link into the ledger: the page's own deep link, the key encoded, and
+    // the filter the card brought - the journal opens narrowed to this spec.
     const link = tip.find("a");
     expect(link.exists()).toBe(true);
-    expect(link.attributes("href")).toBe(`#/tasks/${encodeURIComponent("harness-dashboard/3")}`);
+    expect(link.attributes("href")).toBe(
+      `#/tasks/${encodeURIComponent("harness-dashboard/3")}?spec=sif-cards&repo=harness-dashboard`,
+    );
     // The dot describes the tooltip it opened.
     expect(wrapper.find('[data-mark="3"]').attributes("aria-describedby")).toBe(tip.attributes("id"));
   });
@@ -404,13 +408,20 @@ describe("the tooltip: the task, its run, its gate and its link", () => {
     expect(wrapper.find('[role="tooltip"]').exists()).toBe(false);
   });
 
-  it("says so when a task has no journal row to open", async () => {
+  it("offers the filtered journal from the row and from a task the journal does not know", async () => {
     const { wrapper } = await mountPage({ cards: [card({ tasks: [task({ key: null })] })], closedLast24h: [] });
 
+    // The row's own way in: the card's address, the filter already in it.
+    const ledger = wrapper.find("[data-sif-ledger]");
+    expect(ledger.exists()).toBe(true);
+    expect(ledger.attributes("href")).toBe("#/tasks?spec=sif-cards&repo=harness-dashboard");
+    expect(ledger.attributes("href")).toContain("?spec=");
+
+    // A dot with no journal row is still a link - to the same filtered address.
     await wrapper.find(".sif-dot-wrap").trigger("mouseenter");
     const tip = wrapper.find('[role="tooltip"]');
-    expect(tip.find("a").exists()).toBe(false);
-    expect(tip.find("[data-sif-nolink]").exists()).toBe(true);
+    expect(tip.find("a").attributes("href")).toBe("#/tasks?spec=sif-cards&repo=harness-dashboard");
+    expect(tip.find("[data-sif-nolink]").exists()).toBe(false);
   });
 });
 

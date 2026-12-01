@@ -11,6 +11,8 @@
 //   * the column set is the legacy one: six columns compact, twenty-three
 //     full, and the density switch moves between them;
 //   * a filter that matches nothing leaves one empty-state row;
+//   * a filter that arrives in the address (`?spec=…&repo=…`) narrows the table
+//     once, at mount, and survives picking a task;
 //   * a header click sorts, missing values last;
 //   * a row click selects, the URL carries the key, Escape closes - and the
 //     deep link `#/tasks/<key>` opens the panel cold;
@@ -420,6 +422,64 @@ describe("the ledger table on the golden board", () => {
     const line = wrapper.find(".block-error");
     expect(line.attributes("data-block-error")).toBe("collector_failed");
     expect(line.text()).toBe("The ledger did not answer: collector_failed");
+  });
+});
+
+describe("the filter the link brings", () => {
+  it("opens the ledger already narrowed to the spec and repo in the address", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks?spec=sif-cards&repo=harness-dashboard", twoReposLedger());
+
+    // Two of the six rows are `sif-cards` of `harness-dashboard`; the same spec
+    // of the other repo and the other spec are filtered out by the one predicate.
+    expect(wrapper.findAll("tbody tr")).toHaveLength(2);
+    const texts = wrapper.findAll("tbody tr").map((row) => row.text());
+    expect(texts[0]).toContain("2.3");
+    expect(texts[1]).toContain("2.1");
+    expect(wrapper.find(".head-right .muted").text()).toBe("2 of 6 rows · 0 with a violation");
+    // The link's filter is the panel's own state: the chip counts both parts.
+    expect(wrapper.find(".filters-toggle .chip").text()).toBe("2");
+
+    await openFilters(wrapper);
+    expect((wrapper.find("#f-spec").element as HTMLSelectElement).value).toBe("sif-cards");
+    expect((wrapper.find("#f-repo").element as HTMLSelectElement).value).toBe("harness-dashboard");
+  });
+
+  it("leaves an empty table and a filled control for a value the ledger does not hold", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks?spec=no-such-spec&repo=demo-showcase", twoReposLedger());
+
+    expect(wrapper.findAll("tbody tr")).toHaveLength(1);
+    expect(wrapper.find(".empty-cell").text()).toBe("No task matches these filters.");
+    expect(wrapper.find(".head-right .muted").text()).toBe("0 of 6 rows · 0 with a violation");
+
+    // The address's value stays in its own control, so the reader sees what is
+    // filtering and the reset is the only way out that is not the address bar.
+    await openFilters(wrapper);
+    expect((wrapper.find("#f-spec").element as HTMLSelectElement).value).toBe("no-such-spec");
+  });
+
+  it("keeps the filter when a task is picked, and when the panel is closed again", async () => {
+    noGrafana();
+    const { wrapper, router } = await mountPage(
+      "/tasks?spec=sif-cards&repo=harness-dashboard",
+      twoReposLedger(),
+    );
+
+    await wrapper.findAll("tbody tr")[0].trigger("click");
+    await flushPromises();
+    await nextTick();
+    expect(router.currentRoute.value.params["key"]).toContain("2.3");
+    expect(router.currentRoute.value.query["spec"]).toBe("sif-cards");
+    expect(router.currentRoute.value.query["repo"]).toBe("harness-dashboard");
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    await nextTick();
+    expect(router.currentRoute.value.params).not.toHaveProperty("key");
+    expect(router.currentRoute.value.query["spec"]).toBe("sif-cards");
+    // The table is still the filtered one: the filter outlived the selection.
+    expect(wrapper.findAll("tbody tr")).toHaveLength(2);
   });
 });
 
