@@ -104,7 +104,8 @@ stop    # закрывает процесс по pid из state/litellm.pid
 status  # {"port":4000,"pid":<pid>,"healthy":true|false,"config":"<путь>"}, код 1 если не healthy
 ```
 
-- Ключи полос (`LITELLM_DEEP_KEY`, `LITELLM_FLASH_KEY`, `LITELLM_BOTS_KEY`) загружаются в окружение процесса из `~/.config/opencode/secrets/litellm-<lane>.key` **до** старта, поэтому конфиг читает их как `os.environ/...` и не содержит секретов.
+- Ключи **провайдеров** (`LITELLM_DEEP_KEY`, `LITELLM_FLASH_KEY`, `LITELLM_BOTS_KEY`) загружаются в окружение процесса из файлов провайдера — `~/.config/opencode/secrets/plusvibe.key` и `secrets/deepseek.key` — **до** старта, поэтому конфиг читает их как `os.environ/...` и не содержит секретов.
+- Виртуальные ключи полос (`secrets/litellm-<lane>.key`) — это ключи **клиента**: их читает `opencode.jsonc` (`{file:...}`), в окружение прокси они не попадают. Подмена одного другим отправляет виртуальный ключ в апстрим и роняет каждый платный вызов (замерено 01.12.2026; Requirement 5.4, задача 8).
 - `state/litellm.log` пишет только этот скрипт: LiteLLM свой файл не создаёт, а критерий 1 измеряется именно по нему.
 - `healthy` проверяется запросом `GET http://127.0.0.1:4000/health/liveliness` (код 200), без обращения к модели.
 

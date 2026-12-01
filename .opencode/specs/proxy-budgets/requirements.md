@@ -43,6 +43,14 @@ Scope: `proxy-budgets` — перенос проверки денежных ли
 - **Кто держит прокси живым и пишет `state/litellm.log`?** — Скрипт `litellm-run.ps1` (`start`/`stop`/`status`), LiteLLM лог сам не создаёт. → новый Requirement 5; задача 6.
 - **Лог `-DryRun` идёт в живой журнал?** — Нет: в `-LogPath`, если задан, иначе не пишется. → Requirement 7.2.
 
+### Решения фикс-раунда 3 (01.12.2026)
+
+Первый живой прогон маршрута (задача 6) упал на реальном вызове при `healthy:true` прокси, поэтому раунд открыт не гейтом, а замером. Ниже — вопрос, факт и что он изменил.
+
+- **Почему платный вызов не прошёл, хотя прокси поднят?** — Два разных секрета жили под одним именем: `litellm-run.ps1` клал в `LITELLM_DEEP_KEY`/`LITELLM_FLASH_KEY`/`LITELLM_BOTS_KEY` **виртуальный** ключ полосы из `secrets/litellm-<lane>.key`, а конфиг прокси читает эти переменные как ключ **провайдера** для апстрима (`litellm.config.yaml:54,66,78,90`, долг записан там же `:39-47`, `design.md:71`). Виртуальный ключ, ушедший в PlusVibe, — отказ провайдера `Отсутствует или неверный API-ключ`, LiteLLM заворачивает его в `AuthenticationError`. → Requirement 5.4 переписан: провайдерские ключи — из `plusvibe.key` и `deepseek.key`, виртуальные — только клиенту; `design.md` исправлен там же; задача 8.
+- **Кто выдаёт виртуальные ключи полос и как не плодить дубли?** — `scripts/litellm-budget-sync.py --reissue-keys`: `key_alias = lane-<budget_id>`, `budget_id` и `models` полосы, запись в `secrets/litellm-<lane>.key`, чтение назад через `/key/info`; второй прогон печатает `kept` и ничего не создаёт. Машинерия в коде уже есть (`:307-341`, `:449-489`), но ни разу не была прогнана на живом прокси и не проверяла подлинность выданных ключей. → Requirement 4.1; задача 8.
+- **В каком порядке включать маршрут и выдавать ключи?** — Ключи первыми, маршрут последним: активация `opencode.jsonc` (работа задачи 6) применяется только после того, как все три ключа прошли живой вызов и проверку привязки к бюджету. Обратный порядок замерен 01.12.2026 и положил все платные линии. → Приёмочный критерий задачи 8; Requirement 4.1, 5.4.
+
 ## Критерии приёмки (из наработки владельца, дословно)
 
 1. Запрос сверх бюджета полосы возвращает 429, в журнале прокси есть строка с превышением.
@@ -55,7 +63,7 @@ Scope: `proxy-budgets` — перенос проверки денежных ли
 
 | # | Наблюдаемое (что именно смотрим) | Владелец |
 |---|---|---|
-| 1 | HTTP-статус `429` на пробном запросе в полосу + строка в журнале прокси `~/.config/opencode/state/litellm.log` с `BudgetExceededError`, именем полосы, моделью, `spend` и `max_budget` | задача 1 |
+| 1 | HTTP-статус `429` на пробном запросе в полосу + строка в журнале прокси `~/.config/opencode/state/litellm.log` с `BudgetExceededError`, именем полосы, моделью, `spend` и `max_budget` | задачи 1, 8 |
 | 2 | строка `events` с `kind = "killed"`, `task_key`, `payload.reason`, `payload.threshold`, `payload.dispatch` **и** `dispatches.status = "timeout"` для того же `id` **и** тот же `status` в `orca-orch.json` | задача 4 |
 | 3 | сумма трат полос за день из журнала прокси ≤ 300 ₽ плюс не более одной цены запроса на полосу (перебор ограничен одним запросом в полёте); вторая линия — `plusvibe-daily-cap` по счётчику провайдера | задачи 1, 3 |
 | 4 | строка `events` с `kind = "fx-refresh"` и полями `date`, `rate`, `effectiveRate`, плюс изменившиеся `input_cost_per_token` и `max_budget` в конфиге прокси. `mtime` — вспомогательный признак, доказательством не является: ЦБ не публикует курс в выходные | задачи 3, 4 |
@@ -157,7 +165,7 @@ Scope: `proxy-budgets` — перенос проверки денежных ли
 1. THE прокси SHALL быть установлен и запущен как локальный сервис на `http://127.0.0.1:4000`: запуск и остановка — скриптом `C:\Users\alex4\.config\opencode\scripts\litellm-run.ps1` (`start`, `stop`, `status`), рабочая копия — `.opencode/specs/proxy-budgets/producer-litellm-run.ps1`.
 2. WHEN `litellm-run.ps1 start` вызван THEN SHALL работать `litellm --config <litellm.config.yaml> --port 4000`, stdout и stderr перенаправляться в `~/.config/opencode/state/litellm.log`, а `status` печатать `{"port":4000,"pid":<pid>,"healthy":true|false,"config":<путь>}`.
 3. WHEN прокси не поднят THEN причину SHALL быть видно в `state/litellm.log`; LiteLLM сам этот файл не создаёт, поэтому его пишет `litellm-run.ps1` и только он.
-4. THE ключ полосы SHALL жить в файле, а не в переменной окружения процесса: `api_key` конфига прокси SHALL читать `os.environ/LITELLM_DEEP_KEY`, `LITELLM_FLASH_KEY`, `LITELLM_BOTS_KEY`, а `litellm-run.ps1` SHALL загружать их из `~/.config/opencode/secrets/litellm-<lane>.key` до старта процесса.
+4. THE ключ **провайдера** SHALL жить в файле, а не в переменной окружения процесса: `api_key` конфига прокси SHALL читать `os.environ/LITELLM_DEEP_KEY`, `LITELLM_FLASH_KEY`, `LITELLM_BOTS_KEY`, а `litellm-run.ps1` SHALL загружать их из файлов провайдера — `~/.config/opencode/secrets/plusvibe.key` для `pv-deep` и `pv-flash`, `~/.config/opencode/secrets/deepseek.key` для `bots` (снят из хранилища `opencode auth`, запись `deepseek.key`). Виртуальные ключи полос (`~/.config/opencode/secrets/litellm-<lane>.key`) SHALL читать только клиент (`opencode.jsonc`, `{file:...}`) и НЕ SHALL попадать в окружение прокси: подмена одного другим отправляет виртуальный ключ в апстрим, PlusVibe отвечает отказом, и встаёт **каждый** платный вызов — измерено 01.12.2026, исправляет задача 8.
 5. WHEN прокси упал THEN `litellm-run.ps1 status` SHALL отвечать `healthy:false` и кодом 1, чтобы сторож и тест могли отличить «лежит» от «нет процесса».
 
 ### Requirement 6: Сторож зависших диспатчей
