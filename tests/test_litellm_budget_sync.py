@@ -11,6 +11,12 @@ fake of the five proxy endpoints (no socket, no LiteLLM, no network) and pin:
 * the first run creates the three lanes and the second writes nothing at all -
   including `budget_reset_at`, which LiteLLM recomputes on any update that carries
   `budget_duration`, so a sync that sent it every run would move the window forever;
+* the daily drift the sync actually runs on - `fx-config.py` rewrote a lane's
+  `max_budget` while `budget_duration` stayed the same - updates that lane with
+  `max_budget` alone and never sends `budget_duration`, which would move the window;
+* the script's own `__main__` handler, not just `main()`: a store that refuses the
+  connection, answers 5xx or answers something that is not JSON exits 1 with a `FAIL`
+  line and never prints `ok:` - the money path's silent-success guard;
 * a store the script cannot make match the file exits 1 and names the lane - the
   read-back is the acceptance, not the 200 of the write;
 * a budget without a period is refused before the first HTTP call;
@@ -27,6 +33,8 @@ import hashlib
 import importlib.util
 import io
 import json
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -167,6 +175,36 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
+class _CannedHandler(BaseHTTPRequestHandler):
+    """One fixed answer for every request, however broken the real store would be.
+
+    `_Handler` always answers valid JSON from `FakeStore`, so it cannot express a
+    store that is down, 5xx or speaks something other than JSON - exactly the three
+    ways the script must refuse rather than print `ok:`. The answer lives on the
+    server (`server.reply`) so a test can pick it after the socket is bound.
+    """
+
+    def do_GET(self):  # noqa: N802 - http.server's names
+        self._answer()
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        self._answer()
+
+    def _answer(self):
+        status, raw, content_type = self.server.reply
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *args):  # a test server is silent
+        pass
+
+
 class BudgetSyncTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -195,6 +233,40 @@ class BudgetSyncTests(unittest.TestCase):
             code = sync.main(argv)
         return code, out.getvalue(), err.getvalue()
 
+    def run_entry_point(self, base_url):
+        """The script as an operator runs it: a fresh interpreter, its own exit code.
+
+        Every other test calls `sync.main`; nothing reaches the `except (ProxyError,
+        OSError)` handler under `__main__`, which is the last thing standing between a
+        broken store and a green run.
+        """
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--config", str(self.config),
+             "--base-url", base_url, "--secrets", str(self.secrets),
+             "--master-key", "sk-master"],
+            capture_output=True, text=True, timeout=120,
+        )
+
+    @staticmethod
+    def closed_port_url():
+        """A loopback port nothing listens on: the store is down."""
+        probe = socket.socket()
+        try:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        finally:
+            probe.close()
+        return "http://127.0.0.1:%d" % port
+
+    def canned_store(self, status, raw, content_type="application/json"):
+        """A server that answers every request with the same canned answer."""
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _CannedHandler)
+        server.reply = (status, raw, content_type)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d" % server.server_address[1]
+
     def test_second_run_writes_nothing_and_keeps_the_reset_window(self):
         """Three lanes created, then a no-op: same values, same budget_reset_at."""
         code, out, err = self.run_sync()
@@ -213,6 +285,59 @@ class BudgetSyncTests(unittest.TestCase):
         later = self.store.requests[first:]
         self.assertEqual([p for _m, p, _b in later], ["/budget/info"] * 6)
         self.assertIn("0 writes", out)
+
+    def test_max_budget_drift_updates_only_max_budget_and_keeps_the_reset_window(self):
+        """The daily run: `fx-config.py` recomputed the file, `budget_duration` matches.
+
+        An update that also carried `budget_duration` would move `budget_reset_at`
+        forward on every sync - the window would never roll over, and the lane would
+        starve while the suite stayed green.
+        """
+        expected = {"pv-deep": 1.456855, "pv-flash": 2.185283, "bots": 0.242809}
+        for lane, stale in (("pv-deep", 9.99), ("pv-flash", 8.88), ("bots", 7.77)):
+            self.store.budgets[lane] = {
+                "budget_id": lane, "max_budget": stale,
+                "budget_duration": "1d", "budget_reset_at": RESET_AT,
+            }
+
+        code, out, err = self.run_sync()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("updated max_budget", out)
+
+        updates = [body for _m, path, body in self.store.requests if path == "/budget/update"]
+        self.assertEqual(len(updates), 3)
+        for body in updates:
+            self.assertEqual(sorted(body), ["budget_id", "max_budget"])
+        self.assertNotIn("/budget/new", [path for _m, path, _b in self.store.requests])
+
+        for lane, value in expected.items():
+            self.assertEqual(self.store.budgets[lane]["max_budget"], value)
+            self.assertEqual(self.store.budgets[lane]["budget_duration"], "1d")
+            self.assertEqual(self.store.budgets[lane]["budget_reset_at"], RESET_AT)
+
+    def test_unreachable_store_exits_one_without_a_success_line(self):
+        """A closed port: the `__main__` ProxyError/OSError branch, not a traceback."""
+        result = self.run_entry_point(self.closed_port_url())
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("ok:", result.stdout)
+        self.assertIn("FAIL", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_store_answering_5xx_exits_one_without_a_success_line(self):
+        """A store that answers HTTP 503 is down, not an accepted write."""
+        result = self.run_entry_point(self.canned_store(503, b'{"error": "the store is down"}'))
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("ok:", result.stdout)
+        self.assertIn("503", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_store_answering_non_json_exits_one_without_a_success_line(self):
+        """An HTML/proxy error page is not an answer the sync can read as a row."""
+        result = self.run_entry_point(self.canned_store(200, b"<html>not json</html>", "text/html"))
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("ok:", result.stdout)
+        self.assertIn("not JSON", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_readback_disagreement_exits_one_and_names_the_lane(self):
         """A store that accepts a write but keeps another value is a failure."""
@@ -344,6 +469,31 @@ class BudgetSyncTests(unittest.TestCase):
             )
         )
         self.assertEqual(logger.lines, [])
+
+    def test_refusal_line_with_no_cost_reads_none_not_zero(self):
+        """An exception that carries no `current_cost` must not print a fake `0`."""
+        module, logger, error_class = load_refusal_module()
+
+        class NoCost(error_class):
+            def __init__(self):
+                Exception.__init__(self, "budget")
+                self.max_budget = 1e-06
+                self.status_code = 429
+
+        import asyncio
+
+        asyncio.run(
+            module.proxy_handler_instance.async_post_call_failure_hook(
+                {"model": "deepseek-v4.1-flash-1017"},
+                NoCost(),
+                types.SimpleNamespace(budget_id="pv-flash", key_alias="lane-pv-flash"),
+            )
+        )
+        self.assertEqual(
+            logger.lines,
+            ["PB budget refusal lane=pv-flash model=deepseek-v4.1-flash-1017 "
+             "spend=None max_budget=1e-06 status=429"],
+        )
 
 
 def load_refusal_module():
