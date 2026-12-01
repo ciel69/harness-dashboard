@@ -123,11 +123,6 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-/** A value `t()` can interpolate: a number stays a number, the rest reads as "". */
-function tv(value: unknown): string | number {
-  return typeof value === "number" ? value : text(value);
-}
-
 /**
  * A decision's count as text: a JSON number goes through `int`, so `10154`
  * prints `10 154`; anything else prints as it came, because an unparseable
@@ -306,7 +301,11 @@ const rows = computed<RuleRow[]>(() =>
       ledgerError.value !== null || ledgerCount === undefined
         ? DASH
         : ledgerCount.computable
-          ? t("rules.inLedger", { n: tv(ledgerCount.count) })
+          // The count goes through `countCell`, the page's formatter for a
+          // decision count: `10 154` grouped, never a raw number in a sentence
+          // (`t()` only runs `String()` on it). `tv` handed the number through
+          // untouched, which is how the ledger cell printed `10154`.
+          ? t("rules.inLedger", { n: countCell(ledgerCount.count) })
           : t("rules.fromLedgerNa");
     return {
       id,

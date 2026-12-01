@@ -321,3 +321,35 @@ describe("the section frame and its failure codes", () => {
     expect(wrapper.text()).not.toContain("in ledger");
   });
 });
+
+describe("the ledger count inside a sentence groups through the shared formatter", () => {
+  /** `summary.violations.byRule`, cut down to the three registered rules. */
+  function violationsWith(counts: Record<string, number>): Board {
+    return {
+      summary: {
+        violations: {
+          byRule: Object.entries(counts).map(([id, count]) => ({
+            id,
+            count,
+            computable: true,
+            metric: `violations:${id}`,
+          })),
+        },
+      },
+    };
+  }
+
+  it("prints a five-digit count as `10 154`, never `10154`", () => {
+    const wrapper = mountRules([
+      frame("rules.list", RULES),
+      frame("overview.violations", violationsWith({ "work-limit": 10154, "first-gate": 0, "no-continue": 1 })),
+    ]);
+
+    // `t()` only runs `String()` on a placeholder, so the count has to arrive as
+    // the formatter's string: the sentence reads `10 154 in ledger`.
+    expect(wrapper.find('[data-rule="work-limit"] .metric-cell').text()).toContain("10\u00a0154 in ledger");
+    // A measured zero is still a zero, not the dash that would claim no answer.
+    expect(wrapper.find('[data-rule="first-gate"] .metric-cell').text()).toContain("0 in ledger");
+    expect(wrapper.find('[data-rule="no-continue"] .metric-cell').text()).toContain("1 in ledger");
+  });
+});

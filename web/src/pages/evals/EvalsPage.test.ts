@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { requestJson, subscribeJobs } from "@/shared/api";
@@ -164,6 +165,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -708,5 +710,57 @@ describe("the spaces count groups through the shared formatter", () => {
       sources: {},
     } as unknown as Board);
     expect(wrapper.find('[data-panel="evals-spaces"] .panel-head .muted').text()).toBe("1\u00a0234");
+  });
+});
+
+describe("the counters a sentence carries group through the shared formatter", () => {
+  it("prints a thousand regressions as `1 234 regression(s)` in the meta line", () => {
+    // One regression per task: a pass in the first run, a fail in the second.
+    const evals = Array.from({ length: 1234 }, (_, index) => [
+      {
+        run: "run_pass",
+        task: `task-${index}`,
+        result: "pass",
+        minutes: 1,
+        credits: null,
+        atParsed: "2026-11-01T10:00:00+00:00",
+      },
+      {
+        run: "run_fail",
+        task: `task-${index}`,
+        result: "fail",
+        minutes: 2,
+        credits: null,
+        atParsed: "2026-11-02T10:00:00+00:00",
+      },
+    ]).flat();
+
+    const wrapper = mountEvals({ evals, orcaSpaces: [], evalTasks: [], allowRun: false });
+    expect(wrapper.text()).toContain("1\u00a0234 regression(s)");
+  });
+
+  it("prints the seconds of a run in flight and of its outcome grouped", async () => {
+    // Only the clock and the page's own ticker are faked: `flushPromises` still
+    // needs a real `setImmediate`, and the feature's poll deadline stays real.
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-11-20T12:00:00Z"));
+    posted.mockResolvedValueOnce({ jobId: "job-slow" });
+    const wrapper = mountEvals({ evals: [], orcaSpaces: [], evalTasks: ["1.1"], allowRun: true });
+
+    await wrapper.find(".run-main").trigger("click");
+    await wrapper.find(".run-main").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".run-progress").text()).toBe("running\u2026");
+
+    // 1 234 s on the clock: the progress line is a sentence too, and its number
+    // goes through the formatter before the template interpolates it.
+    vi.advanceTimersByTime(1234000);
+    await nextTick();
+    expect(wrapper.find(".run-progress").text()).toBe("running\u2026 1\u00a0234 s");
+
+    feed({ id: "job-slow", state: "finished", exitCode: 0, ok: true, output_tail: "ok" });
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find(".run-result").text()).toContain("finished in 1\u00a0234 s");
   });
 });

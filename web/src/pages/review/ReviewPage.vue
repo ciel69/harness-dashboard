@@ -55,7 +55,7 @@
       <section class="panel">
         <header class="panel-head">
           <h2>{{ latestTitle }}</h2>
-          <span v-if="reviewAgeDays !== null" class="review-age mono" data-review-age>{{ t("review.age", { days: reviewAgeDays }) }}</span>
+          <span v-if="reviewAgeDays !== null" class="review-age mono" data-review-age>{{ t("review.age", { days: int(reviewAgeDays) }) }}</span>
           <span class="muted mono">{{ fileLine }}</span>
         </header>
         <BlockError v-if="reviewsError !== null" :code="reviewsError" />
@@ -425,8 +425,8 @@ function derivedActions(): string[] {
   const legacy = statusCount("legacy");
   const proposed = statusCount("proposed");
   const active = statusCount("active");
-  if (legacy > 0) actions.push(t("action.legacy", { n: legacy }));
-  if (proposed > 0) actions.push(t("action.proposed", { n: proposed }));
+  if (legacy > 0) actions.push(t("action.legacy", { n: int(legacy) }));
+  if (proposed > 0) actions.push(t("action.proposed", { n: int(proposed) }));
   if (active === 0) actions.push(t("action.noActive"));
   // Absent is not zero: `noEvals` claims a baseline is missing only when the
   // summary actually says no run is recorded.
@@ -469,7 +469,7 @@ const actionsSource = computed(() =>
 /** The caption under the actions when older files sit beside the newest. */
 const moreFiles = computed(() => {
   if (review.value === null || reviews.value.length <= 1) return "";
-  return t("review.moreFiles", { n: reviews.value.length, date: text(review.value.date) });
+  return t("review.moreFiles", { n: int(reviews.value.length), date: text(review.value.date) });
 });
 
 /**

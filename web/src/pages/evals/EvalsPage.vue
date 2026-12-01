@@ -576,7 +576,7 @@ const metaLine = computed(() => {
   // The legacy empty branch replaced the whole meta line with one word.
   if (view.rowsCount === 0) return { head: t("evals.noRuns"), reg: "", hasReg: false };
   const hasReg = view.regressions.length > 0;
-  const reg = hasReg ? t("evals.regressions", { n: view.regressions.length }) : t("evals.noRegressions");
+  const reg = hasReg ? t("evals.regressions", { n: int(view.regressions.length) }) : t("evals.noRegressions");
   // The legacy sentence keeps its own separators; the word itself is the span
   // so a regression can be red without a second sentence to keep in step.
   const head = t("evals.meta", {
@@ -695,7 +695,7 @@ function spaceNoteFor(mode: string, task: string): string {
 /** The line under the button while the run is in flight: "running… N s". */
 const progressLine = computed(() =>
   elapsed.value > 0
-    ? `${t("evals.runRunning")} ${elapsed.value} ${t("evals.runSeconds")}`
+    ? `${t("evals.runRunning")} ${int(elapsed.value)} ${t("evals.runSeconds")}`
     : t("evals.runRunning"),
 );
 
@@ -704,7 +704,7 @@ const resultText = computed(() => {
   if (error.value !== null) return t("evals.runFailed", { msg: error.value });
   const outcome = result.value;
   if (outcome === null) return "";
-  const parts = [t("evals.runOutcome", { sec: settledSeconds.value, code: outcome.code ?? DASH })];
+  const parts = [t("evals.runOutcome", { sec: int(settledSeconds.value), code: outcome.code ?? DASH })];
   // `run` and `check` are the modes whose argv writes evals.jsonl; a close
   // moves the Orca record, and the legacy "row was appended" line would be a
   // claim the close never made.
