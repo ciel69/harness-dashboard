@@ -577,7 +577,7 @@ export function toTrendOption(
       cells.push([texts.detailMerged, DASH]);
     } else if (fact !== null) {
       const share = (part: number | null, whole: number | null): string =>
-        whole && whole > 0 ? `${Math.round((100 * (part ?? 0)) / whole)}%` : DASH;
+        whole && whole > 0 ? `${num((100 * (part ?? 0)) / whole, 0)}%` : DASH;
       const work =
         fact.workCount !== null && fact.workCount >= 5 && fact.workSum !== null
           ? texts.factorTimeValue(num(fact.workSum / fact.workCount, 0))
@@ -660,7 +660,7 @@ export function toTrendOption(
       min: lo,
       max: hi,
       splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
-      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => `${Math.round(value)}%` },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => `${num(value, 0)}%` },
     },
     series,
   };

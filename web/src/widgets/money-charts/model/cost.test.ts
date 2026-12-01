@@ -280,3 +280,16 @@ describe("buildCostChart", () => {
     ]);
   });
 });
+
+describe("the money axes of the cost chart", () => {
+  it("prints the value axis through the money formatter, grouped with a comma", () => {
+    const { option } = buildCostChart({ ...pricedWindow(), names: NAMES });
+    const axes = (option as unknown as {
+      yAxis: Array<{ axisLabel: { formatter: (value: number) => string } }>;
+    }).yAxis;
+    expect(axes.length).toBeGreaterThan(0);
+    // The money trio's digit half: U+00A0 between thousands, a comma before the
+    // decimals, never a raw `1234.56`.
+    expect(axes[0].axisLabel.formatter(1234.56)).toBe("1\u00a0234,56");
+  });
+});

@@ -283,3 +283,32 @@ describe("toActivityOption", () => {
     expect(calendar.top).toBe(78);
   });
 });
+
+describe("the tooltip counts", () => {
+  it("prints each count through the shared formatter, grouped with U+00A0", () => {
+    const block = {
+      year: {
+        from: "2026-11-01",
+        to: "2026-11-01",
+        days: [
+          {
+            date: "2026-11-01",
+            actions: 1,
+            spendRub: null,
+            measured: false,
+            dispatches: 1234,
+            merged: 1235,
+            sessions: 1236,
+            topRepos: [],
+          },
+        ],
+      },
+    };
+    const option = toActivityOption(block, null, "actions", TEXTS, "en")!;
+    const formatter = (option.tooltip as { formatter: (params: unknown) => string }).formatter;
+    const tip = formatter({ data: cellsOf(option)[0] }) as string;
+    expect(tip).toContain("1\u00a0234");
+    expect(tip).toContain("1\u00a0235");
+    expect(tip).toContain("1\u00a0236");
+  });
+});

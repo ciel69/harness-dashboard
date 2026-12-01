@@ -149,7 +149,7 @@
             @click="open = !open"
           >
             {{ t('tasks.filters') }}
-            <Chip v-if="activeCount > 0" status="neutral">{{ activeCount }}</Chip>
+            <Chip v-if="activeCount > 0" status="neutral">{{ int(activeCount) }}</Chip>
           </button>
           <button
             v-if="hasFilters"
@@ -601,18 +601,18 @@ const violatingCount = computed(() => sortedRows.value.filter((row) => kindsOf(r
 /** The count line as text: the sentence itself, no markup. */
 const countPlain = computed(() =>
   t("tasks.count", {
-    shown: sortedRows.value.length,
-    total: rows.value.length,
-    violating: violatingCount.value,
+    shown: int(sortedRows.value.length),
+    total: int(rows.value.length),
+    violating: int(violatingCount.value),
   }),
 );
 
 /** The count line with both figures in the mono face, for the wide header. */
 const countText = computed(() =>
   t("tasks.count", {
-    shown: `<span class="mono">${sortedRows.value.length}</span>`,
-    total: rows.value.length,
-    violating: `<span class="mono">${violatingCount.value}</span>`,
+    shown: `<span class="mono">${int(sortedRows.value.length)}</span>`,
+    total: int(rows.value.length),
+    violating: `<span class="mono">${int(violatingCount.value)}</span>`,
   }),
 );
 

@@ -24,7 +24,7 @@
 // and recomputing the stack just to count it would be a second copy of this
 // file's arithmetic.
 
-import { DASH } from "@/shared/lib";
+import { DASH, moneyCell } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 import { BAR_TOP_RADIUS, chartMotion, DOT, INK, RAMP, TOOLTIP_CSS } from "@/shared/ui/chart";
 
@@ -299,14 +299,14 @@ export function buildCostChart(inputs: CostChartInputs, reducedMotion = false): 
     {
       type: "value",
       splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
-      axisLabel: { color: INK.axisLabel },
+      axisLabel: { color: INK.axisLabel, formatter: (value: number) => moneyCell(value) },
     },
   ];
   if (showLine) {
     yAxes.push({
       type: "value",
       splitLine: { show: false },
-      axisLabel: { color: INK.axisLabel },
+      axisLabel: { color: INK.axisLabel, formatter: (value: number) => moneyCell(value) },
     });
   }
 

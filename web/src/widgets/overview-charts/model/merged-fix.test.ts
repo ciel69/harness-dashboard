@@ -95,3 +95,26 @@ describe("toMergedFixOption", () => {
     expect(tip).toContain("1");
   });
 });
+
+describe("the counts of merged-fix", () => {
+  it("prints the tooltip's two numbers and the count axis through the shared formatter", () => {
+    const option = toMergedFixOption([bucket("W38", 1234, 56, 1290)], TEXTS);
+    const formatter = (option!.tooltip as { formatter: (params: unknown) => string }).formatter;
+    const tip = formatter([{ dataIndex: 0 }]) as string;
+    // Grouped with the formatter's U+00A0, never the bare digits.
+    expect(tip).toContain("1\u00a0234");
+    expect(tip).toContain("56");
+
+    const axis = (option!.yAxis as { axisLabel: { formatter: (value: number) => string } }).axisLabel;
+    expect(axis.formatter(1234)).toBe("1\u00a0234");
+    expect(axis.formatter(Number.NaN)).toBe("\u2014");
+  });
+
+  it("prints a measured zero as `0`, not the dash", () => {
+    // W37 is a real bucket whose two counts are zero: absent is a dash, a zero
+    // is a measurement, and the formatter keeps the two apart.
+    const option = toMergedFixOption(trimBuckets(weeks()).shown, TEXTS);
+    const formatter = (option!.tooltip as { formatter: (params: unknown) => string }).formatter;
+    expect(formatter([{ dataIndex: 0 }])).toContain("<dd>0</dd>");
+  });
+});

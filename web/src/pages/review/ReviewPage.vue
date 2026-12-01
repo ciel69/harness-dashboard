@@ -71,7 +71,7 @@
       </section>
 
       <section class="panel bucket" :class="{ 'bucket--empty': propose.length === 0 }">
-        <h3>{{ t("review.propose") }} <span class="chip chip-neutral">{{ propose.length }}</span></h3>
+        <h3>{{ t("review.propose") }} <span class="chip chip-neutral">{{ int(propose.length) }}</span></h3>
         <ul v-if="propose.length > 0">
           <li v-for="item in propose" :key="`${item.label}\u0000${item.count ?? ''}`">
             <span class="mono">{{ item.label }}</span>
@@ -83,7 +83,7 @@
       </section>
 
       <section class="panel bucket" :class="{ 'bucket--empty': decide.length === 0 }">
-        <h3>{{ t("review.decide") }} <span class="chip chip-neutral">{{ decide.length }}</span></h3>
+        <h3>{{ t("review.decide") }} <span class="chip chip-neutral">{{ int(decide.length) }}</span></h3>
         <div v-if="decide.length > 0" class="table-wrap">
           <table>
             <thead>
@@ -115,7 +115,7 @@
       <section class="panel bucket" :class="{ 'bucket--empty': revert.length === 0 }">
         <h3>
           {{ t("review.revert") }}
-          <span class="chip" :class="revert.length > 0 ? 'chip-red' : 'chip-neutral'">{{ revert.length }}</span>
+          <span class="chip" :class="revert.length > 0 ? 'chip-red' : 'chip-neutral'">{{ int(revert.length) }}</span>
         </h3>
         <ul v-if="revert.length > 0">
           <li v-for="item in revert" :key="item.id">
@@ -136,7 +136,7 @@
       <section class="panel bucket" :class="{ 'bucket--empty': regressions.length === 0 }">
         <h3>
           {{ t("review.regressions") }}
-          <span class="chip" :class="regressions.length > 0 ? 'chip-red' : 'chip-neutral'">{{ regressions.length }}</span>
+          <span class="chip" :class="regressions.length > 0 ? 'chip-red' : 'chip-neutral'">{{ int(regressions.length) }}</span>
         </h3>
         <p v-if="regressions.length === 0" class="nothing">{{ t("review.noRegressions") }}</p>
         <p v-else class="bucket__line">

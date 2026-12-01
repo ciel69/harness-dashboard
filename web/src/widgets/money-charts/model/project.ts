@@ -23,6 +23,7 @@
 // rows. The builder itself stays language-free: the series name arrives as
 // data.
 
+import { int } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 import { BAR_TOP_RADIUS, chartMotion, INK, TOOLTIP_CSS } from "@/shared/ui/chart";
 
@@ -133,7 +134,7 @@ export function buildProjectChart(inputs: ProjectChartInputs, reducedMotion = fa
         // Counts are whole numbers: a fractional gridline would invent merges.
         minInterval: 1,
         splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
-        axisLabel: { color: INK.axisLabel },
+        axisLabel: { color: INK.axisLabel, formatter: (value: number) => int(value) },
       },
       series: [
         {

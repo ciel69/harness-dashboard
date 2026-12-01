@@ -14,7 +14,7 @@
 // column of zeros. This file is also where the whole slice's ink lives, because
 // all five builders need the same fourteen values and a second copy would drift.
 
-import { moneyCell } from "@/shared/lib";
+import { int, moneyCell } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 import { chartMotion, INK, RAMP, TOOLTIP_CSS } from "@/shared/ui/chart";
 
@@ -52,9 +52,6 @@ export interface SpendTexts {
   unit: string;
 }
 
-/** The thin space the ruble axis separates thousands with, as the legacy chart did. */
-const THIN = "\u202f";
-
 /** A finite number, or null: absence must never read as zero. */
 function finite(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
@@ -65,14 +62,6 @@ function finite(value: unknown): number | null {
 /** "2026-11-07" -> "11-07"; the axis keeps the month visible, the tooltip keeps the year. */
 function axisDate(date: string): string {
   return date.length >= 10 ? date.slice(5) : date;
-}
-
-/** The ruble axis: whole numbers, a thin space above a thousand. */
-function axisRubles(value: number): string {
-  if (value >= 1000) {
-    return `${Math.round(value / 1000)}${THIN}${String(Math.round(value % 1000)).padStart(3, "0")}`;
-  }
-  return String(Math.round(value));
 }
 
 /**
@@ -238,7 +227,7 @@ export function toSpendOption(
     yAxis: {
       type: "value",
       splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
-      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => axisRubles(value) },
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => int(value) },
     },
     series: series as EChartsOption["series"],
   };

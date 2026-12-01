@@ -136,3 +136,17 @@ describe("toViolationsOption", () => {
     expect(counted).toContain("work-limit");
   });
 });
+
+describe("the counts of violations", () => {
+  it("prints the tooltip head and the count axis through the shared formatter", () => {
+    const option = toViolationsOption(
+      [{ kind: "task-over-30min", count: 1234, computable: true, registered: true, ruleIds: [] }],
+      TEXTS,
+    );
+    const formatter = (option!.tooltip as { formatter: (params: unknown) => string }).formatter;
+    expect(formatter({ dataIndex: 0 })).toContain("<span>1\u00a0234</span>");
+
+    const axis = (option!.xAxis as { axisLabel: { formatter: (value: number) => string } }).axisLabel;
+    expect(axis.formatter(1234)).toBe("1\u00a0234");
+  });
+});
