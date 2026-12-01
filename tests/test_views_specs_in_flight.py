@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Owner test for `specs.in-flight`: `collectors/specs.py`.
 
-`.opencode/specs/sif-block/tasks.md` task 1 step 10:
+`.opencode/specs/sif-block/tasks.md` task 1 step 10, and the data-layer half of
+`.opencode/specs/specs-in-flight/tasks.md` item 3 (steps 1-2, behaviour 10):
 
     py -3 tests/test_views_specs_in_flight.py
 
-Eight behaviours, one test each:
+Ten behaviours, one test each:
 
 1. **stages show only what is recorded** - `written` from the three files,
    `gate`/`converge` from the newest attributed role-call row, `waves` from the
@@ -31,6 +32,11 @@ Eight behaviours, one test each:
    order, each with its own number, title, state, live worker and last gate
    verdict; `blocked` wins over `progress`, and the mark's age is masked for the
    revision like the card's own.
+10. **the scan owns the evidence fields** (`specs-in-flight` item 3, steps 1-2) -
+    `hasRequirements`/`hasDesign`/`hasTasks`, `openOptional`, `openRequired` and
+    `wave` are born in `scan_spec_dir` and proxied unchanged by
+    `build_specs_on_disk`; an entry that predates them answers `None` instead of
+    raising, which is the empty-dict call path `--selftest` relies on (R6.3).
 
 Stdlib only, no network, no writes outside a temp dir.
 """
@@ -414,6 +420,46 @@ class WorkTests(Case):
         self.assertEqual(entry["openRequired"], 0)
         result = collect([entry], repos=self.repos())
         self.assertEqual(cards(result), [])
+
+
+class EvidenceFieldTests(Case):
+    """10. `scan_spec_dir` is where the evidence fields are born (R6.3)."""
+
+    def test_the_scan_borns_the_new_fields_on_a_parsed_graph(self):
+        entry = spec(self.root, "alpha",
+                     ["- [ ] 1. First", "- [x] 2. Second", "- [ ]* 3. Optional"],
+                     extra=("requirements.md", "design.md"), graph=GRAPH)
+        self.assertEqual((entry["hasRequirements"], entry["hasDesign"],
+                          entry["hasTasks"]), (True, True, True))
+        self.assertEqual(entry["open"], 2)
+        self.assertEqual(entry["optional"], 1)
+        self.assertEqual(entry["openOptional"], 1)
+        self.assertEqual(entry["openRequired"], entry["open"] - entry["openOptional"])
+        # Only the open mandatory numbers of the wave holding them: task 2 is
+        # closed and task 3 is optional, so the wave answers its own list.
+        self.assertEqual(entry["wave"], {"id": 0, "numbers": ["1"]})
+
+        # `views/specs.py` proxies them as the scan answered - never a second sum.
+        built = specs_view.build_specs_on_disk([entry], [], now=NOW)["items"][0]
+        for field in ("hasRequirements", "hasDesign", "hasTasks", "openOptional",
+                      "openRequired", "wave"):
+            self.assertEqual(built[field], entry[field], field)
+
+    def test_an_entry_without_the_new_fields_answers_none(self):
+        entry = spec(self.root, "alpha", ["- [ ] 1. First"])
+        # The entry exactly as it looked before the fields existed: every key of
+        # the old shape, none of the six new ones. `--selftest` and
+        # `tests/test_views_blocks.py` call `build_specs_on_disk` this way, so a
+        # direct key access here is a red selftest, not a theory (R6.3).
+        old = {key: entry[key] for key in
+               ("repo", "spec", "path", "mtime", "mode", "total", "open",
+                "inProgress", "done", "optional")}
+        built = specs_view.build_specs_on_disk([old], [], now=NOW)["items"][0]
+        self.assertEqual((built["hasRequirements"], built["hasDesign"],
+                          built["hasTasks"]), (None, None, None))
+        self.assertEqual((built["openOptional"], built["openRequired"]), (None, None))
+        self.assertIsNone(built["wave"])
+        self.assertEqual(built["open"], 1)
 
 
 class IdleTests(Case):
