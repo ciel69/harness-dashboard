@@ -205,8 +205,47 @@ describe("the negatives", () => {
     expect(row.text()).toContain("7 → 0");
     expect(row.text()).toContain("n=0");
     expect(row.text()).toContain("the probe failed");
-    expect(row.text()).toContain("0,50 ₽");
+    // Money keeps the third digit below one and a no-break space before the
+    // unit: 0.5 is `0,500 ₽`, never `0,50 ₽` with a space the line can split.
+    expect(row.text()).toContain("0,500\u00a0₽");
     expect(row.text()).toContain("harness-review.ps1 -Revoke probe -Apply");
+  });
+});
+
+describe("the counters go through the shared formatter", () => {
+  it("groups a four-digit decision counter", () => {
+    // `decide[].before/after/tasks_after` are JSON numbers in the artefact, so a
+    // four-digit counter groups from the fourth digit with the formatter's
+    // no-break separator: `10 154`, never `10154` (R1.1, D-6).
+    const wrapper = mountRules([
+      frame("rules.list", {
+        rules: [{ id: "probe", status: "active", metric: "violations:probe" }],
+      }),
+      frame("review.list", {
+        reviews: [
+          {
+            date: "2026-11-18",
+            decide: [{ id: "probe", verdict: "keep", before: 10154, after: 3, tasks_after: 52543 }],
+          },
+        ],
+      }),
+    ]);
+    const row = wrapper.find('[data-rule="probe"]');
+    expect(row.text()).toContain("10\u00a0154 → 3");
+    expect(row.text()).toContain("n=52\u00a0543");
+  });
+
+  it("groups the registry count inside its sentence", () => {
+    // The head sentence interpolates the formatter's string, so 1 015 rules read
+    // grouped in both places the count appears - the total and the by-status
+    // breakdown (D-2: formatted **before** `t()`).
+    const rules = Array.from({ length: 1015 }, (_, index) => ({
+      id: `r${index}`,
+      status: "active",
+    }));
+    const wrapper = mountRules([frame("rules.list", { rules })]);
+    expect(wrapper.find(".rules-count").text()).toContain("1\u00a0015 rules");
+    expect(wrapper.find(".rules-count").text()).toContain("1\u00a0015 active");
   });
 });
 

@@ -108,7 +108,7 @@ import { computed } from "vue";
 
 import { useAppState } from "@/entities/app-state";
 import { t } from "@/shared/i18n";
-import { DASH, int, num } from "@/shared/lib";
+import { DASH, int, money } from "@/shared/lib";
 import { BlockError } from "@/shared/ui/empty";
 
 /** A payload block as a record, or `{}` for anything that is not one. */
@@ -251,12 +251,16 @@ const countLine = computed(() => {
     const status = text(rule.status) || "unknown";
     byStatus[status] = (byStatus[status] ?? 0) + 1;
   }
+  // The counts are formatted **before** `t()`: a sentence interpolates the
+  // formatter's string, never a raw number, so a registry of 10 154 rules reads
+  // grouped (D-2, R1.1). The established pattern is `specs-in-flight`'s
+  // `cards.ts`.
   const by =
     Object.keys(byStatus)
       .sort()
-      .map((key) => `${byStatus[key]} ${key}`)
+      .map((key) => `${int(byStatus[key])} ${key}`)
       .join(" \u00b7 ") || DASH;
-  const head = t("rules.count", { n: rules.value.length, by });
+  const head = t("rules.count", { n: int(rules.value.length), by });
   const tail =
     latest.value !== null
       ? t("rules.tailDecisions", { date: text(latest.value.date) })
@@ -321,8 +325,10 @@ const rows = computed<RuleRow[]>(() =>
       verdict,
       verdictChip: chipClass(verdict),
       reason: decision !== null && typeof decision.reason === "string" ? decision.reason : "",
-      // The legacy rule: a null cost is a bare dash, never "0.00 ₽".
-      cost: rule.costPerTaskMin === null ? DASH : `${num(rule.costPerTaskMin, 2)} ${t("unit.rub")}`,
+      // The cost is money, so it takes the money formatter: `num(v, 2)` lost the
+      // third digit that tells 0,43 from 0,47, and spelled the unit with a
+      // breakable space. A null cost stays a bare dash, never "0,00 ₽".
+      cost: rule.costPerTaskMin === null ? DASH : money(rule.costPerTaskMin),
       where: text(rule.where) || DASH,
       thresholds: thresholdsLine(record(rule.thresholds)),
       reverted,

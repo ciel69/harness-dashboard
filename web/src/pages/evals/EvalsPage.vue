@@ -156,7 +156,7 @@
       <section class="panel" data-panel="evals-run">
         <header class="panel-head">
           <h2>{{ t("evals.runHead") }}</h2>
-          <span class="muted mono">{{ t("evals.runMeta", { runs: runCount }) }}</span>
+          <span class="muted mono">{{ t("evals.runMeta", { runs: int(runCount) }) }}</span>
         </header>
         <p class="caption">{{ t("evals.runHint") }}</p>
 

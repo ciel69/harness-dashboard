@@ -93,7 +93,7 @@
     </EmptyState>
 
     <p v-if="state === 'ok'" class="caption" data-sessions-list-caption>
-      {{ t("obs.sessions.listCaption", { window: windowLabel, rows: rows.length, total }) }}
+      {{ t("obs.sessions.listCaption", { window: windowLabel, rows: int(rows.length), total: int(total) }) }}
     </p>
   </section>
 </template>
@@ -122,7 +122,7 @@ import { computed, unref } from "vue";
 import { seriesMap, sessionListQuery } from "@/entities/otel";
 import { otelQueryRange, type OtelQueryResult } from "@/shared/api";
 import { registerMessages, t } from "@/shared/i18n";
-import { localClock, useRangeQuery, type QueryState } from "@/shared/lib";
+import { int, localClock, useRangeQuery, type QueryState } from "@/shared/lib";
 import { EmptyState } from "@/shared/ui/empty";
 
 import en from "./i18n/en.json";
