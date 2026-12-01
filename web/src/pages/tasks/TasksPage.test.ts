@@ -81,6 +81,17 @@ function seedRows(ledger: unknown): void {
   });
 }
 
+/** Seeds the specs board the same way: its own frame, its own block id. */
+function seedSpecs(payload: unknown): void {
+  useAppState().applyBlock({
+    type: "block",
+    block: "specs.in-flight",
+    revision: 1,
+    at: AT,
+    data: { summary: { specsInFlight: payload } },
+  });
+}
+
 /** Freezes a board all the way down, the way a guarded transport could. */
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === "object") {
@@ -163,7 +174,7 @@ afterEach(() => {
 });
 
 describe("the route declaration", () => {
-  it("owns the legacy address and declares the one block it draws from", () => {
+  it("owns the legacy address and declares the blocks it draws from", () => {
     // The collector's contract: the deep link is `#/tasks/<key>` with the key
     // optional, and the tab drops the param to address `/tasks`.
     expect(route.path).toBe("/tasks/:key?");
@@ -172,9 +183,119 @@ describe("the route declaration", () => {
     // Tasks sat second in the legacy strip, between overview and money; the
     // ten-point scale leaves every later page a slot of its own.
     expect(route.order).toBe(20);
-    // The live contract (requirement 5.9): the shell subscribes this block and
-    // the page reads the ledger from it - no snapshot read for this route.
-    expect(route.blocks).toEqual(["tasks.rows"]);
+    // The live contract (requirement 5.9): the shell subscribes these blocks and
+    // the page reads the ledger and the specs board from them - no snapshot read.
+    expect(route.blocks).toEqual(["tasks.rows", "specs.in-flight"]);
+  });
+});
+
+describe("the specs board above the ledger", () => {
+  /** A ledger with two repositories and two specs: the filter has room to act. */
+  function twoReposLedger(): Record<string, unknown>[] {
+    const source = golden["ledger"] as Record<string, unknown>[];
+    const [first, second, third, fourth, fifth, sixth] = source;
+    return [
+      { ...first, repo: "demo-showcase", spec: ".opencode/specs/demo-green/tasks.md" },
+      { ...second, repo: "demo-showcase", spec: ".opencode/specs/demo-green/tasks.md" },
+      { ...third, repo: "demo-showcase", spec: ".opencode/specs/demo-green/tasks.md" },
+      { ...fourth, repo: "demo-showcase", spec: ".opencode/specs/sif-cards/tasks.md" },
+      { ...fifth, repo: "harness-dashboard", spec: ".opencode/specs/sif-cards/tasks.md" },
+      { ...sixth, repo: "harness-dashboard", spec: ".opencode/specs/sif-cards/tasks.md" },
+    ];
+  }
+
+  /** One card in the block's own shape, for the spec the click selects. */
+  const CARD = {
+    repo: "harness-dashboard",
+    spec: "sif-cards",
+    mode: "stabilize",
+    done: 0,
+    total: 1,
+    wave: { id: 0, numbers: ["1"] },
+    stages: [
+      { id: "written", state: "proven", gaps: null },
+      { id: "gate", state: "missing", gaps: null },
+      { id: "waves", state: "proven", gaps: null },
+      { id: "converge", state: "missing", gaps: null },
+    ],
+    verdicts: { gate: null, converge: null },
+    worker: null,
+    stuck: null,
+    idle: { minutes: 41, idle: true },
+    lastEventAt: "2026-11-30T09:12:00Z",
+  };
+
+  it("stands above the table without moving it", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+    seedSpecs({ cards: [CARD], closedLast24h: [] });
+    await nextTick();
+
+    const board = wrapper.find('[data-widget="specs-in-flight"]');
+    const table = wrapper.find("table");
+    expect(board.exists()).toBe(true);
+    expect(table.exists()).toBe(true);
+    // The board precedes the table in the document: "above", not "instead of".
+    expect(
+      board.element.compareDocumentPosition(table.element) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // The table is still the ledger's: six rows, its own filters and panel.
+    expect(wrapper.findAll("tbody tr")).toHaveLength(6);
+    expect(wrapper.find("[data-tasks-filters]").exists()).toBe(true);
+    expect(board.text()).toContain("1 in flight");
+  });
+
+  it("filters the existing table by the card's spec and repository after a click", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+    seedSpecs({ cards: [CARD], closedLast24h: [] });
+    await nextTick();
+    await openFilters(wrapper);
+
+    const card = wrapper.find('[data-widget="specs-in-flight"] .sif-card');
+    expect(card.exists()).toBe(true);
+    await card.trigger("click");
+    await flushPromises();
+    await nextTick();
+
+    // The spec and the repository, through the page's own filter object: the
+    // card's values are the ones the table filters by (`specName`, `repo`).
+    expect((wrapper.find("#f-spec").element as HTMLSelectElement).value).toBe("sif-cards");
+    expect((wrapper.find("#f-repo").element as HTMLSelectElement).value).toBe("harness-dashboard");
+
+    const kept = wrapper.findAll("tbody tr").map((row) => row.attributes("data-key"));
+    expect(kept).toHaveLength(2);
+    // The one `sif-cards` row in the other repository is not part of this card.
+    expect(kept).not.toContain("demo-showcase/1.3");
+    expect(wrapper.find(".head-right .muted").text()).toContain("2 of 6 rows");
+  });
+
+  it("draws nothing when its own block has not arrived", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+
+    // The ledger arrived, the specs board did not: the page keeps its table and
+    // grows no empty frame above it (design.md, error handling).
+    expect(wrapper.find("table").exists()).toBe(true);
+    expect(wrapper.find('[data-widget="specs-in-flight"]').exists()).toBe(false);
+  });
+
+  it("folds its plates away and keeps the count that answers for them", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+    seedSpecs({ cards: [CARD], closedLast24h: [] });
+    await nextTick();
+
+    expect(wrapper.findAll(".sif-card")).toHaveLength(1);
+    await wrapper.find(".sif__toggle").trigger("click");
+    await nextTick();
+    // Folded: no plate, and the head still says how much is in flight.
+    expect(wrapper.findAll(".sif-card")).toHaveLength(0);
+    expect(wrapper.find("[data-sif-count]").text()).toBe("1 in flight");
+
+    await wrapper.find(".sif__toggle").trigger("click");
+    await nextTick();
+    expect(wrapper.findAll(".sif-card")).toHaveLength(1);
   });
 });
 

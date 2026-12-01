@@ -1,0 +1,305 @@
+// The `specs.in-flight` card model: the block's payload in, ready strings out.
+//
+// The slice is thin on purpose (`design.md` D-1): every decision about what a
+// card says lives here, and `SpecsInFlight.vue` only lays the strings out. The
+// reason is testability as much as taste - the page streams four widgets, and a
+// card that answers a real question ("which stage has no evidence", "who is
+// running", "what is stuck") deserves a test that does not mount anything.
+//
+// Three rules keep this model honest:
+//
+//   * **Nothing is computed that the block already answered.** `cards`,
+//     `stages`, `worker`, `stuck`, `idle` and `closedLast24h` are rendered as
+//     they arrive; a missing field is printed, never inferred from a sibling
+//     (`stuck` does not make a card look busy, `worker: null` does not mean
+//     "stuck"). The one arithmetic here is "how many rows did I get", and it is
+//     formatted, not summed.
+//   * **Numbers go through the project formatter** (`exactNum`, R3.1): a count,
+//     a minute span and a gap figure all print the separator and the dash the
+//     rest of the board prints, so `52543` cannot appear here.
+//   * **A missing stage is still printed.** The block guarantees four stages and
+//     the six states of `missing`/`gaps`/`proven`; a payload that lost one is
+//     shown as "not recorded" rather than dropped, because a shorter stepper
+//     would read as a completed one.
+//
+// Texts come from the slice's own catalogue and are resolved through `t`, so a
+// language switch re-renders the card without this module holding a copy of any
+// sentence.
+
+import { t } from "@/shared/i18n";
+import { DASH, exactNum, localDateTime } from "@/shared/lib";
+
+/** The three states a stage can carry (`sif-block` R1.3). */
+export type StageState = "proven" | "missing" | "gaps";
+
+/** One column of the stepper: its label, its state and the state's own words. */
+export interface StageView {
+  /** The stage id the payload uses: `written` / `gate` / `waves` / `converge`. */
+  id: string;
+  /** The stage's name, from the catalogue ("gate", "converge"). */
+  label: string;
+  state: StageState;
+  /** What the stage says now: "passed", "not recorded", a verdict, a gap count. */
+  text: string;
+  /** The full text for a clamped line; empty when nothing was clamped. */
+  title: string;
+}
+
+/** One card of the board, every value already a string. */
+export interface CardView {
+  /** `repo/spec` - the `v-for` key. */
+  key: string;
+  spec: string;
+  repo: string;
+  mode: string;
+  /** `done / total`, each through `exactNum`. */
+  progress: string;
+  wave: string;
+  stages: StageView[];
+  /** The live run's sentence, or `null` when nothing is running. */
+  worker: string | null;
+  /** "n more running", or `""` when this is the only run. */
+  others: string;
+  /** "last event M min ago" when no run is live; `""` when one is. */
+  idle: string;
+  /** "idle", when the block's own flag says the spec is idle; else `""`. */
+  idleTag: string;
+  /** "stuck N, oldest M min", or `null` when nothing is stuck. */
+  stuck: string | null;
+  /** The value the table filters `specName` by. */
+  specKey: string;
+  /** The value the table filters `repo` by. */
+  repoKey: string;
+  /** The open button's tooltip: which spec the click filters to. */
+  title: string;
+}
+
+/** One row of `closedLast24h`, already assembled. */
+export interface ClosedView {
+  key: string;
+  /** "repo · spec · date", with the formatter's dash for a missing part. */
+  text: string;
+  /** "converged" or "not converged". */
+  state: string;
+  converged: boolean;
+}
+
+/** The whole board: cards, their count, and the day's closures. */
+export interface BoardView {
+  cards: CardView[];
+  /** "N in flight", N through the formatter. */
+  count: string;
+  /** The number of closed rows, through the formatter (a zero is a count). */
+  closedCount: string;
+  closed: ClosedView[];
+  /** No card has work in flight: the page prints one line, not an empty frame. */
+  empty: boolean;
+}
+
+/** The four technical stages, in order, and the key each name lives under. */
+const STAGES: ReadonlyArray<{ id: string; label: string }> = [
+  { id: "written", label: "sif.stage.written" },
+  { id: "gate", label: "sif.stage.gate" },
+  { id: "waves", label: "sif.stage.waves" },
+  { id: "converge", label: "sif.stage.converge" },
+];
+
+/** A record, or `null`: a block of the wrong shape is no block at all. */
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** A trimmed non-empty string, or `""`. */
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** A finite number, or `null` - absence is not a measurement of zero. */
+function count(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** A number through the formatter: its grouping, and its dash when missing. */
+function numberText(value: unknown): string {
+  return exactNum(count(value));
+}
+
+/** A list of `{id, state, gaps}` records, keyed by id; an unreadable one is skipped. */
+function stagesById(raw: unknown): Map<string, Record<string, unknown>> {
+  const lookup = new Map<string, Record<string, unknown>>();
+  if (!Array.isArray(raw)) return lookup;
+  for (const item of raw) {
+    const entry = record(item);
+    const id = entry === null ? "" : text(entry["id"]);
+    if (entry !== null && id !== "") lookup.set(id, entry);
+  }
+  return lookup;
+}
+
+/** `proven` / `gaps` are read; anything else - including no stage at all - is `missing`. */
+function stateOf(value: unknown): StageState {
+  return value === "proven" || value === "gaps" ? value : "missing";
+}
+
+/**
+ * What one stage says now.
+ *
+ * `gaps` is two different words in the contract: a *state* ("a record exists and
+ * it does not approve") and, for `converge` only, a *number* ("GAPS 4"). The
+ * gate's own words are its verdict text; the converge stage prefers its count
+ * and falls back to the text it was given.
+ */
+function stageText(
+  id: string,
+  state: StageState,
+  entry: Record<string, unknown> | undefined,
+  verdicts: Record<string, unknown>,
+): string {
+  if (state === "missing") return t("sif.stage.missing");
+  if (state === "proven") return t("sif.stage.proven");
+  if (id === "converge") {
+    const gaps = count(entry?.["gaps"]);
+    if (gaps !== null && gaps > 0) return t("sif.stage.found", { n: numberText(gaps) });
+  }
+  const verdict = text(verdicts[id === "gate" ? "gate" : "converge"]);
+  return verdict === "" ? t("sif.stage.notApproved") : verdict;
+}
+
+/** The four stages, always four: a short payload prints the rest as `missing`. */
+function stagesOf(raw: unknown, verdicts: Record<string, unknown>): StageView[] {
+  const given = stagesById(raw);
+  return STAGES.map(({ id, label }) => {
+    const entry = given.get(id);
+    const state = stateOf(entry?.["state"]);
+    const text = stageText(id, state, entry, verdicts);
+    return {
+      id,
+      label: t(label),
+      state,
+      text,
+      /* Only the state's own words are clamped by the stylesheet; the label and
+         "passed" need no tooltip. */
+      title: state === "gaps" ? text : "",
+    };
+  });
+}
+
+/** "wave N", or the sentence that says the graph could not place it. */
+function waveOf(raw: unknown): string {
+  const wave = record(raw);
+  const id = wave === null ? null : count(wave["id"]);
+  return id === null ? t("sif.waveUnknown") : t("sif.wave", { n: numberText(id) });
+}
+
+/** The live run: "agent · role · runtime · model · task N · running M min". */
+function workerLine(worker: Record<string, unknown>): string {
+  const parts: string[] = [];
+  for (const field of ["agent", "role", "runtime", "model"]) {
+    const part = text(worker[field]);
+    if (part !== "") parts.push(part);
+  }
+  const task = count(worker["taskNum"]);
+  if (task !== null) parts.push(t("sif.worker.task", { n: numberText(task) }));
+  const minutes = count(worker["minutes"]);
+  if (minutes !== null) parts.push(t("sif.worker.running", { m: numberText(minutes) }));
+  return parts.length === 0 ? t("sif.worker.live") : parts.join(" \u00b7 ");
+}
+
+/** "n more running", or `""` when this is the only live dispatch. */
+function othersLine(worker: Record<string, unknown>): string {
+  const others = count(worker["others"]);
+  return others !== null && others > 0 ? t("sif.worker.others", { n: numberText(others) }) : "";
+}
+
+/** The quiet line: how long ago the spec last moved, and whether it is idle. */
+function idleLine(idle: Record<string, unknown>): string {
+  const minutes = count(idle["minutes"]);
+  return minutes === null ? t("sif.worker.noEvent") : t("sif.worker.last", { m: numberText(minutes) });
+}
+
+/** "stuck N, oldest M min", or `null` when the block says nothing is stuck. */
+function stuckLine(raw: unknown): string | null {
+  const stuck = record(raw);
+  if (stuck === null) return null;
+  const cards = count(stuck["count"]);
+  const oldest = count(stuck["oldestMinutes"]);
+  if (cards === null && oldest === null) return null;
+  return t("sif.stuck", { n: numberText(cards), m: numberText(oldest) });
+}
+
+/** One card, or `null` when the element is not a record at all. */
+export function cardOf(value: unknown): CardView | null {
+  const card = record(value);
+  if (card === null) return null;
+  const spec = text(card["spec"]);
+  const repo = text(card["repo"]);
+  const verdicts = record(card["verdicts"]) ?? {};
+  const worker = record(card["worker"]);
+  const idle = record(card["idle"]) ?? {};
+  const specText = spec === "" ? DASH : spec;
+  return {
+    key: `${repo}/${spec}`,
+    spec: specText,
+    repo: repo === "" ? DASH : repo,
+    mode: text(card["mode"]) || DASH,
+    progress: `${numberText(card["done"])} / ${numberText(card["total"])}`,
+    wave: waveOf(card["wave"]),
+    stages: stagesOf(card["stages"], verdicts),
+    worker: worker === null ? null : workerLine(worker),
+    others: worker === null ? "" : othersLine(worker),
+    idle: worker === null ? idleLine(idle) : "",
+    idleTag: worker === null && idle["idle"] === true ? t("sif.worker.idle") : "",
+    stuck: stuckLine(card["stuck"]),
+    specKey: spec,
+    repoKey: repo,
+    title: t("sif.card.openTitle", { spec: specText }),
+  };
+}
+
+/** One closed row, or `null` when the element is not a record. */
+export function closedOf(value: unknown): ClosedView | null {
+  const row = record(value);
+  if (row === null) return null;
+  const repo = text(row["repo"]);
+  const spec = text(row["spec"]);
+  const converged = row["converged"] === true;
+  return {
+    key: `${repo}/${spec}`,
+    text: [repo === "" ? DASH : repo, spec === "" ? DASH : spec, localDateTime(row["closedAt"])].join(
+      " \u00b7 ",
+    ),
+    state: converged ? t("sif.closed.converged") : t("sif.closed.gaps"),
+    converged,
+  };
+}
+
+/** Every card of the block's payload, in the order the block sorted them. */
+export function cardsOf(payload: unknown): CardView[] {
+  const source = record(payload);
+  const cards = source === null ? [] : source["cards"];
+  if (!Array.isArray(cards)) return [];
+  return cards.map(cardOf).filter((card): card is CardView => card !== null);
+}
+
+/** Every closed row of the block's payload. */
+export function closedRowsOf(payload: unknown): ClosedView[] {
+  const source = record(payload);
+  const rows = source === null ? [] : source["closedLast24h"];
+  if (!Array.isArray(rows)) return [];
+  return rows.map(closedOf).filter((row): row is ClosedView => row !== null);
+}
+
+/** The board: the block's payload in, every string the section prints out. */
+export function boardOf(payload: unknown): BoardView {
+  const cards = cardsOf(payload);
+  const closed = closedRowsOf(payload);
+  return {
+    cards,
+    count: t("sif.count", { n: numberText(cards.length) }),
+    closedCount: numberText(closed.length),
+    closed,
+    empty: cards.length === 0,
+  };
+}

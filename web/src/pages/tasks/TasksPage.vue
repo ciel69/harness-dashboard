@@ -155,6 +155,12 @@
       <button type="button" class="btn" @click="clearSelection">{{ t('filter.reset') }}</button>
     </p>
 
+    <!-- The board of specs in flight (sif-cards R1.1): its own block, its own
+         arrival, drawn above the table and above nothing else - the table, its
+         filters and the side panel stay exactly where they were. Its click is
+         the page's own filter object, applied below. -->
+    <SpecsInFlight @select="focusSpec" />
+
     <template v-if="hasBoard">
       <div class="table-wrap tasks-table-wrap" :data-density="density">
         <table :data-density="density">
@@ -269,6 +275,7 @@ import { t } from "@/shared/i18n";
 import { DASH, cellClass, compactNum, int, localDateTime, moneyCell, num } from "@/shared/lib";
 import { BlockError, EmptyState, blockState } from "@/shared/ui/empty";
 import { Chip } from "@/shared/ui/status";
+import { SpecsInFlight, type SpecsSelection } from "@/widgets/specs-in-flight";
 import { TaskPanel } from "@/widgets/task-panel";
 
 /* The block this page draws from, named once: the store is asked about it, the
@@ -463,6 +470,22 @@ function resetFilters(): void {
   filters.runtime = "";
   filters.minMax = "";
   filters.maxMax = "";
+}
+
+/**
+ * A click on a spec card: the page's *existing* filter object, set to the values
+ * the table itself filters by (sif-cards D-4) - `specName` for the spec and
+ * `repo` for the repository, never the raw `spec` path.
+ *
+ * The repository is set only when its field is on screen (the select renders
+ * once the ledger names more than one repo): a filter that narrowed the table
+ * while no control showed it would be a state the reader cannot undo. The spec
+ * is always set - the spec select is the page's own control and the reset button
+ * is beside it.
+ */
+function focusSpec(selection: SpecsSelection): void {
+  if (selection.spec !== "") filters.spec = selection.spec;
+  if (selection.repo !== "" && repoValues.value.length > 1) filters.repo = selection.repo;
 }
 
 /** Whether the eight filters are folded away: the search is always on screen. */
