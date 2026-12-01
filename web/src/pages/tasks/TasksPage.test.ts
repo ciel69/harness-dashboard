@@ -1,9 +1,10 @@
 // Owner test for frontend-vue item 21's page half, on the live path
 // (live-dashboard task 11): the ledger table reads the `tasks.rows` block the
-// shell subscribes for this route. One `it` per sentence of the item's
-// acceptance:
+// shell subscribes for this route, and the in-flight strip above it reads
+// `specs.in-flight` (`sif-cards` R1.1, R2.1). One `it` per sentence of the
+// item's acceptance:
 //
-//   * the route declares the one block the page draws from;
+//   * the route declares the blocks the page draws from;
 //   * six rows on the golden board, with the legacy numbers formatted the
 //     legacy way - and a ledger that arrived recursively frozen renders the
 //     same six rows while its own rows gain no keys (the Requirement 4.6
@@ -17,7 +18,11 @@
 //   * the selected row's panel carries the Tempo trace link with the
 //     predicate and the key - and no Grafana base means no link, with the
 //     panel working (the acceptance's negative);
-//   * without the block at all the page keeps its existing blank state.
+//   * without the block at all the page keeps its existing blank state;
+//   * the in-flight strip stands above the table, and a click on one of its
+//     cards filters the table by that spec **and** its repository through the
+//     page's existing `TaskFilters` - the values matched against
+//     `row.specName` / `row.repo`, never the ledger's raw `row.spec` path.
 //
 // The ledger is fed the way the shell feeds it: one `tasks.rows` block frame
 // through `applyBlock`, never a snapshot request. The Grafana base comes
@@ -81,6 +86,55 @@ function seedRows(ledger: unknown): void {
   });
 }
 
+/**
+ * The in-flight strip's block, one card: spec `demo-green` of
+ * `demo-showcase`, three tasks, no live dispatch, every stage unrecorded.
+ *
+ * Written out rather than read from the golden so this test judges the page's
+ * wiring and not the fixture's content: the strip's own sentences are the
+ * widget's owner test, and what the page owes is placement and the click.
+ */
+const SPECS: unknown = {
+  cards: [
+    {
+      repo: "demo-showcase",
+      spec: "demo-green",
+      mode: "stabilize",
+      done: 0,
+      total: 3,
+      open: 3,
+      optional: 0,
+      openRequired: 3,
+      openOptional: 0,
+      inProgress: 0,
+      wave: null,
+      stages: [
+        { id: "written", state: "missing", gaps: null },
+        { id: "gate", state: "missing", gaps: null },
+        { id: "waves", state: "missing", gaps: null },
+        { id: "converge", state: "missing", gaps: null },
+      ],
+      verdicts: { gate: null, converge: null },
+      worker: null,
+      stuck: null,
+      idle: { minutes: 41, idle: true },
+      lastEventAt: AT,
+    },
+  ],
+  closedLast24h: [],
+};
+
+/** Seeds the store with one `specs.in-flight` frame. */
+function seedSpecs(section: unknown): void {
+  useAppState().applyBlock({
+    type: "block",
+    block: "specs.in-flight",
+    revision: 1,
+    at: AT,
+    data: { summary: { specsInFlight: section } },
+  });
+}
+
 /** Freezes a board all the way down, the way a guarded transport could. */
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === "object") {
@@ -109,14 +163,21 @@ interface Mounted {
 
 /**
  * Mounts the page at the address the caller names, after seeding the ledger
- * block. `null` seeds no block at all - the "frame has not arrived" case.
+ * block. `null` seeds no block at all - the "frame has not arrived" case. The
+ * in-flight strip is seeded only when the caller passes a section, so every
+ * other test keeps judging the page exactly as it was before the strip existed.
  */
-async function mountPage(initial = "/tasks", ledger: unknown | null = golden["ledger"]): Promise<Mounted> {
+async function mountPage(
+  initial = "/tasks",
+  ledger: unknown | null = golden["ledger"],
+  specs: unknown | null = null,
+): Promise<Mounted> {
   const pinia = createPinia();
   setActivePinia(pinia);
   const router = makeRouter();
   await router.push(initial);
   if (ledger !== null) seedRows(ledger);
+  if (specs !== null) seedSpecs(specs);
   const wrapper = mount(TasksPage, {
     global: {
       plugins: [pinia, router],
@@ -163,7 +224,7 @@ afterEach(() => {
 });
 
 describe("the route declaration", () => {
-  it("owns the legacy address and declares the one block it draws from", () => {
+  it("owns the legacy address and declares the blocks it draws from", () => {
     // The collector's contract: the deep link is `#/tasks/<key>` with the key
     // optional, and the tab drops the param to address `/tasks`.
     expect(route.path).toBe("/tasks/:key?");
@@ -172,9 +233,67 @@ describe("the route declaration", () => {
     // Tasks sat second in the legacy strip, between overview and money; the
     // ten-point scale leaves every later page a slot of its own.
     expect(route.order).toBe(20);
-    // The live contract (requirement 5.9): the shell subscribes this block and
-    // the page reads the ledger from it - no snapshot read for this route.
-    expect(route.blocks).toEqual(["tasks.rows"]);
+    // The live contract (requirement 5.9): the shell subscribes these blocks and
+    // the page reads the ledger and the in-flight strip from them - no snapshot
+    // read for this route. `specs.in-flight` is the strip above the table
+    // (`sif-cards` R1.1), declared here and never fetched by the widget.
+    expect(route.blocks).toEqual(["tasks.rows", "specs.in-flight"]);
+  });
+});
+
+describe("the in-flight strip", () => {
+  it("stands above the ledger table, not inside it", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", golden["ledger"], SPECS);
+
+    const strip = wrapper.find('[data-widget="specs-in-flight"]');
+    expect(strip.exists()).toBe(true);
+    // The block's own card names the spec the block named.
+    expect(strip.find("[data-sif-spec]").text()).toBe("demo-green");
+
+    // Above the table, in document order: a reader meets the strip first.
+    const table = wrapper.find(".tasks-table-wrap");
+    expect(table.exists()).toBe(true);
+    const follows =
+      (strip.element.compareDocumentPosition(table.element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(follows).toBe(true);
+
+    // The table is still the table: the strip adds a band, it does not
+    // replace a row with a card.
+    expect(wrapper.findAll("tbody tr")).toHaveLength(6);
+    expect(wrapper.findAll("thead th").length).toBeGreaterThan(0);
+  });
+
+  it("filters the table by the card's spec and repository on a click", async () => {
+    noGrafana();
+    // One ledger row moves to another spec and another repository, so the
+    // click's effect is visible: if the page compared `row.spec` (the raw
+    // path) instead of `row.specName`, nothing would be filtered at all.
+    const rows = (golden["ledger"] as Record<string, unknown>[]).map((row, index) =>
+      index === 5
+        ? { ...row, repo: "other-repo", spec: ".opencode/specs/other-spec/tasks.md" }
+        : row,
+    );
+    const { wrapper } = await mountPage("/tasks", rows, SPECS);
+
+    await wrapper.find("[data-sif-card]").trigger("click");
+    await nextTick();
+
+    // The table keeps the clicked spec's rows and drops the foreign one.
+    expect(wrapper.findAll("tbody tr")).toHaveLength(5);
+    expect(wrapper.text()).not.toContain("2.3");
+
+    // Both values sit in the page's own `TaskFilters`, spelled the way the
+    // table spells them: the spec's bare name and the row's repository.
+    await openFilters(wrapper);
+    expect((wrapper.find("#f-spec").element as HTMLSelectElement).value).toBe("demo-green");
+    expect((wrapper.find("#f-repo").element as HTMLSelectElement).value).toBe("demo-showcase");
+
+    // The card says the table is filtered to it, and the reset puts it back.
+    expect(wrapper.find("[data-sif-card]").attributes("data-active")).toBe("true");
+    await wrapper.find(".filters .reset").trigger("click");
+    await nextTick();
+    expect(wrapper.findAll("tbody tr")).toHaveLength(6);
   });
 });
 

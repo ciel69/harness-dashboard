@@ -155,6 +155,16 @@
       <button type="button" class="btn" @click="clearSelection">{{ t('filter.reset') }}</button>
     </p>
 
+    <!-- «Спеки в работе» (`sif-cards` R1.1): the strip above the ledger. It draws
+         its own block, and a click on one of its cards puts that spec and its
+         repository into the filters below - the same `TaskFilters` object the
+         table already filters with, never a second mechanism. -->
+    <SpecsInFlight
+      :active-spec="filters.spec"
+      :active-repo="filters.repo"
+      @open="filterToSpec"
+    />
+
     <template v-if="hasBoard">
       <div class="table-wrap tasks-table-wrap" :data-density="density">
         <table :data-density="density">
@@ -269,6 +279,7 @@ import { t } from "@/shared/i18n";
 import { DASH, cellClass, compactNum, int, localDateTime, moneyCell, num } from "@/shared/lib";
 import { BlockError, EmptyState, blockState } from "@/shared/ui/empty";
 import { Chip } from "@/shared/ui/status";
+import { SpecsInFlight } from "@/widgets/specs-in-flight";
 import { TaskPanel } from "@/widgets/task-panel";
 
 /* The block this page draws from, named once: the store is asked about it, the
@@ -463,6 +474,24 @@ function resetFilters(): void {
   filters.runtime = "";
   filters.minMax = "";
   filters.maxMax = "";
+}
+
+/**
+ * A card of the in-flight strip was clicked (`sif-cards` R2.1).
+ *
+ * The strip names a spec and a repository; the table filters by exactly those
+ * two, through this page's own `TaskFilters` - no second filter mechanism. The
+ * spec is the card's bare name, the value `entities/task` derives into
+ * `row.specName`, so the comparison below is the same one the filter's own
+ * `spec` field makes; a click that set `filters.spec` from the ledger's raw
+ * `row.spec` path would match nothing.
+ *
+ * The panel stays folded: the toggle's chip already counts what the click set,
+ * and opening the band would push the table down under the reader's eyes.
+ */
+function filterToSpec(request: { spec: string; repo: string }): void {
+  filters.spec = request.spec;
+  if (request.repo !== "") filters.repo = request.repo;
 }
 
 /** Whether the eight filters are folded away: the search is always on screen. */
