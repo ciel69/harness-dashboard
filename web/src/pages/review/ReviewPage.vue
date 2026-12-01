@@ -180,6 +180,20 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+/**
+ * A decision's counter, printed the way every other count on the board is.
+ *
+ * `before`/`after`/`tasks_after` arrive as JSON numbers, so they go through
+ * `int` and group from the fourth digit. A missing value is the formatter's
+ * dash, not a zero. A string that does not parse as a number keeps its own
+ * text: replacing the answer the report recorded with a dash would hide it
+ * (design.md's error table).
+ */
+function counter(value: unknown): string {
+  if (value === null || value === undefined || value === "") return DASH;
+  return Number.isFinite(Number(value)) ? int(value) : String(value);
+}
+
 /** The chip class a verdict gets - the legacy `VERDICT_CLASS` map, in full. */
 const VERDICT_CLASS: Record<string, string> = {
   keep: "chip-green",
@@ -364,12 +378,11 @@ const decide = computed<DecideView[]>(() =>
     return {
       id: text(entry.id),
       status: text(entry.status) || DASH,
-      before: entry.before === null || entry.before === undefined ? DASH : String(entry.before),
-      after: entry.after === null || entry.after === undefined ? DASH : String(entry.after),
+      before: counter(entry.before),
+      after: counter(entry.after),
       verdict,
       verdictChip: chipClass(verdict),
-      // The legacy check is `=== undefined`: an explicit null stays visible.
-      nAfter: entry.tasks_after === undefined ? DASH : String(entry.tasks_after),
+      nAfter: counter(entry.tasks_after),
       reason: text(entry.reason),
     };
   }),

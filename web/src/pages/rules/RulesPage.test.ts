@@ -208,6 +208,27 @@ describe("the negatives", () => {
     expect(row.text()).toContain("0,50 ₽");
     expect(row.text()).toContain("harness-review.ps1 -Revoke probe -Apply");
   });
+
+  it("prints the decision's counters through the integer formatter", () => {
+    // The artefact's `decide[].before/after/tasks_after` are JSON numbers: a
+    // four-digit counter groups from the fourth digit, and the n= line with it.
+    const wrapper = mountRules([
+      frame("rules.list", {
+        rules: [{ id: "probe", status: "active", metric: "violations:probe", costPerTaskMin: 0.5 }],
+      }),
+      frame("review.list", {
+        reviews: [
+          {
+            date: "2026-11-18",
+            decide: [{ id: "probe", verdict: "keep", before: 10154, after: 3, tasks_after: 52543 }],
+          },
+        ],
+      }),
+    ]);
+    const row = wrapper.find('[data-rule="probe"]');
+    expect(row.text()).toContain("10\u00a0154 \u2192 3");
+    expect(row.text()).toContain("n=52\u00a0543");
+  });
 });
 
 describe("the section frame and its failure codes", () => {

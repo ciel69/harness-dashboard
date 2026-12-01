@@ -72,7 +72,7 @@
                 <tr>
                   <th>{{ t("evals.colTask") }}</th>
                   <th v-for="column in matrix.columns" :key="column.id" class="run">
-                    {{ column.id }}<span class="run-date">{{ localDateTime(column.at) }} · {{ t("evals.passRate", { n: column.rate }) }}</span>
+                    {{ column.id }}<span class="run-date">{{ localDateTime(column.at) }} · {{ t("evals.passRate", { n: num(column.rate, 0) }) }}</span>
                   </th>
                   <th v-if="matrix.dispatchedCount > 0" class="run">
                     {{ t("evals.colDispatched") }}<span class="run-date">{{ t("evals.colDispatchedSub") }}</span>

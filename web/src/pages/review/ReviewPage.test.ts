@@ -488,4 +488,49 @@ describe("the bucket counts group through the shared formatter", () => {
     expect(cell.text()).toContain("n/a");
     expect(cell.text()).not.toContain("\u2014");
   });
+
+  it("prints a decision's counters through the integer formatter", () => {
+    // `before`/`after`/`tasks_after` are JSON numbers in the artefact, so a
+    // four-digit counter groups from the fourth digit - the same separator the
+    // chips beside it use, never a raw `10154`.
+    const payload = {
+      reviews: [
+        {
+          date: "2026-11-18",
+          history: {},
+          propose: [],
+          decide: [
+            { id: "r1", status: "keep", before: 10154, after: 1234, verdict: "keep", tasks_after: 52543, reason: "x" },
+          ],
+          revert: [],
+          regressions: [],
+        },
+      ],
+    } as unknown as StatePayload;
+    const wrapper = mountReview(payload);
+    const cells = wrapper.find('[data-decision="r1"]').findAll("td");
+    expect(cells[2].text()).toBe("10\u00a0154 \u2192 1\u00a0234");
+    expect(cells[4].text()).toBe("52\u00a0543");
+  });
+
+  it("prints a missing counter as the formatter's dash, not as `null`", () => {
+    // An explicit null is a value the report did not record: the dash says so,
+    // while `String(null)` would have claimed the word "null" was the count.
+    const payload = {
+      reviews: [
+        {
+          date: "2026-11-18",
+          history: {},
+          propose: [],
+          decide: [{ id: "r1", status: "keep", before: null, tasks_after: null, verdict: "keep", reason: "x" }],
+          revert: [],
+          regressions: [],
+        },
+      ],
+    } as unknown as StatePayload;
+    const wrapper = mountReview(payload);
+    const cells = wrapper.find('[data-decision="r1"]').findAll("td");
+    expect(cells[2].text()).toBe("\u2014 \u2192 \u2014");
+    expect(cells[4].text()).toBe("\u2014");
+  });
 });

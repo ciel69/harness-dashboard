@@ -48,6 +48,20 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   subscribeJobs: vi.fn(),
 }));
 
+/**
+ * `num` wrapped so one case can prove the pass rate reaches the header through
+ * the formatter. A rate is a percentage bounded to 0-100, so no fixture can
+ * make the formatted string differ from the raw one; the call itself is the
+ * only evidence that the old `{ n: column.rate }` interpolation is gone.
+ */
+const numSpy = vi.hoisted(() => vi.fn());
+
+vi.mock("@/shared/lib", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib")>();
+  numSpy.mockImplementation(actual.num);
+  return { ...actual, num: numSpy };
+});
+
 /** The golden board, parsed once: 200 KB of JSON is data here, not a literal type. */
 const golden = JSON.parse(goldenRaw) as StatePayload;
 
@@ -280,6 +294,25 @@ describe("the matrix", () => {
     expect(wrapper.findAll("tbody")[1].text()).toContain("1.1");
     expect(wrapper.findAll("tbody")[1].text()).toContain("run_b");
     expect(wrapper.findAll("tbody")[1].text()).toContain("0,500");
+  });
+
+  it("prints its pass rate through the number formatter", () => {
+    // Seven passes and three fails in one run: 70%. A percentage cannot group,
+    // so the header string is the same either way - what the case pins is that
+    // the rate reaches the template as a formatted string, `num(rate, 0)`.
+    const evals = Array.from({ length: 10 }, (_, index) => ({
+      run: "run_a",
+      task: `t${index}`,
+      result: index < 7 ? "pass" : "fail",
+      minutes: 1,
+      credits: null,
+      atParsed: "2026-11-01T10:00:00+00:00",
+    }));
+    numSpy.mockClear();
+    const wrapper = mountEvals({ allowRun: false, evalTasks: [], orcaSpaces: [], evals });
+
+    expect(wrapper.find("th.run .run-date").text()).toContain("70% pass");
+    expect(numSpy).toHaveBeenCalledWith(70, 0);
   });
 });
 

@@ -108,7 +108,7 @@ import { computed } from "vue";
 
 import { useAppState } from "@/entities/app-state";
 import { t } from "@/shared/i18n";
-import { DASH, num } from "@/shared/lib";
+import { DASH, int, num } from "@/shared/lib";
 import { BlockError } from "@/shared/ui/empty";
 
 /** A payload block as a record, or `{}` for anything that is not one. */
@@ -126,6 +126,20 @@ function text(value: unknown): string {
 /** A value `t()` can interpolate: a number stays a number, the rest reads as "". */
 function tv(value: unknown): string | number {
   return typeof value === "number" ? value : text(value);
+}
+
+/**
+ * A decision's counter, printed the way every other count on the board is.
+ *
+ * `before`/`after`/`tasks_after` arrive as JSON numbers, so they go through
+ * `int` and group from the fourth digit. A missing value is the formatter's
+ * dash, not a zero. A string that does not parse as a number keeps its own
+ * text: replacing the answer the report recorded with a dash would hide it
+ * (design.md's error table).
+ */
+function counter(value: unknown): string {
+  if (value === null || value === undefined || value === "") return DASH;
+  return Number.isFinite(Number(value)) ? int(value) : String(value);
 }
 
 /** The chip class a verdict gets - the legacy `VERDICT_CLASS` map, in full. */
@@ -282,14 +296,8 @@ const rows = computed<RuleRow[]>(() =>
     const decision = decisionFor(id);
     const verdict = ruleVerdict(rule, decision);
     const reverted = verdict === "revert";
-    const before =
-      decision !== null && decision.before !== null && decision.before !== undefined
-        ? String(decision.before)
-        : DASH;
-    const after =
-      decision !== null && decision.after !== null && decision.after !== undefined
-        ? String(decision.after)
-        : DASH;
+    const before = decision !== null ? counter(decision.before) : DASH;
+    const after = decision !== null ? counter(decision.after) : DASH;
     const ledgerCount = byRuleCounts.value.get(id);
     // Absent is not zero: a block that never arrived, and one whose frame
     // failed, print the dash rather than a count nobody measured.
@@ -311,7 +319,7 @@ const rows = computed<RuleRow[]>(() =>
       after,
       nAfter:
         decision !== null && decision.tasks_after !== undefined
-          ? String(decision.tasks_after)
+          ? counter(decision.tasks_after)
           : null,
       verdict,
       verdictChip: chipClass(verdict),
