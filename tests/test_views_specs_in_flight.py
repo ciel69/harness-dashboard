@@ -97,15 +97,23 @@ def spec(root, name, tasks, extra=(), mode="stabilize", mtime=None, graph=None):
 
 
 def role_call(root, name, kind, verdict, status="ok", at=None, where=None,
-              spec_path=None):
-    """One `harness-role-calls.jsonl` row as `sif-reader` normalises it."""
+              spec_path=None, gaps=None):
+    """One `harness-role-calls.jsonl` row as `sif-reader` normalises it.
+
+    `gaps` is the structured count the writer records beside the verdict: an
+    `int` writes the field, `None` leaves the key out - the pre-canon row whose
+    count lives in the verdict text alone (`"GAPS 2"`).
+    """
     path = spec_path if spec_path is not None else os.path.join(
         root, ".opencode", "specs", name, "tasks.md")
-    return {"at": stamp(at or NOW), "kind": kind, "role": "architect",
-            "caller": "conductor", "spec": path, "verdict": verdict,
-            "gaps": None, "status": status, "exit": 0, "model": "m",
-            "runtime": "opencode", "durationSec": 1,
-            "dir": where if where is not None else root}
+    row = {"at": stamp(at or NOW), "kind": kind, "role": "architect",
+           "caller": "conductor", "spec": path, "verdict": verdict,
+           "status": status, "exit": 0, "model": "m",
+           "runtime": "opencode", "durationSec": 1,
+           "dir": where if where is not None else root}
+    if gaps is not None:
+        row["gaps"] = gaps
+    return row
 
 
 def task(key, spec_path, num="1", closed_at=None, merged_at=None):
@@ -273,6 +281,26 @@ class StageTests(Case):
         row["spec"] = None
         found = card(collect([entry], role_calls=[row], repos=self.repos()), "alpha")
         self.assertEqual(stage(found, "gate")["state"], "missing")
+
+
+class StructuredConvergeTests(Case):
+    """1b. The writer's `verdict` + `gaps` pair, not only the pre-canon text."""
+
+    def test_a_structured_gaps_row_reports_its_count(self):
+        entry = spec(self.root, "alpha", ["- [ ] 1. First"])
+        row = role_call(self.root, "alpha", "converge", "GAPS", gaps=2)
+        found = card(collect([entry], role_calls=[row], repos=self.repos()), "alpha")
+        self.assertEqual(stage(found, "converge")["state"], "gaps")
+        self.assertEqual(stage(found, "converge")["gaps"], 2)
+        self.assertEqual(found["verdicts"]["converge"], "GAPS")
+
+    def test_a_structured_converged_row_reports_no_gaps(self):
+        entry = spec(self.root, "alpha", ["- [ ] 1. First"])
+        row = role_call(self.root, "alpha", "converge", "CONVERGED", gaps=0)
+        found = card(collect([entry], role_calls=[row], repos=self.repos()), "alpha")
+        self.assertEqual(stage(found, "converge")["state"], "proven")
+        self.assertEqual(stage(found, "converge")["gaps"], 0)
+        self.assertEqual(found["verdicts"]["converge"], "CONVERGED")
 
 
 class AttributionTests(Case):
