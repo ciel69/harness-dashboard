@@ -47,7 +47,11 @@ export function tempoExploreUrl(traceQL: string | null | undefined): string | nu
   const left = {
     datasource: { type: "tempo", uid: TEMPO_DATASOURCE_UID },
     queries: [{ refId: "A", queryType: "traceql", query: traceQL }],
-    range: { from: "now-1h", to: "now" },
+    // A dispatch is read days after it ran, so the window is the stack's
+    // practical history rather than the last hour: `now-1h` opened the Explore
+    // page on an empty result for every task older than an hour (measured
+    // 30.11.2026 against a task closed the same morning).
+    range: { from: "now-7d", to: "now" },
   };
   const params = new URLSearchParams({ left: JSON.stringify(left), schemaVersion: "1" });
   return `${grafanaBase}/explore?${params.toString()}`;
@@ -56,7 +60,7 @@ export function tempoExploreUrl(traceQL: string | null | undefined): string | nu
 /** The trace link for a dispatch id, escaped inside the TraceQL literal. */
 export function traceUrlForDispatch(dispatchId: string | null | undefined): string | null {
   if (!dispatchId) return null;
-  return tempoExploreUrl(`{ span.harness.dispatch_id = "${dispatchId.replace(/[\\"]/g, "\\$&")}" }`);
+  return tempoExploreUrl(`{ .harness.dispatch_id = "${dispatchId.replace(/[\\"]/g, "\\$&")}" }`);
 }
 
 /** The token dashboard link with a session bound. */

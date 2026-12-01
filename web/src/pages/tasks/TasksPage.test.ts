@@ -408,7 +408,7 @@ describe("the trace link in the panel", () => {
     expect(link.exists()).toBe(true);
     const href = link.attributes("href") ?? "";
     expect(href).toContain("http://grafana.test:3000/explore?");
-    expect(href).toContain("span.harness.task_key");
+    expect(href).toContain(".harness.task_key");
     expect(href).toContain("demo-showcase%2F2.3");
   });
 

@@ -16,7 +16,7 @@ Status: superseded by `agents-presence` / `agents-page` (owner order 2026-11-30)
 
 ## Tasks
 
-- [~] 1. Блок `agents.presence`: сессии, возраст, матрица «агент × проект»
+- [x] 1. Блок `agents.presence`: сессии, возраст, матрица «агент × проект»
   - Файлы: `harness/views/presence.py` (**новый**), `harness/app/blocks/collectors/presence.py` (**новый**), `harness/app/blocks/registry.py`, `harness/views/volatile.py`, `tests/test_views_presence.py` (**новый**), `tests/test_blocks_complete.py`, `tests/test_http.py`, `tests/fixtures/golden/state.json`, `tests/fixtures/golden/selftest.txt`. Строка `agents.presence` в таблице `.opencode/specs/live-dashboard/design.md` в файлы задачи **не входит**: её пишет architect (pre-commit hook не пускает `design.md` под другой личностью), она уже лежит на ветке сразу после `agents.summary`, и здесь она — ожидание теста, а не место правки.
   - Шаг 1. Вид `presence.py`: из строк `journal.data["sessions"]` (широкое чтение, `SELECT *` — поля `last_event_at`, `liveness`, `repo`, `spec`, `task_key`, `parent_session_id` есть только там) собрать `rows[]` по контракту `design.md` (`agent`, `role`, `runtime`, `models`, `repo` или `(catalog)`, `spec`, `taskKey`, `ageMinutes`, `active`, `subagent`, `parentSessionId`, `liveness`) и `matrix[]` (`agent`, `repo`, `sessions`, `live`). Берутся все строки с известным `last_event_at`, включая простаивающие. Возраст — из `last_event_at` и переданного `now`; порог — аргумент с дефолтом 10 (R2.2). Живость не пересчитывается: `liveness` печатается как есть (R2.6, D-2). Отрицательный возраст (метка впереди `now`) даёт `active: false` и прочерк вместо минут, а не «-5 мин».
   - Шаг 2. Субагент: `parent_session_id` непустой → `subagent: true` и `parentSessionId`; в `matrix[]` он учитывается как обычная сессия, отдельной роли в продуктивности не появляется (R2.4, D-3).
@@ -32,7 +32,7 @@ Status: superseded by `agents-presence` / `agents-page` (owner order 2026-11-30)
   - _Type: backend_
   - _Tests: mvp_
 
-- [ ] 2. Страница `#/agents`: маршрут, навигация, четыре секции
+- [x] 2. Страница `#/agents`: маршрут, навигация, четыре секции
   - Файлы: `web/src/pages/agents/index.ts`, `web/src/pages/agents/AgentsPage.vue`, `web/src/pages/agents/AgentsPage.test.ts`, `web/src/pages/agents/i18n/ru.json`, `web/src/pages/agents/i18n/en.json`, `web/src/widgets/agents-presence/**` (**новый**), `web/src/widgets/agents-productivity/**` (**новый**), `web/src/widgets/agents-projects/**` (**новый**), `web/src/app/app.test.ts`. Общие каталоги `web/src/shared/i18n/**` **не правятся**: ключ `tab.agents` там уже есть, и второго дома для навигации не заводится (D-6). `web/src/widgets/agents-*/i18n/{ru,en}.json` входят в соответствующие `**`.
   - Шаг 1. Маршрут: убрать `redirect`, добавить **компонент** — `export { default as component } from "./AgentsPage.vue"`, как у остальных страниц (`pages/observability/index.ts:29`, `pages/session/index.ts:30`); без него `collectRoutes` выбрасывает не-redirect запись без компонента (`router.ts:196-197`) и `#/agents` падает в catch-all `/overview` (`:174-179`). Затем объявить `blocks: ["agents.summary", "agents.presence"]`, сохранить `path`, `name`, `order: 90`, `labelKey: "tab.agents"` и добавить `group: "telemetry"` (R1.1, D-6).
   - Шаг 2. Навигация и её владеющий тест: `tab.agents` **остаётся** в `web/src/shared/i18n/legacy.{ru,en}.json` — этот каталог регистрируется в тот же словарь, что и слайсовые (`app/i18n-register.ts:41-56`), ключ уже есть (`legacy.ru.json:585`), новый ключ не заводится (R1.2). `web/src/app/app.test.ts` обновляется вместе с маршрутом и утверждает четыре вещи: список вкладок с `agents` после `observability` (`:282-291`), `group: "telemetry"` в списке групп (`:292-301`) и прохождение сверки известных групп (`:304`), отсутствие `redirect` у записи `agents` (`:309-312` — там же было `toMatchObject({path, redirect})`), и переход `#/agents` на саму страницу, а не на `/observability` (`:315-319`). Без этой правки все четыре падают (R1.2, R7.5).
@@ -49,7 +49,7 @@ Status: superseded by `agents-presence` / `agents-page` (owner order 2026-11-30)
   - _Type: ui_
   - _Tests: mvp_
 
-- [ ] 3. Документация страницы и правило чисел
+- [x] 3. Документация страницы и правило чисел
   - Файлы: `docs/frontend.md`, `README.md`.
   - Шаг 1. `docs/frontend.md`: описать маршрут `#/agents`, его два блока (`summary.agents` и `summary.presence`) и четыре секции; указать, что порог 10 минут — единственное определение «активен», а `liveness` журнала печатается отдельно (D-2), что доля — отношение двух уже пришедших чисел (D-4a) и что продуктивность не пересчитывается (R3.2).
   - Шаг 2. Там же — правило чисел: каждое числовое значение на борде печатается общим форматтером, прочерк принадлежит ему (R6.1, D-7), со ссылкой на `web/src/shared/lib/format.ts`.

@@ -59,7 +59,11 @@ services:
     env_file:
       - .env
     environment:
-      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # Owner order (30.11.2026): a link from the board opens the dashboard itself, never a login
+      # form. The port is bound to 127.0.0.1, so anonymous access is local-only, and the admin
+      # login stays available for edits; anonymous readers are Viewer, so provisioning stays read-only.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
     ports:
       - "127.0.0.1:3300:3000"
     volumes:

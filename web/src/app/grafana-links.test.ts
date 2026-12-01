@@ -78,7 +78,7 @@ describe("grafana-links", () => {
       expect(url).toBeTruthy();
       const query = JSON.parse(new URL(url!).searchParams.get("left")!).queries[0].query;
       // The literal must still open and close with a quote of its own.
-      expect(query.startsWith('{ span.harness.dispatch_id = "')).toBe(true);
+      expect(query.startsWith('{ .harness.dispatch_id = "')).toBe(true);
       expect(query.endsWith('" }')).toBe(true);
       // And the raw id must not appear inside it - it was escaped.
       expect(query).not.toContain(id);

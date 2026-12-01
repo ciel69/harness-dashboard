@@ -104,11 +104,18 @@ export function tokensDashboardUrl(base: string, sessionId?: string): string {
 /**
  * The predicate that finds one task's spans in Tempo. The key is escaped for
  * the TraceQL string literal so a quote or backslash cannot close it early.
+ *
+ * The attribute path is written **unprefixed** (`.harness.task_key`), not as
+ * `span.harness.task_key`: `span.` restricts the lookup to the span scope, and
+ * the harness writes this key as a resource attribute on part of its spans, so
+ * the prefixed form silently matched nothing. Measured 30.11.2026 against Tempo
+ * 2.10: `{ span.harness.task_key = "harness-dashboard/sb2" }` -> 0 traces,
+ * `{ .harness.task_key = "harness-dashboard/sb2" }` -> 5 over the same window.
  */
-export const traceQlByTask = (key: string): string => `{ span.harness.task_key = "${escapeLiteral(key)}" }`;
+export const traceQlByTask = (key: string): string => `{ .harness.task_key = "${escapeLiteral(key)}" }`;
 
-/** The predicate that finds one session's spans in Tempo. */
-export const traceQlBySession = (id: string): string => `{ span.session_id = "${escapeLiteral(id)}" }`;
+/** The predicate that finds one session's spans in Tempo (unprefixed, as above). */
+export const traceQlBySession = (id: string): string => `{ .session_id = "${escapeLiteral(id)}" }`;
 
 /** Backslash-escape the two characters that end a TraceQL string literal. */
 function escapeLiteral(value: string): string {

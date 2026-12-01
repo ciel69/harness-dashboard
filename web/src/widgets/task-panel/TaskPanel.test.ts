@@ -6,7 +6,7 @@
 //   * the golden row renders with its numbers formatted the legacy way, and
 //     a missing field is a dash with its reason in the tooltip, never a zero
 //     or a throw;
-//   * the trace link carries `span.harness.task_key` and the row's key, and
+//   * the trace link carries `.harness.task_key` and the row's key, and
 //     a `null` Grafana base leaves the panel working with no link - the
 //     acceptance's negative;
 //   * a row that broke rules shows the red chips and the note, and the
@@ -142,10 +142,10 @@ describe("the task panel", () => {
     // encoding verbatim (dots and underscores never escape, the key's slash
     // does), so a reader can see what the link will ask Tempo for.
     expect(href).toContain("http://grafana.test:3000/explore?");
-    expect(href).toContain("span.harness.task_key");
+    expect(href).toContain(".harness.task_key");
     expect(href).toContain("demo-showcase%2F1.1");
     // The tooltip carries the raw predicate, ready to copy.
-    expect(link.attributes("title")).toBe('{ span.harness.task_key = "demo-showcase/1.1" }');
+    expect(link.attributes("title")).toBe('{ .harness.task_key = "demo-showcase/1.1" }');
     expect(link.text()).toBe("Task trace");
   });
 

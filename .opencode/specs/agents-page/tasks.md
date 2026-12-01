@@ -8,7 +8,7 @@ Mode: stabilize
 
 ## Tasks
 
-- [ ] 1. Страница `#/agents`: маршрут, вкладка, четыре секции
+- [x] 1. Страница `#/agents`: маршрут, вкладка, четыре секции
   - Файлы: `web/src/pages/agents/index.ts`, `web/src/pages/agents/AgentsPage.vue`, `web/src/pages/agents/AgentsPage.test.ts`, `web/src/pages/agents/i18n/ru.json`, `web/src/pages/agents/i18n/en.json`, `web/src/widgets/agents-presence/**` (**новый**), `web/src/widgets/agents-productivity/**` (**новый**), `web/src/widgets/agents-projects/**` (**новый**), `web/src/app/app.test.ts`. Общие каталоги `web/src/shared/i18n/**` **не правятся**: ключ `tab.agents` там уже есть (R1.3, D-4). `web/src/widgets/agents-*/i18n/{ru,en}.json` входят в соответствующие `**`.
   - Шаг 1. Маршрут (R1.1, R1.2, D-2, D-3): убрать `redirect`, добавить `export { default as component } from "./AgentsPage.vue"`, объявить `blocks: ["agents.summary", "agents.presence"]`, сохранить `path`, `name`, `order: 90`, `labelKey: "tab.agents"` и добавить `group: "telemetry"`. Без компонента `collectRoutes` выбрасывает запись (`router.ts:196-197`) и `#/agents` падает в `/overview` (`:174-179`).
   - Шаг 2. Навигация и её владеющий тест (R1.3, R7.3): `tab.agents` остаётся в `web/src/shared/i18n/legacy.{ru,en}.json`, новый ключ не заводится. `web/src/app/app.test.ts` обновляется вместе с маршрутом: список вкладок с `agents` после `observability` (`:282-291`), `telemetry` в списке групп (`:292-301`) и сверка известных групп (`:304`), отсутствие `redirect` у записи (`:309-312`), переход `#/agents` на саму страницу, а не на `/observability` (`:315-319`).
@@ -26,7 +26,7 @@ Mode: stabilize
   - _Type: ui_
   - _Tests: mvp_
 
-- [ ] 2. Документация страницы и правило чисел
+- [x] 2. Документация страницы и правило чисел
   - Файлы: `docs/frontend.md`, `README.md`.
   - Шаг 1. `docs/frontend.md`, раздел 4: описать маршрут `#/agents`, его два блока (`summary.agents`, `summary.presence`) и четыре секции; сказать, что порог 10 минут — единственное определение «активен», а `liveness` журнала печатается отдельно; что доля — отношение двух уже пришедших чисел; что продуктовые числа не пересчитываются (R3.2).
   - Шаг 2. Там же — правило чисел по роду величины со ссылкой на `web/src/shared/lib/format.ts` и примером со страницы. Перед правкой — `rg -n "форматтер|format.ts|#/agents" docs/frontend.md README.md`, чтобы не переписать верное.

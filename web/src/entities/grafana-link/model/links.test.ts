@@ -32,7 +32,7 @@ const BASE = "https://grafana.example/";
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 const PROMQL = 'sum by (currency) (rate(gen_ai_cost_total{subsystem="producer",currency="RUB"}[5m]))';
-const TRACEQL = '{ span.harness.task_key = "dd-2-1" && name = "invoke_agent" }';
+const TRACEQL = '{ .harness.task_key = "dd-2-1" && name = "invoke_agent" }';
 
 beforeEach(() => {
   otelConfig.mockReset();
@@ -85,10 +85,10 @@ describe("tokensDashboardUrl", () => {
 describe("trace predicates", () => {
   it("escapes a quote so the literal cannot close early", () => {
     const query = traceQlByTask('t-"x');
-    expect(query.startsWith('{ span.harness.task_key = "')).toBe(true);
+    expect(query.startsWith('{ .harness.task_key = "')).toBe(true);
     expect(query.endsWith('" }')).toBe(true);
     expect(query).not.toContain('t-"x');
-    expect(traceQlBySession("ses_1")).toBe('{ span.session_id = "ses_1" }');
+    expect(traceQlBySession("ses_1")).toBe('{ .session_id = "ses_1" }');
   });
 });
 
