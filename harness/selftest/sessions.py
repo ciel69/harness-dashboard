@@ -4,7 +4,7 @@
 (`WINDOW_DAYS`) because the OpenCode store is one fifteen-gigabyte SQLite file:
 the unwindowed pass measured 14.6 s and rebuilt the minute block about every
 sixteen seconds, so the agents tab cycled loading -> loaded -> loading. This is
-the check that keeps the window honest, with two arms -
+the check that keeps the window honest, with three arms -
 
 * **recall** - the read must return exactly the sessions the window holds. A
   reader that stops windowing returns the store's whole history, and this arm
@@ -12,25 +12,47 @@ the check that keeps the window honest, with two arms -
 * **plan** - on a store of `SCAN_ROWS` message rows or more, the query that
   fetches a session's messages must be planned as an index search, never a full
   `SCAN session_message`: a store whose index vanished keeps every row and
-  loses the speed the window buys.
+  loses the speed the window buys;
+* **materialised** - the block's read must answer from the table the ingest
+  already wrote (`harness.db.sessions`) and stay under `MATERIALISED_BOUND`
+  at `window_days=WINDOW_DAYS`: 4-5 s of store derivation against 0.030-0.056 s
+  of table read on the same facts.
 
 It prints one line, and only when it fails: `--selftest`'s green text is pinned
 by `tests/fixtures/golden/selftest.txt`, and a pass must not move it. A store
 that is absent or unreadable is unmeasured rather than a failure - a store is
-allowed to vanish under the read, and a thin fixture is not a defect.
+allowed to vanish under the read, and a thin fixture is not a defect. A journal
+without the table is unmeasured the same way: that machine falls back.
 """
 from __future__ import annotations
 
 import os
 import sqlite3
+import time
 
 from harness.sources.sessions import (_columns, _window, read_session_facts,
                                       resolve_store, SCAN_ROWS, WINDOW_DAYS)
+from harness.sources.session_rows import read_facts as materialised_facts
+
+# The bound the block's read must stay under at `WINDOW_DAYS` (0.030-0.056 s
+# measured): a 25x margin, so a slow machine is still inside it.
+MATERIALISED_BOUND = 1.5
+
+# The store the materialised arm passes to the reader: a path that cannot be a
+# store, so an answer that carries rows proves the table served it, not the
+# store (`store` is only ever opened on the fallback path).
+NO_STORE = "no-store-for-the-materialised-arm.db"
 
 
 def session_window(paths=None, store=None, state_dir=None, now=None):
-    """0 when the read is bounded, 1 when it is not; only the failure prints."""
+    """0 when the read is bounded and served from the table, 1 when it is not."""
     paths = paths or {}
+    return (_store_arm(paths, store, state_dir, now)
+            or _materialised_arm(paths, state_dir, now))
+
+
+def _store_arm(paths, store=None, state_dir=None, now=None):
+    """0 when the store derivation is windowed and planned, 1 when it is not."""
     path = resolve_store(store or paths.get("store"), state_dir or paths.get("state_dir"))
     if not path or not os.path.isfile(path):
         return 0
@@ -58,3 +80,28 @@ def session_window(paths=None, store=None, state_dir=None, now=None):
     print("[fail] sessions-window %d of %d session(s) in %d days, %d message row(s)"
           " planned as: %s" % (got, expected, WINDOW_DAYS, total, plan))
     return 1
+
+
+def _materialised_arm(paths, state_dir=None, now=None):
+    """0 when the block's read is served by the table inside the bound, else 1.
+
+    The store is a path that cannot hold a store (`NO_STORE`): the reader only
+    opens it on its fallback, so facts coming back at all prove the materialised
+    branch answered them. A journal without the table is unmeasured.
+    """
+    state = state_dir or paths.get("state_dir")
+    served = materialised_facts(state, now=now, window_days=WINDOW_DAYS)
+    if not served:
+        return 0
+    started = time.perf_counter()
+    result = read_session_facts(store=os.path.join(state or "", NO_STORE),
+                                state_dir=state, now=now,
+                                window_days=WINDOW_DAYS, materialised=True)
+    spent = time.perf_counter() - started
+    if len(result["sessions"]) != len(served) or spent > MATERIALISED_BOUND:
+        print("[fail] sessions-materialised %d of %d row(s) in %.3f s at %d days"
+              " (bound %.1f s), warnings: %s"
+              % (len(result["sessions"]), len(served), spent, WINDOW_DAYS,
+                 MATERIALISED_BOUND, ", ".join(result["warnings"]) or "none"))
+        return 1
+    return 0

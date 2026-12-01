@@ -211,6 +211,8 @@ def repo_of(directory):
 from harness.sources.session_facts import (  # noqa: E402  (the fact helpers)
     _columns, _dedupe, _fold_message, _json, _model_name, _now_utc, _selected_sql,
     _text, cost_kind_of, dispatch_of, liveness_of, origin_of, priced_only, purpose_of)
+from harness.sources.session_rows import (  # noqa: E402  (the materialised facts)
+    money_totals, read_facts as materialised_facts)
 
 
 def _cost_of(money, currency_of=None):
@@ -249,7 +251,7 @@ def _window(columns, now=None, window_days=WINDOW_DAYS):
 
 
 def read_session_facts(store=None, state_dir=None, now=None, costs=None,
-                       currency_of=None, window_days=None):
+                       currency_of=None, window_days=None, materialised=False):
     """`{"sessions": [...], "warnings": [...]}`: one row per session (1.1-1.6).
 
     Each row is `{id, runtime, session_id, origin, repo, purpose, agent,
@@ -279,7 +281,21 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
     lose a session the block would not print. The block passes `window_days=WINDOW_DAYS`
     because `summary.sessions` counts the window, not the store's history; a
     session outside it has no row here at all - a stated absence, not a drop.
+
+    `materialised=True` serves the facts the ingest already wrote into
+    `harness.db` (`session_rows.read_facts`) instead of re-deriving them from
+    the store: 0.030-0.056 s for the whole history against 4-5 s for the
+    thirty-day store pass. It is opt-in, not the default, because the ingest
+    calls this reader with `window_days=None` to *discover* sessions - a reader
+    that answered it from its own table could never learn about a new one. The
+    store derivation below stays the fallback, unchanged, whenever the journal
+    is absent, has no `sessions` table, or holds no row of this runtime.
     """
+    if materialised:
+        served = materialised_facts(state_dir, now=now, window_days=window_days,
+                                    costs=costs)
+        if served is not None:
+            return {"sessions": served, "warnings": []}
     path = resolve_store(store, state_dir)
     if not path or not os.path.isfile(path):
         return {"sessions": [], "warnings": [UNAVAILABLE]}
@@ -370,31 +386,6 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
             "capability": "envelope",
         })
     if costs is not None:
-        out = priced_only(out, _money_totals(costs))
+        out = priced_only(out, money_totals(costs))
     out.sort(key=lambda row: (row["repo"] or "", row["session_id"] or ""))
     return {"sessions": out, "warnings": []}
-
-
-def _money_totals(costs):
-    """`{session: cost}` from the money read's rows, or a map already in that shape.
-
-    `read_sessions` answers one row per (session, provider) pair, so a session
-    that switched provider has two rows: they are added, which is the same sum
-    the fact would have taken over its own message rows, because the two readers
-    price the same rows.
-    """
-    if not isinstance(costs, (dict, list, tuple)):
-        return {}
-    if isinstance(costs, dict):
-        rows = costs.get("rows")
-        if rows is None:
-            return dict(costs)
-        costs = rows
-    totals = {}
-    for row in costs or ():
-        session = row.get("session") if isinstance(row, dict) else None
-        cost = row.get("cost") if isinstance(row, dict) else None
-        if not session or isinstance(cost, bool) or not isinstance(cost, (int, float)):
-            continue
-        totals[session] = totals.get(session, 0.0) + float(cost)
-    return totals
