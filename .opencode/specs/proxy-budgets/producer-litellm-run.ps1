@@ -1,0 +1,358 @@
+<#
+litellm-run.ps1 - proxy-budgets task 4: the LiteLLM proxy as a local service on 127.0.0.1:4000.
+
+Spec: .opencode/specs/proxy-budgets (tasks.md item 4; requirements 5.1-5.5; design.md "scripts/litellm-run.ps1").
+The review copy committed with the task is .opencode/specs/proxy-budgets/producer-litellm-run.ps1 and holds
+the same content as this live file (git may normalise its line endings on checkout).
+
+  litellm-run.ps1 start    litellm --config <litellm.config.yaml> --port 4000,
+                           stdout+stderr appended to ~/.config/opencode/state/litellm.log,
+                           the process pid written to ~/.config/opencode/state/litellm.pid
+  litellm-run.ps1 stop     kills the process recorded in state/litellm.pid (with its process tree)
+  litellm-run.ps1 status   {"port":4000,"pid":<pid>,"healthy":true|false,"config":"<path>"};
+                           exit code 1 when healthy is false
+
+Health is GET http://127.0.0.1:4000/health/liveliness and must answer 200; no model is called.
+
+Why cmd.exe: Windows PowerShell's Start-Process refuses to point standard output and standard error at the
+same file, and reading the two redirected pipes from this script would stop the moment the script exits -
+a service launcher must not depend on its launcher staying alive to drain a pipe. So the child is started
+through the system command interpreter with `>> log 2>&1`, which merges both streams in the filesystem and
+keeps the log growing while nobody is watching. The pid file holds the litellm process itself (the first
+child of the wrapper), not the wrapper, so `stop` kills exactly what it recorded; the wrapper exits by
+itself once its child is gone.
+
+Environment: the child is started with the lane keys loaded from ~/.config/opencode/secrets/*.key into its
+environment (requirement 5.4), never from the config file, so the config carries no secret. LITELLM_MASTER_KEY
+is loaded the same way because the config reads os.environ/LITELLM_MASTER_KEY (litellm.config.yaml:154) and
+the proxy refuses to start without it. The config directory goes on the child's PYTHONPATH because
+litellm_settings.callbacks names a module that sits next to the config (litellm.config.yaml:135-139).
+
+Known spec defect, measured 2026-12-01 and left as a question in .orca/QUESTIONS.md rather than fixed here:
+secrets/litellm-<lane>.key holds LiteLLM VIRTUAL keys (PlusVibe answers 401 for them; secrets/plusvibe.key
+answers 200), while the config uses these same variables as the UPSTREAM provider key (litellm.config.yaml:39-47,
+design.md:71). Requirement 5.4 names the lane-key files, so this script follows the requirement; a model call
+through the proxy will therefore be rejected upstream until the coordinator decides which key those variables
+carry.
+#>
+
+[CmdletBinding()]
+param(
+  [Parameter(Position = 0)]
+  [ValidateSet('start', 'stop', 'status')]
+  [string]$Command = 'status',
+
+  # Config the proxy is started with. Defaults to the live proxy config; an explicit path is what the
+  # "missing config" acceptance case uses instead of touching the real file.
+  [string]$Config,
+
+  # How long `start` waits for the health endpoint before it reports failure. A cold start runs the Prisma
+  # migration check inside the proxy (252 migrations, measured 2026-12-01: ~100 s), a warm start ~10 s.
+  [int]$TimeoutSec = 240
+)
+
+$ErrorActionPreference = 'Stop'
+
+$RootDir       = Join-Path $env:USERPROFILE '.config\opencode'
+$StateDir      = Join-Path $RootDir 'state'
+$SecretsDir    = Join-Path $RootDir 'secrets'
+$DefaultConfig = Join-Path $RootDir 'scripts\litellm.config.yaml'
+$LogPath       = Join-Path $StateDir 'litellm.log'
+$PidPath       = Join-Path $StateDir 'litellm.pid'
+$Port          = 4000
+$HealthUrl     = "http://127.0.0.1:$Port/health/liveliness"
+
+# Variable name in the child environment -> file the value is read from.
+$KeyFiles = [ordered]@{
+  'LITELLM_DEEP_KEY'   = 'litellm-deep.key'
+  'LITELLM_FLASH_KEY'  = 'litellm-flash.key'
+  'LITELLM_BOTS_KEY'   = 'litellm-bots.key'
+  'LITELLM_MASTER_KEY' = 'litellm-master.key'
+}
+
+$script:ExitCode = 0
+$script:LogFallback = Join-Path $StateDir 'litellm-run.log'
+
+function Write-Log {
+  param(
+    [Parameter(Mandatory = $true)][string]$Text,
+    [ValidateSet('info', 'warn', 'error')][string]$Level = 'info'
+  )
+  $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level.ToUpperInvariant(), $Text
+  if (-not (Test-Path -LiteralPath $StateDir)) {
+    New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
+  }
+  try {
+    Add-Content -LiteralPath $LogPath -Value $line
+    return
+  } catch {
+    # While the proxy runs, the wrapper that owns its redirection holds state/litellm.log and denies writers
+    # (measured 2026-12-01: "the file is being used by another process"). The proxy's own output is already in
+    # that file; the launcher's own trace goes to this sidecar instead of the script dying on a write error.
+    # Everything written before a launch and after a stop - including a missing-config reason - lands in
+    # litellm.log itself.
+  }
+  try { Add-Content -LiteralPath $script:LogFallback -Value $line -Encoding UTF8 } catch { }
+}
+
+function Resolve-ConfigPath {
+  $candidate = if ([string]::IsNullOrWhiteSpace($Config)) { $DefaultConfig } else { $Config }
+  if (-not [System.IO.Path]::IsPathRooted($candidate)) {
+    $candidate = Join-Path (Get-Location).ProviderPath $candidate
+  }
+  return [System.IO.Path]::GetFullPath($candidate)
+}
+
+function Test-ServiceProcess {
+  param([Parameter(Mandatory = $true)][int]$ProcessId)
+  $info = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $ProcessId) -ErrorAction SilentlyContinue
+  if (-not $info) { return $false }
+  if ([string]$info.CommandLine -match 'litellm') { return $true }
+  # Windows recycles pids: a recorded pid that now belongs to something else must never be killed. The
+  # proxy port is the second witness, for a process whose command line could not be read.
+  $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+  return ($null -ne $listener -and [int]$listener.OwningProcess -eq $ProcessId)
+}
+
+function Get-TrackedProcessId {
+  if (-not (Test-Path -LiteralPath $PidPath)) { return $null }
+  $raw = ''
+  try { $raw = (Get-Content -LiteralPath $PidPath -Raw).Trim() } catch { return $null }
+  $n = 0
+  if (-not [int]::TryParse($raw, [ref]$n)) { return $null }
+  if (-not (Get-Process -Id $n -ErrorAction SilentlyContinue)) { return $null }
+  if (-not (Test-ServiceProcess -ProcessId $n)) { return $null }
+  return $n
+}
+
+function Set-TrackedProcessId {
+  param([Parameter(Mandatory = $true)][int]$ProcessId)
+  Set-Content -LiteralPath $PidPath -Value $ProcessId -Encoding Ascii -NoNewline
+}
+
+function Clear-TrackedProcessId {
+  if (Test-Path -LiteralPath $PidPath) { Remove-Item -LiteralPath $PidPath -Force }
+}
+
+function Test-Health {
+  try {
+    $response = Invoke-WebRequest -Uri $HealthUrl -UseBasicParsing -TimeoutSec 4 -ErrorAction Stop
+    return ([int]$response.StatusCode -eq 200)
+  } catch {
+    return $false
+  }
+}
+
+function New-StatusJson {
+  param([bool]$Healthy)
+  $tracked = Get-TrackedProcessId
+  $pidValue = $null
+  if ($null -ne $tracked) { $pidValue = $tracked }
+  $record = [ordered]@{
+    port    = $Port
+    pid     = $pidValue
+    healthy = $Healthy
+    config  = $script:ConfigPath
+  }
+  return ($record | ConvertTo-Json -Compress)
+}
+
+function Resolve-LiteLLM {
+  $command = Get-Command litellm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($command -and $command.Source) { return @{ File = $command.Source; Prefix = @() } }
+
+  $toolPath = Join-Path $env:USERPROFILE '.local\bin\litellm.exe'
+  if (Test-Path -LiteralPath $toolPath) { return @{ File = $toolPath; Prefix = @() } }
+
+  $uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($uv -and $uv.Source) { return @{ File = $uv.Source; Prefix = @('tool', 'run', 'litellm') } }
+
+  return $null
+}
+
+function Find-ChildProcessId {
+  param([Parameter(Mandatory = $true)][int]$ParentId)
+  $child = Get-CimInstance Win32_Process -Filter ("ParentProcessId={0}" -f $ParentId) -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notmatch '^(conhost|OpenConsole)\.exe$' } |
+    Select-Object -First 1
+  if ($child) { return [int]$child.ProcessId }
+  return $null
+}
+
+function Invoke-Start {
+  $exe = Resolve-LiteLLM
+  if (-not $exe) {
+    Write-Log -Level error "start: litellm is not on PATH and uv is not available either; install it with: uv tool install 'litellm[proxy,extra_proxy]'"
+    Write-Output (New-StatusJson -Healthy $false)
+    $script:ExitCode = 1
+    return
+  }
+
+  if (-not (Test-Path -LiteralPath $script:ConfigPath)) {
+    Write-Log -Level error ("start: config not found: {0} - no proxy process launched" -f $script:ConfigPath)
+    Write-Output (New-StatusJson -Healthy $false)
+    $script:ExitCode = 1
+    return
+  }
+
+  $tracked = Get-TrackedProcessId
+  if ($null -ne $tracked) {
+    if (Test-Health) {
+      Write-Log ("start: already running (pid {0}), nothing launched" -f $tracked)
+      Write-Output (New-StatusJson -Healthy $true)
+      $script:ExitCode = 0
+      return
+    }
+    Write-Log -Level error ("start: pid {0} is alive but {1} does not answer 200; not launching a second instance (run 'stop' first)" -f $tracked, $HealthUrl)
+    Write-Output (New-StatusJson -Healthy $false)
+    $script:ExitCode = 1
+    return
+  }
+
+  if (Test-Health) {
+    Write-Log -Level warn ("start: port {0} already answers {1} without a pid file; a foreign process owns the port, nothing launched" -f $Port, $HealthUrl)
+    Write-Output (New-StatusJson -Healthy $true)
+    $script:ExitCode = 0
+    return
+  }
+
+  $missing = @()
+  $loaded = @()
+  foreach ($name in $KeyFiles.Keys) {
+    $file = Join-Path $SecretsDir $KeyFiles[$name]
+    if (-not (Test-Path -LiteralPath $file)) { $missing += $file; continue }
+    $value = (Get-Content -Raw -LiteralPath $file).Trim()
+    if ([string]::IsNullOrWhiteSpace($value)) { $missing += ('{0} (empty)' -f $file); continue }
+    Set-Item -Path ("Env:{0}" -f $name) -Value $value
+    $loaded += ('{0} <- {1} ({2} chars)' -f $name, $file, $value.Length)
+  }
+  if ($missing.Count -gt 0) {
+    Write-Log -Level error ("start: missing or empty key file(s): {0} - no proxy process launched" -f ($missing -join '; '))
+    Write-Output (New-StatusJson -Healthy $false)
+    $script:ExitCode = 1
+    return
+  }
+
+  $configDir = Split-Path -Parent $script:ConfigPath
+  # The callbacks entry in the config names a module that lives next to the config file.
+  $env:PYTHONPATH = $configDir
+  # stdout/stderr go to a file, where Python would pick the ANSI code page (cp1251 here) and die on its own
+  # Unicode startup banner: measured 2026-12-01, "UnicodeEncodeError: 'charmap' codec" aborted the proxy.
+  $env:PYTHONIOENCODING = 'utf-8'
+  $env:PYTHONUTF8 = '1'
+
+  Write-Log ("start: config={0} port={1} litellm={2}" -f $script:ConfigPath, $Port, $exe.File)
+  foreach ($line in $loaded) { Write-Log ("start: key {0}" -f $line) }
+
+  $argParts = @()
+  foreach ($part in $exe.Prefix) { $argParts += $part }
+  $argParts += @('--config', $script:ConfigPath, '--port', "$Port")
+  $quotedArgs = ($argParts | ForEach-Object { '"{0}"' -f $_ }) -join ' '
+  # cmd needs the extra leading quote pair when the command itself starts with a quoted path.
+  $inner = '""{0}" {1} >> "{2}" 2>&1"' -f $exe.File, $quotedArgs, $LogPath
+
+  $wrapper = Start-Process -FilePath $env:ComSpec -ArgumentList ('/c ' + $inner) `
+    -WorkingDirectory $configDir -WindowStyle Hidden -PassThru
+  Write-Log ("start: wrapper cmd pid={0}, waiting up to {1}s for {2}" -f $wrapper.Id, $TimeoutSec, $HealthUrl)
+
+  $childPid = $null
+  $healthy = $false
+  $deadline = (Get-Date).AddSeconds([Math]::Max(5, $TimeoutSec))
+  while ((Get-Date) -lt $deadline) {
+    if ($null -eq $childPid) { $childPid = Find-ChildProcessId -ParentId $wrapper.Id }
+    if (Test-Health) { $healthy = $true; break }
+    if ($wrapper.HasExited) { break }
+    Start-Sleep -Milliseconds 1000
+  }
+
+  if ($healthy) {
+    if ($null -eq $childPid) {
+      $childPid = [int]$wrapper.Id
+      Write-Log -Level warn ("start: the wrapper pid {0} is tracked because no child process could be identified; stop kills the tree" -f $childPid)
+    }
+    Set-TrackedProcessId -ProcessId $childPid
+    Write-Log ("start: healthy on {0} (pid {1})" -f $HealthUrl, $childPid)
+    Write-Output (New-StatusJson -Healthy $true)
+    $script:ExitCode = 0
+    return
+  }
+
+  $wrapperState = 'still running'
+  if ($wrapper.HasExited) { $wrapperState = 'exit={0}' -f $wrapper.ExitCode }
+  # Stop the half-started proxy before writing the verdict: its wrapper holds the journal exclusively.
+  if (-not $wrapper.HasExited) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & taskkill.exe /T /F /PID $wrapper.Id *> $null
+    $ErrorActionPreference = $previous
+    Start-Sleep -Milliseconds 500
+  }
+  Write-Log -Level error ("start: {0} did not answer 200 within {1}s (wrapper {2})" -f $HealthUrl, $TimeoutSec, $wrapperState)
+  if (Test-Path -LiteralPath $LogPath) {
+    $tail = (Get-Content -LiteralPath $LogPath -Tail 5) -join ' | '
+    if ($tail) { Write-Log -Level error ('start: last log lines: {0}' -f $tail) }
+  }
+  Clear-TrackedProcessId
+  Write-Output (New-StatusJson -Healthy $false)
+  $script:ExitCode = 1
+}
+
+function Invoke-Stop {
+  $hadPidFile = Test-Path -LiteralPath $PidPath
+  $tracked = Get-TrackedProcessId
+  if ($null -eq $tracked) {
+    Clear-TrackedProcessId
+    if ($hadPidFile) {
+      Write-Log -Level warn "stop: the recorded pid is gone or belongs to another process (stale pid file), nothing killed"
+    } else {
+      Write-Log "stop: nothing to stop (no pid file)"
+    }
+    Write-Output (New-StatusJson -Healthy (Test-Health))
+    $script:ExitCode = 0
+    return
+  }
+
+  # The kill comes first: while the proxy runs, the wrapper holds the journal and denies writers.
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  & taskkill.exe /T /F /PID $tracked *> $null
+  $ErrorActionPreference = $previous
+  Write-Log ("stop: killed pid {0} with its process tree" -f $tracked)
+
+  $waited = 0
+  while ((Get-Process -Id $tracked -ErrorAction SilentlyContinue) -and $waited -lt 20) {
+    Start-Sleep -Milliseconds 500
+    $waited++
+  }
+  $leftover = Get-Process -Id $tracked -ErrorAction SilentlyContinue
+  if ($leftover) {
+    $leftover | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+  }
+
+  Clear-TrackedProcessId
+  $healthy = Test-Health
+  if ($healthy) {
+    Write-Log -Level warn ("stop: pid {0} is gone but {1} still answers 200 - another process owns port {2}" -f $tracked, $HealthUrl, $Port)
+  } else {
+    Write-Log ("stop: pid {0} stopped, {1} does not answer" -f $tracked, $HealthUrl)
+  }
+  Write-Output (New-StatusJson -Healthy $healthy)
+  $script:ExitCode = 0
+}
+
+function Invoke-Status {
+  $healthy = Test-Health
+  Write-Output (New-StatusJson -Healthy $healthy)
+  if ($healthy) { $script:ExitCode = 0 } else { $script:ExitCode = 1 }
+}
+
+$script:ConfigPath = Resolve-ConfigPath
+
+switch ($Command) {
+  'start'  { Invoke-Start }
+  'stop'   { Invoke-Stop }
+  'status' { Invoke-Status }
+}
+
+exit $script:ExitCode
