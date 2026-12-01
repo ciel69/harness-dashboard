@@ -1121,6 +1121,77 @@ more than five times off the median - or below a fifth of it - keeps its whole `
 `unverified` instead of in `rub`. A day whose only money is unverified has `rub: null` and is not
 `measured`, because a remainder is not a measurement.
 
+## Proxy budgets, the refusal path and the watchdog
+
+Every paid call runs through a local LiteLLM proxy that owns three lanes: `pv-deep` (120 ₽/day,
+Sonnet and Opus for the deep gates and T3 work), `pv-flash` (180 ₽/day, the flash models) and `bots`
+(20 ₽/day, DeepSeek subagents and probes). The budget is checked on each request, not once per
+dispatch: a lane that has spent its day answers HTTP `429` and the request never reaches the
+provider, and `~/.config/opencode/state/litellm.log` carries the lane, the model, the actual `spend`
+and the `max_budget` it crossed. The config holds prices in dollars, rewritten daily from the ruble
+feed and the CBR rate by `scripts/fx-config.py`; the +3 % slippage sits in the price and never in the
+budget, so the lane stops inside its 120 / 180 ₽ of real spend instead of the margin cancelling
+itself out to nothing.
+
+Two paid lines are **not** proxied, and that is a decision, not a gap. `opencode-go/*` is a
+subscription whose authorisation lives inside the CLI and which has neither a key nor a base URL, so
+the proxy cannot see its requests at all - the watchdog below covers that line instead. The RouterAI
+audio channel (`scripts/audio-gen.ps1`, Lyria and seed-audio) charges a fixed price per request that
+never touches the PlusVibe daily budget, so putting audio behind the proxy is a separate job.
+
+**The refusal path is one config key plus our own guard.** The proxy checks the lane before the
+request, so a request already in flight still finishes and a lane can overshoot by its own price by
+no more than one call. When the proxy is down, the harness keeps running on the direct providers:
+`modelRouting.paid: "direct"` in `opencode.jsonc` (or `ORCA_ORCH_MODEL_ROUTING=direct` for a single
+test run) makes `orca-orch.ps1` hand the worker the original `plusvibe/<id>` or `deepseek/<id>`
+instead of a lane, while the `plusvibe` and `deepseek` providers stay declared and simply unreferenced.
+The second line is `Assert-PlusVibeBudget`: it refuses the next PlusVibe dispatch with the code
+`plusvibe-daily-cap` once the provider's own counter `spendTodayRub` (`GET
+https://plusvibeapi.ru/api/key/usage`) has reached **300 ₽/day**, and a single day can be widened with
+`ORCA_ORCH_PLUSVIBE_DAILY_RUB`. It matches `plusvibe/*` model ids - the direct-mode shape - which is
+exactly why it is the fallback and not the main line: a sick proxy is repaired with
+`litellm-run.ps1 status` and `start`, never by widening the cap. If the counter cannot be read, the
+guard warns and lets the dispatch through instead of stopping the harness on a network hiccup.
+
+**The watchdog covers the line the proxy cannot see.** `harness-watchdog.ps1` kills a dispatch at the
+first of **40 minutes** of wall clock, **60 turns** or **5 000 000 tokens**, and at **25 minutes** for
+the local coder (`runtime = "local"`, llama.cpp). Turns and tokens come from the dispatch's own row in
+`sessions`, the token figure being `tokens_in + tokens_out + cache_read + cache_write` - cache reads
+are the bulk of this harness's tokens, so a sum without them would leave the five-million line out of
+reach. It kills through the launcher (`orca terminal close` plus an `exit-<dispatch>.txt` marker of
+`137` for a terminal; `orca orchestration worker-stop --dispatch` for a supervised worker), writes the
+`killed` event with `reason` (`minutes` / `turns` / `tokens`), the `threshold` crossed and the
+`dispatch` id, and moves the dispatch to the terminal status `timeout` both in the journal and in
+`orca-orch.json` - through `orca-orch.ps1 timeout`, because the state file belongs to that script. When
+the journal cannot answer the turns or the tokens, those two thresholds are skipped and the minutes
+still apply.
+Whether the work is republished or investigated is the conductor's call, not the watchdog's;
+`-DryRun` prints every decision and touches nothing.
+
+**A kill and an FX refresh are read from the journal.** Both are rows of `events`, and one query
+answers for both:
+
+```
+py -3 scripts/harness-db.py query --sql "SELECT at, kind, task_key, payload FROM events WHERE kind IN ('killed','fx-refresh') ORDER BY id DESC LIMIT 20"
+```
+
+`killed` carries `reason`, `threshold` and `dispatch`; `fx-refresh` carries `date`, `rate` and
+`effectiveRate` (the CBR rate times 1.03), or `payload.error` when the CBR was unreachable - and that
+failure row is written at most once an hour, so a real refresh cannot drown in 144 identical lines a
+day. An `mtime` on the config is only a secondary hint and never the proof, because the CBR publishes
+no rate at the weekend; the proof is the `fx-refresh` row.
+
+**`timeout` is a failure, not a success.** The watchdog's kill is a terminal status with a finish but
+no finished work, so both readings that grade a dispatch carry `timeout` beside `failed` and `crashed`
+in `FAILED_STATUSES` (`harness/views/agents.py`, `harness/views/kiro.py`). The reason is arithmetic: a
+timed-out dispatch still spent its money and its wall clock and produced nothing that closed a task,
+and counting it as a success would raise the role's completion rate exactly while the harness was
+burning budget on a loop - the one case the watchdog exists to make visible. A non-zero exit code is a
+failure whatever the status says, and a status outside this frozen vocabulary is not invented as a
+failure, is not `done` for the watchdog (it keeps watching such a dispatch), and is not counted as a
+finished row when it is the `unknown` the reconcile writes: `tests/test_terminal_statuses.py` pins all
+three cases.
+
 ## Efficiency index
 
 `days[].eff` and `weeks[].eff` are computed server-side (`bucket_efficiency`): **100% minus a weighted
