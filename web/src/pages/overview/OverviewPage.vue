@@ -45,14 +45,15 @@
             class="unit"
           >{{ t("unit.rub") }}</span>
         </div>
-        <!-- What the figure is made of, on **one** line: the counters' sum,
-             whose counters it sums, the day they restart, and then the part
-             priced from recorded sessions. In the open, never behind the
-             disclosure - a total whose parts are not named is a number the
-             reader cannot check. One line, because the spec allows at most two
-             under the figure (R4.1) and the coverage sentence is the second
-             (`money.heroTasks`, R4.6). -->
-        <p v-if="heroPartsLine !== null" class="money-hero__part" data-hero-parts>
+        <!-- The reconciliation line (`data-hero-recon`, pinned by the spec's
+             task 2 and by R4.1): what the figure is made of, on **one** line -
+             the counters' sum, whose counters it sums, the day they restart,
+             and then the part priced from recorded sessions. In the open,
+             never behind the disclosure: a total whose parts are not named is
+             a number the reader cannot check. It is the first of the at most
+             two lines under the figure (R4.1); the coverage sentence below is
+             the second, and there is no third. -->
+        <p v-if="heroPartsLine !== null" class="money-hero__part" data-hero-recon>
           {{ heroPartsLine }}
         </p>
         <p v-if="heroCohout !== null" class="money-hero__cohout" :title="heroCohoutTitle">
@@ -617,7 +618,9 @@ function heroPartsLineOf(max: number, date: string | null): string | null {
 /**
  * The figure's parts, in the open, on **one** line: whose counter the counter
  * part sums with that sum and the day it next restarts, then the part priced
- * from recorded sessions.
+ * from recorded sessions. This is the reconciliation line the spec pins under
+ * the figure (`data-hero-recon`, task 2): the two amounts it prints add up to
+ * the figure above, so the reader checks the total without leaving the card.
  *
  * The figure above is `confirmedRub` - every `measured` row - and a row priced
  * from recorded sessions is inside it (DeepSeek publishes a balance and no
@@ -716,9 +719,10 @@ const heroMissing = computed<string | null>(() => {
  * `reconciliationLine`) is **not** here: it names the whole figure "confirmed
  * by counters", which was true when the counters were the only `measured` rows
  * and is not true now that DeepSeek's session-priced row is inside it. The
- * split it described is printed in the open, with the amounts, above this
- * button, and the sentence would contradict it one click deeper. The shared
- * function belongs to `/money`, where the row table carries the same split.
+ * split it described is printed in the open, with the amounts, as the
+ * `data-hero-recon` line above this button, and the sentence would contradict
+ * it one click deeper. The shared function belongs to `/money`, where the row
+ * table carries the same split.
  */
 const heroDetails = computed<string[]>(() => {
   const details: string[] = [];
@@ -1192,10 +1196,11 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
   overflow-wrap: anywhere;
 }
 
-/* What the figure is made of, on one line (R4.1): the counters' sum with their
- * reset, then the session-priced part. Not dimmed to `--dim`: a reader who saw
- * the total halve overnight has to find the reset without hunting, so this is
- * part of the number's name, at the coverage line's weight. */
+/* The reconciliation line (R4.1): what the figure is made of - the counters'
+ * sum with their reset, then the session-priced part. Not dimmed to `--dim`: a
+ * reader who saw the total halve overnight has to find the reset without
+ * hunting, so this is part of the number's name, at the coverage line's
+ * weight. */
 .money-hero__part {
   margin: 0;
   color: var(--muted);
@@ -1534,7 +1539,7 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
   }
 
   .money-hero__cohout,
-  .money-hero__parts {
+  .money-hero__part {
     max-width: none;
   }
 
