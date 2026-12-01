@@ -5,6 +5,14 @@
   compact/full density switch, and the same deep link `#/tasks/<key>` that
   selects a row and opens the panel.
 
+  The screen carries two subjects, so it is two tabs and not one column (owner
+  order, 01.12.2026): the board of specs in flight (the primary surface, open
+  first) and the ledger, one click away in the head's strip. The tab lives in the
+  component, not in the address: on this page the address is the *selection*, and
+  a second parameter would let it describe a panel over a hidden table. A key in
+  the address therefore always opens the ledger, and opening the board drops the
+  key.
+
   What changed is the plumbing, not the behaviour:
 
     * the board comes from the store (`entities/app-state`), never fetched
@@ -27,232 +35,287 @@
 -->
 <template>
   <!-- Three sticky layers, each with its own opaque fill: the page header from
-       64 px, the filters from 120 px, and the table's own head under both. The
+       64 px, the filters from 137 px, and the table's own head under both. The
        numbers live once, on this root, so the head's offset cannot drift from
-       the band's real height. -->
+       the band's real height. The head carries the tab strip as its second row,
+       so the switch between the page's two surfaces never scrolls away. -->
   <section
     class="panel"
     data-tasks-band
     :data-band-stuck="bandStuck ? 'true' : 'false'"
     :data-filters-open="open ? 'true' : 'false'"
+    :data-tab="activeTab"
   >
     <div class="panel-head">
-      <h2>{{ t('tasks.title') }}</h2>
-      <div class="head-right">
-        <span class="muted tasks-count" :title="countPlain" v-html="countMarkup" />
-        <div class="seg" role="group" :aria-label="t('tasks.columns')">
-          <button
-            type="button"
-            :class="{ on: density === 'compact' }"
-            :aria-pressed="density === 'compact'"
-            @click="setDensity('compact')"
-            >{{ t('tasks.compact') }}</button
-          >
-          <button
-            type="button"
-            :class="{ on: density === 'full' }"
-            :aria-pressed="density === 'full'"
-            @click="setDensity('full')"
-            >{{ t('tasks.full') }}</button
-          >
-        </div>
-      </div>
-    </div>
-
-    <!-- The filters answer to the same block as the table: while it has not
-         arrived they are drawn, disabled, and say why in their tooltip. -->
-    <div
-      class="filters"
-      data-tasks-filters
-      :aria-disabled="hasBoard ? undefined : 'true'"
-      :data-block-error="blockErrorCode ?? undefined"
-      :title="hasBoard ? undefined : t('tasks.blockMissing')"
-    >
-      <div class="filters-row">
-        <div class="field grow">
-          <label for="f-q">{{ t('filter.search') }}</label>
-          <input
-            id="f-q"
-            v-model="filters.q"
-            type="search"
-            :placeholder="t('filter.searchHint')"
-            :disabled="!hasBoard"
-          />
-        </div>
-        <button
-          type="button"
-          class="btn filters-toggle"
-          :aria-expanded="open"
-          :disabled="!hasBoard"
-          @click="open = !open"
-        >
-          {{ t('tasks.filters') }}
-          <Chip v-if="activeCount > 0" status="neutral">{{ activeCount }}</Chip>
-        </button>
-        <button
-          v-if="hasFilters"
-          type="button"
-          class="btn reset"
-          :disabled="!hasBoard"
-          @click="resetFilters"
-        >
-          {{ t('filter.reset') }}
-        </button>
-      </div>
-
-      <div v-if="open" class="filters-more">
-        <div v-if="repoValues.length > 1" class="field">
-          <label for="f-repo">{{ t('filter.repo') }}</label>
-          <select id="f-repo" v-model="filters.repo">
-            <option value="">{{ t('filter.all') }}</option>
-            <option v-for="value in repoValues" :key="value" :value="value">{{ value }}</option>
-          </select>
-        </div>
-        <div v-if="specValues.length" class="field">
-          <label for="f-spec">{{ t('filter.spec') }}</label>
-          <select id="f-spec" v-model="filters.spec">
-            <option value="">{{ t('filter.all') }}</option>
-            <option v-for="value in specValues" :key="value" :value="value">{{ value }}</option>
-          </select>
-        </div>
-        <div v-if="outcomeValues.length > 1" class="field">
-          <label for="f-outcome">{{ t('filter.outcome') }}</label>
-          <select id="f-outcome" v-model="filters.outcome">
-            <option value="">{{ t('filter.all') }}</option>
-            <option v-for="value in outcomeValues" :key="value" :value="value">{{ value }}</option>
-          </select>
-        </div>
-        <div v-if="modeValues.length" class="field">
-          <label for="f-mode">{{ t('filter.mode') }}</label>
-          <select id="f-mode" v-model="filters.mode">
-            <option value="">{{ t('filter.all') }}</option>
-            <option v-for="value in modeValues" :key="value" :value="value">{{ value }}</option>
-          </select>
-        </div>
-        <div v-if="runtimeValues.length > 1" class="field">
-          <label for="f-runtime">{{ t('filter.runtime') }}</label>
-          <select id="f-runtime" v-model="filters.runtime">
-            <option value="">{{ t('filter.all') }}</option>
-            <option v-for="value in runtimeValues" :key="value" :value="value">{{ value }}</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="f-minMax">{{ t('filter.workMin') }}</label>
-          <input id="f-minMax" v-model="filters.minMax" type="number" step="1" min="0" />
-        </div>
-        <div class="field">
-          <label for="f-maxMax">{{ t('filter.workMax') }}</label>
-          <input id="f-maxMax" v-model="filters.maxMax" type="number" step="1" min="0" />
-        </div>
-      </div>
-    </div>
-
-    <!-- A key the ledger does not name is a stale bookmark: the address keeps
-         it, and the page says which key it cannot find instead of showing
-         nothing at all. -->
-    <p v-if="unknownKey !== null" class="tasks-unknown-key" data-unknown-key>
-      <span>{{ t('tasks.unknownKey', { key: unknownKey }) }}</span>
-      <button type="button" class="btn" @click="clearSelection">{{ t('filter.reset') }}</button>
-    </p>
-
-    <template v-if="hasBoard">
-      <div class="table-wrap tasks-table-wrap" :data-density="density">
-        <table :data-density="density">
-          <thead>
-            <tr>
-              <th
-                v-for="column in visibleColumns"
-                :key="column.key"
-                class="sortable"
-                :class="{ num: column.type === 'num' }"
-                :title="headerTitle(column)"
-                @click="sortBy(column)"
-              >
-                {{ t(column.label) }}<span v-if="sort.key === column.key" class="arrow">{{
-                  sort.dir === 1 ? '▲' : '▼'
-                }}</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="row in sortedRows"
-              :key="keyOf(row)"
-              :data-key="keyOf(row)"
-              :class="{ selected: keyOf(row) === selectedKey }"
-              tabindex="0"
-              @click="select(keyOf(row))"
-              @keydown.enter.prevent="select(keyOf(row))"
-              @keydown.space.prevent="select(keyOf(row))"
+      <div class="panel-head__row">
+        <h2>{{ t('tasks.title') }}</h2>
+        <div class="head-right">
+          <span class="muted tasks-count" :title="countPlain" v-html="countMarkup" />
+          <div class="seg" role="group" :aria-label="t('tasks.columns')">
+            <button
+              type="button"
+              :class="{ on: density === 'compact' }"
+              :aria-pressed="density === 'compact'"
+              @click="setDensity('compact')"
+              >{{ t('tasks.compact') }}</button
             >
-              <td
-                v-for="column in visibleColumns"
-                :key="column.key"
-                :class="cellOf(row, column).cls"
-                :title="cellOf(row, column).title || undefined"
-              >
-                <template v-if="column.key === 'task'">
-                  {{ row['task'] }}
-                  <Chip
-                    v-if="kindsOf(row).length > 0"
-                    status="red"
-                    class="warn-badge"
-                    role="img"
-                    :title="kindsText(row)"
-                    :aria-label="kindsText(row)"
-                    >{{ kindsShort(row) }}</Chip
-                  >
-                </template>
-                <template v-else-if="column.key === 'outcome'">
-                  <span class="chip" :class="'chip-' + outcomeStatus(row['outcome'])">{{
-                    outcomeLabel(row)
-                  }}</span>
-                </template>
-                <template v-else-if="column.key === 'claim'">
-                  <span class="claim-glyph" :class="claimView(row).glyphClass" :title="claimView(row).title">{{
-                    claimView(row).glyph
-                  }}</span>{{ claimView(row).minutes }}
-                  <span v-if="claimView(row).stale" class="chip chip-red claim-chip">{{
-                    t('claim.noCommit')
-                  }}</span>
-                  <span v-if="claimView(row).orphan" class="chip chip-red claim-chip">{{
-                    t('claim.orphan')
-                  }}</span>
-                </template>
-                <template v-else-if="column.key === 'finalVerdict'">
-                  <span v-if="verdictLabel(row)" class="chip" :class="'chip-' + verdictStatus(row['finalVerdict'])">{{
-                    verdictLabel(row)
-                  }}</span>
-                  <span v-else class="dim">—</span>
-                </template>
-                <template v-else>
-                  {{ cellOf(row, column).text }}
-                </template>
-              </td>
-            </tr>
-            <tr v-if="sortedRows.length === 0">
-              <td :colspan="visibleColumns.length" class="empty-cell">{{ t('tasks.empty') }}</td>
-            </tr>
-          </tbody>
-        </table>
+            <button
+              type="button"
+              :class="{ on: density === 'full' }"
+              :aria-pressed="density === 'full'"
+              @click="setDensity('full')"
+              >{{ t('tasks.full') }}</button
+            >
+          </div>
+        </div>
       </div>
-      <p class="caption">{{ t('tasks.caption') }}</p>
-    </template>
 
-    <!-- Before the block arrives there is no table at all: a section that says
-         which block it is waiting for, and the failure code when there is one. -->
-    <template v-else>
-      <EmptyState
-        :kind="blockPhase === 'failed' ? 'unavailable' : 'loading'"
-        for="tasks.rows"
-        data-tasks-empty
+      <!-- The two surfaces of this screen: what is being built right now, and
+           the ledger of every task row. Two, not one column: the board is the
+           primary surface and the ledger is one click away (owner order,
+           01.12.2026). -->
+      <div class="panel-head__tabs">
+        <div
+          ref="tablist"
+          class="tasks-tabs"
+          role="tablist"
+          :aria-label="t('tasks.views')"
+          @keydown="onTabKeydown"
+        >
+          <button
+            v-for="item in TABS"
+            :id="`tasks-tab-${item.id}`"
+            :key="item.id"
+            type="button"
+            role="tab"
+            class="tasks-tabs__tab"
+            :data-tab="item.id"
+            :aria-selected="activeTab === item.id"
+            :aria-controls="`tasks-panel-${item.id}`"
+            :tabindex="activeTab === item.id ? 0 : -1"
+            @click="selectTab(item.id)"
+          >
+            {{ t(item.labelKey) }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- The board of specs in flight (sif-cards R1.1): its own block, its own
+         arrival, and its own bounded surface. Its click is the page's own
+         filter object, applied in the ledger below and opened there. -->
+    <div
+      id="tasks-panel-board"
+      class="tasks-tabpanel"
+      role="tabpanel"
+      aria-labelledby="tasks-tab-board"
+      :hidden="activeTab !== 'board'"
+    >
+      <SpecsInFlight @select="focusSpec" />
+    </div>
+
+    <div
+      id="tasks-panel-ledger"
+      class="tasks-tabpanel"
+      role="tabpanel"
+      aria-labelledby="tasks-tab-ledger"
+      :hidden="activeTab !== 'ledger'"
+    >
+      <!-- The filters answer to the same block as the table: while it has not
+           arrived they are drawn, disabled, and say why in their tooltip. -->
+      <div
+        class="filters"
+        data-tasks-filters
+        :aria-disabled="hasBoard ? undefined : 'true'"
+        :data-block-error="blockErrorCode ?? undefined"
+        :title="hasBoard ? undefined : t('tasks.blockMissing')"
       >
-        <template #title>{{ t('tasks.blockMissing') }}</template>
-      </EmptyState>
-      <BlockError v-if="blockErrorCode !== null" :code="blockErrorCode">{{
-        t('tasks.blockError', { code: blockErrorCode })
-      }}</BlockError>
-    </template>
+        <div class="filters-row">
+          <div class="field grow">
+            <label for="f-q">{{ t('filter.search') }}</label>
+            <input
+              id="f-q"
+              v-model="filters.q"
+              type="search"
+              :placeholder="t('filter.searchHint')"
+              :disabled="!hasBoard"
+            />
+          </div>
+          <button
+            type="button"
+            class="btn filters-toggle"
+            :aria-expanded="open"
+            :disabled="!hasBoard"
+            @click="open = !open"
+          >
+            {{ t('tasks.filters') }}
+            <Chip v-if="activeCount > 0" status="neutral">{{ activeCount }}</Chip>
+          </button>
+          <button
+            v-if="hasFilters"
+            type="button"
+            class="btn reset"
+            :disabled="!hasBoard"
+            @click="resetFilters"
+          >
+            {{ t('filter.reset') }}
+          </button>
+        </div>
+
+        <div v-if="open" class="filters-more">
+          <div v-if="repoValues.length > 1" class="field">
+            <label for="f-repo">{{ t('filter.repo') }}</label>
+            <select id="f-repo" v-model="filters.repo">
+              <option value="">{{ t('filter.all') }}</option>
+              <option v-for="value in repoValues" :key="value" :value="value">{{ value }}</option>
+            </select>
+          </div>
+          <div v-if="specValues.length" class="field">
+            <label for="f-spec">{{ t('filter.spec') }}</label>
+            <select id="f-spec" v-model="filters.spec">
+              <option value="">{{ t('filter.all') }}</option>
+              <option v-for="value in specValues" :key="value" :value="value">{{ value }}</option>
+            </select>
+          </div>
+          <div v-if="outcomeValues.length > 1" class="field">
+            <label for="f-outcome">{{ t('filter.outcome') }}</label>
+            <select id="f-outcome" v-model="filters.outcome">
+              <option value="">{{ t('filter.all') }}</option>
+              <option v-for="value in outcomeValues" :key="value" :value="value">{{ value }}</option>
+            </select>
+          </div>
+          <div v-if="modeValues.length" class="field">
+            <label for="f-mode">{{ t('filter.mode') }}</label>
+            <select id="f-mode" v-model="filters.mode">
+              <option value="">{{ t('filter.all') }}</option>
+              <option v-for="value in modeValues" :key="value" :value="value">{{ value }}</option>
+            </select>
+          </div>
+          <div v-if="runtimeValues.length > 1" class="field">
+            <label for="f-runtime">{{ t('filter.runtime') }}</label>
+            <select id="f-runtime" v-model="filters.runtime">
+              <option value="">{{ t('filter.all') }}</option>
+              <option v-for="value in runtimeValues" :key="value" :value="value">{{ value }}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="f-minMax">{{ t('filter.workMin') }}</label>
+            <input id="f-minMax" v-model="filters.minMax" type="number" step="1" min="0" />
+          </div>
+          <div class="field">
+            <label for="f-maxMax">{{ t('filter.workMax') }}</label>
+            <input id="f-maxMax" v-model="filters.maxMax" type="number" step="1" min="0" />
+          </div>
+        </div>
+      </div>
+
+      <!-- A key the ledger does not name is a stale bookmark: the address keeps
+           it, and the page says which key it cannot find instead of showing
+           nothing at all. -->
+      <p v-if="unknownKey !== null" class="tasks-unknown-key" data-unknown-key>
+        <span>{{ t('tasks.unknownKey', { key: unknownKey }) }}</span>
+        <button type="button" class="btn" @click="clearSelection">{{ t('filter.reset') }}</button>
+      </p>
+
+      <template v-if="hasBoard">
+        <div class="table-wrap tasks-table-wrap" :data-density="density">
+          <table :data-density="density">
+            <thead>
+              <tr>
+                <th
+                  v-for="column in visibleColumns"
+                  :key="column.key"
+                  class="sortable"
+                  :class="{ num: column.type === 'num' }"
+                  :title="headerTitle(column)"
+                  @click="sortBy(column)"
+                >
+                  {{ t(column.label) }}<span v-if="sort.key === column.key" class="arrow">{{
+                    sort.dir === 1 ? '▲' : '▼'
+                  }}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in sortedRows"
+                :key="keyOf(row)"
+                :data-key="keyOf(row)"
+                :class="{ selected: keyOf(row) === selectedKey }"
+                tabindex="0"
+                @click="select(keyOf(row))"
+                @keydown.enter.prevent="select(keyOf(row))"
+                @keydown.space.prevent="select(keyOf(row))"
+              >
+                <td
+                  v-for="column in visibleColumns"
+                  :key="column.key"
+                  :class="cellOf(row, column).cls"
+                  :title="cellOf(row, column).title || undefined"
+                >
+                  <template v-if="column.key === 'task'">
+                    {{ row['task'] }}
+                    <Chip
+                      v-if="kindsOf(row).length > 0"
+                      status="red"
+                      class="warn-badge"
+                      role="img"
+                      :title="kindsText(row)"
+                      :aria-label="kindsText(row)"
+                      >{{ kindsShort(row) }}</Chip
+                    >
+                  </template>
+                  <template v-else-if="column.key === 'outcome'">
+                    <span class="chip" :class="'chip-' + outcomeStatus(row['outcome'])">{{
+                      outcomeLabel(row)
+                    }}</span>
+                  </template>
+                  <template v-else-if="column.key === 'claim'">
+                    <span class="claim-glyph" :class="claimView(row).glyphClass" :title="claimView(row).title">{{
+                      claimView(row).glyph
+                    }}</span>{{ claimView(row).minutes }}
+                    <span v-if="claimView(row).stale" class="chip chip-red claim-chip">{{
+                      t('claim.noCommit')
+                    }}</span>
+                    <span v-if="claimView(row).orphan" class="chip chip-red claim-chip">{{
+                      t('claim.orphan')
+                    }}</span>
+                  </template>
+                  <template v-else-if="column.key === 'finalVerdict'">
+                    <span v-if="verdictLabel(row)" class="chip" :class="'chip-' + verdictStatus(row['finalVerdict'])">{{
+                      verdictLabel(row)
+                    }}</span>
+                    <span v-else class="dim">—</span>
+                  </template>
+                  <template v-else>
+                    {{ cellOf(row, column).text }}
+                  </template>
+                </td>
+              </tr>
+              <tr v-if="sortedRows.length === 0">
+                <td :colspan="visibleColumns.length" class="empty-cell">{{ t('tasks.empty') }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="caption">{{ t('tasks.caption') }}</p>
+      </template>
+
+      <!-- Before the block arrives there is no table at all: a section that says
+           which block it is waiting for, and the failure code when there is one. -->
+      <template v-else>
+        <EmptyState
+          :kind="blockPhase === 'failed' ? 'unavailable' : 'loading'"
+          for="tasks.rows"
+          data-tasks-empty
+        >
+          <template #title>{{ t('tasks.blockMissing') }}</template>
+        </EmptyState>
+        <BlockError v-if="blockErrorCode !== null" :code="blockErrorCode">{{
+          t('tasks.blockError', { code: blockErrorCode })
+        }}</BlockError>
+      </template>
+    </div>
   </section>
 
   <TaskPanel :row="selectedRow" :grafana-base="grafanaBase" @close="clearSelection" />
@@ -269,6 +332,7 @@ import { t } from "@/shared/i18n";
 import { DASH, cellClass, compactNum, int, localDateTime, moneyCell, num } from "@/shared/lib";
 import { BlockError, EmptyState, blockState } from "@/shared/ui/empty";
 import { Chip } from "@/shared/ui/status";
+import { SpecsInFlight, type SpecsSelection } from "@/widgets/specs-in-flight";
 import { TaskPanel } from "@/widgets/task-panel";
 
 /* The block this page draws from, named once: the store is asked about it, the
@@ -463,6 +527,24 @@ function resetFilters(): void {
   filters.runtime = "";
   filters.minMax = "";
   filters.maxMax = "";
+}
+
+/**
+ * A click on a spec card: the page's *existing* filter object, set to the values
+ * the table itself filters by (sif-cards D-4) - `specName` for the spec and
+ * `repo` for the repository, never the raw `spec` path - and the ledger, which
+ * is where those values act.
+ *
+ * The repository is set only when its field is on screen (the select renders
+ * once the ledger names more than one repo): a filter that narrowed the table
+ * while no control showed it would be a state the reader cannot undo. The spec
+ * is always set - the spec select is the page's own control and the reset button
+ * is beside it.
+ */
+function focusSpec(selection: SpecsSelection): void {
+  if (selection.spec !== "") filters.spec = selection.spec;
+  if (selection.repo !== "" && repoValues.value.length > 1) filters.repo = selection.repo;
+  selectTab(KEYED_TAB);
 }
 
 /** Whether the eight filters are folded away: the search is always on screen. */
@@ -840,6 +922,103 @@ watch(
 );
 
 /* ------------------------------------------------------------------ */
+/* the page's two surfaces                                             */
+/* ------------------------------------------------------------------ */
+
+/* The screen carries two subjects, so it is two tabs and not one column: the
+   board of specs in flight - what is being built right now - and the ledger of
+   every task row. The board is the primary surface and opens first; the ledger
+   is one click away and never pushes it down the page (owner order, 01.12.2026).
+
+   The tab is the screen's own state, not the address's: on this page the
+   address is the *selection* (`#/tasks/<key>`), and a second parameter would let
+   it describe a panel over a hidden table - the one state this page forbids.
+   A key in the address therefore always means the ledger, and opening the board
+   drops the key (below). */
+
+/** The page's surfaces, in the order the strip shows them. */
+type TasksTabId = "board" | "ledger";
+
+/** One tab: its identity and the catalogue key of its label. */
+interface TasksTab {
+  readonly id: TasksTabId;
+  readonly labelKey: string;
+}
+
+const TABS: readonly TasksTab[] = [
+  { id: "board", labelKey: "tasks.tab.board" },
+  { id: "ledger", labelKey: "tasks.tab.ledger" },
+];
+
+/** The tab `/tasks` opens, and the one a click on a card switches to. */
+const DEFAULT_TAB: TasksTabId = "board";
+
+/** The tab a key in the address forces: the row it names lives in the ledger. */
+const KEYED_TAB: TasksTabId = "ledger";
+
+/** The tab on screen; see the block comment for why it is not in the URL. */
+const activeTab = ref<TasksTabId>(selectedKey.value === null ? DEFAULT_TAB : KEYED_TAB);
+
+/** The strip, for the arrow keys' focus move. */
+const tablist = ref<HTMLElement | null>(null);
+
+/**
+ * Opens a tab.
+ *
+ * The board has no selected row - the panel belongs to the ledger - so opening
+ * the board drops the selection and the address with it, rather than leaving a
+ * panel open over a surface whose rows are not on screen.
+ */
+function selectTab(id: TasksTabId): void {
+  if (activeTab.value !== id) activeTab.value = id;
+  if (id === DEFAULT_TAB) clearSelection();
+}
+
+/** Moves the focus with the selection (automatic activation). */
+function focusTab(id: TasksTabId): void {
+  tablist.value?.querySelector<HTMLElement>(`[data-tab="${id}"]`)?.focus();
+}
+
+/**
+ * Arrow keys, Home and End: the strip's whole keyboard contract.
+ *
+ * The keys are handled on the tablist rather than on each tab because the
+ * roving `tabindex` leaves exactly one tab focusable; a handler per tab would
+ * stop firing the moment focus sat on a `tabindex="-1"` cell.
+ */
+function onTabKeydown(event: KeyboardEvent): void {
+  const at = TABS.findIndex((item) => item.id === activeTab.value);
+  let next: number;
+  switch (event.key) {
+    case "ArrowRight":
+      next = (at + 1) % TABS.length;
+      break;
+    case "ArrowLeft":
+      next = (at - 1 + TABS.length) % TABS.length;
+      break;
+    case "Home":
+      next = 0;
+      break;
+    case "End":
+      next = TABS.length - 1;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  const id = TABS[next].id;
+  selectTab(id);
+  focusTab(id);
+}
+
+/* A row can only be selected from the ledger, and a key that names one has to
+   be shown by the surface that holds it: back/forward and a deep link both land
+   on the ledger, never on a board with a panel floating over it. */
+watch(selectedKey, (key) => {
+  if (key !== null) activeTab.value = KEYED_TAB;
+});
+
+/* ------------------------------------------------------------------ */
 /* the sticky band                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -907,7 +1086,7 @@ onBeforeUnmount(() => {
 
 section[data-tasks-band] {
   --tasks-band-top: 64px;
-  --tasks-band-header-h: 56px;
+  --tasks-band-header-h: 73px;
   --tasks-band-filters-h: 44px;
   --tasks-band-h: calc(var(--tasks-band-header-h) + var(--tasks-band-filters-h));
 }
@@ -940,21 +1119,45 @@ section[data-tasks-band][data-filters-open="true"] {
   }
 }
 
-/* The header of the panel, pinned. It bleeds over the panel's 16 px padding so
-   no row can travel through the gutters beside it, and it keeps one line: a
-   wrap would change its height and desync every offset below. */
+/* The header of the panel, pinned, in two rows: the page's title and figures,
+   then the strip that switches its two surfaces. It bleeds over the panel's
+   16 px padding so no row can travel through the gutters beside it. The height
+   is declared, not grown: 8 px of air + a 32 px title row + a 33 px tab strip
+   (32 px cells on a 1 px rule) - and every offset below is derived from it. */
 .panel-head {
   position: sticky;
   top: var(--tasks-band-top);
   z-index: 2;
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 0;
   height: var(--tasks-band-header-h);
   margin: -16px -16px 0;
-  padding: 0 16px;
+  padding: 8px 16px 0;
   background: var(--panel);
   border-radius: var(--radius) var(--radius) 0 0;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  flex-wrap: nowrap;
   overflow: visible;
+  min-width: 0;
+}
+
+/* One line, always: a wrap would change the head's height and desync every
+   offset below it. */
+.panel-head__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: var(--space-3);
+  height: 32px;
+  min-width: 0;
+}
+
+.panel-head__tabs {
+  height: 33px;
   min-width: 0;
 }
 
@@ -966,6 +1169,86 @@ section[data-tasks-band][data-filters-open="true"] {
   flex-wrap: nowrap;
   min-width: 0;
 }
+
+/* The counter is the one thing that may give way on a narrow window. */
+.tasks-count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ *
+ * the tab strip                                                       *
+ * ------------------------------------------------------------------ */
+
+/* The same vocabulary the agents page's strip uses, because it is the same
+   control: one rule on the panel's own fill, `--raised` for the open cell, and
+   the one `--accent` bar under it. Two cells fit any width this page renders, so
+   the strip never scrolls sideways. */
+.tasks-tabs {
+  display: flex;
+  gap: var(--space-1);
+  height: 33px;
+  border-bottom: 1px solid var(--line);
+  overflow: visible;
+}
+
+.tasks-tabs__tab {
+  position: relative;
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--r-sm) var(--r-sm) 0 0;
+  background: none;
+  color: var(--muted);
+  font: 500 var(--type-small-size) / 1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tasks-tabs__tab:hover {
+    color: var(--ink);
+    background: var(--bg-soft);
+  }
+}
+
+.tasks-tabs__tab[aria-selected="true"] {
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* The bar sits on the strip's own rule, one pixel below the cell's box, so the
+   open tab reads as part of the line rather than floating above it. */
+.tasks-tabs__tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+
+.tasks-tabs__tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* The surface under the strip: one panel's worth of air above it, never a
+   second fill of its own. */
+.tasks-tabpanel {
+  padding-top: var(--space-3);
+  min-width: 0;
+}
+
 
 /* The counter is the one thing that may give way on a narrow window. */
 .tasks-count {
@@ -1287,8 +1570,13 @@ section[data-tasks-band][data-filters-open="true"] {
 
 @media (max-width: 639px) {
   .panel-head {
-    padding: 0 12px;
-    gap: 8px;
+    padding: 8px 12px 0;
+  }
+
+  /* One tab cell may lose a little of its side air, never its word: the two
+     labels are the page's two surfaces and both stay whole at 390 px. */
+  .tasks-tabs__tab {
+    padding: 0 var(--space-2);
   }
 
   .filters {

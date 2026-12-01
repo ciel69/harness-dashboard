@@ -13,17 +13,20 @@
 // registers.
 //
 // `blocks` (live-dashboard task 11) is the page's declaration that it reads
-// `/api/live`: the shell subscribes `meta.shell` plus this block, and makes no
-// snapshot request for this route (requirement 5.9). The id is the
-// registry's own (`harness/app/blocks/collectors/tasks.py`); the block carries
-// the whole `ledger` array the table renders.
+// `/api/live`: the shell subscribes `meta.shell` plus these blocks, and makes no
+// snapshot request for this route (requirement 5.9). The ids are the registry's
+// own (`harness/app/blocks/collectors/tasks.py`, `.../specs.py`): `tasks.rows`
+// carries the whole `ledger` array the table renders, and `specs.in-flight`
+// carries the cards the section above the table prints (`sif-cards` R1.1).
+// Both are declared here, in registry order, because the shell subscribes
+// exactly what the route names.
 
 import type { Component } from "vue";
 
 import TasksPage from "./TasksPage.vue";
 
-/** The one block the page reads: the ledger rows, in registry order. */
-export const TASKS_BLOCKS = ["tasks.rows"] as const;
+/** The blocks the page reads: the ledger rows and the specs in flight. */
+export const TASKS_BLOCKS = ["tasks.rows", "specs.in-flight"] as const;
 
 export const route = {
   path: "/tasks/:key?",
