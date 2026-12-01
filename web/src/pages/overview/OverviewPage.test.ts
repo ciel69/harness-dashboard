@@ -3,6 +3,9 @@
 //
 //   * the golden board renders the figures the legacy page rendered, in the
 //     new places: one hero figure, four cards, a meta line (requirement 4.1);
+//   * the hero names its window in words - both provider counters are month
+//     to date and reset on the 1st, so the reset is stated, not left to be
+//     misread as lost money, and the next reset comes from the payload clock;
 //   * the verdict stands above the first chart and names the failed checks
 //     instead of printing their measurements (requirement 5.1, 5.2);
 //   * one measurement is printed once on the page - `28.6` appears exactly
@@ -163,6 +166,61 @@ describe("the golden page, from block frames", () => {
     // R4.3: the bound equals the figure here, so the sentence is absent.
     expect(hero.text()).not.toContain("upper bound");
     expect(wrapper.html()).not.toContain("money.heroUpper");
+  });
+
+  it("states the month window and names the reset under the figure", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    const hero = wrapper.find("[data-hero]");
+    // The label carries the window: both counters are month to date
+    // (`harness/views/money.py:37`), and read under a bare "total" their reset
+    // on the 1st looked like 13k of lost money.
+    expect(hero.find(".money-hero__caption").text()).toContain("this month");
+    expect(hero.find(".money-hero__caption").text()).toContain("since the 1st");
+
+    // The line names the rows that actually carry a counter, and the date is
+    // read from the payload clock (the fixture's `at` is 2026-11-20), never the
+    // browser's - a client in December must not name November's reset.
+    expect(hero.find("[data-hero-window]").text()).toBe(
+      "The PlusVibe and RouterAI counters reset on the 1st; next reset \u2014 01.12.2026.",
+    );
+    // R4.1: two lines under the figure at most, each within the measure.
+    for (const line of [hero.find("[data-hero-window]"), hero.find(".money-hero__cohout")]) {
+      expect(line.text().length).toBeLessThanOrEqual(80);
+    }
+
+    // The Russian copy the owner reads says the same two things.
+    setLanguage("ru");
+    await flushPromises();
+    expect(hero.find(".money-hero__caption").text()).toContain("за месяц");
+    expect(hero.find("[data-hero-window]").text()).toBe(
+      "Счётчики PlusVibe и RouterAI обнуляются 1-го числа; следующее — 01.12.2026.",
+    );
+  });
+
+  it("says behind the disclosure which part of the figure is not monthly", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    const hero = wrapper.find("[data-hero]");
+    // D-8: the body stays two lines. DeepSeek publishes a balance, not a
+    // monthly counter, so its row is cumulative - a caveat, not a label.
+    expect(hero.text()).not.toContain("recorded sessions");
+    await hero.find(".money-hero__detail").trigger("click");
+    expect(hero.find(".money-hero__more").text()).toContain(
+      "DeepSeek: counted from recorded sessions, not a monthly counter",
+    );
+  });
+
+  it("claims no window for a figure it does not have", async () => {
+    // Without `overview.money` there are no rows: nothing is named and no reset
+    // is promised. A window line under a dash would explain a number that is
+    // not there, and a provider list would be invented.
+    wrapper = await mountPage(golden as unknown as Board, ["overview.money"]);
+
+    const hero = wrapper.find("[data-hero]");
+    expect(hero.find(".money-hero__figure").text()).toBe("\u2014");
+    expect(hero.find("[data-hero-window]").exists()).toBe(false);
+    expect(hero.text()).not.toContain("01.12.2026");
   });
 
   it("keeps the caveats behind the explicit disclosure", async () => {

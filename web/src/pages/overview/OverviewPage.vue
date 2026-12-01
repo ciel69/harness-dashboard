@@ -20,9 +20,12 @@
     `violations.total` are printed by their own card and by nothing else; the
     verdict names the checks that failed, never their numbers (R5.2). A limit
     may repeat - a limit is not a measurement.
-  * **The hero states one number.** The confirmed part, one coverage caption
-    and one details disclosure; no prose, no upper bound that merely restates
-    the figure, no Kiro estimate in the body (R4.1-R4.3, D-8).
+  * **The hero states one number.** The confirmed part, its window in the
+    caption, one line naming what restarts and when, one coverage caption and
+    one details disclosure; no prose, no upper bound that merely restates the
+    figure, no Kiro estimate in the body (R4.1-R4.3, D-8). The window is not a
+    caveat: the counters are month to date and reset on the 1st, and a reader
+    who is not told reads that reset as lost money.
   * **Severity is a word in a chip.** The six `data-status` values from the
     foundation; no coloured edge on a card, no second legend (W-10).
 
@@ -35,13 +38,16 @@
     <!-- 1. The conclusion, and the one money figure it rests on. -->
     <div class="overview__summary">
       <section class="panel money-hero" :data-status="heroStatus" data-hero>
-        <p class="money-hero__caption">{{ t("money.heroLabel") }}</p>
+        <p class="money-hero__caption">{{ t("overview.heroWindowLabel") }}</p>
         <div class="money-hero__figure mono">
           <span class="money-hero__number">{{ heroValue }}</span><span
             v-if="heroMeasured"
             class="unit"
           >{{ t("unit.rub") }}</span>
         </div>
+        <p v-if="heroWindow !== null" class="money-hero__window" data-hero-window>
+          {{ heroWindow }}
+        </p>
         <p v-if="heroCohout !== null" class="money-hero__cohout" :title="heroCohoutTitle">
           {{ heroCohout }}
         </p>
@@ -422,6 +428,138 @@ const heroStatus = computed<StatusKey>(() => (heroMeasured.value ? "neutral" : "
 /** A block that answered with an error frame still owns the code the line prints. */
 const heroFailure = computed(() => failureOf("overview.money"));
 
+/* ------------------------------------------------------------------ *
+ * The window: what period the figure covers, and what restarts on the 1st.
+ *
+ * The figure is the sum of the providers' own counters, and both counters are
+ * month to date (`harness/views/money.py:37`: `plusvibe.spendMonthRub`,
+ * `routerai.usageMonthly`). Printed under a label that merely says "total",
+ * the reset read as lost money: 39k one evening, 26k the next morning, with no
+ * work undone. A window that a number restarts on is part of the number's
+ * name, so it sits in the open - in the caption and in one line under the
+ * figure - and not behind the disclosure, which carries caveats.
+ *
+ * The reading is the payload's, never a list of provider names written here:
+ * a row is a counter when it carries one (`row.counter`), and a row without
+ * one is priced per session and cumulative (DeepSeek publishes a balance and
+ * no monthly counter). Both lists come from `summary.money.rows[]`, which
+ * `overview.money` already carries - no second block, no second request.
+ *
+ * **No all-time figure beside it.** The payload does hold an all-time number,
+ * `summary.cost.totalRub`, but it answers a different question: it is the
+ * ledger's task bill, it leaves out every ruble spent outside a task (the two
+ * cannot be compared - on the golden board the counter total is 862,48 ₽ and
+ * that ledger figure is null), and the page already names it "задачи" and
+ * keeps it out of the hero's yellow rule. Two different subjects printed as
+ * two figures of one size is exactly the ambiguity this change removes, so the
+ * window is stated in words instead of being answered with another number.
+ * ------------------------------------------------------------------ */
+
+/** `summary.money.rows[]` as records; `[]` until the block arrives. */
+const moneyRows = computed<Record<string, unknown>[]>(() => {
+  const rows = moneyBlock.value?.["rows"];
+  if (!Array.isArray(rows)) return [];
+  return rows.map(blockOf).filter((row): row is Record<string, unknown> => row !== null);
+});
+
+/**
+ * `summary.money.rows[]` cut by what its figure is: rows whose own counter the
+ * provider publishes, and rows priced from recorded sessions instead. Only a
+ * `measured` row is part of `confirmedRub`, so only those can be named as part
+ * of the figure above. A counter is read as a figure, not as "the key is not
+ * null": a row that never sent the field has no counter, and naming it as one
+ * would promise a reset that will not come.
+ */
+function measuredRows(rows: Record<string, unknown>[], withCounter: boolean): Record<string, unknown>[] {
+  return rows.filter((row) => row["kind"] === "measured" && (figure(row["counter"]) !== null) === withCounter);
+}
+
+/** The providers whose counter the figure sums, in the payload's order, each once. */
+const counterProviders = computed<string[]>(() => providerNames(measuredRows(moneyRows.value, true)));
+
+/** The providers priced per session: their part is cumulative and does not reset. */
+const sessionProviders = computed<string[]>(() => providerNames(measuredRows(moneyRows.value, false)));
+
+/** A provider id as its display name; an id the catalogue does not know prints as it came. */
+function providerLabel(id: string): string {
+  const named = t(`overview.provider.${id}`);
+  return named === `overview.provider.${id}` ? id : named;
+}
+
+/** Row providers as display names, each once, in the order the rows came. */
+function providerNames(rows: Record<string, unknown>[]): string[] {
+  const names: string[] = [];
+  for (const row of rows) {
+    const id = typeof row["provider"] === "string" ? row["provider"].trim() : "";
+    if (id === "") continue;
+    const name = providerLabel(id);
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+/** "a, b и c" - the sentence's own conjunction, never an English "and" in Russian. */
+function joinNames(names: string[]): string {
+  const last = names[names.length - 1] ?? "";
+  if (names.length < 2) return last;
+  return t("overview.listJoin", {
+    head: names.slice(0, -1).join(t("overview.listSep")),
+    last,
+  });
+}
+
+/** "2026-12-01" -> "01.12.2026": the day in the shape `dayRange` prints a full date. */
+function dayLabel(iso: string): string {
+  const [year, month, day] = iso.split("-");
+  return `${day}.${month}.${year}`;
+}
+
+/**
+ * The day the counters restart, read from the payload's own clock
+ * (`generatedAt`, the stamp `SpendChart` reads as "today") and never from the
+ * browser's: a client in another month would name a reset that already passed.
+ * `null` when the snapshot carries no readable stamp - the line then states the
+ * day of the month and invents no date.
+ */
+const nextReset = computed<string | null>(() => {
+  const stamp = store.data?.["generatedAt"];
+  const match = typeof stamp === "string" ? /^(\d{4})-(\d{2})/.exec(stamp) : null;
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (!year || !month || month > 12) return null;
+  const next = month === 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 };
+  return dayLabel(`${next.year}-${String(next.month).padStart(2, "0")}-01`);
+});
+
+/**
+ * The window in the open, under the figure: whose counter the figure sums, and
+ * when that counter next starts from zero. It appears only beside a measured
+ * figure - an explanation of a dash is noise - and only when the payload named
+ * at least one counter, so no provider is ever guessed.
+ */
+const heroWindow = computed<string | null>(() => {
+  if (!heroMeasured.value) return null;
+  const names = counterProviders.value;
+  if (names.length === 0) return null;
+  const providers = joinNames(names);
+  const date = nextReset.value;
+  return date === null
+    ? t("overview.heroResetNoDate", { providers })
+    : t("overview.heroReset", { providers, date });
+});
+
+/**
+ * The other half of the window, behind the disclosure: the part of the figure
+ * that is *not* monthly. A row without a counter sums every recorded session,
+ * so it does not fall on the 1st - which is the residual the owner would
+ * otherwise look for after the drop.
+ */
+const heroSessionNote = computed<string | null>(() => {
+  const names = sessionProviders.value;
+  return names.length === 0 ? null : t("overview.heroSessions", { providers: joinNames(names) });
+});
+
 /** The "How it is counted" (Как считается) disclosure, closed until the visitor asks (D-8, R4.2). */
 const heroOpen = ref(false);
 
@@ -479,6 +617,10 @@ const heroRecon = computed(() =>
  */
 const heroDetails = computed<string[]>(() => {
   const details: string[] = [];
+
+  // The window first: the one part of the figure that is not monthly, before
+  // the bill's other halves. It explains the figure itself, not a leftover.
+  if (heroSessionNote.value !== null) details.push(heroSessionNote.value);
 
   const unlinkedRub = overhead.value === null ? null : finiteRub(overhead.value["totalRub"]);
   if (unlinkedRub !== null) {
@@ -935,11 +1077,28 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
 }
 
 /* The one coverage sentence under the figure: muted, never louder than the
-   caption, and allowed to wrap to a second line but no further (R4.1). Its
-   bottom margin is `auto`: that keeps it against the figure it explains and
-   pushes the disclosure to the card's foot. */
+   caption, and allowed to wrap to a second line but no further (R4.1). It is
+   its own paragraph: the window sentence above it explains the period, this
+   one explains what is inside the figure, and the gap between them (the row's
+   8 px plus 8 more) is larger than the gap that joins the figure to its
+   window - which is what makes them read as two statements, not three lines. */
 .money-hero__cohout {
-  margin: 0 0 auto;
+  margin: var(--space-2) 0 0;
+  max-width: 46ch;
+  color: var(--muted);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-line);
+  overflow-wrap: anywhere;
+}
+
+/* The window, in the figure's own register: the same voice as the coverage
+ * sentence, because both are part of the number's name - the period it covers
+ * and what it is made of. It is not a caveat (those live behind the button),
+ * so it is not dimmed to `--dim`: a reader who saw the total halve overnight
+ * has to find this line without hunting. It sits directly under the figure,
+ * joined to it by the card's own 8 px gap. */
+.money-hero__window {
+  margin: 0;
   max-width: 46ch;
   color: var(--muted);
   font-size: var(--type-small-size);
@@ -951,6 +1110,9 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
   color: var(--warn);
 }
 
+/* The disclosure keeps the card's foot to itself: with the body read as one
+ * block under the figure, this `auto` is the only thing that spends the free
+ * height, so the button never floats in the middle of the card. */
 .money-hero__detail {
   margin-top: auto;
 }
