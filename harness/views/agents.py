@@ -67,7 +67,11 @@ P90 = 0.9
 UNKNOWN_STATUS = "unknown"
 
 # A dispatch's failed statuses, beside the exit code that is the primary signal.
-FAILED_STATUSES = frozenset({"failed", "crashed"})
+# `timeout` is the watchdog's kill (requirement 6.4, `harness-watchdog.ps1`): the
+# dispatch was stopped for crossing a threshold, so it never finished its work.
+# Counting it as a success would hide a watchdog kill behind a green row and
+# inflate the role's completion rate; the README carries the decision.
+FAILED_STATUSES = frozenset({"failed", "crashed", "timeout"})
 
 
 def build_block(snapshot, journal, now):

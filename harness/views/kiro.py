@@ -62,7 +62,11 @@ EMPTY_MARKER = "kiro-empty"
 NOTE = "Kiro credits are separate from cost.creditsRub; never add them"
 
 # A dispatch's failed statuses, beside the exit code that is the primary signal.
-FAILED_STATUSES = frozenset({"failed", "crashed"})
+# `timeout` is the watchdog's kill (requirement 6.4, `harness-watchdog.ps1`): the
+# session's dispatch was stopped for crossing a threshold, so the session did not
+# finish the work it was bought for - a failed call, not a free one. The decision
+# and its reason are written up in the README.
+FAILED_STATUSES = frozenset({"failed", "crashed", "timeout"})
 
 
 def build_block(snapshot, dispatches, credits, now):
