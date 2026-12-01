@@ -1,0 +1,8 @@
+{
+  "specs.title": "Specs in flight",
+  "specs.empty": "No spec is in flight right now",
+  "specs.countTitle": "active specs on the board",
+  "specs.blockMissing": "The specs board has not arrived yet",
+  "specs.blockError": "The block did not answer: {code}",
+  "specs.toTasks": "All tasks →"
+}

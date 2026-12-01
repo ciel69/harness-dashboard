@@ -282,6 +282,7 @@ describe("router: pages collected, not declared", () => {
     expect(tabs.map((tab) => tab.name)).toEqual([
       "overview",
       "tasks",
+      "specs",
       "projects",
       "money",
       "rules",
@@ -295,6 +296,7 @@ describe("router: pages collected, not declared", () => {
       "work",
       "work",
       "work",
+      "work",
       "harness",
       "harness",
       "harness",
@@ -304,6 +306,11 @@ describe("router: pages collected, not declared", () => {
     // `NAV_GROUPS` is the one ordered list, and the pages do not invent keys.
     const known = new Set(NAV_GROUPS.map((group) => group.key));
     for (const tab of tabs) expect(known.has(tab.group as never)).toBe(true);
+
+    // Every tab's label is a sentence the loaded catalogue really has - the
+    // specs page included, whose label is the owner's own word.
+    for (const tab of tabs) expect(t(tab.labelKey)).not.toBe(tab.labelKey);
+    expect(t("tab.specs")).toBe("Specs");
 
     // The hidden page keeps its route, and «Агенты» is a page again: the record
     // carries a component and no redirect (agents-page R1.1, D-2).

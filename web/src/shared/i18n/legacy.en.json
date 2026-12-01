@@ -587,6 +587,7 @@
   "tab.projects": "Projects",
   "tab.review": "Review",
   "tab.rules": "Rules",
+  "tab.specs": "Specs",
   "tab.tasks": "Tasks",
   "tab.telemetry": "Telemetry",
   "tasks.caption": "Click a row for every field. A dash means nothing was recorded, never zero.",
