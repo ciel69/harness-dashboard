@@ -85,6 +85,8 @@ function card(overrides: Record<string, unknown> = {}): Record<string, unknown> 
       { id: "converge", state: "missing", gaps: null },
     ],
     verdicts: { gate: null, converge: null },
+    worker: null,
+    idle: { minutes: null, idle: false },
     stuck: null,
     tasks: [task()],
     ...overrides,
@@ -210,6 +212,45 @@ describe("the board the page draws", () => {
 
     await wrapper.find('[data-project="harness-dashboard"] .sif-group__more').trigger("click");
     expect(wrapper.find('[data-project="harness-dashboard"]').findAll(".sif-row")).toHaveLength(5);
+  });
+
+  it("says on the card who is on the spec, and keeps the hang out of the dot's tooltip", async () => {
+    const { wrapper } = await mountPage({
+      cards: [
+        card({
+          inProgress: 1,
+          worker: {
+            agent: "opencode-go",
+            role: "backend",
+            runtime: "opencode",
+            model: "deepseek-v4.1-flash",
+            taskNum: 1,
+            minutes: 12,
+            others: 0,
+          },
+          idle: { minutes: 12, idle: true },
+          stuck: { count: 1, oldestMinutes: 421 },
+          tasks: [task({ state: "blocked" })],
+        }),
+      ],
+      closedLast24h: [],
+    });
+
+    // The state line is on the card, read without a hover (R1.7).
+    const line = wrapper.find("[data-sif-worker]");
+    expect(line.text()).toContain("opencode-go");
+    expect(line.text()).toContain("deepseek-v4.1-flash");
+    // A live run is never captioned "stalled", and the hang has its own caption.
+    expect(wrapper.find("[data-sif-stalled]").exists()).toBe(false);
+    const hang = wrapper.find("[data-sif-stuck]");
+    expect(hang.exists()).toBe(true);
+    expect(hang.text()).not.toBe("");
+
+    // The same payload, but the dot no longer repeats the hang (R2.3).
+    await wrapper.find(".sif-dot-wrap").trigger("mouseenter");
+    const tip = wrapper.find('[role="tooltip"]');
+    expect(tip.exists()).toBe(true);
+    expect(tip.text()).not.toContain(hang.text());
   });
 
   it("keeps the day's closures behind one toggle, with their count on screen", async () => {
