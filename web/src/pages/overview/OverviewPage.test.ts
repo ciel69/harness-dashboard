@@ -117,6 +117,41 @@ async function mountPage(board: Board | null, skip: readonly string[] = []): Pro
   return wrapper;
 }
 
+/**
+ * The golden board with extra `measured` rows that carry no counter - the
+ * session-priced providers a live board can have more than one of
+ * (`harness/views/money.py:313-323`). Their amounts are part of the figure, so
+ * the board's own `confirmedRub` grows with them.
+ */
+function withSessionProviders(providers: readonly string[]): Board {
+  const summary = summaryOf(golden as unknown as Board);
+  const moneyBlock = summary["money"] as Board;
+  const extra = providers.map((provider, index) => ({
+    amount: (index + 1) * 1.2,
+    amountRub: (index + 1) * 100,
+    counter: null,
+    currency: "RUB",
+    gapPct: null,
+    kind: "measured",
+    provider,
+    source: "sessions",
+  }));
+  const added = extra.reduce((sum, row) => sum + row.amountRub, 0);
+  const confirmedRub = (moneyBlock["confirmedRub"] as number) + added;
+  return {
+    ...(golden as unknown as Board),
+    summary: {
+      ...summary,
+      money: {
+        ...moneyBlock,
+        rows: [...(moneyBlock["rows"] as Board[]), ...extra],
+        confirmedRub,
+        upperBoundRub: confirmedRub,
+      },
+    },
+  };
+}
+
 /** The rendered HTML up to (not including) the first chart. */
 function htmlBeforeFirstChart(wrapper: VueWrapper): string {
   const html = wrapper.html();
@@ -154,10 +189,10 @@ describe("the golden page, from block frames", () => {
 
     const hero = wrapper.find("[data-hero]");
     expect(hero.find(".money-hero__figure").text()).toContain("862,48");
-    // R4.1: the body stays short - the two part lines that make the figure
-    // checkable, and the coverage sentence - each within the measure.
+    // R4.1: the body stays short - the figure's parts on one line, the coverage
+    // sentence on the second, and no third. Each line is at most 80 characters.
     const lines = hero.findAll(".money-hero__part, .money-hero__cohout").map((line) => line.text());
-    expect(lines.length).toBe(3);
+    expect(lines.length).toBeLessThanOrEqual(2);
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
     // The coverage sentence says what the task part covers.
     expect(hero.find(".money-hero__cohout").text()).toContain("tasks");
@@ -166,7 +201,7 @@ describe("the golden page, from block frames", () => {
     expect(wrapper.html()).not.toContain("money.heroUpper");
   });
 
-  it("names the two parts of the figure and the day the counters reset", async () => {
+  it("names both parts of the figure, and the reset, on one line", async () => {
     wrapper = await mountPage(golden as unknown as Board);
 
     const hero = wrapper.find("[data-hero]");
@@ -182,23 +217,18 @@ describe("the golden page, from block frames", () => {
     //   PlusVibe 412,60 + RouterAI 195,50 = 608,10 ₽, reset 01.12.2026.
     // The date is read from the payload clock (the fixture's `at` is
     // 2026-11-20), never the browser's: a client in December must not name
-    // November's reset.
-    expect(hero.find("[data-hero-counters]").text()).toBe(
-      `Counters: PlusVibe 412,60 + RouterAI 195,50 = 608,10\u00a0\u20bd \u00b7 reset 01.12.2026`,
-    );
-    expect(hero.find("[data-hero-sessions]").text()).toBe(
-      `Sessions: DeepSeek 254,38\u00a0\u20bd \u00b7 do not reset on the 1st`,
+    // November's reset. Two parts, one line - the second line under the figure
+    // is the coverage sentence (R4.1, R4.6).
+    expect(hero.find("[data-hero-parts]").text()).toBe(
+      `Counters 608,10\u00a0\u20bd (PlusVibe+RouterAI), reset 01.12.2026 \u00b7 sessions 254,38\u00a0\u20bd`,
     );
 
     // The Russian copy the owner reads says the same three things.
     setLanguage("ru");
     await flushPromises();
     expect(hero.find(".money-hero__caption").text()).toBe(t("money.heroLabel"));
-    expect(hero.find("[data-hero-counters]").text()).toBe(
-      `Счётчики: PlusVibe 412,60 + RouterAI 195,50 = 608,10\u00a0\u20bd \u00b7 обнуление 01.12.2026`,
-    );
-    expect(hero.find("[data-hero-sessions]").text()).toBe(
-      `Сессии: DeepSeek 254,38\u00a0\u20bd \u00b7 1-го числа не обнуляются`,
+    expect(hero.find("[data-hero-parts]").text()).toBe(
+      `Счётчики 608,10\u00a0\u20bd (PlusVibe+RouterAI), сброс 01.12.2026 \u00b7 сессии 254,38\u00a0\u20bd`,
     );
   });
 
@@ -208,17 +238,72 @@ describe("the golden page, from block frames", () => {
     const hero = wrapper.find("[data-hero]");
     // Read what the card prints and add it as the reader would - a label that
     // matches the number is not enough if the numbers underneath do not.
-    const amountsIn = (text: string): number[] =>
-      (text.match(/\d+[.,]\d+/g) ?? []).map((value) => Number(value.replace(",", ".")));
-    const [plusvibe, routerai, counters] = amountsIn(hero.find("[data-hero-counters]").text());
-    const [deepseek] = amountsIn(hero.find("[data-hero-sessions]").text());
+    const rublesIn = (text: string): number[] =>
+      (text.match(/\d[\d\u00a0]*,\d+\u00a0\u20bd/g) ?? []).map((value) =>
+        Number(value.replace(/[\u00a0\u20bd]/g, "").replace(",", ".")),
+      );
+    const [counters, sessions] = rublesIn(hero.find("[data-hero-parts]").text());
+    expect(counters).toBeCloseTo(608.1, 2);
+    expect(sessions).toBeCloseTo(254.38, 2);
 
-    // The counter line adds up in its own right...
-    expect(plusvibe + routerai).toBeCloseTo(counters, 2);
-    // ...and the two parts add up to the figure above them (862,475 ₽).
+    // The two parts add up to the figure above them (862,475 ₽).
     const figure = Number(hero.find(".money-hero__number").text().replace(",", "."));
-    expect(counters + deepseek).toBeCloseTo(figure, 2);
+    expect(counters + sessions).toBeCloseTo(figure, 2);
     expect(figure).toBeCloseTo(862.48, 2);
+  });
+
+  it("keeps the line under 80 characters with three session-priced providers", async () => {
+    // The live board carries more than one `measured` row without a counter
+    // (`harness/views/money.py:313-323`: deepseek, lmstudio, opencode). The old
+    // line named every one of them, so its length grew with the payload; the
+    // golden fixture has one and never saw it.
+    wrapper = await mountPage(withSessionProviders(["lmstudio", "opencode"]));
+
+    const hero = wrapper.find("[data-hero]");
+    const lines = hero.findAll(".money-hero__part, .money-hero__cohout").map((line) => line.text());
+    expect(lines.length).toBeLessThanOrEqual(2);
+    for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
+
+    // Both parts are still named: the line is bounded, not truncated.
+    const parts = hero.find("[data-hero-parts]").text();
+    expect(parts).toContain("608,10");
+    expect(parts).toContain("554,38"); // 254,375 + 100 + 200
+  });
+
+  it("caps the providers it lists and counts the rest", async () => {
+    // A fourth `measured` row that *does* carry a counter makes three counters.
+    // Naming all three would push the line past 80 on its own, so the clause
+    // lists what fits and counts the remainder.
+    const board = withSessionProviders([]);
+    const summary = summaryOf(board);
+    const moneyBlock = summary["money"] as Board;
+    const rows = [
+      ...(moneyBlock["rows"] as Board[]),
+      {
+        amount: 100,
+        amountRub: 100,
+        counter: 100,
+        currency: "RUB",
+        gapPct: null,
+        kind: "measured",
+        provider: "opencode",
+        source: "bill",
+      },
+    ];
+    wrapper = await mountPage({
+      ...board,
+      summary: { ...summary, money: { ...moneyBlock, rows, confirmedRub: 962.475, upperBoundRub: 962.475 } },
+    });
+
+    const hero = wrapper.find("[data-hero]");
+    const parts = hero.find("[data-hero-parts]").text();
+    expect(parts.length).toBeLessThanOrEqual(80);
+    // The sum is the counters' (412,60 + 195,50 + 100) ...
+    expect(parts).toContain("708,10");
+    // ... the named providers are capped ...
+    expect(parts).toMatch(/PlusVibe/);
+    // ... and the rest are counted, never listed.
+    expect(parts).toMatch(/and \d+ more/);
   });
 
   it("prints the session part in the open, not behind the disclosure", async () => {
@@ -229,7 +314,7 @@ describe("the golden page, from block frames", () => {
     // recorded sessions, and hidden behind the disclosure it left a gap between
     // the counters the caption named and the total above them.
     expect(hero.find(".money-hero__more").exists()).toBe(false);
-    expect(hero.find("[data-hero-sessions]").text()).toContain("254,38");
+    expect(hero.find("[data-hero-parts]").text()).toContain("254,38");
 
     await hero.find(".money-hero__detail").trigger("click");
     // Stated once, where the figure is explained: the disclosure neither
@@ -248,8 +333,7 @@ describe("the golden page, from block frames", () => {
 
     const hero = wrapper.find("[data-hero]");
     expect(hero.find(".money-hero__figure").text()).toBe("\u2014");
-    expect(hero.find("[data-hero-counters]").exists()).toBe(false);
-    expect(hero.find("[data-hero-sessions]").exists()).toBe(false);
+    expect(hero.find("[data-hero-parts]").exists()).toBe(false);
     expect(hero.text()).not.toContain("01.12.2026");
   });
 

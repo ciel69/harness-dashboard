@@ -45,18 +45,16 @@
             class="unit"
           >{{ t("unit.rub") }}</span>
         </div>
-        <!-- What the figure is made of: each part's own amount, the counters'
-             sum, and the day the counters restart. In the open, never behind the
+        <!-- What the figure is made of, on **one** line: the counters' sum,
+             whose counters it sums, the day they restart, and then the part
+             priced from recorded sessions. In the open, never behind the
              disclosure - a total whose parts are not named is a number the
-             reader cannot check. -->
-        <div v-if="heroCounters !== null || heroSessionsLine !== null" class="money-hero__parts">
-          <p v-if="heroCounters !== null" class="money-hero__part" data-hero-counters>
-            {{ heroCounters }}
-          </p>
-          <p v-if="heroSessionsLine !== null" class="money-hero__part" data-hero-sessions>
-            {{ heroSessionsLine }}
-          </p>
-        </div>
+             reader cannot check. One line, because the spec allows at most two
+             under the figure (R4.1) and the coverage sentence is the second
+             (`money.heroTasks`, R4.6). -->
+        <p v-if="heroPartsLine !== null" class="money-hero__part" data-hero-parts>
+          {{ heroPartsLine }}
+        </p>
         <p v-if="heroCohout !== null" class="money-hero__cohout" :title="heroCohoutTitle">
           {{ heroCohout }}
         </p>
@@ -520,11 +518,6 @@ function heroPartsOf(rows: Record<string, unknown>[]): HeroPart[] {
   return parts;
 }
 
-/** "PlusVibe 412,60 + RouterAI 195,50" - the addends; the unit is printed once, on the sum. */
-function partList(parts: HeroPart[]): string {
-  return parts.map((part) => `${part.name} ${moneyCell(part.rub)}`).join(" + ");
-}
-
 /** The parts' own total, in rubles as the payload sent them. */
 function partsTotal(parts: HeroPart[]): number {
   return parts.reduce((sum, part) => sum + part.rub, 0);
@@ -573,8 +566,58 @@ const nextReset = computed<string | null>(() => {
 });
 
 /**
- * The counters' share of the figure, in the open: whose counter it sums, the
- * addends with their sum, and the day they next restart.
+ * The hero's line limit under the figure (R4.1): each of the at most two lines
+ * is 80 characters or shorter. Measured on the strings the card renders, so a
+ * live board cannot pass a line the golden fixture never shows.
+ */
+const HERO_LINE_MAX = 80;
+
+/** How many provider names one clause lists before it counts the rest. */
+const HERO_NAMES_MAX = 2;
+
+/**
+ * The providers behind one sum as one addend: `PlusVibe+RouterAI`, capped at
+ * `max` names so the clause cannot grow with the number of providers - the rest
+ * are counted (`и ещё 2`), never listed.
+ */
+function heroNames(parts: HeroPart[], max: number): string | null {
+  if (max <= 0) return null;
+  const names = parts.slice(0, max).map((part) => part.name);
+  const rest = parts.length - names.length;
+  const joined = names.join("+");
+  return rest > 0 ? `${joined} ${t("overview.heroMoreNames", { n: int(rest) })}` : joined;
+}
+
+/** The counters' clause: the sum, the providers whose own counter it sums, the reset. */
+function heroCountersClause(parts: HeroPart[], max: number, date: string | null): string {
+  const sum = money(partsTotal(parts));
+  const names = heroNames(parts, max);
+  const head = names === null ? t("overview.heroCounterBare", { sum }) : t("overview.heroCounterPart", { sum, names });
+  const reset = date === null ? t("overview.heroResetDay") : t("overview.heroResetDate", { date });
+  return `${head}, ${reset}`;
+}
+
+/**
+ * Both parts joined on one line, or `null` when no part can be named. `max` is
+ * the name cap, `date` the reset the counters' clause states (`null` when the
+ * snapshot carries no readable clock).
+ */
+function heroPartsLineOf(max: number, date: string | null): string | null {
+  const segments: string[] = [];
+  if (counterParts.value.length > 0) segments.push(heroCountersClause(counterParts.value, max, date));
+  if (sessionParts.value.length > 0) {
+    const sum = money(partsTotal(sessionParts.value));
+    segments.push(
+      segments.length === 0 ? t("overview.heroSessionsAlone", { sum }) : t("overview.heroSessionsPart", { sum }),
+    );
+  }
+  return segments.length === 0 ? null : segments.join(" \u00b7 ");
+}
+
+/**
+ * The figure's parts, in the open, on **one** line: whose counter the counter
+ * part sums with that sum and the day it next restarts, then the part priced
+ * from recorded sessions.
  *
  * The figure above is `confirmedRub` - every `measured` row - and a row priced
  * from recorded sessions is inside it (DeepSeek publishes a balance and no
@@ -584,33 +627,39 @@ const nextReset = computed<string | null>(() => {
  * nothing explained, and read the 1st-of-month reset as money lost. Both parts
  * are now printed, so the total is checkable on the surface.
  *
+ * One line and not two, because R4.1 allows at most two lines under the figure
+ * and the coverage sentence (`money.heroTasks`, R4.6) is the second. The reset
+ * is attached to the counters' clause, so it cannot be read as applying to the
+ * session-priced part, which never restarts.
+ *
  * `null` beside a dash (an explanation of a number that is not there is noise),
- * when the rows do not add up to the figure, and when no row carries a counter -
- * the provider is never guessed.
+ * and when the rows do not add up to the figure - the card never claims an
+ * addition it cannot show.
+ *
+ * The line is **bounded by construction**, not by hope: the names are capped
+ * (`HERO_NAMES_MAX`, then one, then none) and the reset date is the last thing
+ * dropped, so no number of providers can push it past `HERO_LINE_MAX`. Without
+ * the cap, a live board with three counter-less providers (`deepseek`,
+ * `lmstudio`, `opencode` - `harness/views/money.py:313-323`) would print a line
+ * the golden fixture never shows.
  */
-const heroCounters = computed<string | null>(() => {
+const heroPartsLine = computed<string | null>(() => {
   if (!heroPartsReconcile.value) return null;
-  const parts = counterParts.value;
-  if (parts.length === 0) return null;
-  const addends = partList(parts);
-  const sum = money(partsTotal(parts));
   const date = nextReset.value;
-  return date === null
-    ? t("overview.heroCountersNoDate", { parts: addends, sum })
-    : t("overview.heroCounters", { parts: addends, sum, date });
-});
-
-/**
- * The rest of the figure, named beside the counters and never behind the
- * disclosure: a row without a counter is priced from its recorded sessions, is
- * cumulative, and does not fall on the 1st - which is the residual the owner
- * looks for after the drop.
- */
-const heroSessionsLine = computed<string | null>(() => {
-  if (!heroPartsReconcile.value) return null;
-  const parts = sessionParts.value;
-  if (parts.length === 0) return null;
-  return t("overview.heroSessions", { parts: parts.map((part) => `${part.name} ${money(part.rub)}`).join(" + ") });
+  const tiers: Array<{ names: number; date: string | null }> = [
+    { names: HERO_NAMES_MAX, date },
+    { names: 1, date },
+    { names: 0, date },
+    { names: 0, date: null },
+  ];
+  let shortest: string | null = null;
+  for (const tier of tiers) {
+    const candidate = heroPartsLineOf(tier.names, tier.date);
+    if (candidate === null) return null;
+    shortest = candidate;
+    if (candidate.length <= HERO_LINE_MAX) return candidate;
+  }
+  return shortest;
 });
 
 /** The "How it is counted" (Как считается) disclosure, closed until the visitor asks (D-8, R4.2). */
@@ -1143,20 +1192,10 @@ const panelFailures = computed<Record<"efficiency" | "spend" | "activity" | "mer
   overflow-wrap: anywhere;
 }
 
-/* What the figure is made of, joined into one block: the counters' line and the
- * sessions' line are two halves of one statement, so they sit 2 px apart while
- * the coverage sentence below them keeps the card's 8 px gap plus its own 16 -
- * which is what makes the two read as separate statements rather than as a
- * fourth line. Not dimmed to `--dim`: a reader who saw the total halve overnight
- * has to find the reset without hunting, so this is part of the number's name,
- * at the coverage line's weight. */
-.money-hero__parts {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-width: 46ch;
-}
-
+/* What the figure is made of, on one line (R4.1): the counters' sum with their
+ * reset, then the session-priced part. Not dimmed to `--dim`: a reader who saw
+ * the total halve overnight has to find the reset without hunting, so this is
+ * part of the number's name, at the coverage line's weight. */
 .money-hero__part {
   margin: 0;
   color: var(--muted);
