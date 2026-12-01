@@ -39,7 +39,7 @@ _Tests: mvp
   - _Type: ui_
   - _Tests: mvp_
 
-- [x] 3. Хвост волны 2: счётчики внутри предложений, деньги строки «Стоимость» и два недостающих теста
+- [~] 3. Хвост волны 2: счётчики внутри предложений, деньги строки «Стоимость» и два недостающих теста
   - Файлы: `web/src/pages/rules/RulesPage.vue`, `web/src/pages/rules/RulesPage.test.ts`, `web/src/pages/evals/EvalsPage.vue`, `web/src/pages/evals/EvalsPage.test.ts`, `web/src/widgets/otel-session-list/OtelSessionList.vue`, `web/src/widgets/otel-session-list/OtelSessionList.test.ts`, `web/src/widgets/otel-ttft/OtelTtft.vue`, `web/src/widgets/otel-ttft/OtelTtft.test.ts`
   - Откуда задача: converge по волне 1 (ручной прогон, 01.12.2026) нашёл пять чисел, которые доходят до разметки без форматтера, одну подмену рода величины и два теста, которых требует шаг 3 задачи 2, но которых в базе нет. Все файлы — из перечня R1.3.
   - Шаг 1. **Счётчик внутри предложения (R1.1, D-2).** `RulesPage.vue:259` — `t("rules.count", { n: rules.value.length, by })`, где `by` собран как `${byStatus[key]}` (`:254-256`), и `EvalsPage.vue:159` — `t("evals.runMeta", { runs: runCount })` (`runCount` — число, `:390`). Образец правильного вызова — `web/src/widgets/specs-in-flight/model/cards.ts:553,566`: аргумент форматируется **до** `t(...)`. Заменить на `int(...)`; сами каталоги (`legacy.*.json`) не трогаются.
@@ -52,6 +52,19 @@ _Tests: mvp
   - _Type: ui_
   - _Tests: mvp_
 
+- [ ] 4. Дозакрыть остаток волны 2: тесты `ReviewPage` на регрессии, подсказка денежной оси `otel-cost`, сумма матрицы `EvalsPage` и строка `RulesPage` без признака строителя
+  - Файлы: `web/src/pages/review/ReviewPage.vue`, `web/src/pages/review/ReviewPage.test.ts`, `web/src/pages/evals/EvalsPage.vue`, `web/src/pages/evals/EvalsPage.test.ts`, `web/src/pages/rules/RulesPage.vue`, `web/src/pages/rules/RulesPage.test.ts`, `web/src/widgets/otel-cost/model/to-option.ts`, `web/src/widgets/otel-cost/OtelCost.test.ts`
+  - Откуда задача: `converge` по этой спеке вернул `GAPS 5` (2026-12-02) — четыре расхождения и заведомо неверные пометки `[x]`/`[~]` в задачах 1–3 по тем же файлам.
+  - Шаг 1. **Регрессии `ReviewPage` (R3.1, таблица точек).** Утвердить `num(item.minutes, 1)` и `moneyCell(item.credits)` из `ReviewPage.vue:419-420` владельческим утверждением формата (`"30\u00a0мин"`-форма и `"0\u00a0500"` без единицы) — либо через тест страницы, если строки связаны с DOM после `:655-662`, либо, если строки мертвы, вынести их из таблицы и назвать в отчёте. Число в утверждении не фигурирует.
+  - Шаг 2. **Подсказка денежной оси `otel-cost` (R2.7).** `OtelCost.test.ts:319-326` дополнить утверждением строки подсказки/серии — `moneyCell`, `U+00A0`; при отсутствии `formatter` у серии поставить его рядом с `axisLabel.formatter` (`to-option.ts:226`).
+  - Шаг 3. **Сумма матрицы `EvalsPage` (R2.3).** Устранить дубль единицы `₽`: либо `moneyCell` в `:520` и единственная единица в разметке `:144`, либо `money` без `<small>`; тест на ожидаемую сумму (`1\u00a0234,56 ₽`, а не `… ₽ ₽`); обновить строку таблицы `design.md:100`.
+  - Шаг 4. **Строка `RulesPage` (таблица ошибок `design.md:122`).** `RulesPage.vue:263` (`by` из `:254-256`) — либо `int(...)`, если значение — число, либо тест «неразбираемая строка печатается как есть, а не `DASH`»; `EvalsPage.vue:75` (`column.rate`) — `num(column.rate, 0)` и тест формата, если он ещё не введён в базе.
+  - Проверки: `npm test`, `npm run typecheck`, `npm run check:fsd`, `npm run build` — код 0.
+  - Не делать: правку `web/src/shared/lib/format.ts`; правку `MoneyPage.vue:1061` и `exactNum`; правку `web/src/widgets/specs-in-flight/**` (вопрос архитектору в Notes); правку страниц и виджетов вне списка «Файлы».
+  - _Requirements: 1.1, 2.3, 2.7, 3.1_
+  - _Type: ui_
+  - _Tests: mvp_
+
 ## Task Dependency Graph
 
 ```json
@@ -59,7 +72,8 @@ _Tests: mvp
   "waves": [
     { "id": 0, "tasks": ["1"], "dependsOn": ["coverage-panel-surface", "agents-live", "sif-cards"] },
     { "id": 1, "tasks": ["2"], "dependsOn": [] },
-    { "id": 2, "tasks": ["3"], "dependsOn": [] }
+    { "id": 2, "tasks": ["3"], "dependsOn": [] },
+    { "id": 3, "tasks": ["4"], "dependsOn": [] }
   ]
 }
 ```
