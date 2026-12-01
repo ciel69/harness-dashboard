@@ -39,7 +39,7 @@ _Tests: mvp
   - _Type: ui_
   - _Tests: mvp_
 
-- [ ] 3. Хвост волны 2: счётчики внутри предложений, деньги строки «Стоимость» и два недостающих теста
+- [x] 3. Хвост волны 2: счётчики внутри предложений, деньги строки «Стоимость» и два недостающих теста
   - Файлы: `web/src/pages/rules/RulesPage.vue`, `web/src/pages/rules/RulesPage.test.ts`, `web/src/pages/evals/EvalsPage.vue`, `web/src/pages/evals/EvalsPage.test.ts`, `web/src/widgets/otel-session-list/OtelSessionList.vue`, `web/src/widgets/otel-session-list/OtelSessionList.test.ts`, `web/src/widgets/otel-ttft/OtelTtft.vue`, `web/src/widgets/otel-ttft/OtelTtft.test.ts`
   - Откуда задача: converge по волне 1 (ручной прогон, 01.12.2026) нашёл пять чисел, которые доходят до разметки без форматтера, одну подмену рода величины и два теста, которых требует шаг 3 задачи 2, но которых в базе нет. Все файлы — из перечня R1.3.
   - Шаг 1. **Счётчик внутри предложения (R1.1, D-2).** `RulesPage.vue:259` — `t("rules.count", { n: rules.value.length, by })`, где `by` собран как `${byStatus[key]}` (`:254-256`), и `EvalsPage.vue:159` — `t("evals.runMeta", { runs: runCount })` (`runCount` — число, `:390`). Образец правильного вызова — `web/src/widgets/specs-in-flight/model/cards.ts:553,566`: аргумент форматируется **до** `t(...)`. Заменить на `int(...)`; сами каталоги (`legacy.*.json`) не трогаются.
