@@ -5,13 +5,11 @@
   compact/full density switch, and the same deep link `#/tasks/<key>` that
   selects a row and opens the panel.
 
-  The screen carries two subjects, so it is two tabs and not one column (owner
-  order, 01.12.2026): the board of specs in flight (the primary surface, open
-  first) and the ledger, one click away in the head's strip. The tab lives in the
-  component, not in the address: on this page the address is the *selection*, and
-  a second parameter would let it describe a panel over a hidden table. A key in
-  the address therefore always opens the ledger, and opening the board drops the
-  key.
+  The page carries one subject: the ledger. What is being built right now lives
+  on its own page (owner order, 01.12.2026) - `#/specs` - and this page carries a
+  single link to it: no board, no stepper, no list of specs in a band above the
+  table. A second surface here would put one subject over another, and the reader
+  would have to scroll past one to reach the other.
 
   What changed is the plumbing, not the behaviour:
 
@@ -37,14 +35,12 @@
   <!-- Three sticky layers, each with its own opaque fill: the page header from
        64 px, the filters from 137 px, and the table's own head under both. The
        numbers live once, on this root, so the head's offset cannot drift from
-       the band's real height. The head carries the tab strip as its second row,
-       so the switch between the page's two surfaces never scrolls away. -->
+       the band's real height. -->
   <section
     class="panel"
     data-tasks-band
     :data-band-stuck="bandStuck ? 'true' : 'false'"
     :data-filters-open="open ? 'true' : 'false'"
-    :data-tab="activeTab"
   >
     <div class="panel-head">
       <div class="panel-head__row">
@@ -67,60 +63,18 @@
               >{{ t('tasks.full') }}</button
             >
           </div>
-        </div>
-      </div>
-
-      <!-- The two surfaces of this screen: what is being built right now, and
-           the ledger of every task row. Two, not one column: the board is the
-           primary surface and the ledger is one click away (owner order,
-           01.12.2026). -->
-      <div class="panel-head__tabs">
-        <div
-          ref="tablist"
-          class="tasks-tabs"
-          role="tablist"
-          :aria-label="t('tasks.views')"
-          @keydown="onTabKeydown"
-        >
-          <button
-            v-for="item in TABS"
-            :id="`tasks-tab-${item.id}`"
-            :key="item.id"
-            type="button"
-            role="tab"
-            class="tasks-tabs__tab"
-            :data-tab="item.id"
-            :aria-selected="activeTab === item.id"
-            :aria-controls="`tasks-panel-${item.id}`"
-            :tabindex="activeTab === item.id ? 0 : -1"
-            @click="selectTab(item.id)"
+          <!-- The one link to the page whose subject is not this table. It is a
+               word, not a second tab: the ledger stays the whole screen. -->
+          <RouterLink
+            class="tasks-specs-link"
+            to="/specs"
+            :title="t('tasks.specsLinkTitle')"
+            data-specs-link
+            >{{ t('tasks.specsLink') }}</RouterLink
           >
-            {{ t(item.labelKey) }}
-          </button>
         </div>
       </div>
     </div>
-
-    <!-- The board of specs in flight (sif-cards R1.1): its own block, its own
-         arrival, and its own bounded surface. Its click is the page's own
-         filter object, applied in the ledger below and opened there. -->
-    <div
-      id="tasks-panel-board"
-      class="tasks-tabpanel"
-      role="tabpanel"
-      aria-labelledby="tasks-tab-board"
-      :hidden="activeTab !== 'board'"
-    >
-      <SpecsInFlight @select="focusSpec" />
-    </div>
-
-    <div
-      id="tasks-panel-ledger"
-      class="tasks-tabpanel"
-      role="tabpanel"
-      aria-labelledby="tasks-tab-ledger"
-      :hidden="activeTab !== 'ledger'"
-    >
       <!-- The filters answer to the same block as the table: while it has not
            arrived they are drawn, disabled, and say why in their tooltip. -->
       <div
@@ -315,7 +269,6 @@
           t('tasks.blockError', { code: blockErrorCode })
         }}</BlockError>
       </template>
-    </div>
   </section>
 
   <TaskPanel :row="selectedRow" :grafana-base="grafanaBase" @close="clearSelection" />
@@ -332,7 +285,6 @@ import { t } from "@/shared/i18n";
 import { DASH, cellClass, compactNum, int, localDateTime, moneyCell, num } from "@/shared/lib";
 import { BlockError, EmptyState, blockState } from "@/shared/ui/empty";
 import { Chip } from "@/shared/ui/status";
-import { SpecsInFlight, type SpecsSelection } from "@/widgets/specs-in-flight";
 import { TaskPanel } from "@/widgets/task-panel";
 
 /* The block this page draws from, named once: the store is asked about it, the
@@ -527,24 +479,6 @@ function resetFilters(): void {
   filters.runtime = "";
   filters.minMax = "";
   filters.maxMax = "";
-}
-
-/**
- * A click on a spec card: the page's *existing* filter object, set to the values
- * the table itself filters by (sif-cards D-4) - `specName` for the spec and
- * `repo` for the repository, never the raw `spec` path - and the ledger, which
- * is where those values act.
- *
- * The repository is set only when its field is on screen (the select renders
- * once the ledger names more than one repo): a filter that narrowed the table
- * while no control showed it would be a state the reader cannot undo. The spec
- * is always set - the spec select is the page's own control and the reset button
- * is beside it.
- */
-function focusSpec(selection: SpecsSelection): void {
-  if (selection.spec !== "") filters.spec = selection.spec;
-  if (selection.repo !== "" && repoValues.value.length > 1) filters.repo = selection.repo;
-  selectTab(KEYED_TAB);
 }
 
 /** Whether the eight filters are folded away: the search is always on screen. */
@@ -922,103 +856,6 @@ watch(
 );
 
 /* ------------------------------------------------------------------ */
-/* the page's two surfaces                                             */
-/* ------------------------------------------------------------------ */
-
-/* The screen carries two subjects, so it is two tabs and not one column: the
-   board of specs in flight - what is being built right now - and the ledger of
-   every task row. The board is the primary surface and opens first; the ledger
-   is one click away and never pushes it down the page (owner order, 01.12.2026).
-
-   The tab is the screen's own state, not the address's: on this page the
-   address is the *selection* (`#/tasks/<key>`), and a second parameter would let
-   it describe a panel over a hidden table - the one state this page forbids.
-   A key in the address therefore always means the ledger, and opening the board
-   drops the key (below). */
-
-/** The page's surfaces, in the order the strip shows them. */
-type TasksTabId = "board" | "ledger";
-
-/** One tab: its identity and the catalogue key of its label. */
-interface TasksTab {
-  readonly id: TasksTabId;
-  readonly labelKey: string;
-}
-
-const TABS: readonly TasksTab[] = [
-  { id: "board", labelKey: "tasks.tab.board" },
-  { id: "ledger", labelKey: "tasks.tab.ledger" },
-];
-
-/** The tab `/tasks` opens, and the one a click on a card switches to. */
-const DEFAULT_TAB: TasksTabId = "board";
-
-/** The tab a key in the address forces: the row it names lives in the ledger. */
-const KEYED_TAB: TasksTabId = "ledger";
-
-/** The tab on screen; see the block comment for why it is not in the URL. */
-const activeTab = ref<TasksTabId>(selectedKey.value === null ? DEFAULT_TAB : KEYED_TAB);
-
-/** The strip, for the arrow keys' focus move. */
-const tablist = ref<HTMLElement | null>(null);
-
-/**
- * Opens a tab.
- *
- * The board has no selected row - the panel belongs to the ledger - so opening
- * the board drops the selection and the address with it, rather than leaving a
- * panel open over a surface whose rows are not on screen.
- */
-function selectTab(id: TasksTabId): void {
-  if (activeTab.value !== id) activeTab.value = id;
-  if (id === DEFAULT_TAB) clearSelection();
-}
-
-/** Moves the focus with the selection (automatic activation). */
-function focusTab(id: TasksTabId): void {
-  tablist.value?.querySelector<HTMLElement>(`[data-tab="${id}"]`)?.focus();
-}
-
-/**
- * Arrow keys, Home and End: the strip's whole keyboard contract.
- *
- * The keys are handled on the tablist rather than on each tab because the
- * roving `tabindex` leaves exactly one tab focusable; a handler per tab would
- * stop firing the moment focus sat on a `tabindex="-1"` cell.
- */
-function onTabKeydown(event: KeyboardEvent): void {
-  const at = TABS.findIndex((item) => item.id === activeTab.value);
-  let next: number;
-  switch (event.key) {
-    case "ArrowRight":
-      next = (at + 1) % TABS.length;
-      break;
-    case "ArrowLeft":
-      next = (at - 1 + TABS.length) % TABS.length;
-      break;
-    case "Home":
-      next = 0;
-      break;
-    case "End":
-      next = TABS.length - 1;
-      break;
-    default:
-      return;
-  }
-  event.preventDefault();
-  const id = TABS[next].id;
-  selectTab(id);
-  focusTab(id);
-}
-
-/* A row can only be selected from the ledger, and a key that names one has to
-   be shown by the surface that holds it: back/forward and a deep link both land
-   on the ledger, never on a board with a panel floating over it. */
-watch(selectedKey, (key) => {
-  if (key !== null) activeTab.value = KEYED_TAB;
-});
-
-/* ------------------------------------------------------------------ */
 /* the sticky band                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -1086,7 +923,7 @@ onBeforeUnmount(() => {
 
 section[data-tasks-band] {
   --tasks-band-top: 64px;
-  --tasks-band-header-h: 73px;
+  --tasks-band-header-h: 40px;
   --tasks-band-filters-h: 44px;
   --tasks-band-h: calc(var(--tasks-band-header-h) + var(--tasks-band-filters-h));
 }
@@ -1119,11 +956,10 @@ section[data-tasks-band][data-filters-open="true"] {
   }
 }
 
-/* The header of the panel, pinned, in two rows: the page's title and figures,
-   then the strip that switches its two surfaces. It bleeds over the panel's
-   16 px padding so no row can travel through the gutters beside it. The height
-   is declared, not grown: 8 px of air + a 32 px title row + a 33 px tab strip
-   (32 px cells on a 1 px rule) - and every offset below is derived from it. */
+/* The header of the panel, pinned: the page's title and figures, one row. It
+   bleeds over the panel's 16 px padding so no row can travel through the gutters
+   beside it. The height is declared, not grown: 8 px of air + a 32 px title row -
+   and every offset below is derived from it. */
 .panel-head {
   position: sticky;
   top: var(--tasks-band-top);
@@ -1156,11 +992,6 @@ section[data-tasks-band][data-filters-open="true"] {
   min-width: 0;
 }
 
-.panel-head__tabs {
-  height: 33px;
-  min-width: 0;
-}
-
 .panel-head h2 {
   flex: 0 0 auto;
 }
@@ -1178,84 +1009,26 @@ section[data-tasks-band][data-filters-open="true"] {
   white-space: nowrap;
 }
 
-/* ------------------------------------------------------------------ *
- * the tab strip                                                       *
- * ------------------------------------------------------------------ */
-
-/* The same vocabulary the agents page's strip uses, because it is the same
-   control: one rule on the panel's own fill, `--raised` for the open cell, and
-   the one `--accent` bar under it. Two cells fit any width this page renders, so
-   the strip never scrolls sideways. */
-.tasks-tabs {
-  display: flex;
-  gap: var(--space-1);
-  height: 33px;
-  border-bottom: 1px solid var(--line);
-  overflow: visible;
-}
-
-.tasks-tabs__tab {
-  position: relative;
+/* The one way to the page whose subject is not this table: a quiet word, never a
+   second tab. It sits last because the ledger's own controls come first. */
+.tasks-specs-link {
   flex: 0 0 auto;
-  height: 32px;
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: var(--r-sm) var(--r-sm) 0 0;
-  background: none;
   color: var(--muted);
-  font: 500 var(--type-small-size) / 1 var(--sans);
+  font-size: var(--type-micro-size);
+  line-height: var(--type-micro-line);
   white-space: nowrap;
-  cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
+  text-decoration: none;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .tasks-tabs__tab:hover {
+  .tasks-specs-link:hover {
     color: var(--ink);
-    background: var(--bg-soft);
   }
 }
 
-.tasks-tabs__tab[aria-selected="true"] {
-  color: var(--ink);
-  background: var(--raised);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-}
-
-/* The bar sits on the strip's own rule, one pixel below the cell's box, so the
-   open tab reads as part of the line rather than floating above it. */
-.tasks-tabs__tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--accent);
-}
-
-.tasks-tabs__tab:focus-visible {
+.tasks-specs-link:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-/* The surface under the strip: one panel's worth of air above it, never a
-   second fill of its own. */
-.tasks-tabpanel {
-  padding-top: var(--space-3);
-  min-width: 0;
-}
-
-
-/* The counter is the one thing that may give way on a narrow window. */
-.tasks-count {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  outline-offset: 2px;
 }
 
 /* The hairline belongs to the scrolled state: at rest the band sits on the
@@ -1573,10 +1346,9 @@ section[data-tasks-band][data-filters-open="true"] {
     padding: 8px 12px 0;
   }
 
-  /* One tab cell may lose a little of its side air, never its word: the two
-     labels are the page's two surfaces and both stay whole at 390 px. */
-  .tasks-tabs__tab {
-    padding: 0 var(--space-2);
+  /* The head keeps one line: the count gives way first, the link never wraps. */
+  .tasks-specs-link {
+    font-size: 10px;
   }
 
   .filters {

@@ -1,35 +1,31 @@
-// The `specs.in-flight` card model: the block's payload in, ready strings out.
+// The `specs.in-flight` view model: the block's payload in, ready strings out.
 //
-// The slice is thin on purpose (`design.md` D-1): every decision about what a
-// card says lives here, and `SpecsInFlight.vue` only lays the strings out. The
-// reason is testability as much as taste - the page streams four widgets, and a
-// card that answers a real question ("how far along", "which stage has no
-// evidence", "who is running", "what is stuck") deserves a test that does not
-// mount anything.
+// The slice is thin on purpose: every decision about what a spec row says lives
+// here, and `SpecsInFlight.vue` only lays the strings out. The block publishes
+// one row per task of `tasks.md` (`cards[].tasks[]`), so the model does not
+// invent a task: it takes the row, keeps its number, title and key, and answers
+// the four questions a dot has to answer at a glance and on hover:
 //
-// Three rules keep this model honest:
+//   * what it is - `#3 — «Название задачи»` and its link into the ledger;
+//   * its state - done / in progress / blocked / not started;
+//   * who is on it, when a run is live - role and model;
+//   * how long and how the last gate judged it - the task's own minutes and the
+//     task's own verdict, never the spec's.
 //
-//   * **Nothing is computed that the block already answered.** `cards`,
-//     `stages`, `worker`, `stuck`, `idle` and `closedLast24h` are rendered as
-//     they arrive; a missing field is printed, never inferred from a sibling
-//     (`stuck` does not make a card look busy, `worker: null` does not mean
-//     "stuck"). The one arithmetic here is "how many rows did I get", and it is
-//     formatted, not summed.
-//   * **Numbers go through the project formatter** (`exactNum`, R3.1): a count,
-//     a minute span and a gap figure all print the separator and the dash the
-//     rest of the board prints, so `52543` cannot appear here.
-//   * **A missing stage is still printed.** The block guarantees four stages and
-//     the six states of `missing`/`gaps`/`proven`; a payload that lost one is
-//     shown as "not recorded" rather than dropped, because a bar with a segment
-//     missing would read as a shorter, completed one.
+// Three rules keep the model honest:
 //
-// Two shapes are built here rather than in the component, because both are
-// sentences: `standing` (the stage the spec stands on) and `groups` (the project
-// runs the board is read in, owner order 01.12.2026).
+//   * **Nothing is computed that the block already answered.** The counters,
+//     the stages, the wave and the verdicts are printed as they arrive; a
+//     missing field is said to be missing, never inferred from a sibling.
+//   * **Numbers go through the project formatter** (`exactNum`): the grouping
+//     and the dash are the board's, so a raw interpolation cannot reach a page.
+//   * **A mark is a task.** The block's rows are used as they came, in the file's
+//     own order; only a payload that published counters and no rows falls back to
+//     one synthetic mark per counted task, and those say "not recorded" where the
+//     number and title would be.
 //
 // Texts come from the slice's own catalogue and are resolved through `t`, so a
-// language switch re-renders the card without this module holding a copy of any
-// sentence.
+// language switch re-renders the board without this module holding a sentence.
 
 import { t } from "@/shared/i18n";
 import { DASH, exactNum, localDateTime } from "@/shared/lib";
@@ -37,114 +33,90 @@ import { DASH, exactNum, localDateTime } from "@/shared/lib";
 /** The three states a stage can carry (`sif-block` R1.3). */
 export type StageState = "proven" | "missing" | "gaps";
 
-/**
- * The four states one work-unit mark can carry (owner rule, 01.12.2026).
- *
- * A mark is a *task*, not a stage: `done` (`[x]`), `active` (`[~]`), `blocked`
- * (a stuck dispatch the block counted for this spec) and `open` (neither).
- * The card's counters are the only evidence the block publishes - it sends no
- * per-task rows - so a mark answers with its state and the spec's live run, and
- * never claims to know which numbered task it is.
- */
+/** The four states one task's dot can carry (owner rule, 01.12.2026). */
 export type MarkState = "done" | "active" | "blocked" | "open";
 
-/** One mark of the task bar: one task, its own state and its own detail. */
-export interface MarkView {
-  /** `done-2` - unique inside the card. */
-  key: string;
-  state: MarkState;
-  /** "done 2 of 5" - which slice of one state this mark stands for. */
-  ordinal: string;
-  /**
-   * Everything the mark answers on hover or focus, one sentence: the six facts
-   * the owner's rule names (task number, task title, state, worker role and
-   * model, minutes, last gate verdict), each either answered or explicitly said
-   * to be missing.
-   */
-  caption: string;
-}
-
-/** One segment of the progress bar: its label, its state and the state's words. */
+/**
+ * One stage of the lifecycle, drawn as a thin marker above the dot bar.
+ *
+ * `caption` is the whole sentence ("гейт: CHANGES REQUESTED") and doubles as the
+ * marker's tooltip and accessible name: the fill says how far, the words say
+ * what was decided.
+ */
 export interface StageView {
   /** The stage id the payload uses: `written` / `gate` / `waves` / `converge`. */
   id: string;
-  /** The stage's name, from the catalogue ("gate", "converge"). */
+  /** The stage's name, from the catalogue ("гейт", "сверка"). */
   label: string;
   state: StageState;
-  /** What the stage says now: "passed", "not recorded", a verdict, a gap count. */
+  /** What the stage says now: "пройден", "не зафиксировано", a verdict, a count. */
   text: string;
-  /** The full text for a clamped line; empty when nothing was clamped. */
-  title: string;
-  /** "gate: not recorded" - the segment's tooltip and, for one of them, the card's line. */
+  /** "гейт: не зафиксировано" - the marker's tooltip and accessible name. */
   caption: string;
 }
 
 /**
- * The stage a spec is standing on: the first one that has not passed, in words.
+ * One dot of a spec's bar: one task, already in words.
  *
- * `state` is the stage's own state, or `done` when nothing is left in front of
- * the spec. The bar already shows the same fact as fill; this is the sentence
- * the fill cannot say ("gate: CHANGES REQUESTED").
+ * The dot is the unit the owner's rule asks about (`#3 — «Название»`, state,
+ * worker, minutes, gate), so every field here is either answered or explicitly
+ * said to be missing. `href` is the deep link into the ledger, built with the
+ * key the block supplies and `encodeURIComponent`, because a task key carries a
+ * slash (`repo/task`) and the router matches one segment.
  */
-export interface StandingView {
-  state: StageState | "done";
-  text: string;
+export interface MarkView {
+  /** Stable inside one card: the block's number, or `state-index` without rows. */
+  key: string;
+  state: MarkState;
+  /** `#3 — «Название задачи»`, or the sentence that says what is not recorded. */
+  heading: string;
+  /** "в работе · backend · deepseek-v4.1-flash" - the state and, when live, who. */
+  stateLine: string;
+  /** "12 мин · гейт: APPROVED", every part either answered or said to be missing. */
+  factsLine: string;
+  /** The hang the stall view found for this spec; only a blocked dot prints it. */
+  stuck: string | null;
+  /** `#/tasks/<encoded key>`, or `null` when the journal has no such task. */
+  href: string | null;
+  /** The whole tooltip as one sentence: the dot's `aria-label`, link aside. */
+  label: string;
 }
 
-/** One card of the board, every value already a string. */
+/** One spec row, every value already a string. */
 export interface CardView {
   /** `repo/spec` - the `v-for` key. */
   key: string;
   spec: string;
   repo: string;
-  mode: string;
-  /** `done / total`, each through `exactNum` - the count beside the bar. */
+  /** `3 / 7`, each side through `exactNum` - the figure beside the bar. */
   progress: string;
+  /** "гейт: APPROVED", the sentence the bar cannot draw. */
+  gate: string;
+  /** "волна 2", or the sentence that says the graph could not place it. */
   wave: string;
-  /** The bar's four segments, in stage order. */
+  /** The four lifecycle markers, in stage order. */
   stages: StageView[];
-  /** One mark per task, in state order: done, in progress, blocked, not started. */
+  /** The stages as one sentence, for a reader who cannot see the markers. */
+  stagesLabel: string;
+  /** One dot per task, in the file's own order. */
   marks: MarkView[];
-  /** The task bar as one sentence, for a reader who cannot see it. */
+  /** The dot bar as one sentence - its counts, zeros included. */
   marksLabel: string;
-  /** Whether the block still counts this spec as work (its own R1.1 membership). */
+  /** Whether the block still counts this spec as work (its own R1.1). */
   active: boolean;
-  /** The sentence under the bar: the stage the spec is standing on. */
-  standing: StandingView;
-  /** The bar as one sentence, for a screen reader. */
-  barLabel: string;
-  /** The live run's sentence, or `null` when nothing is running. */
-  worker: string | null;
-  /** "n more running", or `""` when this is the only run. */
-  others: string;
-  /** "last event M min ago" when no run is live; `""` when one is. */
-  idle: string;
-  /** "idle", when the block's own flag says the spec is idle; else `""`. */
-  idleTag: string;
-  /** "stuck N, oldest M min", or `null` when nothing is stuck. */
-  stuck: string | null;
-  /** The value the table filters `specName` by. */
+  /** The value the ledger filters `specName` by. */
   specKey: string;
-  /** The value the table filters `repo` by. */
+  /** The value the ledger filters `repo` by. */
   repoKey: string;
-  /** The open button's tooltip: which spec the click filters to. */
-  title: string;
 }
 
-/**
- * One project's run of cards.
- *
- * The board reports across repositories, so it is read one project at a time
- * (owner order, 01.12.2026): a group heading names the project and the cards
- * under it are that project's alone - never one flat run of specs from six
- * repositories.
- */
+/** One project's run of specs: a heading and the specs that belong to it. */
 export interface CardGroup {
   /** The project as the block spelled it; the dash when it named none. */
   repo: string;
-  /** The value the table filters `repo` by. */
+  /** The value the ledger filters `repo` by. */
   repoKey: string;
-  /** How many specs of this project are on the board, through the formatter. */
+  /** How many active specs of this project there are, through the formatter. */
   count: string;
   /** What that figure counts, for the heading's tooltip. */
   title: string;
@@ -152,7 +124,7 @@ export interface CardGroup {
   cards: CardView[];
   /** The first `GROUP_CAP` of them: what the group draws while it is folded. */
   shown: CardView[];
-  /** "show 4 more", or `""` when the project fits under the cap. */
+  /** "ещё 4", or `""` when the project fits under the cap. */
   more: string;
 }
 
@@ -161,17 +133,18 @@ export interface ClosedView {
   key: string;
   /** "repo · spec · date", with the formatter's dash for a missing part. */
   text: string;
-  /** "converged" or "not converged". */
+  /** "сверено" or "без сверки". */
   state: string;
   converged: boolean;
 }
 
-/** The whole board: cards, their projects, and the day's closures. */
+/** The whole board: the rows, their projects, and the day's closures. */
 export interface BoardView {
+  /** Every card the block published, active or not. */
   cards: CardView[];
-  /** The same cards, one run per repository, in the order the block sorted them. */
+  /** The active ones, one run per repository, in the order the block sorted them. */
   groups: CardGroup[];
-  /** "N in flight", N through the formatter. */
+  /** "N в работе", N through the formatter. */
   count: string;
   /** The number of closed rows, through the formatter (a zero is a count). */
   closedCount: string;
@@ -264,232 +237,77 @@ function stagesOf(raw: unknown, verdicts: Record<string, unknown>): StageView[] 
       label: name,
       state,
       text,
-      /* Only the state's own words are clamped by the stylesheet; the label and
-         "passed" need no tooltip. */
-      title: state === "gaps" ? text : "",
-      /* The segment's tooltip and the card's line share one spelling, so the bar
-         and the sentence under it cannot drift apart. */
-      caption: t("sif.stage.standing", { stage: name, text }),
+      /* One spelling for the marker's tooltip and the stage sentence: the
+         marker and the words beside the bar cannot drift apart. */
+      caption: t("sif.stage.caption", { stage: name, text }),
     };
   });
 }
 
-/** How many marks one state contributes, read from the card's own counters. */
-interface MarkCounts {
-  done: number;
-  active: number;
-  blocked: number;
-  open: number;
-  total: number;
-  /** Whether the block published a task count at all: no count is no bar. */
-  known: boolean;
+/** The gate's own words for the facts line, or the sentence that says it is unread. */
+function gateText(stages: StageView[], verdicts: Record<string, unknown>): string {
+  const verdict = text(verdicts["gate"]);
+  if (verdict !== "") return t("sif.gate.verdict", { verdict });
+  /* A gate that was never recorded says so; a gate that recorded a state but no
+     verdict is still the stage's own caption ("гейт: не одобряет"). */
+  return stages[1]?.state === "missing"
+    ? t("sif.gate.missing")
+    : (stages[1]?.caption ?? t("sif.gate.missing"));
 }
 
-/** A whole number inside a range; a broken counter never draws a negative mark. */
-function whole(value: number, low: number, high: number): number {
-  return Math.min(Math.max(Math.trunc(value), low), high);
+/** The state a task row's dot carries; an unknown word is "not started". */
+function markState(value: unknown): MarkState {
+  if (value === "done") return "done";
+  if (value === "progress" || value === "active") return "active";
+  if (value === "blocked") return "blocked";
+  return "open";
 }
 
-/**
- * The task population of a card, split by state.
- *
- * The block publishes counters, not rows (`sif-block` R1.5): `done` is `[x]`,
- * `inProgress` is `[~]`, `stuck.count` is what the stall view found for this
- * spec, and the rest is not started. Each counter is clamped so a payload that
- * disagrees with itself (a `done` past `total`) can never draw more marks than
- * the spec has tasks.
- */
-function markCounts(card: Record<string, unknown>): MarkCounts {
-  const published = count(card["total"]);
-  const total = Math.max(0, Math.trunc(published ?? 0));
-  /* The live work is reserved first: a spec the journal marked `[x]` and a live
-     dispatch on the same task is inconsistent data, and the one fact that must
-     never be hidden by that inconsistency is "something is running now". */
-  const active = whole(count(card["inProgress"]) ?? 0, 0, total);
-  const done = whole(count(card["done"]) ?? 0, 0, total - active);
-  const stuck = record(card["stuck"]);
-  const blocked = whole(count(stuck?.["count"]) ?? 0, 0, total - active - done);
-  return {
-    done,
-    active,
-    blocked,
-    open: total - done - active - blocked,
-    total,
-    known: published !== null,
-  };
-}
-
-/** The four states in the order the bar draws them: the frontier sits mid-track. */
-const MARK_STATES: ReadonlyArray<{ state: MarkState; label: string }> = [
-  { state: "done", label: "sif.mark.done" },
-  { state: "active", label: "sif.mark.active" },
-  { state: "blocked", label: "sif.mark.blocked" },
-  { state: "open", label: "sif.mark.open" },
-];
-
-/** Everything a mark can say besides its own state, already in words. */
-interface MarkDetail {
-  /** "worker: backend · deepseek-v4.1-flash · on task 2", or why there is none. */
-  worker: string;
-  /** The minutes the payload has, labelled as the span it really is. */
-  minutes: string;
-  /** "gate: CHANGES REQUESTED" - the gate's own words, or "gate: not recorded". */
-  gate: string;
-  /** The hang the stall view found; drawn on a blocked mark, `null` otherwise. */
-  stuck: string | null;
-}
-
-/**
- * The worker a mark names: its role and its model - the two facts the owner's
- * rule asks of a mark - plus the task the run is on, when the block names one.
- *
- * "Nothing is running" is said out loud, never left out: a field a reader cannot
- * see is a field they cannot tell from an empty one.
- */
-function workerPart(worker: Record<string, unknown> | null): string {
-  if (worker === null) return t("sif.mark.workerNone");
-  const parts: string[] = [];
-  const role = text(worker["role"]) || text(worker["agent"]);
-  if (role !== "") parts.push(role);
-  const model = text(worker["model"]);
-  if (model !== "") parts.push(model);
-  const task = count(worker["taskNum"]);
-  if (task !== null) parts.push(t("sif.mark.onTask", { n: numberText(task) }));
-  return parts.length === 0
-    ? t("sif.mark.workerUnknown")
-    : t("sif.mark.worker", { worker: parts.join(" \u00b7 ") });
-}
-
-/**
- * The minutes a mark can honestly print.
- *
- * The block publishes no per-task minutes (`sif-block` R1.5), so a mark never
- * calls the spec's span "the task's minutes": it prints the span it has and
- * labels it - the live run's own minutes, or the spec's idle span - and says
- * "not recorded" when there is neither.
- */
-function minutesPart(worker: Record<string, unknown> | null, idle: Record<string, unknown>): string {
-  const minutes = count(worker === null ? idle["minutes"] : worker["minutes"]);
-  if (minutes === null) return t("sif.mark.minutesUnknown");
-  return worker === null
-    ? t("sif.mark.minutesIdle", { m: numberText(minutes) })
-    : t("sif.mark.minutesRun", { m: numberText(minutes) });
-}
-
-/**
- * One mark per task, each carrying its own detail.
- *
- * The owner's rule asks a mark to answer six things on hover or focus: the
- * task's number, its title, its state, the worker's role and model, the minutes
- * on it and the gate's last verdict (owner rule, 01.12.2026). The block publishes
- * counters, not rows (`sif-block` R1.5), so the mark's own number and title
- * cannot be answered from a card - and the mark says *that* rather than dropping
- * the field: a reader can tell "not recorded" from a value, and cannot tell a
- * missing field from an empty one.
- *
- * The run, the span and the gate are the spec's own answers, repeated on every
- * mark of the card because the block names no task: a mark says what it *is*
- * ("done 2 of 5") plus what the spec is doing (the live dispatch, or the quiet
- * line - and, for a blocked mark, the hang the stall view found) and what its
- * gate said last. A blocked mark shows the hang rather than the run, because that
- * is the fact a reader chasing it needs.
- */
-function marksOf(counts: MarkCounts, detail: MarkDetail): MarkView[] {
-  const task = t("sif.mark.task");
-  const marks: MarkView[] = [];
-  for (const { state, label } of MARK_STATES) {
-    const size = counts[state];
-    for (let index = 1; index <= size; index += 1) {
-      const ordinal = t("sif.mark.count", {
-        state: t(label),
-        n: exactNum(index),
-        m: exactNum(size),
-      });
-      marks.push({
-        key: `${state}-${index}`,
-        state,
-        ordinal,
-        caption: [
-          task,
-          ordinal,
-          detail.worker,
-          detail.minutes,
-          detail.gate,
-          state === "blocked" ? (detail.stuck ?? "") : "",
-        ]
-          .filter((part) => part !== "")
-          .join(" \u00b7 "),
-      });
-    }
+/** The dot's own word: what the tooltip's state line opens with. */
+function markStateText(state: MarkState): string {
+  switch (state) {
+    case "done":
+      return t("sif.mark.done");
+    case "active":
+      return t("sif.mark.active");
+    case "blocked":
+      return t("sif.mark.blocked");
+    default:
+      return t("sif.mark.open");
   }
-  return marks;
 }
 
-/** The task bar as one sentence: every state with its count, zeros included. */
-function marksLabelOf(counts: MarkCounts): string {
-  if (!counts.known) return t("sif.bar.marksUnknown");
-  return t("sif.bar.marks", {
-    done: exactNum(counts.done),
-    total: exactNum(counts.total),
-    active: exactNum(counts.active),
-    blocked: exactNum(counts.blocked),
-    open: exactNum(counts.open),
-  });
+/** "backend · deepseek-v4.1-flash", or `null` when nothing is running on the task. */
+function workerText(raw: unknown): string | null {
+  const worker = record(raw);
+  if (worker === null) return null;
+  const parts = [text(worker["role"]), text(worker["model"])].filter((part) => part !== "");
+  return parts.length === 0 ? t("sif.mark.workerUnknown") : parts.join(" \u00b7 ");
 }
 
-/**
- * The stage the spec is standing on: the first one without evidence, or the
- * sentence that says there is nothing left in front of it.
- *
- * This is the line the bar cannot draw: fill says "how much", the words say
- * *where* and *why* it stopped ("gate: CHANGES REQUESTED").
- */
-function standingOf(stages: StageView[]): StandingView {
-  const stalled = stages.find((stage) => stage.state !== "proven");
-  return stalled === undefined
-    ? { state: "done", text: t("sif.stage.allPassed") }
-    : { state: stalled.state, text: stalled.caption };
+/** "12 мин", or the sentence that says the minutes were not recorded. */
+function minutesText(raw: unknown): string {
+  const worker = record(raw);
+  const minutes = worker === null ? null : count(worker["minutes"]);
+  return minutes === null ? t("sif.mark.minutesMissing") : t("sif.mark.minutes", { m: numberText(minutes) });
 }
 
-/** The bar as one sentence - all four stages with their words, for a reader who cannot see it. */
-function barLabelOf(stages: StageView[]): string {
-  return t("sif.bar.summary", { stages: stages.map((stage) => stage.caption).join(" \u00b7 ") });
+/** The deep link into the ledger; a key with a slash is one segment, encoded. */
+function taskHref(raw: unknown): string | null {
+  const key = text(raw);
+  return key === "" ? null : `#/tasks/${encodeURIComponent(key)}`;
 }
 
-/** "wave N", or the sentence that says the graph could not place it. */
-function waveOf(raw: unknown): string {
-  const wave = record(raw);
-  const id = wave === null ? null : count(wave["id"]);
-  return id === null ? t("sif.waveUnknown") : t("sif.wave", { n: numberText(id) });
+/** The tooltip's own headline: number and title, each either answered or said to be missing. */
+function headingOf(num: string, title: string): string {
+  const number = num === "" ? "" : `#${num}`;
+  if (number !== "" && title !== "") return t("sif.tip.heading", { num: number, title });
+  if (number !== "") return t("sif.tip.headingNoTitle", { num: number });
+  if (title !== "") return t("sif.tip.headingNoNum", { title });
+  return t("sif.tip.headingNone");
 }
 
-/** The live run: "agent · role · runtime · model · task N · running M min". */
-function workerLine(worker: Record<string, unknown>): string {
-  const parts: string[] = [];
-  for (const field of ["agent", "role", "runtime", "model"]) {
-    const part = text(worker[field]);
-    if (part !== "") parts.push(part);
-  }
-  const task = count(worker["taskNum"]);
-  if (task !== null) parts.push(t("sif.worker.task", { n: numberText(task) }));
-  const minutes = count(worker["minutes"]);
-  if (minutes !== null) parts.push(t("sif.worker.running", { m: numberText(minutes) }));
-  return parts.length === 0 ? t("sif.worker.live") : parts.join(" \u00b7 ");
-}
-
-/** "n more running", or `""` when this is the only live dispatch. */
-function othersLine(worker: Record<string, unknown>): string {
-  const others = count(worker["others"]);
-  return others !== null && others > 0 ? t("sif.worker.others", { n: numberText(others) }) : "";
-}
-
-/** The quiet line: how long ago the spec last moved, and whether it is idle. */
-function idleLine(idle: Record<string, unknown>): string {
-  const minutes = count(idle["minutes"]);
-  return minutes === null ? t("sif.worker.noEvent") : t("sif.worker.last", { m: numberText(minutes) });
-}
-
-/** "stuck N, oldest M min", or `null` when the block says nothing is stuck. */
+/** "stuck 1, oldest 9 min", or `null` when the block says nothing is stuck. */
 function stuckLine(raw: unknown): string | null {
   const stuck = record(raw);
   if (stuck === null) return null;
@@ -499,6 +317,121 @@ function stuckLine(raw: unknown): string | null {
   return t("sif.stuck", { n: numberText(cards), m: numberText(oldest) });
 }
 
+/**
+ * One dot, from one row of `cards[].tasks[]`.
+ *
+ * The row's own `gateVerdict` is used, never the spec's: the block joins each
+ * task to its own diff-gate rows, and repeating the spec-level approval here
+ * would claim an approval for a task nobody approved.
+ */
+function markOf(row: Record<string, unknown>, index: number, stuck: string | null): MarkView {
+  const num = text(row["num"]);
+  const title = text(row["title"]);
+  const state = markState(row["state"]);
+  /* The run is attached by the block to the task it is on, so a non-null worker
+     is a live dispatch on this task - never the spec's run copied sideways. */
+  const worker = workerText(row["worker"]);
+  const stateLine =
+    worker === null
+      ? markStateText(state)
+      : `${markStateText(state)} \u00b7 ${worker}`;
+  const gate = text(row["gateVerdict"]);
+  const factsLine = [
+    minutesText(row["worker"]),
+    gate === "" ? t("sif.gate.missing") : t("sif.gate.verdict", { verdict: gate }),
+  ].join(" \u00b7 ");
+  const heading = headingOf(num, title);
+  const hang = state === "blocked" ? stuck : null;
+  return {
+    key: num === "" ? `${state}-${index}` : num,
+    state,
+    heading,
+    stateLine,
+    factsLine,
+    stuck: hang,
+    href: taskHref(row["key"]),
+    label: [heading, stateLine, factsLine, hang ?? ""].filter((part) => part !== "").join(" \u00b7 "),
+  };
+}
+
+/** How many dots one state contributes when the block published counters only. */
+interface MarkCounts {
+  done: number;
+  active: number;
+  blocked: number;
+  open: number;
+  total: number;
+}
+
+/** A whole number inside a range; a broken counter never draws a negative dot. */
+function whole(value: number, low: number, high: number): number {
+  return Math.min(Math.max(Math.trunc(value), low), high);
+}
+
+/**
+ * The fallback split, for a payload that published counters and no rows.
+ *
+ * The live work is reserved first: a spec the journal marked `[x]` with a live
+ * dispatch on the same task is inconsistent data, and the one fact that must
+ * never be hidden by that inconsistency is "something is running now".
+ */
+function markCounts(card: Record<string, unknown>): MarkCounts {
+  const total = Math.max(0, Math.trunc(count(card["total"]) ?? 0));
+  const active = whole(count(card["inProgress"]) ?? 0, 0, total);
+  const done = whole(count(card["done"]) ?? 0, 0, total - active);
+  const blocked = whole(count(record(card["stuck"])?.["count"]) ?? 0, 0, total - active - done);
+  return { done, active, blocked, open: total - done - active - blocked, total };
+}
+
+/** One dot per counted task, each saying its number and title were not recorded. */
+function fallbackMarks(card: Record<string, unknown>, stuck: string | null): MarkView[] {
+  const counts = count(card["total"]);
+  if (counts === null) return [];
+  const split = markCounts(card);
+  const marks: MarkView[] = [];
+  for (const state of ["done", "active", "blocked", "open"] as const) {
+    for (let index = 0; index < split[state]; index += 1) {
+      const heading = headingOf("", "");
+      const stateLine = markStateText(state);
+      const factsLine = [
+        t("sif.mark.minutesMissing"),
+        t("sif.gate.missing"),
+      ].join(" \u00b7 ");
+      marks.push({
+        key: `${state}-${index + 1}`,
+        state,
+        heading,
+        stateLine,
+        factsLine,
+        stuck: state === "blocked" ? stuck : null,
+        href: null,
+        label: [heading, stateLine, factsLine].join(" \u00b7 "),
+      });
+    }
+  }
+  return marks;
+}
+
+/** The four states with their words, in dot order: the bar's accessible summary. */
+function marksLabelOf(marks: MarkView[]): string {
+  if (marks.length === 0) return t("sif.bar.unknown");
+  const of = (state: MarkState): number => marks.filter((mark) => mark.state === state).length;
+  return t("sif.bar.label", {
+    done: exactNum(of("done")),
+    total: exactNum(marks.length),
+    active: exactNum(of("active")),
+    blocked: exactNum(of("blocked")),
+    open: exactNum(of("open")),
+  });
+}
+
+/** "wave N", or the sentence that says the graph could not place it. */
+function waveOf(raw: unknown): string {
+  const wave = record(raw);
+  const id = wave === null ? null : count(wave["id"]);
+  return id === null ? t("sif.waveUnknown") : t("sif.wave", { n: numberText(id) });
+}
+
 /** One card, or `null` when the element is not a record at all. */
 export function cardOf(value: unknown): CardView | null {
   const card = record(value);
@@ -506,56 +439,34 @@ export function cardOf(value: unknown): CardView | null {
   const spec = text(card["spec"]);
   const repo = text(card["repo"]);
   const verdicts = record(card["verdicts"]) ?? {};
-  const worker = record(card["worker"]);
-  const idle = record(card["idle"]) ?? {};
   const stages = stagesOf(card["stages"], verdicts);
   const specText = spec === "" ? DASH : spec;
-  const counts = markCounts(card);
   const stuck = stuckLine(card["stuck"]);
-  /* `STAGES[1]` is the gate: the last verdict is the one fact the rule asks a
-     mark to carry besides its state and the run. */
-  const gate = stages[1]?.caption ?? "";
-  /* The mark's own detail is built once per card, not once per mark: the block
-     names no task, so every mark of this card answers with the same run, span
-     and verdict. */
-  const marks = marksOf(counts, {
-    worker: workerPart(worker),
-    minutes: minutesPart(worker, idle),
-    gate,
-    stuck,
-  });
-  const openRequired = count(card["openRequired"]);
-  const openOptional = count(card["openOptional"]);
+  const rows = Array.isArray(card["tasks"]) ? card["tasks"] : null;
+  const marks =
+    rows === null
+      ? fallbackMarks(card, stuck)
+      : rows.map((row, index) => markOf(record(row) ?? {}, index, stuck));
+  /* The block's own membership rule (R1.1), as the owner restated it: a spec is
+     in flight while `open > 0` or `inProgress > 0`. A counter the payload did not
+     answer is unknown, not zero - an unreadable card is never silently dropped. */
+  const open = count(card["open"]);
   const inProgress = count(card["inProgress"]);
-  /* The block's own membership rule (R1.1): a spec is in flight while it has open
-     required work, open optional work or a task in progress. Missing counters are
-     unknown, not zero - a card is only called finished when every counter said
-     zero, so an unreadable payload never silently empties the board. */
-  const counters = [openRequired, openOptional, inProgress];
-  const known = counters.filter((value): value is number => value !== null);
+  const active = open === null && inProgress === null ? true : (open ?? 0) > 0 || (inProgress ?? 0) > 0;
   return {
     key: `${repo}/${spec}`,
     spec: specText,
     repo: repo === "" ? DASH : repo,
-    mode: text(card["mode"]) || DASH,
     progress: `${numberText(card["done"])} / ${numberText(card["total"])}`,
+    gate: gateText(stages, verdicts),
     wave: waveOf(card["wave"]),
     stages,
+    stagesLabel: t("sif.stage.summary", { stages: stages.map((stage) => stage.caption).join(" \u00b7 ") }),
     marks,
-    marksLabel: marksLabelOf(counts),
-    /* `known.length < counters.length` means the payload did not answer every
-       counter, and an unanswered counter is not a finished spec. */
-    active: known.length < counters.length || known.some((value) => value > 0),
-    standing: standingOf(stages),
-    barLabel: barLabelOf(stages),
-    worker: worker === null ? null : workerLine(worker),
-    others: worker === null ? "" : othersLine(worker),
-    idle: worker === null ? idleLine(idle) : "",
-    idleTag: worker === null && idle["idle"] === true ? t("sif.worker.idle") : "",
-    stuck,
+    marksLabel: marksLabelOf(marks),
+    active,
     specKey: spec,
     repoKey: repo,
-    title: t("sif.card.openTitle", { spec: specText }),
   };
 }
 
@@ -593,27 +504,25 @@ export function closedRowsOf(payload: unknown): ClosedView[] {
 }
 
 /**
- * How many plates a project draws before its own inline expansion.
+ * How many specs a project draws before its own inline expansion.
  *
- * Three is one desktop row: with the first `GROUP_CAP` cards on screen the next
- * project is still within the first screen of the bounded board, which is what
- * the owner's rule asks for ("inside a project the visible set is capped with an
- * inline expansion, so the next project is always within the first screen").
+ * Five is the owner's number (01.12.2026): a project with more than five specs
+ * in flight is read as its five freshest, and the rest are one inline click
+ * away, so the next project's heading stays on the first screen.
  */
-export const GROUP_CAP = 3;
+export const GROUP_CAP = 5;
 
 /**
  * The board's cards, one run per project.
  *
  * The order is the block's own: a project takes the place of its first card and
  * its remaining cards join it there, so grouping never reorders the board the
- * producer already sorted. Each group carries its own formatted count, which is
- * what the heading prints - the number is the project's, never the board's.
+ * producer already sorted (live work first, then the most recent event). Each
+ * group carries its own formatted count, which is what the heading prints.
  *
- * Only **active** cards are grouped (owner rule, 01.12.2026): a finished card is
- * history and is read in the day's closures, never as a heading with a hundred
- * finished rows under it. A project with nothing active therefore draws no
- * heading at all - it is absent from `order`, not an empty section.
+ * Only **active** cards are grouped: a finished card is history and is read in
+ * the day's closures, never as a heading with a hundred finished rows under it.
+ * A project with nothing active therefore draws no heading at all.
  */
 export function groupsOf(cards: CardView[]): CardGroup[] {
   const order: string[] = [];
@@ -655,8 +564,20 @@ export function boardOf(payload: unknown): BoardView {
     cards,
     groups: groupsOf(cards),
     count: t("sif.count", { n: exactNum(active.length) }),
-    closedCount: numberText(closed.length),
+    closedCount: exactNum(closed.length),
     closed,
     empty: active.length === 0,
   };
+}
+
+/**
+ * The board's payload out of a whole `/api/live` data object.
+ *
+ * The block nests its answer as `summary.specsInFlight` (registry R2.6), and
+ * both the page's count and the widget's rows read it: one spelling, so the two
+ * cannot disagree about which object is the board.
+ */
+export function specsInFlightOf(data: unknown): unknown {
+  const summary = record(data)?.["summary"];
+  return record(summary)?.["specsInFlight"];
 }

@@ -1,0 +1,8 @@
+{
+  "specs.title": "Спеки в работе",
+  "specs.empty": "Сейчас ни одна спека не в работе",
+  "specs.countTitle": "активных спек на доске",
+  "specs.blockMissing": "Доска спек ещё не пришла",
+  "specs.blockError": "Блок не ответил: {code}",
+  "specs.toTasks": "Все задачи →"
+}
