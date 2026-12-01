@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+from harness.views import stall as stall_view, sync as sync_view
 from harness.views.state import SPEC_STALE_DAYS, _spec_key
 from harness.util.timeutil import parse_ts
 
@@ -149,3 +150,111 @@ def _gap_count(row, verdict):
             return None
     return None
 
+
+# -- the marks of a card: one per task, joined to its own dispatch ----------- #
+
+# The four states a mark can be. `blocked` wins over any marker: a stuck
+# dispatch is the one fact a reader has to act on, and a task can be both
+# `progress` and stuck.
+MARK_DONE = "done"
+MARK_PROGRESS = "progress"
+MARK_BLOCKED = "blocked"
+MARK_OPEN = "open"
+MARKERS = {"x": MARK_DONE, "~": MARK_PROGRESS}
+
+# A stamp that sorts below every real one, for a gate row that carries none.
+EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+
+# How much of a task title a mark carries: one line, cut on a word boundary. A
+# mark is hovered for its detail, not read as a paragraph.
+MARK_TITLE_LIMIT = 160
+
+
+def mark_title(text):
+    """One task title as a mark prints it: truncated, never a second line."""
+    title = " ".join(str(text or "").split())
+    if len(title) <= MARK_TITLE_LIMIT:
+        return title
+    cut = title[:MARK_TITLE_LIMIT]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > 0 else cut).rstrip(" ,;:") + "…"
+
+
+def gate_verdicts(rows):
+    """`task_key -> the last gate verdict recorded for that task`.
+
+    One row per diff-gate run of a dispatch (`gates`), and the verdict is the
+    row's own `verdict`: a row without one (a failed or unread run) records no
+    verdict, so the newest row that carries one is the answer. Nothing is read
+    off the spec-level role call - that verdict belongs to the spec, and copying
+    it here would claim an approval for a task nobody approved (R2.3, D-6).
+    """
+    found, newest = {}, {}
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        verdict = str(row.get("verdict") or "").strip()
+        if not verdict:
+            continue
+        moment = parse_ts(row.get("started_at")) or parse_ts(row.get("updated_at"))
+        key = row.get("task_key")
+        if key not in newest or (moment or EPOCH) >= newest[key]:
+            newest[key] = moment or EPOCH
+            found[key] = verdict
+    return found
+
+
+def task_marks(rows, dispatches, journal_rows, tasks, verdicts, now):
+    """`cards[].tasks[]`: one mark per task of `tasks.md`, in its own order.
+
+    `rows` are the scan's own `{num, title, marker}` rows, `tasks` the journal's
+    task rows of this spec (the join from a number to its `key`), `dispatches`
+    the spec's dispatch rows and `verdicts` the map `gate_verdicts` built. The
+    two rules are **called**, never copied: `sync.running_dispatch_keys` says
+    what is live on that task (D-1) and `stall._stuck` says what is stuck (D-2),
+    each asked row by row. The marker alone decides `done`/`progress`/`open`;
+    only `blocked` overrides it. A task the journal never dispatched keeps
+    `worker: null` and its own verdict (or none) - a `null` is a fact here, never
+    a zero.
+    """
+    key_of_num = {}
+    for row in tasks or ():
+        num = row.get("task_num")
+        if num is not None and str(num).strip():
+            key_of_num.setdefault(str(num).strip(), row.get("key"))
+    by_key = {}
+    for row in dispatches or ():
+        by_key.setdefault(row.get("task_key"), []).append(row)
+    out = []
+    for row in rows or ():
+        num = row.get("num")
+        key = key_of_num.get(num) if num is not None else None
+        mine = by_key.get(key) or []
+        if any(stall_view._stuck([one], now)["count"] for one in mine):
+            state = MARK_BLOCKED
+        else:
+            state = MARKERS.get(row.get("marker"), MARK_OPEN)
+        out.append({
+            "num": num,
+            "title": mark_title(row.get("title")),
+            "state": state,
+            "worker": _mark_worker(mine, journal_rows, now),
+            "gateVerdict": verdicts.get(key) if key is not None else None,
+        })
+    return out
+
+
+def _mark_worker(rows, journal_rows, now):
+    """One task's newest live dispatch as `{role, model, minutes}`, or None."""
+    live = [row for row in rows
+            if sync_view.running_dispatch_keys([row], journal_rows, now)]
+    if not live:
+        return None
+    newest = max(live, key=lambda row: (parse_ts(row.get("started_at")) or EPOCH))
+    started = parse_ts(newest.get("started_at"))
+    return {
+        "role": newest.get("role"),
+        "model": newest.get("model"),
+        "minutes": None if started is None else int(
+            (now - started).total_seconds() // 60),
+    }

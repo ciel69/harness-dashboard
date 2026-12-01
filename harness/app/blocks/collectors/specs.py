@@ -59,7 +59,9 @@ def collect(ctx):
     # copy nobody reads - the parameter gets the empty tuple (R2.6).
     on_disk = specs_view.build_specs_on_disk_block(snapshot, items, (), ctx.now)
     verdicts, attribution = _verdicts(role_calls.get("rows") or (), repos)
-    cards, closed = _board(on_disk["items"], journal, verdicts, ctx.now)
+    gate_marks = specs_view.gate_verdicts(journal.get("gates") or ())
+    cards, closed = _board(on_disk["items"], journal, verdicts, ctx.now,
+                           scans=items, gates=gate_marks)
     warnings = list(dict.fromkeys(list(ctx.reads.problems()) + attribution))
     return BlockResult(
         data={"summary": {"specsInFlight": {"cards": cards,
@@ -163,10 +165,17 @@ def _known_repo(path, repos):
     return None
 
 
-def _board(items, journal, verdicts, now):
-    """The cards with work (ordered) and the rows of `closedLast24h`."""
+def _board(items, journal, verdicts, now, scans=(), gates=None):
+    """The cards with work (ordered) and the rows of `closedLast24h`.
+
+    `scans` are the disk scan's entries, which carry the per-task rows the cards
+    draw; `gates` is `gate_verdicts`' map. Both are optional because a card is
+    still a card without them - the marks then answer "nothing recorded".
+    """
     tasks_by_spec, dispatches_by_spec, marks_by_spec = _journal_index(journal)
     rows = journal.get("rows") or ()
+    rows_by_spec = {_spec_key(entry.get("repo"), entry.get("spec")):
+                    entry.get("tasks") or () for entry in scans}
     ordered, closed = [], []
     for item in items:
         key = _spec_key(item.get("repo"), item.get("spec"))
@@ -180,7 +189,8 @@ def _board(items, journal, verdicts, now):
                 or int(item.get("inProgress") or 0) > 0):
             ordered.append(_card(item, spec_verdicts.get(GATE_KIND),
                                  spec_verdicts.get(CONVERGE_KIND), dispatch_rows,
-                                 rows, task_rows, last, now))
+                                 rows, task_rows, last, now,
+                                 rows_by_spec.get(key) or (), gates or {}))
             continue
         row = _closed(item, task_rows, mark_rows,
                       spec_verdicts.get(CONVERGE_KIND), now)
@@ -218,7 +228,7 @@ def _journal_index(journal):
 
 
 def _card(item, gate_row, converge_row, dispatch_rows, journal_rows, task_rows,
-          last, now):
+          last, now, scan_tasks=(), gates=None):
     """One card, paired with the sort key that places it (R1.3, task step 7)."""
     stages, verdicts = _stages(item, gate_row, converge_row)
     live = [row for row in dispatch_rows
@@ -243,6 +253,8 @@ def _card(item, gate_row, converge_row, dispatch_rows, journal_rows, task_rows,
         "stages": stages,
         "verdicts": verdicts,
         "worker": worker,
+        "tasks": specs_view.task_marks(scan_tasks, dispatch_rows, journal_rows,
+                                       task_rows, gates or {}, now),
         "stuck": _stuck_field(dispatch_rows, now),
         "idle": {"minutes": minutes,
                  "idle": bool(minutes is not None

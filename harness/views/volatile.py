@@ -137,6 +137,11 @@ HASH_MASKS = (
     # or going silent still moves the revision (R4.4, D-6).
     "summary.specsInFlight.cards[].worker.minutes",
     "summary.specsInFlight.cards[].worker.others",
+    # The same age on a per-task mark (`cards[].tasks[]`, `sif-tasks`): "now
+    # minus that task's dispatch start", read off the same `dispatches.started_at`
+    # and moving on the clock alone. The mark's *content* - its number, state,
+    # verdict and whether a worker is on it - stays in the revision.
+    "summary.specsInFlight.cards[].tasks[].worker.minutes",
     "summary.specsInFlight.cards[].stuck.count",
     "summary.specsInFlight.cards[].stuck.oldestMinutes",
     # The whole `summary.logs` block: nothing but counters per error class and per

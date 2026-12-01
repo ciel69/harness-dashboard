@@ -36,6 +36,10 @@ SPEC_STALE_DAYS = 30
 # dependency graph both use, taken from the text after the box.
 SPEC_TASK_NUMBER = re.compile(r"\s*(\d+(?:\.\d+)*)")
 
+# A checkbox line's row: the number (an optional `*` before it skipped) and the
+# title after its dot, which is the mark a card draws (`sif-tasks`).
+SPEC_TASK_ROW = re.compile(r"\s*\*?\s*(\d+(?:\.\d+)*)\s*\.\s*(.*)$")
+
 # The heading whose JSON block names the waves. Nothing in the repository parsed
 # it before `sif-block`, so the parse lives here, beside the counters it labels,
 # and it answers `None` instead of raising on any shape it does not recognise.
@@ -227,8 +231,9 @@ def scan_spec_dir(cache, repo, root, name):
     because a `check-spec.mjs` run is never saved); `openOptional`, the *open*
     items with the optional flag, which the older `optional` cannot answer because
     it counts the flag in any state; `openRequired` = `open - openOptional`, the
-    predicate of "this spec has work"; and `wave`, the `{id, numbers}` of the wave
-    holding an unclosed task, or None.
+    predicate of "this spec has work"; `wave`, the `{id, numbers}` of the wave
+    holding an unclosed task, or None; and `tasks`, one `{num, title, marker}`
+    row per checkbox line in the file's order - the card's own marks (`sif-tasks`).
     """
     path = os.path.join(root, name, "tasks.md")
     if not os.path.isfile(path):
@@ -248,6 +253,7 @@ def scan_spec_dir(cache, repo, root, name):
         text = ""
     total = open_tasks = in_progress = done = optional = open_optional = 0
     open_numbers = []
+    tasks = []
     mode = None
     mode_seen = False
     for index, line in enumerate(text.splitlines()):
@@ -264,6 +270,12 @@ def scan_spec_dir(cache, repo, root, name):
                        or "(optional)" in rest.lower())
         if is_optional:
             optional += 1
+        # A checkbox line is one mark of the card: its number is the identity
+        # every artefact quotes, its marker the state, and no number - no row.
+        match_row = SPEC_TASK_ROW.match(rest)
+        if match_row:
+            tasks.append({"num": match_row.group(1), "marker": mark,
+                          "title": match_row.group(2).strip()})
         if mark == "x":
             done += 1
             continue
@@ -294,6 +306,7 @@ def scan_spec_dir(cache, repo, root, name):
         "openOptional": open_optional,
         "openRequired": open_tasks - open_optional,
         "wave": _current_wave(text, open_numbers),
+        "tasks": tasks,
     }
     for field, filename in SPEC_FILES:
         entry[field] = os.path.isfile(os.path.join(root, name, filename))

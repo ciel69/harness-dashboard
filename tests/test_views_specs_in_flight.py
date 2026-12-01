@@ -26,7 +26,11 @@ Eight behaviours, one test each:
 7. **the card order is deterministic** - live dispatch first, then the last
    event, then `repo/spec`, with the input order permuted (R1.3);
 8. **no second arithmetic** - `done/open/total/optional/mode` equal the
-   `specsOnDisk` entry the same functions built (R4.1).
+   `specsOnDisk` entry the same functions built (R4.1);
+9. **a card carries one mark per task** (`sif-tasks`) - the rows in `tasks.md`
+   order, each with its own number, title, state, live worker and last gate
+   verdict; `blocked` wins over `progress`, and the mark's age is masked for the
+   revision like the card's own.
 
 Stdlib only, no network, no writes outside a temp dir.
 """
@@ -63,7 +67,7 @@ GRAPH = '{"waves": [{"id": 0, "tasks": ["1"]}, {"id": 1, "tasks": ["2"]}]}'
 AMBIGUOUS = '{"waves": [{"id": 0, "tasks": ["1"]}, {"id": 1, "tasks": ["1"]}]}'
 
 EMPTY_JOURNAL = {"tasks": [], "dispatches": [], "specItems": [], "rows": [],
-                 "claims": {}}
+                 "gates": [], "claims": {}}
 
 PLAN = "# Implementation Plan: %s\n\nMode: %s\n\n## Tasks\n\n"
 
@@ -131,6 +135,14 @@ def dispatch(dispatch_id, key, status="running", started=None, finished=None):
             "started_at": stamp(started) if started else None,
             "finished_at": stamp(finished) if finished else None,
             "status": status}
+
+
+def gate(key, verdict, started=None, kind="routine"):
+    """One journal `gates` row: a diff gate run of one task's dispatch."""
+    return {"id": "%s-%s" % (key, verdict), "task_key": key, "kind": kind,
+            "model": "m", "verdict": verdict,
+            "started_at": stamp(started) if started else None,
+            "finished_at": None}
 
 
 class Reads:
@@ -511,6 +523,117 @@ class ParityTests(Case):
         self.assertEqual(row["openRequired"], by_spec["alpha"]["openRequired"])
         self.assertEqual(row["openOptional"], by_spec["alpha"]["openOptional"])
         self.assertEqual(row["mode"], "mvp")
+
+
+class TaskMarkTests(Case):
+    """9. One mark per task: the row, its state, its own dispatch, its verdict."""
+
+    path = ".opencode/specs/alpha/tasks.md"
+
+    def marks(self, entry, journal=None, role_calls=()):
+        """The card's marks for one spec and one journal."""
+        result = collect([entry], journal=journal, role_calls=role_calls,
+                         repos=self.repos())
+        return card(result, "alpha")["tasks"]
+
+    def test_the_marks_are_the_file_rows_in_order(self):
+        entry = spec(self.root, "alpha", [
+            "- [x] 1. First done",
+            "  - Files: `serve.py`",
+            "- [x] 2. Second done",
+            "- [x] 3. Third done",
+            "- [~] 4. In progress",
+            "- [ ] 5. Open one",
+            "- [ ]* 6. Open optional",
+        ])
+        marks = self.marks(entry)
+        self.assertEqual([one["num"] for one in marks],
+                         ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual([one["state"] for one in marks],
+                         ["done", "done", "done", "progress", "open", "open"])
+        # The sub-bullet under task 1 is not part of its title.
+        self.assertEqual([one["title"] for one in marks],
+                         ["First done", "Second done", "Third done",
+                          "In progress", "Open one", "Open optional"])
+        self.assertEqual([(one["worker"], one["gateVerdict"]) for one in marks],
+                         [(None, None)] * 6)
+
+    def test_a_stuck_dispatch_turns_its_own_task_blocked(self):
+        entry = spec(self.root, "alpha", ["- [~] 1. Hung", "- [~] 2. Moving"])
+        stuck_age = int(stall_view.STUCK_HOURS * 60) + 5
+        journal = {
+            "tasks": [task("harness-dashboard/1", self.path, num="1"),
+                      task("harness-dashboard/2", self.path, num="2")],
+            "dispatches": [dispatch("hung", "harness-dashboard/1",
+                                    started=NOW - stuck_age * MINUTE)],
+        }
+        marks = self.marks(entry, journal=journal)
+        # `blocked` wins over the `[~]` marker; a `[~]` with no dispatch stays
+        # `progress`, and neither row carries a worker.
+        self.assertEqual([one["state"] for one in marks], ["blocked", "progress"])
+        self.assertEqual([one["worker"] for one in marks], [None, None])
+
+    def test_only_the_live_task_carries_its_own_worker(self):
+        entry = spec(self.root, "alpha", ["- [~] 1. Live", "- [~] 2. Quiet"])
+        journal = {
+            "tasks": [task("harness-dashboard/1", self.path, num="1"),
+                      task("harness-dashboard/2", self.path, num="2")],
+            "dispatches": [dispatch("live", "harness-dashboard/1",
+                                    started=NOW - 12 * MINUTE)],
+        }
+        marks = self.marks(entry, journal=journal)
+        self.assertEqual(marks[0]["worker"],
+                         {"role": "backend", "model": "m", "minutes": 12})
+        self.assertIsNone(marks[1]["worker"])
+
+    def test_the_verdict_is_the_tasks_own_and_never_the_specs(self):
+        entry = spec(self.root, "alpha", ["- [x] 1. Reviewed", "- [~] 2. Unread"])
+        journal = {
+            "tasks": [task("harness-dashboard/1", self.path, num="1"),
+                      task("harness-dashboard/2", self.path, num="2")],
+            # Two rounds on task 1: the last one approves it.
+            "gates": [gate("harness-dashboard/1", "CHANGES REQUESTED",
+                           started=NOW - 2 * HOUR),
+                      gate("harness-dashboard/1", "APPROVED",
+                           started=NOW - HOUR),
+                      # A run that recorded no verdict proves nothing.
+                      gate("harness-dashboard/2", None, started=NOW - MINUTE)],
+        }
+        # The spec's own gate is APPROVED; that verdict belongs to no task.
+        rows = [role_call(self.root, "alpha", "spec", "APPROVED")]
+        marks = self.marks(entry, journal=journal, role_calls=rows)
+        self.assertEqual([one["gateVerdict"] for one in marks], ["APPROVED", None])
+
+    def test_a_card_without_tasks_carries_an_empty_list(self):
+        entry = spec(self.root, "alpha", [])
+        # A journal `[~]` marker alone keeps the card on the board: the file has
+        # no rows, so the marks are an empty list, never a missing key.
+        journal = {"specItems": [{"repo": REPO, "spec": self.path, "num": "1",
+                                  "marker": "~",
+                                  "updated_at": stamp(NOW - MINUTE)}]}
+        self.assertEqual(self.marks(entry, journal=journal), [])
+
+    def test_the_mark_age_is_masked_and_its_content_is_kept(self):
+        from harness.views import volatile
+
+        state = {"summary": {"specsInFlight": {"cards": [{"tasks": [
+            {"num": "1", "state": "progress",
+             "worker": {"role": "backend", "model": "m", "minutes": 7}},
+            {"num": "2", "state": "open", "worker": None}]}]}}}
+        paths = state["summary"]["specsInFlight"]["cards"][0]["tasks"]
+        self.assertIn("summary.specsInFlight.cards[].tasks[].worker.minutes",
+                      volatile.HASH_MASKS)
+        # The golden keeps the age (the journal holds the start) ...
+        self.assertEqual(volatile.normalize(state)["summary"]["specsInFlight"]
+                         ["cards"][0]["tasks"][0]["worker"]["minutes"], 7)
+        # ... and the revision never reads it, while the mark itself stays.
+        masked = volatile.mask_for_hash(state)["summary"]["specsInFlight"]
+        masked = masked["cards"][0]["tasks"]
+        self.assertEqual(masked[0]["worker"]["minutes"], volatile.PLACEHOLDER)
+        self.assertEqual(masked[0]["worker"]["role"], "backend")
+        self.assertEqual(masked[0]["state"], "progress")
+        self.assertIsNone(masked[1]["worker"])
+        self.assertEqual(paths[0]["worker"]["minutes"], 7)
 
 
 if __name__ == "__main__":
