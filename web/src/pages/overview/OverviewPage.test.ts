@@ -27,7 +27,7 @@ import { createPinia, setActivePinia } from "pinia";
 
 import golden from "@golden/state.json";
 import { useAppState } from "@/entities/app-state";
-import { registerMessages, setLanguage } from "@/shared/i18n";
+import { registerMessages, setLanguage, t } from "@/shared/i18n";
 import { instanceOf, type EChartsType } from "@/shared/ui/chart";
 
 import OverviewPage from "./OverviewPage.vue";
@@ -154,72 +154,102 @@ describe("the golden page, from block frames", () => {
 
     const hero = wrapper.find("[data-hero]");
     expect(hero.find(".money-hero__figure").text()).toContain("862,48");
-    // R4.1: at most two lines under the figure, each under 80 characters.
-    const lines = hero
-      .findAll(".money-hero__cohout")
-      .map((line) => line.text())
-      .filter((text) => text.trim() !== "");
-    expect(lines.length).toBeLessThanOrEqual(2);
+    // R4.1: the body stays short - the two part lines that make the figure
+    // checkable, and the coverage sentence - each within the measure.
+    const lines = hero.findAll(".money-hero__part, .money-hero__cohout").map((line) => line.text());
+    expect(lines.length).toBe(3);
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
-    // The caption names the coverage, not a second instruction.
+    // The coverage sentence says what the task part covers.
     expect(hero.find(".money-hero__cohout").text()).toContain("tasks");
     // R4.3: the bound equals the figure here, so the sentence is absent.
     expect(hero.text()).not.toContain("upper bound");
     expect(wrapper.html()).not.toContain("money.heroUpper");
   });
 
-  it("states the month window and names the reset under the figure", async () => {
+  it("names the two parts of the figure and the day the counters reset", async () => {
     wrapper = await mountPage(golden as unknown as Board);
 
     const hero = wrapper.find("[data-hero]");
-    // The label carries the window: both counters are month to date
-    // (`harness/views/money.py:37`), and read under a bare "total" their reset
-    // on the 1st looked like 13k of lost money.
-    expect(hero.find(".money-hero__caption").text()).toContain("this month");
-    expect(hero.find(".money-hero__caption").text()).toContain("since the 1st");
+    // The name is the one the `/money` hero prints (requirements 4.6, 7.1): one
+    // figure under two names would put two vocabularies on one board. It is
+    // true of the total - the providers' counters *and* the session-priced row
+    // are the providers' data - and the parts are named under it.
+    expect(hero.find(".money-hero__caption").text()).toBe(t("money.heroLabel"));
 
-    // The line names the rows that actually carry a counter, and the date is
-    // read from the payload clock (the fixture's `at` is 2026-11-20), never the
-    // browser's - a client in December must not name November's reset.
-    expect(hero.find("[data-hero-window]").text()).toBe(
-      "The PlusVibe and RouterAI counters reset on the 1st; next reset \u2014 01.12.2026.",
+    // The figure is 862,48 ₽, of which 254,375 ₽ is DeepSeek priced from
+    // recorded sessions (`counter: null`, `source: "sessions"`): not a monthly
+    // counter, so it is a second part and not part of the counters' sum.
+    //   PlusVibe 412,60 + RouterAI 195,50 = 608,10 ₽, reset 01.12.2026.
+    // The date is read from the payload clock (the fixture's `at` is
+    // 2026-11-20), never the browser's: a client in December must not name
+    // November's reset.
+    expect(hero.find("[data-hero-counters]").text()).toBe(
+      `Counters: PlusVibe 412,60 + RouterAI 195,50 = 608,10\u00a0\u20bd \u00b7 reset 01.12.2026`,
     );
-    // R4.1: two lines under the figure at most, each within the measure.
-    for (const line of [hero.find("[data-hero-window]"), hero.find(".money-hero__cohout")]) {
-      expect(line.text().length).toBeLessThanOrEqual(80);
-    }
+    expect(hero.find("[data-hero-sessions]").text()).toBe(
+      `Sessions: DeepSeek 254,38\u00a0\u20bd \u00b7 do not reset on the 1st`,
+    );
 
-    // The Russian copy the owner reads says the same two things.
+    // The Russian copy the owner reads says the same three things.
     setLanguage("ru");
     await flushPromises();
-    expect(hero.find(".money-hero__caption").text()).toContain("за месяц");
-    expect(hero.find("[data-hero-window]").text()).toBe(
-      "Счётчики PlusVibe и RouterAI обнуляются 1-го числа; следующее — 01.12.2026.",
+    expect(hero.find(".money-hero__caption").text()).toBe(t("money.heroLabel"));
+    expect(hero.find("[data-hero-counters]").text()).toBe(
+      `Счётчики: PlusVibe 412,60 + RouterAI 195,50 = 608,10\u00a0\u20bd \u00b7 обнуление 01.12.2026`,
+    );
+    expect(hero.find("[data-hero-sessions]").text()).toBe(
+      `Сессии: DeepSeek 254,38\u00a0\u20bd \u00b7 1-го числа не обнуляются`,
     );
   });
 
-  it("says behind the disclosure which part of the figure is not monthly", async () => {
+  it("reconciles on the surface: the parts add up to the figure", async () => {
     wrapper = await mountPage(golden as unknown as Board);
 
     const hero = wrapper.find("[data-hero]");
-    // D-8: the body stays two lines. DeepSeek publishes a balance, not a
-    // monthly counter, so its row is cumulative - a caveat, not a label.
-    expect(hero.text()).not.toContain("recorded sessions");
-    await hero.find(".money-hero__detail").trigger("click");
-    expect(hero.find(".money-hero__more").text()).toContain(
-      "DeepSeek: counted from recorded sessions, not a monthly counter",
-    );
+    // Read what the card prints and add it as the reader would - a label that
+    // matches the number is not enough if the numbers underneath do not.
+    const amountsIn = (text: string): number[] =>
+      (text.match(/\d+[.,]\d+/g) ?? []).map((value) => Number(value.replace(",", ".")));
+    const [plusvibe, routerai, counters] = amountsIn(hero.find("[data-hero-counters]").text());
+    const [deepseek] = amountsIn(hero.find("[data-hero-sessions]").text());
+
+    // The counter line adds up in its own right...
+    expect(plusvibe + routerai).toBeCloseTo(counters, 2);
+    // ...and the two parts add up to the figure above them (862,475 ₽).
+    const figure = Number(hero.find(".money-hero__number").text().replace(",", "."));
+    expect(counters + deepseek).toBeCloseTo(figure, 2);
+    expect(figure).toBeCloseTo(862.48, 2);
   });
 
-  it("claims no window for a figure it does not have", async () => {
+  it("prints the session part in the open, not behind the disclosure", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    const hero = wrapper.find("[data-hero]");
+    // The gate's blocker: 254,375 ₽ of the figure is DeepSeek priced from
+    // recorded sessions, and hidden behind the disclosure it left a gap between
+    // the counters the caption named and the total above them.
+    expect(hero.find(".money-hero__more").exists()).toBe(false);
+    expect(hero.find("[data-hero-sessions]").text()).toContain("254,38");
+
+    await hero.find(".money-hero__detail").trigger("click");
+    // Stated once, where the figure is explained: the disclosure neither
+    // repeats it as a caveat nor puts the whole figure back under "confirmed by
+    // counters" - the sentence that was the blocker, one click deeper.
+    expect(hero.find(".money-hero__more").text()).not.toContain("254,38");
+    expect(hero.find(".money-hero__more").text()).not.toContain("recorded sessions");
+    expect(hero.find(".money-hero__more").text()).not.toContain("confirmed by counters");
+  });
+
+  it("claims no parts for a figure it does not have", async () => {
     // Without `overview.money` there are no rows: nothing is named and no reset
-    // is promised. A window line under a dash would explain a number that is
-    // not there, and a provider list would be invented.
+    // is promised. A part line under a dash would explain a number that is not
+    // there, and a provider list would be invented.
     wrapper = await mountPage(golden as unknown as Board, ["overview.money"]);
 
     const hero = wrapper.find("[data-hero]");
     expect(hero.find(".money-hero__figure").text()).toBe("\u2014");
-    expect(hero.find("[data-hero-window]").exists()).toBe(false);
+    expect(hero.find("[data-hero-counters]").exists()).toBe(false);
+    expect(hero.find("[data-hero-sessions]").exists()).toBe(false);
     expect(hero.text()).not.toContain("01.12.2026");
   });
 
