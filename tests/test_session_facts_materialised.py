@@ -11,18 +11,25 @@ get wrong:
 
 1. **the contract** - the materialised fact carries every key of the store
    derivation, each from the column the contract names, and nothing else;
-2. **liveness** - recomputed from `last_event_at` at the caller's `now`, never
-   the stored verdict, which is stale by definition;
+2. **liveness** - recomputed at the caller's `now` from the store's session
+   header (`time_updated`, `time_archived`, `idle_outcome`), never from the
+   stored verdict, and both arms answer the same verdict for the same session;
 3. **the window** - `window_days=None` is all history, a window cuts on the
    start and places a start-less session by its last event;
 4. **the fallback** - no journal, a journal without the `sessions` table and a
    table holding no row of this runtime all answer today's store derivation,
    unchanged, so the page never goes blank;
-5. **the staleness** - a table whose newest event stopped moving answers
-   `journal-stale: <n> min` in `warnings` (an empty window over a stopped
-   ingest must not look like an honestly empty one), while rows outside the
-   window over a live producer stay silent, and an empty table is a fallback
-   rather than an answer (4).
+5. **the staleness** - a table whose newest write (`updated_at`) stopped moving
+   answers `journal-stale: <n> min` in `warnings` (an empty window over a stopped
+   ingest must not look like an honestly empty one), while a quiet ingest that is
+   still writing stays silent, and an empty table is a fallback rather than an
+   answer (4).
+
+The fixture is the writer's own `SCHEMA_SQL_V2`, never a hand-written copy: a
+drift between `FACT_COLUMNS` and the real table sends the read back to the 4-5 s
+store path, answers the same facts and moves nothing the page can see, so the
+schema the fixture builds is the schema asserted
+(`test_the_fixture_is_the_writers_schema_and_holds_every_fact_column`).
 
 The bound is the owner's: the read must stay under 1.5 s at thirty days. On the
 measured machine it is 0.05 s, so the fixture below (3 000 rows) is a smoke
@@ -48,6 +55,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from harness.journal_writer.schema import SCHEMA_SQL_V2  # noqa: E402
 from harness.sources.session_rows import FACT_COLUMNS, read_facts  # noqa: E402
 from harness.sources.sessions import read_session_facts  # noqa: E402
 
@@ -66,22 +74,6 @@ FACT_KEYS = {
     "tool_errors", "cost_rub", "cost_kind", "parent_session_id", "liveness",
     "liveness_age_minutes", "capability",
 }
-
-# The writer's `sessions` table, cut to the columns this read names (the token
-# columns are the ledger's business). The affinities are the live ones: a TEXT
-# column would turn `turns = 3` into the string `"3"` and the fact would carry
-# a count the page cannot add up.
-JOURNAL_SCHEMA = (
-    "CREATE TABLE sessions (id TEXT PRIMARY KEY, runtime TEXT NOT NULL,"
-    " session_id TEXT NOT NULL, origin TEXT NOT NULL, dispatch_id TEXT,"
-    " task_key TEXT, repo TEXT, spec TEXT, agent TEXT, role TEXT,"
-    " models_json TEXT, provider TEXT, purpose TEXT, attribution_json TEXT,"
-    " started_at TEXT, ended_at TEXT, last_event_at TEXT,"
-    " turns INTEGER, tool_calls INTEGER, tool_errors INTEGER,"
-    " cost_rub REAL, cost_kind TEXT, parent_session_id TEXT, join_kind TEXT,"
-    " join_confidence REAL, liveness TEXT, capability TEXT NOT NULL,"
-    " attrs_json TEXT, updated_at TEXT NOT NULL)"
-)
 
 # The OpenCode store the fallback derives from, cut to what one session needs.
 STORE_SCHEMA = (
@@ -115,6 +107,9 @@ def fact_row(**overrides):
         "turns": 3, "tool_calls": 7, "tool_errors": 1, "cost_rub": 1.25,
         "cost_kind": "measured", "parent_session_id": None,
         "capability": "transcript",
+        # The producer's own write stamp: the pass that wrote this row ran now.
+        # The staleness half ages this, never `last_event_at`.
+        "updated_at": iso(NOW),
         # A stored verdict that is *wrong* on purpose: the read must recompute
         # it (`last_event_at` is one minute before `NOW`, so it is `live`).
         "liveness": "stale",
@@ -124,12 +119,12 @@ def fact_row(**overrides):
 
 
 def make_journal(root, rows=()):
-    """A `harness.db` carrying the writer's `sessions` table and `rows`."""
+    """A `harness.db` carrying the writer's own `sessions` table and `rows`."""
     path = os.path.join(root, "harness.db")
-    names = FACT_COLUMNS + ("updated_at",)
+    names = tuple(dict.fromkeys(FACT_COLUMNS + ("updated_at",)))
     connection = sqlite3.connect(path)
     try:
-        connection.execute(JOURNAL_SCHEMA)
+        connection.executescript(SCHEMA_SQL_V2)
         for row in rows:
             values = {name: row.get(name) for name in names}
             values["updated_at"] = values["updated_at"] or iso(NOW)
@@ -143,7 +138,8 @@ def make_journal(root, rows=()):
     return path
 
 
-def make_store(root, session="ses_a", title="fix the agents tab"):
+def make_store(root, session="ses_a", title="fix the agents tab", archived=None,
+               idle=None):
     """The OpenCode store the fallback path derives a fact from."""
     path = os.path.join(root, "opencode.db")
     connection = sqlite3.connect(path)
@@ -152,9 +148,10 @@ def make_store(root, session="ses_a", title="fix the agents tab"):
             connection.execute(statement)
         connection.execute(
             "insert into session_v2 (id, directory, title, time_created,"
-            " time_updated) values (?, ?, ?, ?, ?)",
+            " time_updated, time_archived, idle_outcome) values (?, ?, ?, ?, ?, ?, ?)",
             (session, "E:/my-projects/harness-dashboard", title, ms(NOW - dt.timedelta(hours=1)),
-             ms(NOW - dt.timedelta(minutes=1))))
+             ms(NOW - dt.timedelta(minutes=1)), None if archived is None else ms(archived),
+             idle))
         connection.execute(
             "insert into session_message (id, session_id, type, seq, time_created,"
             " data) values (?, ?, ?, ?, ?, ?)",
@@ -255,6 +252,24 @@ class ContractTests(unittest.TestCase):
         self.assertIsNone(unpriced["cost_rub"])
         self.assertIsNone(unpriced["cost_kind"])
 
+    def test_the_fixture_is_the_writers_schema_and_holds_every_fact_column(self):
+        """Built from `SCHEMA_SQL_V2`, so a column the read names has to exist.
+
+        A hand-written table let `FACT_COLUMNS` drift from the writer: the read
+        then raises on the real file, falls back to the 4-5 s store derivation
+        and answers the same facts, so no page and no shape test moved. This is
+        the assertion the selftest arm makes on the live journal.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_journal(tmp, [fact_row()])
+            connection = sqlite3.connect(path)
+            try:
+                columns = {row[1] for row in
+                           connection.execute("pragma table_info(sessions)")}
+            finally:
+                connection.close()
+        self.assertEqual(sorted(set(FACT_COLUMNS) - columns), [])
+
 
 class LivenessTests(unittest.TestCase):
     """2. `liveness` is "now minus the last event", never the stored verdict."""
@@ -282,6 +297,54 @@ class LivenessTests(unittest.TestCase):
             fact = read_facts(tmp, now=NOW, window_days=None)[0]
         self.assertEqual(fact["liveness"], "unknown")
         self.assertIsNone(fact["liveness_age_minutes"])
+
+
+class LivenessAgreementTests(unittest.TestCase):
+    """2b. Both arms answer one verdict: the store's header, not just the message.
+
+    A materialised row carries neither `time_archived` nor `idle_outcome`, and its
+    `last_event_at` is the newest message while the store ages a session by its
+    own `time_updated`. Judged on the row alone an archived session answered
+    `live` here and `stale` from the store - measured 2026-12-01: 5 verdicts of
+    2 757 differed, all `live` -> `stale`.
+    """
+
+    def arms(self, **store_args):
+        """`(derived, served)` for the one session of one store and one journal."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(tmp, **store_args)
+            make_journal(tmp, [fact_row()])
+            derived = read_session_facts(store=store, state_dir=tmp, now=NOW,
+                                         window_days=None)["sessions"][0]
+            served = read_session_facts(store=store, state_dir=tmp, now=NOW,
+                                        window_days=None,
+                                        materialised=True)["sessions"][0]
+        return derived, served
+
+    def assert_agreed(self, expected, **store_args):
+        derived, served = self.arms(**store_args)
+        self.assertEqual(served["liveness"], expected)
+        self.assertEqual(derived["liveness"], expected)
+        self.assertEqual(served["liveness_age_minutes"], derived["liveness_age_minutes"])
+
+    def test_an_active_session_is_live_on_both_arms(self):
+        self.assert_agreed("live")
+
+    def test_a_session_archived_four_minutes_ago_is_stale_on_both_arms(self):
+        """The gate's case: last message a minute ago, archived four minutes ago."""
+        self.assert_agreed("stale", archived=NOW - dt.timedelta(minutes=4))
+
+    def test_a_terminal_idle_session_is_stale_on_both_arms(self):
+        self.assert_agreed("stale", idle="succeeded")
+
+    def test_without_a_store_the_row_ages_by_its_own_event(self):
+        """No header to read: `last_event_at` is the only stamp there is."""
+        with tempfile.TemporaryDirectory() as tmp:
+            make_journal(tmp, [fact_row(
+                last_event_at=iso(NOW - dt.timedelta(minutes=30)))])
+            fact = read_facts(tmp, now=NOW, window_days=None)[0]
+        self.assertEqual(fact["liveness"], "stale")
+        self.assertEqual(fact["liveness_age_minutes"], 30.0)
 
 
 class WindowTests(unittest.TestCase):
@@ -380,9 +443,24 @@ class StalenessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.facts(tmp, [fact_row(
                 started_at=iso(NOW - dt.timedelta(hours=4)),
-                last_event_at=iso(NOW - dt.timedelta(hours=3)))])
+                last_event_at=iso(NOW - dt.timedelta(hours=3)),
+                updated_at=iso(NOW - dt.timedelta(hours=3)))])
         self.assertEqual([row["session_id"] for row in result["sessions"]], ["ses_a"])
         self.assertEqual(result["warnings"], ["journal-stale: 180 min"])
+
+    def test_a_quiet_ingest_that_is_still_writing_carries_no_warning(self):
+        """The gate's case: no agent activity for three hours, a fresh write.
+
+        Aged by `last_event_at` a quiet night read `journal-stale: 180 min`, a
+        false claim that the producer stopped on the block that prints money.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.facts(tmp, [fact_row(
+                started_at=iso(NOW - dt.timedelta(hours=5)),
+                last_event_at=iso(NOW - dt.timedelta(hours=3)),
+                updated_at=iso(NOW - dt.timedelta(minutes=1)))])
+        self.assertEqual([row["session_id"] for row in result["sessions"]], ["ses_a"])
+        self.assertEqual(result["warnings"], [])
 
     def test_a_fresh_table_carries_no_warning(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -401,7 +479,8 @@ class StalenessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.facts(tmp, [fact_row(
                 started_at=iso(NOW - dt.timedelta(days=40)),
-                last_event_at=iso(NOW - dt.timedelta(days=45)))])
+                last_event_at=iso(NOW - dt.timedelta(days=45)),
+                updated_at=iso(NOW - dt.timedelta(days=45)))])
         self.assertEqual(result["sessions"], [])
         self.assertEqual(result["warnings"], ["journal-stale: 64800 min"])
 

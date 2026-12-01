@@ -285,20 +285,23 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
     `materialised=True` serves the facts the ingest already wrote into
     `harness.db` (`session_rows.read_served`) instead of re-deriving them from
     the store: 0.030-0.056 s for the whole history against 4-5 s for the
-    thirty-day store pass. It is opt-in, not the default, because the ingest
-    calls this reader with `window_days=None` to *discover* sessions - a reader
-    that answered it from its own table could never learn about a new one. The
-    store derivation below stays the fallback, unchanged, whenever the journal
-    is absent, has no `sessions` table, or holds no row of this runtime (an empty
-    table is "I cannot answer", never an empty page).
+    thirty-day store pass. The store is still read for its `session_v2` header
+    (`time_updated`, `time_archived`, `idle_outcome`, a few thousand rows), so
+    `liveness` is the derivation's own verdict. It is opt-in, never the default,
+    because the ingest calls this reader with `window_days=None` to *discover*
+    sessions - a reader answered from its own table could never learn about a new
+    one. The derivation below stays the fallback whenever the journal is absent,
+    has no `sessions` table or holds no row of this runtime (an empty table is
+    "I cannot answer", never an empty page).
 
-    The materialised read carries the one warning the store path never needs:
-    `journal-stale: <n> min` when the table's newest event is older than
-    `session_rows.STALE_MINUTES`. Without it a stopped ingest renders the same
-    empty page as an honestly empty window - on a block that prints money.
+    The materialised read carries the warning the store path never needs:
+    `journal-stale: <n> min` when the table's newest write (`updated_at`) is
+    older than `session_rows.STALE_MINUTES` - a stopped ingest must not render
+    the same empty page as an honestly empty window, on a block that prints money.
     """
     if materialised:
-        served = read_served(state_dir, now=now, window_days=window_days, costs=costs)
+        served = read_served(state_dir, now=now, window_days=window_days, costs=costs,
+                             store=resolve_store(store, state_dir))
         if served is not None:
             return {"sessions": served.facts, "warnings": served.warnings}
     path = resolve_store(store, state_dir)

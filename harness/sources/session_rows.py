@@ -27,22 +27,32 @@ adds one signal of its own:
   place the rule is not identical: `last_event_at` is the newest message stamp,
   `time_updated` the session row's own, and only a start-less session can tell
   the two apart;
-* **`liveness` is recomputed** from `last_event_at` with the existing
+* **`liveness` is recomputed, from the store's own header**, with the existing
   `session_facts.liveness_of`, never copied from the stored `liveness` column:
-  the verdict means "now minus the last event", so the stored one is stale by
-  the time the ingest lags. Measured on the owner's machine 2026-12-01, over the
-  thirty-day window (2 757 store sessions): 5 verdicts differ and all five are
-  `live` -> `stale` - their `time_updated` is inside the five-minute window
-  while their newest message is not. `time_archived` and `idle_outcome` are not
-  materialised, so neither can change a verdict: 0 of the 18 archived and 0 of
-  the 2 701 terminal-idle sessions in that window were inside the window's five
-  minutes.
+  the verdict means "now minus the session's last activity", so the stored one
+  is stale by the time the ingest lags. The moment, the archive flag and the
+  terminal-idle flag come from the store's `session_v2` row (`time_updated`,
+  `time_archived`, `idle_outcome`) - a few thousand rows, while the 4-5 s of the
+  store path is `session_message`'s 785 MB - so both arms answer the same for
+  the same session. Aged by `last_event_at` alone they do not: that is the
+  newest *message*, and a row carries neither signal. Measured on the owner's
+  machine 2026-12-01, thirty-day window (2 757 sessions): 5 verdicts differed,
+  all `live` -> `stale`, and a session archived a minute ago read `live` here.
+  A store that cannot be read leaves `last_event_at` as the only stamp there is,
+  and that is what the row ages by.
 * **the read says when it is stale.** The page prints money, and an empty
   window over a table nobody is writing any more renders exactly like an
-  honestly empty one - the same empty «Агенты». So the newest
-  `last_event_at` of the whole table is aged against the caller's `now`, and a
-  lag past `STALE_MINUTES` answers `journal-stale: <n> min` in `warnings`: a
-  stated absence instead of a silent blank.
+  honestly empty one - the same empty «Агенты». So the newest `updated_at` of
+  the whole table - the producer's own write stamp, refreshed by the writer on
+  every row it writes - is aged against the caller's `now`, and a lag past
+  `STALE_MINUTES` answers `journal-stale: <n> min` in `warnings`: a stated
+  absence instead of a silent blank. `last_event_at` is the session's last
+  event and says nothing about the producer: aged by it, any pause in agent
+  activity longer than `STALE_MINUTES` (every night) named a healthy ingest as
+  stopped. What the stamp does not cover: a pass that writes no session row at
+  all leaves it where it was, so a completely idle machine still warns, and the
+  sentence means "no ingest write for n minutes", not "no ingest pass". A
+  per-pass heartbeat row would separate the two, and this table has none.
 
 The population is the one the reader has always answered with: the `opencode`
 runtime. The table also carries every other runtime the registry writes (Kiro,
@@ -57,7 +67,8 @@ import sqlite3
 from typing import NamedTuple
 
 from harness.sources.journal import DB_FILE, db_rows, open_db
-from harness.sources.session_facts import _json, _now_utc, liveness_of, priced_only
+from harness.sources.session_facts import (
+    _columns, _json, _now_utc, _selected_sql, liveness_of, priced_only)
 from harness.util.timeutil import parse_ts
 
 # The table the writer upserts one row per `runtime:session_id` into.
@@ -69,13 +80,19 @@ FACTS_RUNTIME = "opencode"
 
 # The columns the fact contract needs, named once: the mapping below is the
 # contract's own table, and a column that disappears makes the read fall back
-# (the `select` raises) instead of answering a fact with a missing key.
+# (`select` raises) instead of answering a fact with a missing key. `updated_at`
+# is not a fact key: it is the producer's write stamp, the one column the
+# staleness half ages (`stale_warning`).
 FACT_COLUMNS = (
     "id", "runtime", "session_id", "origin", "dispatch_id", "task_key", "repo",
     "purpose", "agent", "join_kind", "join_confidence", "started_at", "ended_at",
     "last_event_at", "turns", "tool_calls", "tool_errors", "cost_rub", "cost_kind",
-    "models_json", "parent_session_id", "capability",
+    "models_json", "parent_session_id", "capability", "updated_at",
 )
+
+# The store's cheap half: the session header `liveness` is judged from. Read from
+# `session_v2`, never from the message table that costs 4-5 s.
+HEADER_COLUMNS = ("time_updated", "time_archived", "idle_outcome")
 
 
 class Served(NamedTuple):
@@ -87,10 +104,13 @@ class Served(NamedTuple):
 
 # Minutes the table may lag behind the caller's clock before the read says so.
 # The ingest is a fifteen-minute timer (`scripts/harness-ingest.py`), so this is
-# four consecutive passes that wrote nothing: long enough that a merely idle
-# machine - one where no session produces an event either - does not warn about
-# a healthy screen, and short enough that a stopped producer is named while the
-# reader is still looking at a page that prints money.
+# four consecutive passes that wrote nothing: long enough that a slow or skipped
+# pass does not warn about a healthy screen, and short enough that a stopped
+# producer is named while the reader is still looking at a page that prints
+# money. It ages the producer's own last write (`updated_at`), never the age of
+# agent activity (`last_event_at`): agents quiet for a night are not a stopped
+# ingest. A pass that writes no session row at all leaves the stamp alone - the
+# docstring says what that still cannot tell apart.
 STALE_MINUTES = 60
 
 
@@ -108,10 +128,31 @@ def _models(row):
     return [name.strip() for name in names if isinstance(name, str) and name.strip()]
 
 
-def fact_of(row, now=None):
-    """One `sessions` row as the fact dict `read_session_facts` answers with."""
+def _moment_of(row, header):
+    """The store's `time_updated` (ms) when the header was read, else the row's event."""
+    moment = header.get("time_updated")
+    if isinstance(moment, (int, float)) and not isinstance(moment, bool) and moment > 0:
+        return moment
+    return _ms(row.get("last_event_at"))
+
+
+def fact_of(row, now=None, header=None):
+    """One `sessions` row as the fact dict `read_session_facts` answers with.
+
+    `header` is the same session's `session_v2` row (`time_updated`,
+    `time_archived`, `idle_outcome`) when the store could be read, and the
+    liveness verdict is then the derivation's own - same moment, same two flags,
+    same `liveness_of` call. The materialised row alone cannot answer it:
+    `last_event_at` is the newest *message* while the store ages a session by its
+    own `time_updated`, and the row carries neither the archive nor the idle
+    flag, so an archived or terminal-idle session would read `live` here. With no
+    header the row's own event is the only stamp there is, and the verdict ages
+    by that.
+    """
     models = _models(row)
-    live, age = liveness_of(_ms(row.get("last_event_at")), None, None, now=now)
+    header = header or {}
+    live, age = liveness_of(_moment_of(row, header), header.get("time_archived"),
+                            header.get("idle_outcome"), now=now)
     return {
         "id": row.get("id"),
         "runtime": row.get("runtime"),
@@ -216,20 +257,55 @@ def _rows(path):
     return rows or None
 
 
-def newest_event(rows):
-    """The newest `last_event_at` of `rows` as an aware UTC datetime, or None.
+def _headers(store):
+    """`{session_id: header}` from the store's `session_v2`, or `{}`.
 
-    `None` is "no row carries an event" - an empty table, or rows that are
-    start-less and event-less alike. That is not staleness: there is no stamp to
-    age, so the read stays quiet rather than inventing a lag.
+    The cheap half of the store, and the reason the materialised read can answer
+    the same `liveness` as the derivation: `session_v2` is a few thousand rows
+    while the 4-5 s of the store path is `session_message`'s 785 MB. A store that
+    is absent, unreadable or shaped differently answers `{}` - the row's own event
+    is then the only stamp, which is what this read answered before the header was
+    read, never a crash.
     """
-    stamps = [moment for moment in (parse_ts(row.get("last_event_at")) for row in rows)
+    if not store or not os.path.isfile(store):
+        return {}
+    try:
+        connection = sqlite3.connect(
+            "file:%s?mode=ro" % store.replace("\\", "/").replace("?", "%3f"), uri=True)
+    except sqlite3.Error:
+        return {}
+    try:
+        columns = _columns(connection, "session_v2")
+        if not columns:
+            return {}
+        wanted = ("id",) + HEADER_COLUMNS
+        return {row[0]: dict(zip(wanted, row)) for row in connection.execute(
+            "select %s from session_v2" % _selected_sql(wanted, columns))}
+    except sqlite3.Error:
+        return {}
+    finally:
+        connection.close()
+
+
+def newest_write(rows):
+    """The newest `updated_at` of `rows` as an aware UTC datetime, or None.
+
+    `updated_at` is the writer's own stamp, refreshed on every row it writes
+    (`journal_writer/tables.upsert`), so the newest of them is when the ingest
+    last answered at all. `last_event_at` is not that: it is the session's last
+    event, and it stops whenever the agents do.
+
+    `None` is "no row carries a write stamp" - an empty table, or rows without
+    one alike. That is not staleness: there is no stamp to age, so the read stays
+    quiet rather than inventing a lag.
+    """
+    stamps = [moment for moment in (parse_ts(row.get("updated_at")) for row in rows)
               if moment is not None]
     return max(stamps) if stamps else None
 
 
 def stale_warning(rows, now=None):
-    """`journal-stale: <n> min` when the table's newest event is older than the bound.
+    """`journal-stale: <n> min` when the table's newest write is older than the bound.
 
     The one signal that separates a stopped ingest from an honestly empty
     window: the page prints money, and both render the same empty «Агенты»
@@ -238,7 +314,7 @@ def stale_warning(rows, now=None):
     the producer's lag that is measured and not the age of the rows the window
     drops.
     """
-    newest = newest_event(rows)
+    newest = newest_write(rows)
     if newest is None:
         return None
     age = (_now_utc(now) - newest).total_seconds() / 60.0
@@ -247,7 +323,7 @@ def stale_warning(rows, now=None):
     return "journal-stale: %d min" % int(age)
 
 
-def read_served(state_dir=None, now=None, window_days=None, costs=None):
+def read_served(state_dir=None, now=None, window_days=None, costs=None, store=None):
     """`Served(facts, warnings)`, or None when the journal cannot answer at all.
 
     The facts are priced and ordered as the reader orders them. Both halves are
@@ -264,12 +340,16 @@ def read_served(state_dir=None, now=None, window_days=None, costs=None):
     (`journal-stale`). `costs` is the money read's own rows, applied exactly
     as the store path applies them (`priced_only`): only a fact the money read
     carries is priced, and a dispatch it does not carry stays `None`, never zero.
+    `store` is the OpenCode store, read for its `session_v2` header alone: that
+    is what makes `liveness` the derivation's own answer.
     """
     rows = _rows(os.path.join(state_dir, DB_FILE) if state_dir else None)
     if rows is None:
         return None
     since = None if window_days is None else _now_utc(now) - dt.timedelta(days=window_days)
-    facts = [fact_of(row, now=now) for row in rows if in_window(row, since)]
+    headers = _headers(store)
+    facts = [fact_of(row, now=now, header=headers.get(row.get("session_id")))
+             for row in rows if in_window(row, since)]
     if costs is not None:
         facts = priced_only(facts, money_totals(costs))
     facts.sort(key=lambda row: (row.get("repo") or "", row.get("session_id") or ""))
@@ -277,12 +357,13 @@ def read_served(state_dir=None, now=None, window_days=None, costs=None):
     return Served(facts, [stale] if stale else [])
 
 
-def read_facts(state_dir=None, now=None, window_days=None, costs=None):
+def read_facts(state_dir=None, now=None, window_days=None, costs=None, store=None):
     """`read_served`'s facts alone, or None when the journal cannot answer.
 
     Kept because `--selftest` compares the materialised row count against the
     store's; a caller that has to state the read's lag takes `read_served` and
     cannot silently drop the warning.
     """
-    served = read_served(state_dir, now=now, window_days=window_days, costs=costs)
+    served = read_served(state_dir, now=now, window_days=window_days, costs=costs,
+                         store=store)
     return None if served is None else served.facts
