@@ -3,7 +3,10 @@
 # Spec: .opencode/specs/proxy-budgets (task 1; requirements 1.6, 2.1-2.6, 3.1-3.6, 4.1-4.5).
 # This file is the review copy. The live file the proxy starts with is
 # C:\Users\alex4\.config\opencode\scripts\litellm.config.yaml and it is byte-identical to this one;
-# scripts/fx-config.py rewrites the price and budget numbers in the live file once a day.
+# scripts/fx-config.py rewrites the price and budget numbers in the live file once a day, and
+# scripts/litellm-budget-sync.py is what makes the `budget:` numbers enforceable: the proxy checks its
+# own store, never this file, so the sync creates-or-updates each row and reads it back (exit 1 on a
+# difference). A number changed here alone changes nothing.
 #
 # Numbers, as of 2026-12-01 (CBR USD/RUB = 82.3692, XML_daily.asp, Valute ID R01235):
 #   price  usd_per_token = rub_per_1m / rate / 1e6 * 1.03   ("+3 % slippage lives in the price only")
@@ -92,24 +95,29 @@ model_list:
       lane: bots
       provider: deepseek
 
-# Declarative mirror of the three lane budgets. The installed LiteLLM (1.111.1) keeps budgets in
-# its database and does not ingest this block from the config file, so each entry below is created
-# in the database with POST /budget/new with exactly these values, and the client keys are issued
-# against that budget_id. budget_duration "1d" is mandatory: without a period the budget never
-# resets and the lane closes for good after the first 120/180/20 RUB.
+# The three lane budgets. The installed LiteLLM (1.111.1) keeps budgets in its database and does not
+# ingest this block from the config file: it enforces the store row, so a number changed here alone
+# changes nothing. budget_duration "1d" is mandatory - without a period the budget never resets and the
+# lane closes for good after the first 120/180/20 RUB.
 #
-# Provisioning (once per database, master key from secrets/litellm-master.key):
-#   POST /budget/new   {"budget_id":"pv-deep","max_budget":1.456855,"budget_duration":"1d"}
-#   POST /key/generate {"key_alias":"lane-pv-deep","budget_id":"pv-deep",
-#                       "models":["claude-sonnet-5.5","claude-opus-5.5"]}      -> secrets/litellm-deep.key
-#   POST /key/generate {"key_alias":"lane-pv-flash","budget_id":"pv-flash",
-#                       "models":["deepseek-v4.1-flash-1017"]}                 -> secrets/litellm-flash.key
-#   POST /key/generate {"key_alias":"lane-bots","budget_id":"bots",
-#                       "models":["deepseek-flash"]}                           -> secrets/litellm-bots.key
-# The key alias carries the lane name, which is what the proxy prints when it stops a lane:
-#   "Budget has been exceeded! Key=lane-pv-flash ... Current cost: 1.9e-06, Max budget: 1e-06"
-# (the model of the rejected call is recorded in LiteLLM_SpendLogs and is determined by the lane's
-# `models` list; LiteLLM 1.111.1 does not put it into the rejection line — recorded as debt).
+# scripts/litellm-budget-sync.py is the only writer of these rows. For every lane it creates an absent
+# row (POST /budget/new), updates only the fields that differ (POST /budget/update, and it never resends
+# `budget_duration` when the store already has it, because an update that carries the duration moves
+# `budget_reset_at` and would push the window forward on every run), then reads the row back and exits 1
+# when it disagrees with this block. Running it twice leaves the same state.
+#
+#   py -3 scripts/litellm-budget-sync.py                     # create-or-update + read-back
+#   py -3 scripts/litellm-budget-sync.py --reissue-keys      # recovery when the store is lost
+#
+# Reissue: a lane's client key is a LiteLLM virtual key bound to the budget below; its only copy is
+# secrets/litellm-<lane>.key. If the store is lost that file is dead, so `--reissue-keys` deletes any key
+# left under the lane alias, generates a new one with the lane's `models` list, writes the file and reads
+# it back. The alias is `lane-<budget_id>`.
+#
+# The refusal line names the model through the `litellm_budget_refusal` callback registered above:
+#   PB budget refusal lane=pv-flash model=deepseek-v4.1-flash-1017 spend=1e-06 max_budget=1e-06 status=429
+# The callback file must sit in this directory; the sync fails loudly when it is missing and
+# `--install-callback` writes it from scripts/litellm_budget_refusal.py.
 budget:
   - budget_id: pv-deep
     max_budget: 1.456855
@@ -124,6 +132,12 @@ budget:
     budget_duration: "1d"
 
 litellm_settings:
+  # One line per budget refusal that names the model (requirement 1.4): LiteLLM's own line
+  # carries the lane alias, the spend and the max budget, but not the model, because a key
+  # budget is checked before the request reaches the route. The module must sit next to this
+  # file; deploy it with `py -3 scripts/litellm-budget-sync.py --install-callback`.
+  callbacks: ["litellm_budget_refusal.proxy_handler_instance"]
+
   # LiteLLM 1.111.1 answers a budget overflow with HTTP 422 out of the box and keeps 429 behind this
   # switch (litellm/__init__.py:393 — "set to 429 to restore the pre-422 budget_exceeded response
   # code"). Requirement 1.3, 3.5 and the owner's criterion 1 require 429, so the config sets it.
