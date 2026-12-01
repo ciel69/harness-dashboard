@@ -22,18 +22,17 @@ keeps the log growing while nobody is watching. The pid file holds the litellm p
 child of the wrapper), not the wrapper, so `stop` kills exactly what it recorded; the wrapper exits by
 itself once its child is gone.
 
-Environment: the child is started with the lane keys loaded from ~/.config/opencode/secrets/*.key into its
-environment (requirement 5.4), never from the config file, so the config carries no secret. LITELLM_MASTER_KEY
-is loaded the same way because the config reads os.environ/LITELLM_MASTER_KEY (litellm.config.yaml:154) and
-the proxy refuses to start without it. The config directory goes on the child's PYTHONPATH because
-litellm_settings.callbacks names a module that sits next to the config (litellm.config.yaml:135-139).
-
-Known spec defect, measured 2026-12-01 and left as a question in .orca/QUESTIONS.md rather than fixed here:
-secrets/litellm-<lane>.key holds LiteLLM VIRTUAL keys (PlusVibe answers 401 for them; secrets/plusvibe.key
-answers 200), while the config uses these same variables as the UPSTREAM provider key (litellm.config.yaml:39-47,
-design.md:71). Requirement 5.4 names the lane-key files, so this script follows the requirement; a model call
-through the proxy will therefore be rejected upstream until the coordinator decides which key those variables
-carry.
+Environment: the child is started with the PROVIDER keys loaded from ~/.config/opencode/secrets/*.key into its
+environment (requirement 5.4), never from the config file, so the config carries no secret. The two secrets are
+kept apart on purpose (task 8, measured 2026-12-01): LITELLM_DEEP_KEY and LITELLM_FLASH_KEY carry the PlusVibe
+provider key (secrets/plusvibe.key) and LITELLM_BOTS_KEY the DeepSeek provider key (secrets/deepseek.key),
+because litellm.config.yaml sends those variables UPSTREAM as the provider credential. The LiteLLM VIRTUAL lane
+keys (secrets/litellm-<lane>.key) belong to the CLIENT (opencode.jsonc, {file:...}) and never enter this
+process's environment: sending one upstream is exactly what refused every paid call on 2026-12-01
+(litellm.AuthenticationError while the proxy answered healthy:true). LITELLM_MASTER_KEY is loaded the same way
+because the config reads os.environ/LITELLM_MASTER_KEY (litellm.config.yaml:154) and the proxy refuses to start
+without it. The config directory goes on the child's PYTHONPATH because litellm_settings.callbacks names a
+module that sits next to the config (litellm.config.yaml:135-139).
 #>
 
 [CmdletBinding()]
@@ -63,10 +62,12 @@ $Port          = 4000
 $HealthUrl     = "http://127.0.0.1:$Port/health/liveliness"
 
 # Variable name in the child environment -> file the value is read from.
+# These are PROVIDER credentials, sent upstream by litellm.config.yaml `api_key: os.environ/<name>`.
+# The virtual lane keys (secrets/litellm-<lane>.key) are the client's and must never appear here.
 $KeyFiles = [ordered]@{
-  'LITELLM_DEEP_KEY'   = 'litellm-deep.key'
-  'LITELLM_FLASH_KEY'  = 'litellm-flash.key'
-  'LITELLM_BOTS_KEY'   = 'litellm-bots.key'
+  'LITELLM_DEEP_KEY'   = 'plusvibe.key'
+  'LITELLM_FLASH_KEY'  = 'plusvibe.key'
+  'LITELLM_BOTS_KEY'   = 'deepseek.key'
   'LITELLM_MASTER_KEY' = 'litellm-master.key'
 }
 
