@@ -3,6 +3,9 @@
 //
 //   * the golden board renders the figures the legacy page rendered, in the
 //     new places: one hero figure, four cards, a meta line (requirement 4.1);
+//   * the hero names its window in words - both provider counters are month
+//     to date and reset on the 1st, so the reset is stated, not left to be
+//     misread as lost money, and the next reset comes from the payload clock;
 //   * the verdict stands above the first chart and names the failed checks
 //     instead of printing their measurements (requirement 5.1, 5.2);
 //   * one measurement is printed once on the page - `28.6` appears exactly
@@ -19,12 +22,12 @@
 // a migrated page's data is block data (requirement 7.2).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { flushPromises, mount, type DOMWrapper, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
 import golden from "@golden/state.json";
 import { useAppState } from "@/entities/app-state";
-import { registerMessages, setLanguage } from "@/shared/i18n";
+import { registerMessages, setLanguage, t } from "@/shared/i18n";
 import { instanceOf, type EChartsType } from "@/shared/ui/chart";
 
 import OverviewPage from "./OverviewPage.vue";
@@ -114,6 +117,41 @@ async function mountPage(board: Board | null, skip: readonly string[] = []): Pro
   return wrapper;
 }
 
+/**
+ * The golden board with extra `measured` rows that carry no counter - the
+ * session-priced providers a live board can have more than one of
+ * (`harness/views/money.py:313-323`). Their amounts are part of the figure, so
+ * the board's own `confirmedRub` grows with them.
+ */
+function withSessionProviders(providers: readonly string[]): Board {
+  const summary = summaryOf(golden as unknown as Board);
+  const moneyBlock = summary["money"] as Board;
+  const extra = providers.map((provider, index) => ({
+    amount: (index + 1) * 1.2,
+    amountRub: (index + 1) * 100,
+    counter: null,
+    currency: "RUB",
+    gapPct: null,
+    kind: "measured",
+    provider,
+    source: "sessions",
+  }));
+  const added = extra.reduce((sum, row) => sum + row.amountRub, 0);
+  const confirmedRub = (moneyBlock["confirmedRub"] as number) + added;
+  return {
+    ...(golden as unknown as Board),
+    summary: {
+      ...summary,
+      money: {
+        ...moneyBlock,
+        rows: [...(moneyBlock["rows"] as Board[]), ...extra],
+        confirmedRub,
+        upperBoundRub: confirmedRub,
+      },
+    },
+  };
+}
+
 /** The rendered HTML up to (not including) the first chart. */
 function htmlBeforeFirstChart(wrapper: VueWrapper): string {
   const html = wrapper.html();
@@ -124,6 +162,22 @@ function htmlBeforeFirstChart(wrapper: VueWrapper): string {
 /** How many times `needle` occurs in `haystack`. */
 function occurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
+}
+
+/**
+ * The lines the card prints under its figure, read from the DOM rather than
+ * from a class allowlist: every paragraph that follows `.money-hero__figure`
+ * as a direct child of the card, and nothing inside the disclosure (its body is
+ * a `div`, so a line added there can never hide in this count). R4.1 allows at
+ * most two of them.
+ */
+function heroLinesUnderFigure(hero: DOMWrapper<Element>): string[] {
+  const children = Array.from(hero.element.children);
+  const figureAt = children.findIndex((child) => child.classList.contains("money-hero__figure"));
+  return children
+    .slice(figureAt + 1)
+    .filter((child) => child.tagName === "P")
+    .map((child) => (child.textContent ?? "").trim());
 }
 
 let wrapper: VueWrapper | null = null;
@@ -151,18 +205,177 @@ describe("the golden page, from block frames", () => {
 
     const hero = wrapper.find("[data-hero]");
     expect(hero.find(".money-hero__figure").text()).toContain("862,48");
-    // R4.1: at most two lines under the figure, each under 80 characters.
-    const lines = hero
-      .findAll(".money-hero__cohout")
-      .map((line) => line.text())
-      .filter((text) => text.trim() !== "");
+    // R4.1: at most two lines under the figure, each at most 80 characters.
+    // Counted from the DOM, not from a class list, so a third paragraph cannot
+    // slip past the guard by carrying a new class.
+    const lines = heroLinesUnderFigure(hero);
     expect(lines.length).toBeLessThanOrEqual(2);
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
-    // The caption names the coverage, not a second instruction.
+    // The reconciliation line the owning spec pins by name is one of them.
+    const recon = hero.find("[data-hero-recon]");
+    expect(recon.exists()).toBe(true);
+    expect(lines).toContain(recon.text());
+    // The coverage sentence says what the task part covers.
     expect(hero.find(".money-hero__cohout").text()).toContain("tasks");
     // R4.3: the bound equals the figure here, so the sentence is absent.
     expect(hero.text()).not.toContain("upper bound");
     expect(wrapper.html()).not.toContain("money.heroUpper");
+  });
+
+  it("names both parts of the figure, and the reset, on one line", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    const hero = wrapper.find("[data-hero]");
+    // The name is the one the `/money` hero prints (requirements 4.6, 7.1): one
+    // figure under two names would put two vocabularies on one board. It is
+    // true of the total - the providers' counters *and* the session-priced row
+    // are the providers' data - and the parts are named under it.
+    expect(hero.find(".money-hero__caption").text()).toBe(t("money.heroLabel"));
+
+    // The figure is 862,48 ₽, of which 254,375 ₽ is DeepSeek priced from
+    // recorded sessions (`counter: null`, `source: "sessions"`): not a monthly
+    // counter, so it is a second part and not part of the counters' sum.
+    //   PlusVibe 412,60 + RouterAI 195,50 = 608,10 ₽, reset 01.12.2026.
+    // The date is read from the payload clock (the fixture's `at` is
+    // 2026-11-20), never the browser's: a client in December must not name
+    // November's reset. Two parts, one line - the second line under the figure
+    // is the coverage sentence (R4.1, R4.6). This is the `data-hero-recon`
+    // line: 608,10 + 254,38 is the figure above it.
+    expect(hero.find("[data-hero-recon]").text()).toBe(
+      `Counters 608,10\u00a0\u20bd (PlusVibe+RouterAI), reset 01.12.2026 \u00b7 sessions 254,38\u00a0\u20bd`,
+    );
+
+    // The Russian copy the owner reads says the same three things.
+    setLanguage("ru");
+    await flushPromises();
+    expect(hero.find(".money-hero__caption").text()).toBe(t("money.heroLabel"));
+    expect(hero.find("[data-hero-recon]").text()).toBe(
+      `Счётчики 608,10\u00a0\u20bd (PlusVibe+RouterAI), сброс 01.12.2026 \u00b7 сессии 254,38\u00a0\u20bd`,
+    );
+  });
+
+  it("keeps the reconciliation line under the figure, by the name the spec pins", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    const hero = wrapper.find("[data-hero]");
+    // The spec's task 2 says `data-hero-recon` (строка сверки) stays under the
+    // figure. Round 2 merged the parts into one line and dropped the element;
+    // the pin is the attribute, and it has to sit after the number, in the open.
+    const recon = hero.find("[data-hero-recon]");
+    expect(recon.exists()).toBe(true);
+    expect(recon.element.tagName).toBe("P");
+
+    const children = Array.from(hero.element.children);
+    const figureAt = children.findIndex((child) => child.classList.contains("money-hero__figure"));
+    expect(figureAt).toBeGreaterThanOrEqual(0);
+    expect(children.indexOf(recon.element)).toBeGreaterThan(figureAt);
+    // In the open, never behind the disclosure.
+    expect(hero.find(".money-hero__more").exists()).toBe(false);
+  });
+
+  it("reconciles on the surface: the parts add up to the figure", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    const hero = wrapper.find("[data-hero]");
+    // Read what the card prints and add it as the reader would - a label that
+    // matches the number is not enough if the numbers underneath do not.
+    const rublesIn = (text: string): number[] =>
+      (text.match(/\d[\d\u00a0]*,\d+\u00a0\u20bd/g) ?? []).map((value) =>
+        Number(value.replace(/[\u00a0\u20bd]/g, "").replace(",", ".")),
+      );
+    const [counters, sessions] = rublesIn(hero.find("[data-hero-recon]").text());
+    expect(counters).toBeCloseTo(608.1, 2);
+    expect(sessions).toBeCloseTo(254.38, 2);
+
+    // The two parts add up to the figure above them (862,475 ₽).
+    const figure = Number(hero.find(".money-hero__number").text().replace(",", "."));
+    expect(counters + sessions).toBeCloseTo(figure, 2);
+    expect(figure).toBeCloseTo(862.48, 2);
+  });
+
+  it("keeps the line under 80 characters with three session-priced providers", async () => {
+    // The live board carries more than one `measured` row without a counter
+    // (`harness/views/money.py:313-323`: deepseek, lmstudio, opencode). The old
+    // line named every one of them, so its length grew with the payload; the
+    // golden fixture has one and never saw it.
+    wrapper = await mountPage(withSessionProviders(["lmstudio", "opencode"]));
+
+    const hero = wrapper.find("[data-hero]");
+    const lines = heroLinesUnderFigure(hero);
+    expect(lines.length).toBeLessThanOrEqual(2);
+    for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
+
+    // Both parts are still named: the line is bounded, not truncated.
+    const parts = hero.find("[data-hero-recon]").text();
+    expect(parts).toContain("608,10");
+    expect(parts).toContain("554,38"); // 254,375 + 100 + 200
+  });
+
+  it("caps the providers it lists and counts the rest", async () => {
+    // A fourth `measured` row that *does* carry a counter makes three counters.
+    // Naming all three would push the line past 80 on its own, so the clause
+    // lists what fits and counts the remainder.
+    const board = withSessionProviders([]);
+    const summary = summaryOf(board);
+    const moneyBlock = summary["money"] as Board;
+    const rows = [
+      ...(moneyBlock["rows"] as Board[]),
+      {
+        amount: 100,
+        amountRub: 100,
+        counter: 100,
+        currency: "RUB",
+        gapPct: null,
+        kind: "measured",
+        provider: "opencode",
+        source: "bill",
+      },
+    ];
+    wrapper = await mountPage({
+      ...board,
+      summary: { ...summary, money: { ...moneyBlock, rows, confirmedRub: 962.475, upperBoundRub: 962.475 } },
+    });
+
+    const hero = wrapper.find("[data-hero]");
+    const parts = hero.find("[data-hero-recon]").text();
+    expect(parts.length).toBeLessThanOrEqual(80);
+    // The sum is the counters' (412,60 + 195,50 + 100) ...
+    expect(parts).toContain("708,10");
+    // ... the named providers are capped ...
+    expect(parts).toMatch(/PlusVibe/);
+    // ... and the rest are counted, never listed.
+    expect(parts).toMatch(/and \d+ more/);
+  });
+
+  it("prints the session part in the open, not behind the disclosure", async () => {
+    wrapper = await mountPage(golden as unknown as Board);
+
+    const hero = wrapper.find("[data-hero]");
+    // The gate's blocker: 254,375 ₽ of the figure is DeepSeek priced from
+    // recorded sessions, and hidden behind the disclosure it left a gap between
+    // the counters the caption named and the total above them.
+    expect(hero.find(".money-hero__more").exists()).toBe(false);
+    expect(hero.find("[data-hero-recon]").text()).toContain("254,38");
+
+    await hero.find(".money-hero__detail").trigger("click");
+    // Stated once, where the figure is explained: the disclosure neither
+    // repeats it as a caveat nor puts the whole figure back under "confirmed by
+    // counters" - the sentence that was the blocker, one click deeper.
+    expect(hero.find(".money-hero__more").text()).not.toContain("254,38");
+    expect(hero.find(".money-hero__more").text()).not.toContain("recorded sessions");
+    expect(hero.find(".money-hero__more").text()).not.toContain("confirmed by counters");
+  });
+
+  it("claims no parts for a figure it does not have", async () => {
+    // Without `overview.money` there are no rows: nothing is named and no reset
+    // is promised. A part line under a dash would explain a number that is not
+    // there, and a provider list would be invented.
+    wrapper = await mountPage(golden as unknown as Board, ["overview.money"]);
+
+    const hero = wrapper.find("[data-hero]");
+    expect(hero.find(".money-hero__figure").text()).toBe("\u2014");
+    expect(hero.find("[data-hero-recon]").exists()).toBe(false);
+    expect(hero.text()).not.toContain("01.12.2026");
   });
 
   it("keeps the caveats behind the explicit disclosure", async () => {
