@@ -3,8 +3,9 @@
 // The slice is thin on purpose (`design.md` D-1): every decision about what a
 // card says lives here, and `SpecsInFlight.vue` only lays the strings out. The
 // reason is testability as much as taste - the page streams four widgets, and a
-// card that answers a real question ("which stage has no evidence", "who is
-// running", "what is stuck") deserves a test that does not mount anything.
+// card that answers a real question ("how far along", "which stage has no
+// evidence", "who is running", "what is stuck") deserves a test that does not
+// mount anything.
 //
 // Three rules keep this model honest:
 //
@@ -19,8 +20,12 @@
 //     rest of the board prints, so `52543` cannot appear here.
 //   * **A missing stage is still printed.** The block guarantees four stages and
 //     the six states of `missing`/`gaps`/`proven`; a payload that lost one is
-//     shown as "not recorded" rather than dropped, because a shorter stepper
-//     would read as a completed one.
+//     shown as "not recorded" rather than dropped, because a bar with a segment
+//     missing would read as a shorter, completed one.
+//
+// Two shapes are built here rather than in the component, because both are
+// sentences: `standing` (the stage the spec stands on) and `groups` (the project
+// runs the board is read in, owner order 01.12.2026).
 //
 // Texts come from the slice's own catalogue and are resolved through `t`, so a
 // language switch re-renders the card without this module holding a copy of any
@@ -32,7 +37,7 @@ import { DASH, exactNum, localDateTime } from "@/shared/lib";
 /** The three states a stage can carry (`sif-block` R1.3). */
 export type StageState = "proven" | "missing" | "gaps";
 
-/** One column of the stepper: its label, its state and the state's own words. */
+/** One segment of the progress bar: its label, its state and the state's words. */
 export interface StageView {
   /** The stage id the payload uses: `written` / `gate` / `waves` / `converge`. */
   id: string;
@@ -43,6 +48,20 @@ export interface StageView {
   text: string;
   /** The full text for a clamped line; empty when nothing was clamped. */
   title: string;
+  /** "gate: not recorded" - the segment's tooltip and, for one of them, the card's line. */
+  caption: string;
+}
+
+/**
+ * The stage a spec is standing on: the first one that has not passed, in words.
+ *
+ * `state` is the stage's own state, or `done` when nothing is left in front of
+ * the spec. The bar already shows the same fact as fill; this is the sentence
+ * the fill cannot say ("gate: CHANGES REQUESTED").
+ */
+export interface StandingView {
+  state: StageState | "done";
+  text: string;
 }
 
 /** One card of the board, every value already a string. */
@@ -52,10 +71,15 @@ export interface CardView {
   spec: string;
   repo: string;
   mode: string;
-  /** `done / total`, each through `exactNum`. */
+  /** `done / total`, each through `exactNum` - the count beside the bar. */
   progress: string;
   wave: string;
+  /** The bar's four segments, in stage order. */
   stages: StageView[];
+  /** The sentence under the bar: the stage the spec is standing on. */
+  standing: StandingView;
+  /** The bar as one sentence, for a screen reader. */
+  barLabel: string;
   /** The live run's sentence, or `null` when nothing is running. */
   worker: string | null;
   /** "n more running", or `""` when this is the only run. */
@@ -74,6 +98,26 @@ export interface CardView {
   title: string;
 }
 
+/**
+ * One project's run of cards.
+ *
+ * The board reports across repositories, so it is read one project at a time
+ * (owner order, 01.12.2026): a group heading names the project and the cards
+ * under it are that project's alone - never one flat run of specs from six
+ * repositories.
+ */
+export interface CardGroup {
+  /** The project as the block spelled it; the dash when it named none. */
+  repo: string;
+  /** The value the table filters `repo` by. */
+  repoKey: string;
+  /** How many specs of this project are on the board, through the formatter. */
+  count: string;
+  /** What that figure counts, for the heading's tooltip. */
+  title: string;
+  cards: CardView[];
+}
+
 /** One row of `closedLast24h`, already assembled. */
 export interface ClosedView {
   key: string;
@@ -84,9 +128,11 @@ export interface ClosedView {
   converged: boolean;
 }
 
-/** The whole board: cards, their count, and the day's closures. */
+/** The whole board: cards, their projects, and the day's closures. */
 export interface BoardView {
   cards: CardView[];
+  /** The same cards, one run per repository, in the order the block sorted them. */
+  groups: CardGroup[];
   /** "N in flight", N through the formatter. */
   count: string;
   /** The number of closed rows, through the formatter (a zero is a count). */
@@ -174,16 +220,39 @@ function stagesOf(raw: unknown, verdicts: Record<string, unknown>): StageView[] 
     const entry = given.get(id);
     const state = stateOf(entry?.["state"]);
     const text = stageText(id, state, entry, verdicts);
+    const name = t(label);
     return {
       id,
-      label: t(label),
+      label: name,
       state,
       text,
       /* Only the state's own words are clamped by the stylesheet; the label and
          "passed" need no tooltip. */
       title: state === "gaps" ? text : "",
+      /* The segment's tooltip and the card's line share one spelling, so the bar
+         and the sentence under it cannot drift apart. */
+      caption: t("sif.stage.standing", { stage: name, text }),
     };
   });
+}
+
+/**
+ * The stage the spec is standing on: the first one without evidence, or the
+ * sentence that says there is nothing left in front of it.
+ *
+ * This is the line the bar cannot draw: fill says "how much", the words say
+ * *where* and *why* it stopped ("gate: CHANGES REQUESTED").
+ */
+function standingOf(stages: StageView[]): StandingView {
+  const stalled = stages.find((stage) => stage.state !== "proven");
+  return stalled === undefined
+    ? { state: "done", text: t("sif.stage.allPassed") }
+    : { state: stalled.state, text: stalled.caption };
+}
+
+/** The bar as one sentence - all four stages with their words, for a reader who cannot see it. */
+function barLabelOf(stages: StageView[]): string {
+  return t("sif.bar.summary", { stages: stages.map((stage) => stage.caption).join(" \u00b7 ") });
 }
 
 /** "wave N", or the sentence that says the graph could not place it. */
@@ -238,6 +307,7 @@ export function cardOf(value: unknown): CardView | null {
   const verdicts = record(card["verdicts"]) ?? {};
   const worker = record(card["worker"]);
   const idle = record(card["idle"]) ?? {};
+  const stages = stagesOf(card["stages"], verdicts);
   const specText = spec === "" ? DASH : spec;
   return {
     key: `${repo}/${spec}`,
@@ -246,7 +316,9 @@ export function cardOf(value: unknown): CardView | null {
     mode: text(card["mode"]) || DASH,
     progress: `${numberText(card["done"])} / ${numberText(card["total"])}`,
     wave: waveOf(card["wave"]),
-    stages: stagesOf(card["stages"], verdicts),
+    stages,
+    standing: standingOf(stages),
+    barLabel: barLabelOf(stages),
     worker: worker === null ? null : workerLine(worker),
     others: worker === null ? "" : othersLine(worker),
     idle: worker === null ? idleLine(idle) : "",
@@ -291,12 +363,47 @@ export function closedRowsOf(payload: unknown): ClosedView[] {
   return rows.map(closedOf).filter((row): row is ClosedView => row !== null);
 }
 
+/**
+ * The board's cards, one run per project.
+ *
+ * The order is the block's own: a project takes the place of its first card and
+ * its remaining cards join it there, so grouping never reorders the board the
+ * producer already sorted. Each group carries its own formatted count, which is
+ * what the heading prints - the number is the project's, never the board's.
+ */
+export function groupsOf(cards: CardView[]): CardGroup[] {
+  const order: string[] = [];
+  const byRepo = new Map<string, CardView[]>();
+  for (const card of cards) {
+    const bucket = byRepo.get(card.repoKey);
+    if (bucket === undefined) {
+      byRepo.set(card.repoKey, [card]);
+      order.push(card.repoKey);
+      continue;
+    }
+    bucket.push(card);
+  }
+  return order.map((repoKey) => {
+    const bucket = byRepo.get(repoKey) ?? [];
+    const repo = bucket[0]?.repo ?? DASH;
+    const count = exactNum(bucket.length);
+    return {
+      repo,
+      repoKey,
+      count,
+      title: t("sif.group.title", { repo, n: count }),
+      cards: bucket,
+    };
+  });
+}
+
 /** The board: the block's payload in, every string the section prints out. */
 export function boardOf(payload: unknown): BoardView {
   const cards = cardsOf(payload);
   const closed = closedRowsOf(payload);
   return {
     cards,
+    groups: groupsOf(cards),
     count: t("sif.count", { n: numberText(cards.length) }),
     closedCount: numberText(closed.length),
     closed,

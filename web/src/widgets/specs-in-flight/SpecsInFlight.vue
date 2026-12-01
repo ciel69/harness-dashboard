@@ -1,23 +1,35 @@
 <!--
-  «Спеки в работе» - the board above the ledger: what is being built right now,
-  on which stage, by whom, and what has stopped moving.
+  «Спеки в работе» - the board of what is being built right now: which project,
+  which spec, how far along, by whom, and what has stopped moving.
 
   Composition (the ranking this file lays out, in the order it was decided):
 
-    1. the spec's name, because "which spec" is the question the reader came with;
-    2. the four-stage stepper, because "how far" is the second question, and a
-       stage without evidence says so in words (`sif-block` D-2) instead of
-       showing an empty tick that reads as "in progress";
-    3. the live run and the stuck line - two separate answers (`worker` and
+    1. the project, as a pinned heading, because the board reports across
+       repositories and a flat run of six projects is not a board (owner order,
+       01.12.2026);
+    2. the spec's name, because "which spec" is the question the reader came
+       with;
+    3. the segmented progress bar with its counts beside it, because "how far"
+       is the second question and a row of labels with ticks does not answer it:
+       four segments, filled to the stage reached, then the point count and the
+       wave as figures, then one sentence naming the stage the spec stands on
+       (`gate: CHANGES REQUESTED`) - the words the fill cannot say;
+    4. the live run and the stuck line - two separate answers (`worker` and
        `stuck`), never derived from one another;
-    4. the day's closures, one line per spec, below everything: history, not work.
+    5. the day's closures, one line per spec, below everything: history, not work.
+
+  The board is **bounded**: it scrolls inside its own box with the project
+  headings pinned to its top, so eighty specs on a busy machine never grow the
+  page under the ledger (owner order, 01.12.2026). The page itself scrolls the
+  document; this is the one collection longer than a screen.
 
   Everything numeric is printed through `exactNum` (owner order, 30.11.2026): the
   grouping and the dash for a missing value are the project's, not this widget's.
 
-  Motion: none of its own. The card is data the reader is scanning while a
-  minute clock re-renders it, and a board that re-enters on every poll would move
-  under the eye (`design.md`, «Данные не анимируются»). The only transitions are
+  Motion: none of its own. The card is data the reader is scanning while a minute
+  clock re-renders it, and a board that re-enters on every poll would move under
+  the eye (`design.md`, «Данные не анимируются»); the bar is a state, not a
+  transition, so its fill is painted, never animated. The only transitions are
   the hover wash on a card and the button's own focus ring - colour and shadow,
   gated behind `hover: hover` so a tap on a phone does not leave a state stuck on.
 -->
@@ -32,10 +44,10 @@
       <h3 class="sif__title">{{ t("sif.title") }}</h3>
       <div class="sif__head-right">
         <span class="sif__count" data-sif-count>{{ board.count }}</span>
-        <!-- A real board of a busy machine carries eighty specs: the ledger below
-             is still the page's own reason to exist, so the plates fold away in
-             one click. The count stays in the head, which is what a folded board
-             still answers ("how much is going on"). -->
+        <!-- A real board of a busy machine carries eighty specs: the ledger is
+             one tab away, and the plates fold in one click. The count stays in
+             the head, which is what a folded board still answers ("how much is
+             going on"). -->
         <button
           v-if="!board.empty"
           type="button"
@@ -50,76 +62,97 @@
     </header>
 
     <div id="specs-in-flight-body">
-      <!-- No work in flight: one sentence where the cards would be, not an empty
-           plate - a frame with nothing in it reads as "loading". -->
+      <!-- No work in flight: one sentence where the plates would be, not an
+           empty frame - a frame with nothing in it reads as "loading". -->
       <p v-if="board.empty" class="sif__empty" data-sif-empty>{{ t("sif.empty") }}</p>
 
       <template v-else-if="open">
-        <ul class="sif__grid">
-          <li v-for="card in board.cards" :key="card.key" class="sif__cell">
-            <!-- The whole plate is the filter target; the button below is the
-                 same action for a keyboard, so the pointer convenience never
-                 becomes the only way to reach it. -->
-            <article class="sif-card" :data-spec="card.specKey" @click="pick(card)">
-              <header class="sif-card__head">
-                <h4 class="sif-card__spec">{{ card.spec }}</h4>
-                <span class="sif-card__repo">{{ card.repo }}</span>
-                <!-- `mode` is whatever the spec's `Mode:` line says, and on a
-                     real board that is sometimes a paragraph. It is a tag here,
-                     so it is clamped to its line and the tooltip keeps the whole
-                     sentence - the card must not grow five lines for it. -->
-                <span class="sif-card__mode" :title="card.mode">{{ card.mode }}</span>
-              </header>
+        <!-- The bounded surface: the headings pin to this box's top edge, so a
+             reader fourteen cards down still knows which project they are in. -->
+        <div class="sif-board" data-sif-board>
+          <section
+            v-for="group in board.groups"
+            :key="group.repoKey"
+            class="sif-group"
+            :data-project="group.repoKey"
+          >
+            <h4 class="sif-group__head">
+              <span class="sif-group__repo">{{ group.repo }}</span>
+              <span class="sif-group__count num" :title="group.title">{{ group.count }}</span>
+            </h4>
 
-              <p class="sif-card__facts">
-                <span class="sif-card__progress num">{{ card.progress }}</span>
-                <span class="sif-card__unit">{{ t("sif.steps") }}</span>
-                <span class="sif-card__wave">{{ card.wave }}</span>
-              </p>
+            <ul class="sif__grid">
+              <li v-for="card in group.cards" :key="card.key" class="sif__cell">
+                <!-- The whole plate is the filter target; the button below is
+                     the same action for a keyboard, so the pointer convenience
+                     never becomes the only way to reach it. -->
+                <article class="sif-card" :data-spec="card.specKey" @click="pick(card)">
+                  <header class="sif-card__head">
+                    <h5 class="sif-card__spec">{{ card.spec }}</h5>
+                    <!-- `mode` is whatever the spec's `Mode:` line says, and on
+                         a real board that is sometimes a paragraph. It is a tag
+                         here, so it is clamped to its line and the tooltip keeps
+                         the whole sentence - the card must not grow five lines
+                         for it. -->
+                    <span class="sif-card__mode" :title="card.mode">{{ card.mode }}</span>
+                  </header>
 
-              <ol class="sif-steps">
-                <li
-                  v-for="stage in card.stages"
-                  :key="stage.id"
-                  class="sif-steps__item"
-                  :data-state="stage.state"
-                >
-                  <span class="sif-steps__mark" aria-hidden="true" />
-                  <span class="sif-steps__label">{{ stage.label }}</span>
-                  <span class="sif-steps__text" :title="stage.title || undefined">{{
-                    stage.text
-                  }}</span>
-                </li>
-              </ol>
+                  <!-- The bar and its figures are one line: the fill says how
+                       far, the numbers beside it say of what. -->
+                  <div class="sif-progress">
+                    <div class="sif-bar" role="img" :aria-label="card.barLabel">
+                      <span
+                        v-for="stage in card.stages"
+                        :key="stage.id"
+                        class="sif-bar__seg"
+                        :data-state="stage.state"
+                        :title="stage.caption"
+                      />
+                    </div>
+                    <p class="sif-progress__facts">
+                      <span class="sif-progress__unit">{{ t("sif.steps") }}</span>
+                      <span class="sif-progress__count num">{{ card.progress }}</span>
+                      <span class="sif-progress__wave">{{ card.wave }}</span>
+                    </p>
+                  </div>
 
-              <div class="sif-card__now">
-                <p v-if="card.worker" class="sif-now sif-now--live" data-sif-worker>
-                  <span class="sif-now__dot" aria-hidden="true" />
-                  <span class="sif-now__text">{{ card.worker }}</span>
-                  <span v-if="card.others" class="sif-now__extra">{{ card.others }}</span>
-                </p>
-                <p v-else class="sif-now sif-now--idle" data-sif-idle>
-                  <span class="sif-now__dot" aria-hidden="true" />
-                  <span class="sif-now__text">{{ card.idle }}</span>
-                  <span v-if="card.idleTag" class="chip">{{ card.idleTag }}</span>
-                </p>
-                <p v-if="card.stuck" class="sif-now sif-now--stuck" data-sif-stuck>
-                  <span class="sif-now__dot" aria-hidden="true" />
-                  <span class="sif-now__text">{{ card.stuck }}</span>
-                </p>
-              </div>
+                  <!-- The stage the spec stands on, in words: the one fact the
+                       fill cannot carry. Colour repeats the word, never
+                       replaces it. -->
+                  <p class="sif-card__standing" :data-state="card.standing.state">
+                    {{ card.standing.text }}
+                  </p>
 
-              <button
-                type="button"
-                class="btn sif-card__open"
-                :title="card.title"
-                @click.stop="pick(card)"
-              >
-                {{ t("sif.card.open") }}
-              </button>
-            </article>
-          </li>
-        </ul>
+                  <div class="sif-card__now">
+                    <p v-if="card.worker" class="sif-now sif-now--live" data-sif-worker>
+                      <span class="sif-now__dot" aria-hidden="true" />
+                      <span class="sif-now__text">{{ card.worker }}</span>
+                      <span v-if="card.others" class="sif-now__extra">{{ card.others }}</span>
+                    </p>
+                    <p v-else class="sif-now sif-now--idle" data-sif-idle>
+                      <span class="sif-now__dot" aria-hidden="true" />
+                      <span class="sif-now__text">{{ card.idle }}</span>
+                      <span v-if="card.idleTag" class="chip">{{ card.idleTag }}</span>
+                    </p>
+                    <p v-if="card.stuck" class="sif-now sif-now--stuck" data-sif-stuck>
+                      <span class="sif-now__dot" aria-hidden="true" />
+                      <span class="sif-now__text">{{ card.stuck }}</span>
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="btn sif-card__open"
+                    :title="card.title"
+                    @click.stop="pick(card)"
+                  >
+                    {{ t("sif.card.open") }}
+                  </button>
+                </article>
+              </li>
+            </ul>
+          </section>
+        </div>
 
         <!-- History, not work: a count and one line per spec, so "closed and
              converged" can be told from "closed without a converge pass". -->
@@ -251,6 +284,58 @@ function pick(card: CardView): void {
   line-height: var(--type-small-line);
 }
 
+/* ---------- the bounded board ---------- */
+
+/* The board is one bounded surface, not a wall: just over half a viewport - the
+   height that leaves the day's closures under it on a 1440 x 900 window - so the
+   ledger stays where the reader left it, however many specs a busy machine
+   carries. `overscroll-behavior: contain` keeps a phone's flick from jumping a
+   screen the moment the list ends. */
+.sif-board {
+  position: relative;
+  max-height: min(56vh, 560px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.sif-group + .sif-group {
+  margin-top: var(--space-3);
+}
+
+/* The project heading is the board's header: pinned to the top of the box, so
+   the answer to "which project is this card from" never scrolls away. Its fill
+   is the panel's own, because cards pass underneath it; the padding is inside
+   the box so the hairline travels with the fill rather than leaving a gap. */
+.sif-group__head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-1) 0 var(--space-2);
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel);
+  color: var(--text);
+  font-size: var(--type-micro-size);
+  font-weight: 600;
+  line-height: var(--type-micro-line);
+  letter-spacing: 0.02em;
+}
+
+.sif-group__repo {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sif-group__count {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-weight: 400;
+}
+
 /* Three plates on a desktop, two on a laptop, one on a phone - the widths are
    the plates', not the grid's, so a 1240 px panel never leaves a 90 px gap. */
 .sif__grid {
@@ -310,16 +395,6 @@ function pick(card: CardView): void {
   overflow-wrap: anywhere;
 }
 
-.sif-card__repo {
-  min-width: 0;
-  color: var(--dim);
-  font-size: var(--type-micro-size);
-  line-height: var(--type-micro-line);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* The mode sits at the far end of the head: it qualifies the spec, it does not
    compete with the name. Plain words, not a chip - a chip's dot is a status
    signal, and a mode is not one. One line, ellipsised: the field is free text on
@@ -336,105 +411,94 @@ function pick(card: CardView): void {
   white-space: nowrap;
 }
 
-.sif-card__facts {
+/* ---------- progress: a segmented bar, not a row of ticks ---------- */
+
+/* The bar takes the room it can and the figures keep their own: on a 300 px
+   plate the four segments still read as four, and the counts stay unbroken. */
+.sif-progress {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--type-small-size);
-  line-height: var(--type-small-line);
-}
-
-.sif-card__progress {
-  color: var(--ink);
-}
-
-.sif-card__unit {
-  color: var(--dim);
-  font-size: var(--type-micro-size);
-}
-
-.sif-card__wave {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: var(--type-micro-size);
-  white-space: nowrap;
-}
-
-/* The stepper: four columns, each a dot over its name over its state. The dot
-   carries the state and the words repeat it, so the state is never colour alone. */
-.sif-steps {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: center;
   gap: var(--space-2);
-  margin: 0;
-  padding: var(--space-2) 0 0;
-  border-top: 1px solid var(--line-soft);
-  list-style: none;
-}
-
-.sif-steps__item {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
   min-width: 0;
 }
 
-.sif-steps__mark {
-  width: 6px;
+/* Four equal segments with a hair of air between them: filled up to the stage
+   the spec reached, hollow after it. The states are the status ramp's, and the
+   sentence under the bar repeats them in words, so the fill is never the only
+   signal. */
+.sif-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 64px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--dim);
 }
 
-/* Passed: a filled dot in the "done" green. */
-.sif-steps__item[data-state="proven"] .sif-steps__mark {
+.sif-bar__seg {
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+
+/* Passed: the "done" green, the same one the stage words use. */
+.sif-bar__seg[data-state="proven"] {
   background: var(--pos);
 }
 
 /* A record that does not approve: caution, the same tone the chips use. */
-.sif-steps__item[data-state="gaps"] .sif-steps__mark {
+.sif-bar__seg[data-state="gaps"] {
   background: var(--caution);
 }
 
-/* No evidence: a hollow ring, not a status colour - "nothing recorded" is not a
-   result, and it has to be visible next to a filled dot to read as its absence. */
-.sif-steps__item[data-state="missing"] .sif-steps__mark {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--muted);
-}
-
-.sif-steps__label {
-  color: var(--text);
+.sif-progress__facts {
+  display: flex;
+  align-items: baseline;
+  flex: 0 0 auto;
+  gap: var(--space-1);
+  margin: 0;
+  color: var(--dim);
   font-size: var(--type-micro-size);
   line-height: var(--type-micro-line);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
-.sif-steps__item[data-state="missing"] .sif-steps__label {
+/* The number is the fact; its unit and the wave are the labels around it. */
+.sif-progress__count {
+  color: var(--text);
+}
+
+.sif-progress__wave {
+  padding-left: var(--space-1);
+  border-left: 1px solid var(--line-soft);
   color: var(--dim);
 }
 
-.sif-steps__text {
+/* The stage the spec stands on. Muted is the resting tone; a stage without
+   evidence is dimmer still, a gate that does not approve is caution, and a spec
+   with nothing in front of it is the one green sentence on the plate. */
+.sif-card__standing {
+  margin: 0;
   color: var(--muted);
   font-size: var(--type-micro-size);
   line-height: var(--type-micro-line);
   overflow-wrap: anywhere;
 }
 
-.sif-steps__item[data-state="proven"] .sif-steps__text {
+.sif-card__standing[data-state="missing"] {
   color: var(--dim);
 }
 
-.sif-steps__item[data-state="gaps"] .sif-steps__text {
+.sif-card__standing[data-state="gaps"] {
   color: var(--caution);
 }
 
+.sif-card__standing[data-state="done"] {
+  color: var(--pos);
+}
+
 /* The two "now" answers. One line each, aligned on their dot; a long model name
-   wraps inside the plate instead of widening it. They sit where the stepper
-   ends, so a card with no run does not open a hole above its button. */
+   wraps inside the plate instead of widening it. They sit where the progress
+   line ends, so a card with no run does not open a hole above its button. */
 .sif-card__now {
   display: flex;
   flex-direction: column;
@@ -561,32 +625,21 @@ function pick(card: CardView): void {
   line-height: var(--type-micro-line);
 }
 
-/* A phone: the stepper turns into four stacked lines (a 70 px column cannot hold
-   "not recorded"), the plate keeps its padding, and the mode chip stops pushing
-   the name off the first line. */
+/* A phone: one plate per line, and the figures beside the bar may take the line
+   under it - a 300 px plate holds the bar and the counts together, a 350 px
+   screen with the page's padding does not always. */
 @media (max-width: 639px) {
   .sif__grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .sif-steps {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-1);
+  .sif-progress {
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
   }
 
-  .sif-steps__item {
-    flex-direction: row;
-    align-items: baseline;
-    gap: var(--space-2);
-  }
-
-  .sif-steps__mark {
-    flex: 0 0 auto;
-    align-self: center;
-  }
-
-  .sif-steps__label {
-    flex: 0 0 auto;
+  .sif-bar {
+    flex: 1 1 100%;
   }
 
   .sif-card__mode {

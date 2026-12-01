@@ -92,6 +92,41 @@ function seedSpecs(payload: unknown): void {
   });
 }
 
+/** A ledger with two repositories and two specs: the filter has room to act. */
+function twoReposLedger(): Record<string, unknown>[] {
+  const source = golden["ledger"] as Record<string, unknown>[];
+  const [first, second, third, fourth, fifth, sixth] = source;
+  return [
+    { ...first, repo: "demo-showcase", spec: ".opencode/specs/demo-green/tasks.md" },
+    { ...second, repo: "demo-showcase", spec: ".opencode/specs/demo-green/tasks.md" },
+    { ...third, repo: "demo-showcase", spec: ".opencode/specs/demo-green/tasks.md" },
+    { ...fourth, repo: "demo-showcase", spec: ".opencode/specs/sif-cards/tasks.md" },
+    { ...fifth, repo: "harness-dashboard", spec: ".opencode/specs/sif-cards/tasks.md" },
+    { ...sixth, repo: "harness-dashboard", spec: ".opencode/specs/sif-cards/tasks.md" },
+  ];
+}
+
+/** One card in the block's own shape, for the spec the click selects. */
+const CARD = {
+  repo: "harness-dashboard",
+  spec: "sif-cards",
+  mode: "stabilize",
+  done: 0,
+  total: 1,
+  wave: { id: 0, numbers: ["1"] },
+  stages: [
+    { id: "written", state: "proven", gaps: null },
+    { id: "gate", state: "missing", gaps: null },
+    { id: "waves", state: "proven", gaps: null },
+    { id: "converge", state: "missing", gaps: null },
+  ],
+  verdicts: { gate: null, converge: null },
+  worker: null,
+  stuck: null,
+  idle: { minutes: 41, idle: true },
+  lastEventAt: "2026-11-30T09:12:00Z",
+};
+
 /** Freezes a board all the way down, the way a guarded transport could. */
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === "object") {
@@ -190,41 +225,6 @@ describe("the route declaration", () => {
 });
 
 describe("the specs board above the ledger", () => {
-  /** A ledger with two repositories and two specs: the filter has room to act. */
-  function twoReposLedger(): Record<string, unknown>[] {
-    const source = golden["ledger"] as Record<string, unknown>[];
-    const [first, second, third, fourth, fifth, sixth] = source;
-    return [
-      { ...first, repo: "demo-showcase", spec: ".opencode/specs/demo-green/tasks.md" },
-      { ...second, repo: "demo-showcase", spec: ".opencode/specs/demo-green/tasks.md" },
-      { ...third, repo: "demo-showcase", spec: ".opencode/specs/demo-green/tasks.md" },
-      { ...fourth, repo: "demo-showcase", spec: ".opencode/specs/sif-cards/tasks.md" },
-      { ...fifth, repo: "harness-dashboard", spec: ".opencode/specs/sif-cards/tasks.md" },
-      { ...sixth, repo: "harness-dashboard", spec: ".opencode/specs/sif-cards/tasks.md" },
-    ];
-  }
-
-  /** One card in the block's own shape, for the spec the click selects. */
-  const CARD = {
-    repo: "harness-dashboard",
-    spec: "sif-cards",
-    mode: "stabilize",
-    done: 0,
-    total: 1,
-    wave: { id: 0, numbers: ["1"] },
-    stages: [
-      { id: "written", state: "proven", gaps: null },
-      { id: "gate", state: "missing", gaps: null },
-      { id: "waves", state: "proven", gaps: null },
-      { id: "converge", state: "missing", gaps: null },
-    ],
-    verdicts: { gate: null, converge: null },
-    worker: null,
-    stuck: null,
-    idle: { minutes: 41, idle: true },
-    lastEventAt: "2026-11-30T09:12:00Z",
-  };
-
   it("stands above the table without moving it", async () => {
     noGrafana();
     const { wrapper } = await mountPage("/tasks", twoReposLedger());
@@ -296,6 +296,123 @@ describe("the specs board above the ledger", () => {
     await wrapper.find(".sif__toggle").trigger("click");
     await nextTick();
     expect(wrapper.findAll(".sif-card")).toHaveLength(1);
+  });
+
+  it("reads the board one project at a time, under a heading that names it", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+    seedSpecs({
+      cards: [
+        CARD,
+        { ...CARD, repo: "demo-showcase", spec: "demo-green" },
+        { ...CARD, spec: "sif-block" },
+      ],
+      closedLast24h: [],
+    });
+    await nextTick();
+
+    // Two repositories, two headings, never one flat run of three plates.
+    const groups = wrapper.findAll("[data-sif-board] > [data-project]");
+    expect(groups).toHaveLength(2);
+    expect(groups[0].attributes("data-project")).toBe("harness-dashboard");
+    expect(groups[0].find(".sif-group__repo").text()).toBe("harness-dashboard");
+    expect(groups[0].findAll(".sif-card")).toHaveLength(2);
+    expect(groups[1].attributes("data-project")).toBe("demo-showcase");
+    expect(groups[1].findAll(".sif-card")).toHaveLength(1);
+    // The heading carries the project's own count, formatted.
+    expect(groups[0].find(".sif-group__count").text()).toBe("2");
+  });
+
+  it("draws progress as a bar with its counts beside it, not as a row of ticks", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+    seedSpecs({ cards: [CARD], closedLast24h: [] });
+    await nextTick();
+
+    // Four segments, one per stage, each carrying its state - the fill says how
+    // far; the sentence under it says where the spec stopped and why.
+    const bar = wrapper.find('[data-widget="specs-in-flight"] .sif-bar');
+    expect(bar.attributes("role")).toBe("img");
+    expect(bar.attributes("aria-label")).toContain("gate: not recorded");
+    expect(bar.findAll(".sif-bar__seg").map((seg) => seg.attributes("data-state"))).toEqual([
+      "proven",
+      "missing",
+      "proven",
+      "missing",
+    ]);
+    // The counts are the block's own figures, printed beside the bar.
+    expect(wrapper.find(".sif-progress__count").text()).toBe("0 / 1");
+    expect(wrapper.find(".sif-card__standing").text()).toBe("gate: not recorded");
+    // The rejected pattern is gone: no stage labels in a row of ticks.
+    expect(wrapper.find(".sif-steps").exists()).toBe(false);
+  });
+});
+
+describe("the page's two surfaces", () => {
+  it("opens on the board, with the ledger one tab away", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+
+    const tabs = wrapper.findAll('[role="tab"]');
+    expect(tabs.map((tab) => tab.text())).toEqual(["In flight", "Journal"]);
+    expect(tabs[0].attributes("aria-selected")).toBe("true");
+    expect(tabs[1].attributes("aria-selected")).toBe("false");
+    // Both panels are in the document (the project's tab pattern keeps them
+    // mounted), and only the selected one is on screen.
+    expect(wrapper.find('[role="tabpanel"]#tasks-panel-board').attributes("hidden")).toBeUndefined();
+    expect(wrapper.find('[role="tabpanel"]#tasks-panel-ledger').attributes("hidden")).toBeDefined();
+
+    await tabs[1].trigger("click");
+    await nextTick();
+    expect(wrapper.find("#tasks-panel-ledger").attributes("hidden")).toBeUndefined();
+    expect(wrapper.find("#tasks-panel-board").attributes("hidden")).toBeDefined();
+  });
+
+  it("switches to the ledger when a card asks for its spec", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage("/tasks", twoReposLedger());
+    seedSpecs({ cards: [CARD], closedLast24h: [] });
+    await nextTick();
+    await openFilters(wrapper);
+
+    expect(wrapper.find("#tasks-panel-ledger").attributes("hidden")).toBeDefined();
+    await wrapper.find('[data-widget="specs-in-flight"] .sif-card').trigger("click");
+    await flushPromises();
+    await nextTick();
+
+    // The click filters the ledger, so the screen has to be the ledger: a filter
+    // nobody can see is not an action.
+    expect(wrapper.find("#tasks-panel-ledger").attributes("hidden")).toBeUndefined();
+    expect(wrapper.findAll('[role="tab"]')[1].attributes("aria-selected")).toBe("true");
+    expect((wrapper.find("#f-spec").element as HTMLSelectElement).value).toBe("sif-cards");
+  });
+
+  it("opens the ledger on a deep link, because the address names a row", async () => {
+    noGrafana();
+    const { wrapper } = await mountPage(`/tasks/${encodeURIComponent("demo-showcase/1.2")}`);
+
+    // The panel's row lives in the ledger; a key in the address always means it.
+    expect(wrapper.findAll('[role="tab"]')[1].attributes("aria-selected")).toBe("true");
+    expect(wrapper.find(".task-panel h2").text()).toContain("1.2");
+  });
+
+  it("drops the selection when the board is opened", async () => {
+    noGrafana();
+    const { wrapper, router } = await mountPage();
+
+    await wrapper.findAll("tbody tr")[0].trigger("click");
+    await flushPromises();
+    await nextTick();
+    expect(router.currentRoute.value.params).toMatchObject({ key: "demo-showcase/2.3" });
+
+    await wrapper.findAll('[role="tab"]')[0].trigger("click");
+    await flushPromises();
+    await nextTick();
+
+    // The board has no selected row: the panel closes and the address follows,
+    // instead of a panel floating over a surface whose rows are not on screen.
+    expect(wrapper.find(".task-panel").exists()).toBe(false);
+    expect(router.currentRoute.value.params).not.toHaveProperty("key");
   });
 });
 
@@ -702,7 +819,8 @@ describe("the sticky band", () => {
 
   it("pins exactly two layers, each with its own opaque fill", () => {
     // The header and the filters stick; the table's own head is the third
-    // layer and keeps the offset derived from the band's height.
+    // layer and keeps the offset derived from the band's height. The tab strip
+    // is the head's second row, so it is pinned with the head, not beside it.
     expect((STYLE.match(/position:\s*sticky/g) ?? []).length).toBe(2);
     expect(STYLE).toMatch(/\.panel-head\s*\{[^}]*position:\s*sticky[^}]*top:\s*var\(--tasks-band-top\)/s);
     expect(STYLE).toMatch(
@@ -716,11 +834,17 @@ describe("the sticky band", () => {
     expect(STYLE).not.toMatch(/background:\s*rgba\(/);
     expect(STYLE).not.toMatch(/background:\s*color-mix\(/);
     expect(STYLE).not.toMatch(/background:\s*transparent/);
+    // The tab cells sit on the head's fill: no fill at rest, a raised one when
+    // open, a recessed wash under the pointer - and never a colour of their own.
+    expect(STYLE).toMatch(/\.tasks-tabs__tab\s*\{[^}]*background:\s*none/s);
+    expect(STYLE).toMatch(/\.tasks-tabs__tab\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--raised\)/s);
   });
 
   it("lives on one ladder of numbers, on the page root", () => {
     expect(STYLE).toMatch(/--tasks-band-top:\s*64px/);
-    expect(STYLE).toMatch(/--tasks-band-header-h:\s*56px/);
+    // The head is two rows now: 8 px of air, a 32 px title row and a 33 px tab
+    // strip (32 px cells on the strip's 1 px rule).
+    expect(STYLE).toMatch(/--tasks-band-header-h:\s*73px/);
     expect(STYLE).toMatch(/--tasks-band-filters-h:\s*44px/);
     expect(STYLE).toMatch(
       /--tasks-band-h:\s*calc\(var\(--tasks-band-header-h\) \+ var\(--tasks-band-filters-h\)\)/,

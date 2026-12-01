@@ -4,6 +4,9 @@
 // the same payload shape `sif-block` publishes (`design.md`, «Форма блока»):
 //
 //   * four stages, three states - and `missing` is words, not a gap or a tick;
+//   * the bar's four segments and the sentence naming the stage the spec stands
+//     on (owner order 01.12.2026: a bar, not a row of ticks);
+//   * the board grouped by project, in the order the block sorted it;
 //   * `gaps` prints the gate's own verdict, and the converge stage prints the
 //     count it was given ("converge found 3");
 //   * the worker line, its `others` counter, and the idle line it falls back to;
@@ -248,12 +251,83 @@ describe("the closed rows and the empty board", () => {
   });
 });
 
+describe("the bar: four stages filled to the one reached, counts beside it", () => {
+  it("names the stage the spec is standing on, and its own words", () => {
+    const view = cardOf(card())!;
+
+    // The first stage without evidence is the answer to "how far along"; the
+    // words are the stage's own, not a second vocabulary this widget invented.
+    expect(view.standing.state).toBe("missing");
+    expect(view.standing.text).toBe("gate: not recorded");
+
+    const stalled = cardOf(
+      card({ stages: stages(["proven", "gaps", "proven", "missing"]), verdicts: { gate: "CHANGES REQUESTED", converge: null } }),
+    )!;
+    expect(stalled.standing.state).toBe("gaps");
+    expect(stalled.standing.text).toBe("gate: CHANGES REQUESTED");
+
+    // Nothing left in front of the spec is a sentence of its own, not an empty
+    // string: the plate still says where the spec stands.
+    const done = cardOf(
+      card({ stages: stages(["proven", "proven", "proven", "proven"]) }),
+    )!;
+    expect(done.standing.state).toBe("done");
+    expect(done.standing.text).toBe("all stages passed");
+  });
+
+  it("gives the bar one sentence with every stage in it, for a reader who cannot see it", () => {
+    const view = cardOf(card())!;
+
+    // One focusable graphic, four segments: its label carries all four stages,
+    // so the fill is never the only signal.
+    expect(view.barLabel).toBe(
+      "stages: spec written: passed \u00b7 gate: not recorded \u00b7 waves: passed \u00b7 converge: not recorded",
+    );
+    // The counts beside it are the block's own figures, through the formatter.
+    expect(view.progress).toBe(`${exactNum(0)} / ${exactNum(1)}`);
+  });
+});
+
+describe("the board is read one project at a time", () => {
+  it("groups the cards by repository, keeping the order the block sorted them in", () => {
+    const board = boardOf({
+      cards: [
+        card({ repo: "harness-dashboard", spec: "sif-cards" }),
+        card({ repo: "demo-showcase", spec: "demo-green" }),
+        card({ repo: "harness-dashboard", spec: "sif-block" }),
+      ],
+      closedLast24h: [],
+    });
+
+    // One run per project, never one flat list across repositories.
+    expect(board.groups.map((group) => group.repoKey)).toEqual([
+      "harness-dashboard",
+      "demo-showcase",
+    ]);
+    // A project keeps the place of its first card; its later cards join it there.
+    expect(board.groups[0].cards.map((item) => item.spec)).toEqual(["sif-cards", "sif-block"]);
+    expect(board.groups[1].cards.map((item) => item.spec)).toEqual(["demo-green"]);
+    // The heading's figure is the project's, through the formatter.
+    expect(board.groups[0].count).toBe(exactNum(2));
+    expect(board.groups[1].count).toBe(exactNum(1));
+    expect(board.groups[0].title).toBe(`harness-dashboard: ${exactNum(2)} specs in flight`);
+    // The flat list is still the block's order - grouping never reorders it.
+    expect(board.cards).toHaveLength(3);
+  });
+
+  it("draws no group at all for an empty board", () => {
+    expect(boardOf({ cards: [], closedLast24h: [] }).groups).toEqual([]);
+    expect(boardOf(undefined).groups).toEqual([]);
+  });
+});
+
 describe("the catalogue the widget prints", () => {
   it("says the same sentences in Russian", () => {
     setLanguage("ru");
     const view = cardOf(card())!;
 
     expect(view.stages[1].text).toBe("не зафиксировано");
+    expect(view.standing.text).toBe("гейт: не зафиксировано");
     expect(view.wave).toBe("волна 0");
     expect(view.idle).toBe("последнее событие 41 мин назад");
     expect(view.idleTag).toBe("простаивает");
