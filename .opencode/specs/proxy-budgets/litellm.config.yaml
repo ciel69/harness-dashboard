@@ -38,13 +38,13 @@
 #
 # Keys. `api_key` of a model entry is the PROVIDER key, not the lane key (design.md, "Ключи"):
 #   pv-deep / pv-flash -> PlusVibe  (secrets/plusvibe.key)      os.environ/LITELLM_DEEP_KEY / LITELLM_FLASH_KEY
-#   bots               -> DeepSeek  (opencode auth `deepseek`)  os.environ/LITELLM_BOTS_KEY
-# The lane key a client sends (OpenCode provider litellm-*, task 6) is a LiteLLM virtual key
-# created by /key/generate against the budget below and stored in secrets/litellm-<lane>.key.
-# requirement 5.4 names the three LITELLM_*_KEY variables and does not say which of the two keys
-# they carry; they carry the provider key, because a virtual key sent upstream is not a PlusVibe
-# credential. See the task report for the recorded debt (task 4 must export them from
-# secrets/plusvibe.key + the DeepSeek auth key, not from secrets/litellm-<lane>.key).
+#   bots               -> DeepSeek  (secrets/deepseek.key)      os.environ/LITELLM_BOTS_KEY
+# litellm-run.ps1 loads exactly those files into exactly those variables and nothing else.
+# The lane key a client sends (OpenCode provider litellm-*, task 6) is a LiteLLM VIRTUAL key
+# created by /key/generate against the budget below and stored in secrets/litellm-<lane>.key; only the
+# client reads that file. The two secrets must never share a variable name again: on 2026-12-01
+# litellm-run.ps1 put a virtual lane key into these same variables, PlusVibe refused it as an unknown
+# API key, and every paid call failed while the proxy still answered healthy:true (task 8).
 
 model_list:
   - model_name: claude-sonnet-5.5
