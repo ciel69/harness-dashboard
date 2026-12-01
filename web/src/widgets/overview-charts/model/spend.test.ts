@@ -219,11 +219,14 @@ describe("toSpendOption", () => {
 });
 
 describe("the ruble axis", () => {
-  it("prints its ticks through the shared formatter, grouped with U+00A0", () => {
+  it("prints its ticks through the money formatter, grouped with U+00A0", () => {
     const option = toSpendOption(days(), TEXTS);
     const axis = (option!.yAxis as { axisLabel: { formatter: (value: number) => string } }).axisLabel;
-    // The shared formatter's no-break space, not a thin space of its own.
-    expect(axis.formatter(1234)).toBe("1\u00a0234");
+    // The money triple, not a counter: two decimals, the no-break group
+    // separator, and the same digits the tooltip of this chart prints.
+    expect(axis.formatter(1234)).toBe("1\u00a0234,00");
+    expect(axis.formatter(1234.56)).toBe(moneyCell(1234.56));
+    expect(axis.formatter(0.5)).toBe("0,500");
     // Absent readings keep the formatter's dash.
     expect(axis.formatter(Number.NaN)).toBe("\u2014");
   });

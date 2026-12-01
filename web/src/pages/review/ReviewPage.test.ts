@@ -446,6 +446,27 @@ describe("the bucket counts group through the shared formatter", () => {
     expect(wrapper.findAll(".bucket")[0].find(".chip-neutral").text()).toBe("1\u00a0234");
   });
 
+  it("prints the row's own occurrence count grouped, the same as the chip", () => {
+    const payload = {
+      reviews: [
+        {
+          date: "2026-11-18",
+          history: {},
+          propose: [{ rule: "first-gate", count: 1234 }],
+          decide: [],
+          revert: [],
+          regressions: [],
+        },
+      ],
+    } as unknown as StatePayload;
+    const wrapper = mountReview(payload);
+    // The builder formats the count, so the sentence arrives with the same
+    // no-break separator the chip uses - never a raw `1234` beside it.
+    expect(wrapper.findAll(".bucket")[0].find("ul li").text()).toBe(
+      "first-gate · 1\u00a0234 occurrence(s)",
+    );
+  });
+
   it("prints an unparseable value as-is, not as the formatter's dash", () => {
     // A decision's before/after are pass-through strings: a value that is not a
     // number keeps its own text, because replacing it with "—" would hide the

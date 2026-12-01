@@ -14,7 +14,7 @@
 // column of zeros. This file is also where the whole slice's ink lives, because
 // all five builders need the same fourteen values and a second copy would drift.
 
-import { int, moneyCell } from "@/shared/lib";
+import { moneyCell } from "@/shared/lib";
 import type { EChartsOption } from "@/shared/ui/chart";
 import { chartMotion, INK, RAMP, TOOLTIP_CSS } from "@/shared/ui/chart";
 
@@ -227,7 +227,11 @@ export function toSpendOption(
     yAxis: {
       type: "value",
       splitLine: { lineStyle: { color: INK.splitLine, type: "dashed" } },
-      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => int(value) },
+      // The ruble axis is money, so it takes the money triple the tooltip
+      // already prints, not a counter: the tick and the tooltip of one chart
+      // must not disagree about the kind of the number (docs/frontend.md,
+      // "одна функция на род величины").
+      axisLabel: { color: INK.axisLabel, fontSize: 10.5, formatter: (value: number) => moneyCell(value) },
     },
     series: series as EChartsOption["series"],
   };

@@ -340,7 +340,7 @@ const propose = computed<ProposeView[]>(() =>
     return {
       label: text(item.rule) || text(item.id) || JSON.stringify(item),
       count:
-        item.count !== undefined ? t("review.occurrences", { n: String(item.count) }) : null,
+        item.count !== undefined ? t("review.occurrences", { n: int(item.count) }) : null,
     };
   }),
 );
