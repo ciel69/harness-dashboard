@@ -236,9 +236,17 @@ describe("the ledger table on the golden board", () => {
 
     // Key numbers of the golden, formatted the legacy way, in the compact
     // columns a scan actually opens: the estimated row's combined price under
-    // its `≈`, and the claim's minutes since start.
+    // its `≈`.
     expect(wrapper.text()).toContain("≈ 5,09");
-    expect(wrapper.text()).toContain("21\u00a0720 min");
+    // The claim cell is the task's checkbox, and an age belongs to a task still
+    // in work only: the golden's closed row carries 21 720 minutes since its
+    // last run, which is fifteen days of nothing, not fifteen days of work
+    // (owner's report, 01.12.2026: 115 of 275 merged tasks carried such a
+    // number). The glyph stays, the number does not.
+    expect(wrapper.text()).not.toContain("21\u00a0720 min");
+    const closedClaim = wrapper.find('[data-key="demo-showcase/1.1"] .claim-glyph');
+    expect(closedClaim.text()).toBe("●");
+    expect(closedClaim.attributes("title")).toBe("done");
 
     // The violating row carries the marker with its reason as a word, not as
     // a wedge: the chip's text, its tooltip and its label all say the kinds.
@@ -250,6 +258,35 @@ describe("the ledger table on the golden board", () => {
     // The legacy mark is gone, and the row carries its key as a hook.
     expect(wrapper.find("svg.warn-mark").exists()).toBe(false);
     expect(violating!.attributes("data-key")).toBe("demo-showcase/1.3");
+  });
+
+  it("shows the age only while the claim is still in work", async () => {
+    noGrafana();
+    const source = golden["ledger"] as Record<string, unknown>[];
+    const closed = {
+      ...source[0],
+      outcome: "closed",
+      claim: { ...(source[0]["claim"] as Record<string, unknown>),
+               specMarker: "x", minutesSinceStart: 21720 },
+    };
+    const working = {
+      ...source[1],
+      outcome: "active",
+      claim: { ...(source[1]["claim"] as Record<string, unknown>),
+               specMarker: "~", minutesSinceStart: 90, stale: false },
+    };
+    const { wrapper } = await mountPage("/tasks", [closed, working]);
+    const rows = wrapper.findAll("tbody tr");
+    const closedRow = rows.find((row) => row.text().includes("1.1"))!;
+    const workingRow = rows.find((row) => row.text().includes("1.2"))!;
+
+    // A closed task: the box it left behind, and no age pretending to be work.
+    expect(closedRow.find(".claim-glyph").text()).toBe("●");
+    expect(closedRow.text()).not.toContain("21\u00a0720 min");
+
+    // A task still in work: the age is what the number is for.
+    expect(workingRow.find(".claim-glyph").text()).toBe("◐");
+    expect(workingRow.text()).toContain("90 min");
   });
 
   it("renders a frozen ledger without a throw, and the ledger rows gain no keys", async () => {
@@ -277,7 +314,7 @@ describe("the ledger table on the golden board", () => {
       "Task",
       "Repo",
       "Outcome",
-      "In work",
+      "Claim",
       "Cost, ₽",
       "Created▼",
     ]);

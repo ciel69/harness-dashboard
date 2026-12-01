@@ -371,7 +371,7 @@ const TASK_COLUMNS: readonly TaskColumn[] = [
   { key: "taskNum", label: "col.taskNum", type: "text", compact: false },
   { key: "repo", label: "col.repo", type: "text", compact: true },
   { key: "outcome", label: "col.outcome", type: "text", compact: true },
-  { key: "claim", label: "col.claim", type: "text", compact: true },
+  { key: "claim", label: "col.claim", type: "text", compact: true, titleKey: "col.claimTitle" },
   { key: "mode", label: "col.mode", type: "text", compact: false },
   { key: "runtime", label: "col.runtime", type: "text", compact: false },
   { key: "attempts", label: "col.attempts", type: "num", compact: false },
@@ -649,17 +649,30 @@ interface ClaimView {
   orphan: boolean;
 }
 
+/**
+ * The claim cell: the task's checkbox in `tasks.md`, and - only while that box
+ * is still `[~]` on a task nobody has closed - the minutes since its last
+ * dispatch started.
+ *
+ * The number is an age, not a duration of work, so a finished task must not
+ * carry one: measured 01.12.2026, 115 of 275 merged tasks showed an age of
+ * 10 000-21 500 minutes, which reads as "fifteen days of work" on a task that
+ * merged three weeks ago. The glyph alone answers the closed case, and the
+ * outcome column already says how it ended.
+ */
 function claimView(row: DerivedTaskRow): ClaimView {
   const claim = recordOf(row["claim"]) ?? {};
   const marker = claim["specMarker"];
   const inWork = marker === "~";
   const done = marker === "x";
+  const finished = row["outcome"] === "merged" || row["outcome"] === "closed";
   const minutesSinceStart = numOrNull(claim["minutesSinceStart"]);
+  const showMinutes = inWork && !finished && minutesSinceStart !== null;
   return {
     glyph: inWork ? "◐" : done ? "●" : "○",
     glyphClass: inWork ? "claim-glyph--work" : done ? "claim-glyph--done" : "",
     title: inWork ? t("claim.inWork") : done ? t("claim.done") : t("claim.notStarted"),
-    minutes: minutesSinceStart === null ? "" : ` ${int(minutesSinceStart)} ${t("unit.min")}`,
+    minutes: showMinutes ? ` ${int(minutesSinceStart)} ${t("unit.min")}` : "",
     stale: claim["stale"] === true,
     orphan: claim["orphan"] === true,
   };

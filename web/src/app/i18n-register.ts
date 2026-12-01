@@ -45,8 +45,24 @@ function localeOf(file: string): Language | null {
  * Returns the files it registered, so a test can see that the walk found the
  * dictionary rather than an empty union.
  */
+/** Whether a catalogue file is the ported dictionary rather than a slice's own. */
+function isLegacy(file: string): boolean {
+  return file.includes("/legacy.");
+}
+
 export function registerCatalogues(): string[] {
-  const files = Object.keys(CATALOGUES).sort((left, right) => left.localeCompare(right));
+  // The ported dictionary goes first, every slice catalogue after it: a slice
+  // refines a legacy sentence by defining the same key, and the later table
+  // wins. Sorting by path alone put `shared/` after `pages/` and `widgets/`,
+  // so the legacy table silently overrode the slice instead - measured
+  // 01.12.2026, the Tasks page's own `col.claim: "Заявка"` rendered as the
+  // legacy «В работе» and the column's new tooltip never appeared.
+  const files = Object.keys(CATALOGUES).sort((left, right) => {
+    const legacyLeft = isLegacy(left);
+    const legacyRight = isLegacy(right);
+    if (legacyLeft !== legacyRight) return legacyLeft ? -1 : 1;
+    return left.localeCompare(right);
+  });
   const registered: string[] = [];
   for (const file of files) {
     const locale = localeOf(file);
