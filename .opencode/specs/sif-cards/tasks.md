@@ -12,7 +12,7 @@ Status: superseded by `sifc-page` (commit `88e80b5`, merged `04f406c`, 01.12.202
 
 ## Tasks
 
-- [ ] 1. Виджет `specs.in-flight` на странице «Задачи»: карточка, степпер, воркер, зависание, клик по фильтру
+- [x] 1. Виджет `specs.in-flight` на странице «Задачи»: карточка, степпер, воркер, зависание, клик по фильтру
   - Файлы: `web/src/widgets/specs-in-flight/` (**новый**: `SpecsInFlight.vue`, `model/cards.ts`, `model/cards.test.ts`, `i18n/ru.json`, `i18n/en.json`, `index.ts`), `web/src/pages/tasks/index.ts`, `web/src/pages/tasks/TasksPage.vue`, `web/src/pages/tasks/TasksPage.test.ts`. `web/src/shared/lib/format.ts` этой задачей не правится — он источник функций.
   - Шаг 1. Маршрут: блок `specs.in-flight` в объявлении блоков страницы `pages/tasks/index.ts` рядом с `tasks.rows`; блок рендерится над таблицей, таблица и боковая панель не переезжают (R1.1).
   - Шаг 2. Виджет по образцу `widgets/otel-sessions/` и `widgets/task-panel/`: чистая логика в `model/cards.ts` (форма карточки, текст этапа, подпись воркера, подпись зависания, строка закрытых за сутки), компонент только раскладывает готовые строки (D-1); i18n ru/en, ни одной строки в компоненте (R3.2).

@@ -14,7 +14,7 @@ _Tests: mvp_
 
 ## Tasks
 
-- [ ] 1. Карточка: строка воркера, строка простоя, зависание своей подписью
+- [x] 1. Карточка: строка воркера, строка простоя, зависание своей подписью
   - Файлы: `web/src/widgets/specs-in-flight/model/cards.ts`, `web/src/widgets/specs-in-flight/SpecsInFlight.vue`, `web/src/widgets/specs-in-flight/i18n/ru.json`, `web/src/widgets/specs-in-flight/i18n/en.json`, `web/src/widgets/specs-in-flight/model/cards.test.ts`, `web/src/pages/specs/SpecsPage.test.ts`.
   - Шаг 1. `CardView` (`model/cards.ts:86-111`) получает три поля: `workerLine: string`, `stalled: boolean`, `stuck: string | null`. `cardOf` (`:436-471`) собирает первые два из `card["worker"]` и `card["idle"]`, третье — существующим `stuckLine(card["stuck"])` (`:311-318`): функция уже есть, её результат просто перестаёт уезжать в точки.
   - Шаг 2. Строка воркера (R1.1-R1.3, D-1, D-2). Части по порядку: `agent`, `role`, `runtime`, `model` (`text()` как есть), затем `t("sif.card.task", {n})` при `taskNum != null`, затем `t("sif.card.running", {m})` либо `t("sif.card.minutesMissing")` при `minutes == null`, последней — `t("sif.card.others", {k})` при `others > 0`. Пустые части отбрасываются, склейка — `" \u00b7 "`. Если после отбрасывания пустых осталась только часть про минуты, строка начинается с `t("sif.card.workerUnknown")` (см. краевые случаи в `design.md`). Все четыре идентичности пусты и `minutes` нет — строка равна `t("sif.card.workerUnknown")`.
@@ -30,7 +30,7 @@ _Tests: mvp_
   - _Type: ui_
   - _Tests: mvp_
 
-- [ ] 2. Переход в журнал с фильтром по спеке: ссылка карточки, ссылка точки, чтение `route.query`
+- [x] 2. Переход в журнал с фильтром по спеке: ссылка карточки, ссылка точки, чтение `route.query`
   - Файлы: `web/src/widgets/specs-in-flight/model/cards.ts`, `web/src/widgets/specs-in-flight/SpecsInFlight.vue`, `web/src/widgets/specs-in-flight/i18n/ru.json`, `web/src/widgets/specs-in-flight/i18n/en.json`, `web/src/widgets/specs-in-flight/model/cards.test.ts`, `web/src/pages/specs/SpecsPage.test.ts`, `web/src/pages/tasks/TasksPage.vue`, `web/src/pages/tasks/TasksPage.test.ts`.
   - Шаг 1. Одна функция сборки адреса в слайсе: `ledgerHref(repoKey, specKey)` → `#/tasks?spec=<spec>&repo=<repo>` с `encodeURIComponent` на каждой части; `taskHref` (`cards.ts:296-299`) получает вторым аргументом эту пару и возвращает `#/tasks/<key>?spec=…&repo=…` при непустом ключе, иначе — адрес карточки (R3.1-R3.2, D-4). Пустые `spec`/`repo` не порождают пустого параметра: часть опускается.
   - Шаг 2. `CardView` получает `ledgerHref: string`; `markOf` берёт фильтр из карточки, а не из строки задачи, потому что `repo`/`spec` принадлежат карточке. `MarkView.href` становится `string` (не `null`) — случай «в журнале нет записи об этой задаче» заменён ссылкой без ключа.
