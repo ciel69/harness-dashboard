@@ -177,10 +177,18 @@ GET /api/datasources/proxy/uid/tempo/api/search?q={ name = "smoke.span" }
 {"traces":[{"traceID":"205c0049...","rootServiceName":"otel-smoke","rootTraceName":"smoke.span", ... }]}
 ```
 
-Лог коллектора: **`permission denied` отсутствует**. `otel_otel-collector` — том прежнего проекта `otel`,
-его и чинит разовый `chown 10001:10001` в `install.ps1`; том коллектора в проекте `harness` называется
-`harness-collector` и создаётся пустым, поэтому при первом `up` та же проверка нужна заново: если
-`file_storage` падает с `permission denied`, владелец делает тот же разовый `chown` на `harness-collector`.
+Лог коллектора: **`permission denied` отсутствует**. `otel_otel-collector` — том прежнего проекта `otel`;
+его и чинит разовый `chown 10001:10001` в `install.ps1`, где имя задано целиком
+(`$collectorVolume = 'otel_otel-collector'`). В проекте `harness` **ключ тома** в `ops/harness/compose.yaml` —
+`harness-collector` (своего `name:` у него нет), а **том, который Docker реально создаёт**, называется
+`harness_harness-collector`: имя проекта `harness` (`name:` в первой строке файла) — префикс, поэтому
+реальное имя тома всегда `harness_<ключ>`, а не сам ключ. Том создаётся пустым, поэтому при первом `up`
+та же проверка нужна заново: если `file_storage` падает с `permission denied`, владелец делает тот же
+разовый `chown` **на префиксное имя** —
+`docker run --rm -v harness_harness-collector:/v alpine chown -R 10001:10001 /v`.
+Команда именно с префиксным именем: `chown` на `harness-collector` создаст пустой посторонний том,
+а настоящий `harness_harness-collector` останется root-owned, и `file_storage` продолжит падать
+с `permission denied`.
 Проверка: `docker compose -f ops/harness/compose.yaml --profile observability logs otelcol | Select-String 'permission denied'` — пусто.
 
 ## Сценарий очереди
@@ -283,9 +291,13 @@ PS> docker run --rm -v otel_otel-collector:/v alpine du -sm /v
 1	/v
 ```
 
-Примечание к четырём строкам `docker run ... -v otel_otel-*`: имена томов проекта `otel`; судьба —
-решение владельца после переезда, см. `docs/harness-compose.md`. После переезда те же данные лежат в томах
-`harness-*` нового проекта.
+Примечание к четырём строкам `docker run ... -v otel_otel-*`: это **реальные имена** томов прежнего проекта
+`otel`; переезд их не удаляет — судьбу решает владелец после переезда, см. `docs/harness-compose.md`.
+Тома нового проекта — отдельные и создаются пустыми: в `ops/harness/compose.yaml` у них **ключи**
+`harness-collector`, `harness-prometheus`, `harness-tempo`, `harness-grafana`, а Docker префиксует ключ
+именем проекта `harness`, поэтому **реальные имена** — `harness_harness-collector`,
+`harness_harness-prometheus`, `harness_harness-tempo`, `harness_harness-grafana`. Данные `otel_otel-*`
+в них не переносятся.
 
 Сроки: Prometheus `--storage.tsdb.retention.time=180d` (потолок `--storage.tsdb.retention.size=12GB`);
 Tempo `compactor.compaction.block_retention: 4320h` (180 дней).
