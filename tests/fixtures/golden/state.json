@@ -5959,7 +5959,7 @@
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 4530,
+              "bytes": 4891,
               "description": "Lead coordinator and architect: writes specifications, decomposes work into an Orca DAG, drives workers through inbox/messages, decides on merges. Does not write code. Every spec passes a mandatory single-shot Opus gate.",
               "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.architect",
@@ -5991,10 +5991,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "atlas",
           "p50Minutes": null,
@@ -6003,7 +6003,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.atlas",
               "skills": [],
               "source": "opencode"
@@ -6152,10 +6152,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "build",
           "p50Minutes": null,
@@ -6164,7 +6164,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.build",
               "skills": [],
               "source": "opencode"
@@ -6206,6 +6206,46 @@
               "description": "---",
               "model": null,
               "path": "code-reviewer.md:code-reviewer",
+              "skills": [],
+              "source": "opencode"
+            }
+          ],
+          "reasons": [
+            "last used more than 30 days ago"
+          ],
+          "rub": null,
+          "tasks": 0,
+          "toolErrorsPerSession": null
+        },
+        {
+          "calls": [],
+          "credits": null,
+          "dispatches": 0,
+          "failed": 0,
+          "flags": [
+            "U"
+          ],
+          "gates": {
+            "approved": 0,
+            "total": 0,
+            "verdicts": {}
+          },
+          "lastUsed": null,
+          "merged": 0,
+          "models": {
+            "all": [],
+            "profile": null,
+            "used": null
+          },
+          "name": "coder",
+          "p50Minutes": null,
+          "p90Minutes": null,
+          "profiles": [
+            {
+              "bytes": 3127,
+              "description": "---",
+              "model": null,
+              "path": "coder.md:coder",
               "skills": [],
               "source": "opencode"
             }
@@ -6287,7 +6327,7 @@
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 25039,
+              "bytes": 25939,
               "description": "Orca execution orchestrator: turns an approved spec (or a plain task) into a wave DAG, runs one worker per worktree, gates diffs, merges in dependency order and closes worktrees. Does not write code or specs.",
               "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.conductor",
@@ -6320,10 +6360,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "explore",
           "p50Minutes": null,
@@ -6332,7 +6372,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.explore",
               "skills": [],
               "source": "opencode"
@@ -6362,10 +6402,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "general",
           "p50Minutes": null,
@@ -6374,7 +6414,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.general",
               "skills": [],
               "source": "opencode"
@@ -6738,10 +6778,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "librarian",
           "p50Minutes": null,
@@ -6750,7 +6790,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.librarian",
               "skills": [],
               "source": "opencode"
@@ -8262,10 +8302,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "Metis - Plan Consultant",
           "p50Minutes": null,
@@ -8274,7 +8314,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.Metis - Plan Consultant",
               "skills": [],
               "source": "opencode"
@@ -8304,10 +8344,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "Momus - Plan Critic",
           "p50Minutes": null,
@@ -8316,7 +8356,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.Momus - Plan Critic",
               "skills": [],
               "source": "opencode"
@@ -8346,10 +8386,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "multimodal-looker",
           "p50Minutes": null,
@@ -8358,7 +8398,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.multimodal-looker",
               "skills": [],
               "source": "opencode"
@@ -8468,10 +8508,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "oracle",
           "p50Minutes": null,
@@ -8480,7 +8520,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.oracle",
               "skills": [],
               "source": "opencode"
@@ -8552,10 +8592,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "plan",
           "p50Minutes": null,
@@ -8564,7 +8604,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.plan",
               "skills": [],
               "source": "opencode"
@@ -8594,10 +8634,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "prometheus",
           "p50Minutes": null,
@@ -8606,7 +8646,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.prometheus",
               "skills": [],
               "source": "opencode"
@@ -8790,10 +8830,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "sisyphus",
           "p50Minutes": null,
@@ -8802,7 +8842,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.sisyphus",
               "skills": [],
               "source": "opencode"
@@ -8832,10 +8872,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "deepseek/deepseek-flash"
+              "litellm-bots/deepseek-flash"
             ],
-            "profile": "deepseek/deepseek-flash",
-            "used": "deepseek/deepseek-flash"
+            "profile": "litellm-bots/deepseek-flash",
+            "used": "litellm-bots/deepseek-flash"
           },
           "name": "sisyphus-junior",
           "p50Minutes": null,
@@ -8844,7 +8884,7 @@
             {
               "bytes": 0,
               "description": null,
-              "model": "deepseek/deepseek-flash",
+              "model": "litellm-bots/deepseek-flash",
               "path": "opencode.jsonc:agent.sisyphus-junior",
               "skills": [],
               "source": "opencode"
@@ -9000,10 +9040,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/claude-opus-5.5"
+              "litellm-deep/claude-opus-5.5"
             ],
-            "profile": "plusvibe/claude-opus-5.5",
-            "used": "plusvibe/claude-opus-5.5"
+            "profile": "litellm-deep/claude-opus-5.5",
+            "used": "litellm-deep/claude-opus-5.5"
           },
           "name": "spec-oracle",
           "p50Minutes": null,
@@ -9012,7 +9052,7 @@
             {
               "bytes": 1329,
               "description": "Legacy PlusVibe fallback for the spec gate. Not used by default: the gate runs on Kiro via `orca-orch.ps1 spec -Model claude-opus-5.5`. Kept only for when Kiro is unavailable.",
-              "model": "plusvibe/claude-opus-5.5",
+              "model": "litellm-deep/claude-opus-5.5",
               "path": "opencode.jsonc:agents.spec-oracle",
               "skills": [],
               "source": "opencode"
@@ -9053,7 +9093,7 @@
           "p90Minutes": null,
           "profiles": [
             {
-              "bytes": 4171,
+              "bytes": 5922,
               "description": "Frontend worker: UI layout, states and motion. Default runtime is DeepSeek Flash on OpenCode; loads the four measured skills (impeccable, oil-ui, refactoring-ui, animate) before any work, runs the mechanical detector, and takes one screenshot pass at 1440 and 390 — all three are its direct responsibility, not optional advice.",
               "model": "opencode-go/deepseek-v4.1-flash",
               "path": "opencode.jsonc:agents.ui-polisher",
@@ -9093,10 +9133,10 @@
           "merged": 0,
           "models": {
             "all": [
-              "plusvibe/google/gemini-4-carbon"
+              "litellm-deep/google/gemini-4-carbon"
             ],
-            "profile": "plusvibe/google/gemini-4-carbon",
-            "used": "plusvibe/google/gemini-4-carbon"
+            "profile": "litellm-deep/google/gemini-4-carbon",
+            "used": "litellm-deep/google/gemini-4-carbon"
           },
           "name": "ui-polisher-pro",
           "p50Minutes": null,
@@ -9105,7 +9145,7 @@
             {
               "bytes": 1291,
               "description": "Escalation UI worker on Gemini 4 Carbon: new motion systems, shaders, multi-screen layouts and design-language changes. Premium tier, called only when the routine ui-polisher is not enough.",
-              "model": "plusvibe/google/gemini-4-carbon",
+              "model": "litellm-deep/google/gemini-4-carbon",
               "path": "opencode.jsonc:agents.ui-polisher-pro",
               "skills": [],
               "source": "opencode"
@@ -10091,6 +10131,32 @@
             }
           ],
           "stuck": null,
+          "tasks": [
+            {
+              "gateVerdict": null,
+              "key": null,
+              "num": "1",
+              "state": "open",
+              "title": "First unit of the fixture spec",
+              "worker": null
+            },
+            {
+              "gateVerdict": null,
+              "key": null,
+              "num": "2",
+              "state": "open",
+              "title": "Second unit of the fixture spec",
+              "worker": null
+            },
+            {
+              "gateVerdict": null,
+              "key": null,
+              "num": "3",
+              "state": "open",
+              "title": "Third unit of the fixture spec",
+              "worker": null
+            }
+          ],
           "total": 3,
           "verdicts": {
             "converge": null,
