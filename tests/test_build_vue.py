@@ -17,8 +17,9 @@ just named in the contract:
   `esbuild` key; `defines` is what the bundler substituted into the client
   (`__GRAFANA_BASE__`, R11.2 of otel-metrics), recorded so a check need not
   parse minified source; a `files[]` row is either a module of the build graph
-  under `web/` or one of the three `dist/` products, POSIX, without a query and
-  without `node_modules`;
+  that lives in the repository (most under `web/`, plus `ops/otel/*.json` reached
+  through the `@ops` alias) or one of the three `dist/` products, POSIX, without a
+  query and without `node_modules`;
 * `build_status()` says `ok` after a build, and **adding** a type declaration
   or a test file next to the entry does not make it `stale` - those are not in
   the build graph;
@@ -189,12 +190,14 @@ class ManifestContractTests(unittest.TestCase):
                          {"__GRAFANA_BASE__": declares.stdout.strip()},
                          "the recorded define is not what harness/config.py declares")
 
-    def test_every_listed_path_is_a_web_source(self):
-        """`files[]` is `web/**` sources plus `dist/**` products, nothing else.
+    def test_every_listed_path_is_a_repository_module(self):
+        """`files[]` is the build graph's in-repo modules plus `dist/**` products, nothing else.
 
-        A row is either a module of the build graph under `web/` or one of the
-        artefacts the build writes into `dist/`; everything else - a dependency,
-        a virtual id, the same file under a query - stays out. Paths are POSIX.
+        A row is either a module the bundler actually read that lives in the
+        repository - most under `web/`, plus `ops/otel/*.json` reached through
+        the `@ops` alias - or one of the artefacts the build writes into `dist/`;
+        a path that climbs out of the repository is refused, and a dependency, a
+        virtual id or the same file under a query stays out. Paths are POSIX.
         """
         files = self.manifest["files"]
         self.assertTrue(files, "the build listed no inputs at all")
@@ -207,8 +210,8 @@ class ManifestContractTests(unittest.TestCase):
                 self.assertIn(path, {"dist/%s" % name for name in DIST_NAMES},
                               "%s is not one of the built artefacts" % path)
             else:
-                self.assertTrue(path.startswith("web/"),
-                                "%s is neither under web/ nor a dist/ product" % path)
+                self.assertFalse(path.startswith("../") or path.startswith("/"),
+                                 "%s is outside the repository" % path)
             self.assertNotIn("\\", path, "%s is not POSIX" % path)
             self.assertNotIn("?query", path)
             self.assertNotIn("\0", path)
