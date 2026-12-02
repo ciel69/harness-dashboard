@@ -43,7 +43,7 @@ HEADER = """\
 # Regenerate with: py -3 scripts/otel-gen-currency.py
 # Staleness is an acceptance failure: py -3 scripts/otel-gen-currency.py --check
 #
-# Passed to the collector as a second --config file (ops/otel/compose.yaml), so this
+# Passed to the collector as a second --config file (ops/harness/compose.yaml), so this
 # fragment can be regenerated without touching the hand-written otelcol.yaml.
 """
 

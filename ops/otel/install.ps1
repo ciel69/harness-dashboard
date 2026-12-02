@@ -1,4 +1,4 @@
-# Installs (or refreshes) the local Grafana stack defined in ops/otel/compose.yaml.
+# Installs (or refreshes) the local Grafana stack defined in ops/harness/compose.yaml (--profile observability).
 #
 #   .\install.ps1                 # write .env, chown the collector volume, docker compose up -d
 #   .\install.ps1 -SmokeTest      # ... and then smoke-test the OTLP pipeline end to end
@@ -15,10 +15,10 @@ $ErrorActionPreference = 'Stop'
 
 $here = $PSScriptRoot
 $repoRoot = (Resolve-Path (Join-Path $here '..\..')).Path
-$composeFile = Join-Path $here 'compose.yaml'
+$composeFile = Join-Path $repoRoot 'ops\harness\compose.yaml'
 $envFile = Join-Path $here '.env'
 $keyFile = Join-Path $env:USERPROFILE '.config\opencode\secrets\grafana.key'
-$collectorVolume = 'otel_otel-collector'
+$collectorVolume = 'harness_harness-collector'
 
 function Write-Step([string]$text) { Write-Host "==> $text" -ForegroundColor Cyan }
 
@@ -53,7 +53,7 @@ if ($LASTEXITCODE -ne 0) { throw "chown of $collectorVolume failed (exit $LASTEX
 
 # 3. Bring the stack up.
 Write-Step "docker compose up -d"
-docker compose -f $composeFile up -d
+docker compose -f $composeFile --profile observability up -d
 if ($LASTEXITCODE -ne 0) { throw "docker compose up failed (exit $LASTEXITCODE)" }
 
 if (-not $SmokeTest) { return }

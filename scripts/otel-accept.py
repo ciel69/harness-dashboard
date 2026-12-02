@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """otel-accept.py - the acceptance harness for the OTel stack (`otel-metrics` task 5).
 
-The stack is four containers (`ops/otel/compose.yaml`): the collector on :4318, Prometheus
+The stack is four containers (`ops/harness/compose.yaml`): the collector on :4318, Prometheus
 on :9090, Tempo on :3200, Grafana on :3300 (3000 belongs to another project on this host). Every claim this harness checks is read from
 those three stores or from the committed data files - nothing is restated in code:
 

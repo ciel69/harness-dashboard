@@ -7,8 +7,8 @@
 конфигурация: compose-файла там не будет (его удаляет задача 7 этой же волны, `git rm`; до её слияния в
 `ops/otel/` лежит и конфигурация, и прежний compose).
 Процедура установки, профили, runbook переезда и запасной путь без Docker — `docs/harness-compose.md`;
-`ops/otel/install.ps1` — прежняя процедура старого проекта, она осталась в дереве известным остатком и на
-новый стек не указывает.
+`ops/otel/install.ps1` пишет `.env` Grafana и готовит том коллектора нового проекта, а стек поднимает
+`docker compose -f ops/harness/compose.yaml --profile observability up -d`.
 Порты 9090/3200/3300 не изменились, поэтому `harness/config.py` и дашборд правок не требуют; устаревший
 комментарий `harness/config.py:47` всё ещё называет прежний compose-файл — известный остаток, эта спека его
 не правит.
@@ -177,9 +177,9 @@ GET /api/datasources/proxy/uid/tempo/api/search?q={ name = "smoke.span" }
 {"traces":[{"traceID":"205c0049...","rootServiceName":"otel-smoke","rootTraceName":"smoke.span", ... }]}
 ```
 
-Лог коллектора: **`permission denied` отсутствует**. `otel_otel-collector` — том прежнего проекта `otel`;
-его и чинит разовый `chown 10001:10001` в `install.ps1`, где имя задано целиком
-(`$collectorVolume = 'otel_otel-collector'`). В проекте `harness` **ключ тома** в `ops/harness/compose.yaml` —
+Лог коллектора: **`permission denied` отсутствует**. Том коллектора, который чинит разовый
+`chown 10001:10001` в `install.ps1`, — том нового проекта `harness`, имя задано целиком
+(`$collectorVolume = 'harness_harness-collector'`). В проекте `harness` **ключ тома** в `ops/harness/compose.yaml` —
 `harness-collector` (своего `name:` у него нет), а **том, который Docker реально создаёт**, называется
 `harness_harness-collector`: имя проекта `harness` (`name:` в первой строке файла) — префикс, поэтому
 реальное имя тома всегда `harness_<ключ>`, а не сам ключ. Том создаётся пустым, поэтому при первом `up`
