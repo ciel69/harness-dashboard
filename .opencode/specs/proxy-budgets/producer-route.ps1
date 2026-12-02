@@ -18,7 +18,9 @@
 #   Get-ModelRouting           modelRouting.paid (proxy|direct) from opencode.jsonc, ORCA_ORCH_MODEL_ROUTING wins
 #   Get-ModelLane              the model -> lane table (Requirement 4), resolved against what the lane declares
 #   Get-ModelRoute             {"in","out","lane","routing"} - the `orca-orch.ps1 route` answer and its refusals
-#   Set-WorktreeModel          writes the routed id into the worktree config (`-Launcher worker` path)
+#   Get-AttributionJson        the `x-litellm-end-user-id` fragment a proxy lane's spend row is named by
+#   Set-WorktreeAttribution    writes that header for the terminal launcher, which passes `--model`
+#   Set-WorktreeModel          writes the routed id (and the attribution header) into the worktree config
 #   Show-CallSites             never called: every call site that consumes the answer or the guard,
 #                              copied so this file shows where the route reaches a dispatch and where
 #                              the cap fires (the two launchers, Invoke-Start, Invoke-Gate, Invoke-Spec)
@@ -200,7 +202,61 @@ function Get-ModelRoute([string]$ModelId) {
   return $res
 }
 
-function Set-WorktreeModel($Rec, [string]$ModelId) {
+# -- per-dispatch attribution for the proxy lanes (owner's ask, 02.12.2026) ---
+#
+# LiteLLM records one row per request in `LiteLLM_SpendLogs`, but its `end_user` column stays
+# empty unless the client sends it, so the proxy could say which lane and model spent the money
+# and never which task. Measured 02.12.2026, three probes: a literal `x-litellm-end-user-id`
+# header in the project's `.opencode/opencode.jsonc` lands in `end_user` (row d-clean-777);
+# `body.user` does not, and `{env:HARNESS_DISPATCH_ID}` is not interpolated in either place.
+# The header is therefore written per worktree, with the dispatch id the journal already uses -
+# the same id in `dispatches.id`, in the OTEL resource attributes and now in the spend row.
+function Get-AttributionJson([string]$ModelId, [string]$DispatchId) {
+  if (-not $ModelId -or -not $DispatchId) { return '' }
+  $slash = $ModelId.IndexOf('/')
+  if ($slash -le 0) { return '' }
+  $provider = $ModelId.Substring(0, $slash)
+  # Only the LiteLLM routes have a spend row to attribute; the subscription and the local models
+  # have no proxy in front of them, and an unknown header there is noise in another provider's API.
+  if (-not $provider.StartsWith('litellm-')) { return '' }
+  $model = $ModelId.Substring($slash + 1)
+  return ',"provider":{"' + $provider + '":{"options":{"headers":{"x-litellm-end-user-id":"' + $DispatchId + '"}}}}'
+}
+
+# Writes the same header for a dispatch that runs through the terminal launcher, which passes
+# `--model` on the command line and would otherwise leave no config to carry the id. Best effort:
+# a project that tracks its own `.opencode/opencode.jsonc` keeps it, and the dispatch loses only
+# its attribution, never its run.
+function Set-WorktreeAttribution($Rec, [string]$ModelId, [string]$DispatchId) {
+  if (-not $ModelId -or -not $DispatchId) { return }
+  $json = Get-AttributionJson $ModelId $DispatchId
+  if (-not $json) { return }
+  $routed = Get-ModelRoute $ModelId
+  $modelId = [string]$routed['out']
+  $body = Get-AttributionJson $modelId $DispatchId
+  if (-not $body) { return }
+  try {
+    $wtPath = ($Rec.path -replace '/', '\')
+    $file = Join-Path $wtPath '.opencode\opencode.jsonc'
+    $tracked = $false
+    try {
+      $probe = Invoke-Git $Rec.path @('ls-files', '--error-unmatch', '.opencode/opencode.jsonc')
+      $tracked = ($probe.code -eq 0)
+    } catch { $tracked = $false }
+    if ($tracked) {
+      Add-Warning ("'{0}' tracks .opencode/opencode.jsonc: no attribution header written, its spend will not name the dispatch" -f $Rec.key)
+      return
+    }
+    $dir = Join-Path $wtPath '.opencode'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $json = '{"$schema":"https://opencode.ai/config.json"' + $body + '}'
+    [IO.File]::WriteAllText($file, $json, $Utf8NoBom)
+  } catch {
+    Add-Warning ('attribution header not written for {0}: {1}' -f $Rec.key, $_.Exception.Message)
+  }
+}
+
+function Set-WorktreeModel($Rec, [string]$ModelId, [string]$DispatchId) {
   if ([string]::IsNullOrWhiteSpace($ModelId)) { return }
   # R4.7: what the supervisor writes into the worktree config is the routed id, not the one the
   # caller typed, so an interactive opencode2 session bills the same lane a dispatch would.
@@ -228,7 +284,7 @@ function Set-WorktreeModel($Rec, [string]$ModelId) {
   }
   $dir = Join-Path $wtPath '.opencode'
   if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-  $json = '{"$schema":"https://opencode.ai/config.json","agent":{"build":{"model":"' + $ModelId + '"}}}'
+  $json = '{"$schema":"https://opencode.ai/config.json","agent":{"build":{"model":"' + $ModelId + '"}}' + (Get-AttributionJson $ModelId $DispatchId) + '}'
   [IO.File]::WriteAllText($file, $json, $Utf8NoBom)
   try {
     $common = Get-GitLine $Rec.path @('rev-parse', '--git-common-dir')
@@ -253,38 +309,39 @@ function Set-WorktreeModel($Rec, [string]$ModelId) {
 # claims is no longer where it starts, or when the live script grows a call site this file does not
 # quote.
 #
-#   live :2415  Invoke-Start   the `-Launcher worker` path: Set-WorktreeModel writes the routed id
-#   live :2459  Invoke-Start   the opencode terminal launcher: `--model` carries the routed id (:2480)
-#   live :3311  Invoke-Start   the model argument is guarded before a dispatch spends it (:3313)
-#   live :3349  Invoke-Start   the resolved model is guarded again: `$effectiveModel`, bound from
-#                              `$resolved.model` at :3358 (after Resolve-DispatchModel at :3351), is
-#                              what :3361 receives - never the `$Model` the caller typed
-#   live :3669  Invoke-Gate    `$gateModel` (its own id, from -Model or the deep-gate default) is
-#                              guarded at :3683, before the gate - the most expensive call the
+#   live :2469  Invoke-Start   the `-Launcher worker` path: Set-WorktreeModel writes the routed id
+#   live :2513  Invoke-Start   the opencode terminal launcher: Set-WorktreeAttribution writes the
+#                              dispatch header (:2533), then `--model` carries the routed id (:2538)
+#   live :3368  Invoke-Start   the model argument is guarded before a dispatch spends it (:3370)
+#   live :3406  Invoke-Start   the resolved model is guarded again: `$effectiveModel`, bound from
+#                              `$resolved.model` at :3415 (after Resolve-DispatchModel at :3408), is
+#                              what :3418 receives - never the `$Model` the caller typed
+#   live :3743  Invoke-Gate    `$gateModel` (its own id, from -Model or the deep-gate default) is
+#                              guarded at :3757, before the gate - the most expensive call the
 #                              harness makes - is launched
-#   live :4156  Invoke-Spec    the `spec` call is guarded at :4176, after `$modelId` is resolved at
-#                              :4163-4170 (an absent id becomes `plusvibe/deepseek-v4.1-flash-1017`,
+#   live :4230  Invoke-Spec    the `spec` call is guarded at :4250, after `$modelId` is resolved at
+#                              :4237-4244 (an absent id becomes `plusvibe/deepseek-v4.1-flash-1017`,
 #                              a bare one gets the `plusvibe/` prefix) and before the branches run
 #                              their side effects - the `$DispatchRoot` creation and the `$briefFile`
-#                              write at :4194-4196 and :4218-4220. The guard receives `$modelId`,
+#                              write at :4268-4270 and :4292-4294. The guard receives `$modelId`,
 #                              never `[string]$Model`: measured 02.12.2026, the raw form let a spec
 #                              call without `-Model` reach PlusVibe with the cap unread
 #
 # The gate measured `Assert-PlusVibeBudget $effectiveModel` at :3341 and `$gateModel` at :3663; both
-# sit at :3361 and :3683 now, because this round added the `model-unknown-provider` refusal above
-# them in Get-ModelLane. Same statements, same guards. All three guarded calls check the id they are
-# made with: Invoke-Start's `$effectiveModel` (`function Invoke-Start` at :3307), Invoke-Gate's
-# `$gateModel`, and Invoke-Spec's own `$modelId`, resolved at :4163-4170 in the function that starts
-# at :4040 - no caller's argument is guarded in its place.
+# sit at :3418 and :3757 now, because the live script grew the per-dispatch attribution block above
+# them (02.12.2026). Same statements, same guards. All three guarded calls check the id they are
+# made with: Invoke-Start's `$effectiveModel` (`function Invoke-Start` at :3364), Invoke-Gate's
+# `$gateModel`, and Invoke-Spec's own `$modelId`, resolved at :4237-4244 in the function that starts
+# at :4114 - no caller's argument is guarded in its place.
 function Show-CallSites {
-# live orca-orch.ps1:2415 (Invoke-Start: the -Launcher worker path)
+# live orca-orch.ps1:2469 (Invoke-Start: the -Launcher worker path, the call at :2474)
 #=== call-site: worker launcher ===
   if ($LauncherName -eq 'worker' -and $RuntimeName -eq 'opencode') {
     # Orca's own launcher: the agent is supervised and sends worker_done, so no false
     # "stopped without reporting" alarm, and worker-show/worker-read replace the exit
     # marker. Model and role come from the worktree config because opencode2 refuses
     # --model and does not take our agent profiles.
-    if ($ModelId) { Set-WorktreeModel $Rec $ModelId }
+    if ($ModelId) { Set-WorktreeModel $Rec $ModelId $id }
     $wargs = @('worker-start', '--spec-file', $briefFile, '--worktree', ('path:' + $Rec.path),
       '--agent', 'opencode2', '--task-title', ($Rec.key + ' ' + $id))
     if ($Rec.taskId) { $wargs += @('--parent', [string]$Rec.taskId) }
@@ -320,7 +377,7 @@ function Show-CallSites {
   }
 #=== end call-site: worker launcher ===
 
-# live orca-orch.ps1:2459 (Invoke-Start: the opencode terminal launcher, the call at :2480)
+# live orca-orch.ps1:2513 (Invoke-Start: the opencode terminal launcher, the routed call at :2537)
 #=== call-site: terminal launcher ===
   if ($RuntimeName -eq 'kiro') {
     $exe = Get-KiroExe
@@ -340,6 +397,9 @@ function Show-CallSites {
     $argLine = "chat --no-interactive --trust-all-tools$kModel$($ap.arg)$kCont$kEffort " + (Q $prompt)
   } elseif ($RuntimeName -eq 'opencode') {
     $exe = Get-OpencodeExe
+    # The terminal launcher passes --model on the command line, so the dispatch id has to reach
+    # the proxy some other way: the worktree config carries it as a header (see the function).
+    if ($ModelId) { Set-WorktreeAttribution $Rec $ModelId $id }
     $mArg = ''
     # R4.7: the terminal launcher's --model is routed through the same table as the worktree config.
     if ($ModelId) {
@@ -359,14 +419,14 @@ function Show-CallSites {
   }
 #=== end call-site: terminal launcher ===
 
-# live orca-orch.ps1:3311 (Invoke-Start: the -Model the caller typed, the call at :3313)
+# live orca-orch.ps1:3368 (Invoke-Start: the -Model the caller typed, the call at :3370)
 #=== call-site: start budget guard ===
   $briefText = Resolve-Text $Brief
   # Same ceiling for spec gates: a T3 gate on PlusVibe is a paid call like any other.
   Assert-PlusVibeBudget ([string]$Model)
 #=== end call-site: start budget guard ===
 
-# live orca-orch.ps1:3349 (Invoke-Start: the resolved model, the call at :3361)
+# live orca-orch.ps1:3406 (Invoke-Start: the resolved model, the call at :3418)
 #=== call-site: start resolved budget guard ===
   # Money attribution needs the model: without it the provider window cannot be filtered and the
   # task stays unpriceable for good. The resolver is pure, so it can be tested on its own.
@@ -383,7 +443,7 @@ function Show-CallSites {
   Assert-PlusVibeBudget $effectiveModel
 #=== end call-site: start resolved budget guard ===
 
-# live orca-orch.ps1:3669 (Invoke-Gate: $gateModel from -Model, the call at :3683)
+# live orca-orch.ps1:3743 (Invoke-Gate: $gateModel from -Model, the call at :3757)
 #=== call-site: gate budget guard ===
   $gateModel = $Model
   $scopeText = ''
@@ -402,8 +462,8 @@ function Show-CallSites {
   Assert-PlusVibeBudget $gateModel
 #=== end call-site: gate budget guard ===
 
-# live orca-orch.ps1:4156 (Invoke-Spec: from `$modelId = $null` through the second $briefFile write,
-# the guard at :4176 between the resolution at :4163-4170 and the side effects at :4194-4196 / :4218-4220)
+# live orca-orch.ps1:4230 (Invoke-Spec: from `$modelId = $null` through the second $briefFile write,
+# the guard at :4250 between the resolution at :4237-4244 and the side effects at :4268-4270 / :4292-4294)
 #=== call-site: spec budget guard ===
   $modelId = $null
 

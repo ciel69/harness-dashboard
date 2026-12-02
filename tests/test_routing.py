@@ -30,9 +30,10 @@ dot-sourced into a scratch script whose only other content is the two helpers th
 (`Add-Warning`, `Fail`). The scratch script needs no network and no live file, and the copy itself
 is compared against the live script so the two cannot drift - the functions *and* every call site
 that consumes the route or the budget guard: the two launchers (`Set-WorktreeModel` from the
-`-Launcher worker` path and the terminal launcher's `--model`), the `-Model` of a dispatch and the
-model that dispatch resolves to, the gate's `$gateModel` and one spec call - because a refusal that
-lives only in a copy nobody calls refuses nothing.
+`-Launcher worker` path, the terminal launcher's `Set-WorktreeAttribution` write and its
+`--model`), the `-Model` of a dispatch and the model that dispatch resolves to, the gate's
+`$gateModel` and one spec call - because a refusal that lives only in a copy nobody calls refuses
+nothing.
 
 Three of those call sites are guards whose id is not the one the caller typed, and they are read as
 a sequence, not as a bag of lines: `Invoke-Start` guards `$effectiveModel`, bound from the resolver,
@@ -82,6 +83,8 @@ FUNCTIONS = [
     "Get-ModelRouting",
     "Get-ModelLane",
     "Get-ModelRoute",
+    "Get-AttributionJson",
+    "Set-WorktreeAttribution",
     "Set-WorktreeModel",
 ]
 
@@ -91,12 +94,12 @@ FUNCTIONS = [
 # the block has to show)`. The line is the one the copy's own header comment quotes, so a block that
 # stays verbatim while the live script moved is caught instead of quietly wrong.
 CALL_SITES = [
-    ("call-site: worker launcher", 2415, "Set-WorktreeModel $Rec $ModelId"),
-    ("call-site: terminal launcher", 2459, "$routed = Get-ModelRoute $ModelId"),
-    ("call-site: start budget guard", 3311, "Assert-PlusVibeBudget ([string]$Model)"),
-    ("call-site: start resolved budget guard", 3349, "Assert-PlusVibeBudget $effectiveModel"),
-    ("call-site: gate budget guard", 3669, "Assert-PlusVibeBudget $gateModel"),
-    ("call-site: spec budget guard", 4156, "Assert-PlusVibeBudget ([string]$modelId)"),
+    ("call-site: worker launcher", 2469, "Set-WorktreeModel $Rec $ModelId $id"),
+    ("call-site: terminal launcher", 2513, "$routed = Get-ModelRoute $ModelId"),
+    ("call-site: start budget guard", 3368, "Assert-PlusVibeBudget ([string]$Model)"),
+    ("call-site: start resolved budget guard", 3406, "Assert-PlusVibeBudget $effectiveModel"),
+    ("call-site: gate budget guard", 3743, "Assert-PlusVibeBudget $gateModel"),
+    ("call-site: spec budget guard", 4230, "Assert-PlusVibeBudget ([string]$modelId)"),
 ]
 
 # The three guards whose id is not the one the caller typed, and the binding each has to follow:
