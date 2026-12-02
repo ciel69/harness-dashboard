@@ -187,7 +187,7 @@ database_url: os.environ/LITELLM_DATABASE_URL
 | 9 | `docker compose --profile budget up -d litellm` | владелец | `/health/liveliness` 200, `/key/list` 200 с тремя ключами | **конец** |
 | 10 | три полосы ключами из `secrets/litellm-*.key`; `scripts/litellm-budget-sync.py --check`; сверка spend со снимком шага 5 | исполнитель (задача 6) | `/v1/models` 200 на каждой полосе, свой ключ в `/key/list`, `spend` не обнулился | нет |
 | 11 | удалить ручной контейнер `litellm-db`, затем проект `otel`, затем анонимный том | **владелец** | `docker compose -p otel ps` пуст | нет |
-| 12 | `git rm ops/otel/compose.yaml`, правка документов | исполнитель (задачи 7, 8) | R5.1, R5.4 | нет |
+| 12 | `git rm ops/otel/compose.yaml`, правка документов и ссылок вне markdown | исполнитель (задачи 7, 8) | R5.1, R5.4, R5.5 | нет |
 
 Почему дамп после остановки прокси (шаг 6 → 7): между дампом и остановкой процесса прокси успел бы записать строки расхода, и они потерялись бы навсегда — именно эту дыру закрывает G9. Поэтому порядок «остановить → дамп → заменить базу» и простой считается от остановки, а не от дампа.
 
@@ -220,8 +220,11 @@ database_url: os.environ/LITELLM_DATABASE_URL
 | `C:\Users\alex4\.config\opencode\scripts\litellm-run.ps1` | требует `LITELLM_DATABASE_URL`, отказывает при незаданной (+ копия для ревью) |
 | `ops/otel/compose.yaml` | удаляется задачей 7 |
 | `scripts/otel-accept.py` | только докстринг-ссылка на путь compose |
+| `scripts/otel-gen-currency.py` | только `HEADER`: путь compose → `ops/harness/compose.yaml` |
+| `ops/otel/currency.generated.yaml` | перегенерируется тем же генератором, руками не правится (`--check`, `tests/test_otel_currency.py`) |
+| `ops/otel/install.ps1` | переуказывается задачей 7: `ops/harness/compose.yaml`, профиль `observability`, том `harness_harness-collector`; остаётся писателем `ops/otel/.env` для `grafana` |
 | `docs/harness-compose.md` | новый — runbook, профили, «как добавить сервис», откат, замеры |
-| `docs/otel-stack.md` | команды, установка, остановка, тома `otel_otel-*` |
+| `docs/otel-stack.md` | команды, установка, остановка, тома `otel_otel-*`; строки 10-11 и 180-182 о `install.ps1` — задачей 7 |
 | `C:\Users\alex4\.config\opencode\AGENTS.md` | раздел про контейнеры: один файл, одна команда, путь |
 | `tests/test_compose_manifest.py` | новый — owning-тест манифеста |
 
@@ -232,7 +235,7 @@ database_url: os.environ/LITELLM_DATABASE_URL
 - **Поведение Compose без профилей** — не предписывается, замеряется (R1.6): версия Compose решает, будет ли `${VAR:?}` ронять разбор, когда профиль не выбран.
 - **Атомарная замена конфига** — снимается монтированием каталога (G5); правка `litellm.config.yaml` требует `docker compose restart litellm`, как сегодня требует перезапуска процесса.
 - **Порт 15440** занят старым контейнером до шага 8 — поэтому шаги 6-8 идут подряд и определяют простой.
-- **Устаревший комментарий `harness/config.py:47`** (говорит `ops/otel/compose.yaml`) осознанно не правится: файл — контракт этой спеки; остаток перечислен в документе задачи 8.
+- **Устаревший комментарий `harness/config.py:47`** (говорит `ops/otel/compose.yaml`) осознанно не правится: файл — контракт этой спеки; остаток перечислен в документе задачи 8 и передаётся задаче 1 `harness-in-vm`, которая переписывает портовую таблицу файла целиком.
 
 ## Тесты
 
