@@ -16,8 +16,10 @@ Four properties, one test class each:
 * `SubstitutionTests` - a full substitution with sample values produces valid JSON whose span
   keeps the ids, the exit code as `intValue`, the duration, and an optional provider attribute
   that is simply absent when the model id names no provider (R3.6);
-* `DataFilesTests` - `link-kinds.json` starts empty (everything is `alone` until a task proves a
-  link) and `runtime-env.json` gives opencode `OPENCODE_TRACEPARENT`, codex/claude/hermes the
+* `DataFilesTests` - `link-kinds.json` is the table of **proved** links, not a file that must stay
+  empty: `{}` is only its content before the first proof, a link is proved by a
+  `PASS task<N> <runtime> (<kind>)` line in `docs/otel-proof.md`, and an entry without such a line
+  is a lie; `runtime-env.json` gives opencode `OPENCODE_TRACEPARENT`, codex/claude/hermes the
   standard `TRACEPARENT`, and kiro-cli no variables at all (its probe is task 8), with
   `OTEL_RESOURCE_ATTRIBUTES` never naming `session.id`;
 * `ParentTraceTests` - an empty `parentSpanId` is dropped from the body (OTLP treats it as
@@ -32,6 +34,7 @@ Stdlib only, no network, no writes outside temp dirs.
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -40,6 +43,12 @@ OTEL_DIR = ROOT / "ops" / "otel"
 TEMPLATE = OTEL_DIR / "dispatch-span.template.json"
 LINK_KINDS = OTEL_DIR / "link-kinds.json"
 RUNTIME_ENV = OTEL_DIR / "runtime-env.json"
+PROOF = ROOT / "docs" / "otel-proof.md"
+
+# The kinds a proved link can be, and the line that proves one (otel-metrics R4.7/R4.4).
+# A runtime the table does not name is `alone`, which needs no proof.
+LINK_KIND_VALUES = {"nested", "attribute", "alone"}
+PROVED_LINK = re.compile(r"^PASS task\d+ (\S+) \((nested|attribute)\)")
 
 # The attributes R4.3 names for the dispatch span, plus the resource ones D5 writes.
 REQUIRED_SPAN_ATTRIBUTES = {
@@ -199,8 +208,29 @@ class SubstitutionTests(unittest.TestCase):
 
 
 class DataFilesTests(unittest.TestCase):
-    def test_link_kinds_starts_empty_so_every_runtime_is_alone(self) -> None:
-        self.assertEqual(read_json(LINK_KINDS), {})
+    def test_link_kinds_carries_only_proved_links(self) -> None:
+        """`link-kinds.json` is the proved-links table, so every entry is backed by a proof.
+
+        The file is not one that must stay empty: `{}` is only its content before
+        the first link is proved, and an entry is proved by a
+        `PASS task<N> <runtime> (<kind>)` line in `docs/otel-proof.md`
+        (otel-metrics R4.7/R4.4, `docs/otel-stack.md:683`). Each row has to name
+        one of `nested`, `attribute` or `alone`, and a row that claims a link the
+        proof file does not carry is a lie and goes red.
+        """
+        declared = read_json(LINK_KINDS)
+        self.assertIsInstance(declared, dict)
+        proved = {
+            (match.group(1), match.group(2))
+            for match in map(PROVED_LINK.match, PROOF.read_text(encoding="utf-8").splitlines())
+            if match
+        }
+        for runtime, kind in declared.items():
+            self.assertIn(kind, LINK_KIND_VALUES, "%s names an unknown link kind" % runtime)
+            if kind != "alone":
+                self.assertIn((runtime, kind), proved,
+                              "%s -> %s has no `PASS task<N> %s (%s)` line in docs/otel-proof.md"
+                              % (runtime, kind, runtime, kind))
 
     def test_runtime_env_lists_a_variable_set_per_runtime(self) -> None:
         env = read_json(RUNTIME_ENV)
