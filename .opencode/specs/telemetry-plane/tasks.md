@@ -1,8 +1,11 @@
 # Implementation Plan: telemetry-plane
 
-Status: complete — 19 of 19 in scope. Task 20 (hook spool for claude/codex, Requirement 7.7) is
-optional and deferred by measurement: those runtimes account for 2 dispatches against 890 in Orca,
-so the spool buys nothing today. It stays in the list as `- [ ]*`, which never blocks a parent.
+Status: complete — 19 of 19 in scope, task 20 retired (02.12.2026). The hook spool for claude and
+codex is **not wanted**: measured on the live store the same day, 0 of 1979 dispatches carry `runtime`
+claude or codex (opencode 1641, kiro 82, empty/mixed 256), and `sessions` holds only opencode (4159)
+and kiro (502). Requirement 7.7 is written conditionally ("WHEN рантайм пишет хук"), so with no such
+runtime it holds vacuously and the spec does not diverge from the code. The item is ticked `- [x]*`
+with its reason in the block below: retired, never built.
 
 Mode: stabilize
 
@@ -136,6 +139,8 @@ _Tests: yes_
 15→18 — петля улучшения: логи дают материал, бандл его ограничивает, аналитик предлагает,
 панель показывает. Порядок жёсткий: бандл без логов соберётся пустым, а аналитик без бандла
 прочитает транскрипты и сожжёт больше, чем сэкономит.
+T10 содержит только снятую задачу 20: волна остаётся в графе пустой записью, чтобы номер задачи
+не потерял своё место, и не запускается никогда.
 
 
 
@@ -399,10 +404,29 @@ _Tests: yes_
     стороны через один и тот же путь и сверить, что числа равны **и больше нуля**. Всё остальное
     уже сделано и смержено.
 
-- [ ]* 20. (отложено, P2) Спyл хуков для claude и codex
-  - Файлы: `harness/telemetry/hooks.py`, `~/.config/opencode/hooks/*.cmd` (вне git).
-  - Своя обёртка в цепочке хуков пишет событие в `state/harness-hooks.jsonl` и не мешает обёртке
-    Орки. Сейчас не делается: в диспатчах Орки этих рантаймов 2 против 890.
-  - Приёмка (когда возьмётся): хук даёт `join_kind = hook`; без спула привязка остаётся
-    `dir-window` и это видно в строке.
+- [x]* 20. (снято 02.12.2026) Спул хуков для claude и codex — не делается
+  - Файлы (не созданы): `harness/telemetry/hooks.py`, `~/.config/opencode/hooks/*.cmd` (вне git).
+  - **Решение.** Пункт снят, а не выполнен: `- [x]` здесь значит «закрыт как ненужный». Работа не
+    велась — в дереве нет ни `harness/telemetry/hooks.py`, ни `state/harness-hooks.jsonl`.
+  - **Замер 02.12.2026, живая база.** Из 1979 диспатчей `runtime` claude или codex — ноль
+    (opencode 1641, kiro 82, пусто или несколько рантаймов 256); в `sessions` только opencode (4159)
+    и kiro (502). На 28.11.2026 в спеке стояло «2 против 890» — с тех пор спрос не вырос, а упал
+    до нуля: адаптеры этих рантаймов остаются заглушками с `available: false` (задача 4), и ни одна
+    сессия claude или codex в хранилище не появлялась.
+  - **Почему спул ничего не добавил бы и при спросе.** Привязку `session-id` (1.0) даёт маркер
+    `.harness/dispatch.json` из задачи 2, а он пишется лаунчером и от рантайма не зависит; живой
+    слой OpenCode закрыт плагином (Requirement 8.1, задача 7). `hook` (0.9) был бы третьим путём
+    к той же привязке для рантайма, который никто не запускает. Это вывод из двух фактов выше и
+    из задачи 2, а не отдельный замер.
+  - **Требование 7.7 остаётся в силе как условное.** «WHEN рантайм пишет хук» — пока такого
+    рантайма нет, условие ложно, и переписывать требование не нужно; задача 20 остаётся его
+    единственной ссылкой, поэтому покрытие требований не меняется.
+  - **Что вернёт пункт.** Первый диспатч на claude или codex, у которого привязка окажется
+    `dir-window` вместо `session-id`, а KPI — пустым по причине `join_kind ∉ {session-id, hook}`.
+    Тогда спул получает владельца и отдельную задачу с новой оценкой.
+  - **Блокировка авторством (на момент решения, не причина снятия).** Последний коммит
+    `requirements.md` этой спеки сделан владельцем (`Алексей Бухальцов`, `97b3fe2`), а
+    `ORCA_ORCH_SPEC_AUTHORS` в окружении не задан, поэтому `orca-orch start` ответил бы
+    `spec-author-not-architect`. Причина снятия — цифры выше; авторство лишь означало бы, что
+    пункт нельзя было запустить и при желании.
   - _Requirements: 7.7_
