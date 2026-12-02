@@ -82,6 +82,7 @@ class _StubPrometheus(http.server.BaseHTTPRequestHandler):
 
     DEFAULT_NAMES = [
         "claude_code_cost_usage_USD_total",
+        "claude_code_token_usage_tokens_total",
         "claude_code_tool_duration_milliseconds_bucket",
         "claude_code_tool_duration_milliseconds_sum",
         "claude_code_tool_duration_milliseconds_count",
@@ -91,6 +92,13 @@ class _StubPrometheus(http.server.BaseHTTPRequestHandler):
     names = list(DEFAULT_NAMES)
     labels = {
         "claude_code_cost_usage_USD_total": ["__name__", "agent", "currency", "job"],
+        # `tokens` is the second counter the catalog declares as `present`, and it is a
+        # counter family shaped like `cost`: the measured producer labels plus the two
+        # the scraper adds (`__name__`, `job`), never `le`.
+        "claude_code_token_usage_tokens_total": [
+            "__name__", "agent", "currency", "model", "project_id", "session_id",
+            "type", "job",
+        ],
         "claude_code_tool_duration_milliseconds_bucket": ["__name__", "tool_name", "job", "le"],
         "claude_code_session_count_total": ["__name__", "job"],
         "traces_span_metrics_calls_total": [
@@ -153,7 +161,10 @@ class CatalogShapeTest(unittest.TestCase):
             self.catalog = json.load(handle)
 
     def test_every_field_is_present(self):
-        fields = {"cost", "toolDuration", "sessionCount", "retryCount", "spanCalls", "ttft"}
+        # The field list is the spec's (requirement 6.1), not the stub's: `tokens` is the
+        # seventh field the catalog must carry, and it is `present` on the live stack.
+        fields = {"cost", "tokens", "toolDuration", "sessionCount", "retryCount",
+                  "spanCalls", "ttft"}
         self.assertEqual(fields, set(self.catalog["series"]))
 
     def test_every_entry_carries_the_six_attributes(self):
@@ -233,6 +244,29 @@ class LiveProbeTest(unittest.TestCase):
         with StubServer() as stub:
             code, output = _run("--live", "--prometheus", stub.url)
         self.assertEqual(0, code, output)
+
+    def test_the_stub_serves_every_present_family_the_catalog_names(self):
+        """A family the catalog calls `present` must be served, or the suite lies quietly.
+
+        The stub stands in for the live stack, whose `present` families are exactly the
+        ones a `--live` run must find. If a catalog entry is added and the stub is not
+        taught it, `test_the_stub_stack_agrees` fails as a disagreement; this check names
+        the gap instead, so a stale stub reads as a stale stub.
+        """
+        with open(CATALOG, encoding="utf-8") as handle:
+            catalog = json.load(handle)
+        served = set(_StubPrometheus.DEFAULT_NAMES)
+        for field, entry in catalog["series"].items():
+            name = entry.get("name")
+            if not name or entry.get("state") != "present":
+                continue
+            with self.subTest(field=field):
+                if entry.get("type") == "histogram":
+                    expected = {f"{name}{suffix}" for suffix in ("_bucket", "_sum", "_count")}
+                    self.assertLessEqual(
+                        expected, served, f"the stub serves no {field} histogram series")
+                else:
+                    self.assertIn(name, served, f"the stub serves no {field} series")
 
     def test_a_present_series_the_stack_lacks_is_a_disagreement(self):
         """A `present` series Prometheus does not carry is exit 1 (requirement 6.3)."""
