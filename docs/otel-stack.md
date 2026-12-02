@@ -1,8 +1,19 @@
 # OTEL stack: локальная установка Grafana-стека
 
-Один compose из четырёх сервисов (`ops/otel/compose.yaml`): `otelcol`, `prometheus`, `tempo`, `grafana`.
-Порты только на `127.0.0.1`. Дашборды и datasources Grafana — файлами из `ops/grafana/**`.
-Процедура установки — `ops/otel/install.ps1` (`-SmokeTest` — сквозная проверка OTLP-пути).
+Один compose-проект `harness` в одном файле `ops/harness/compose.yaml`, шесть сервисов в двух профилях:
+`observability` — `otelcol`, `prometheus`, `tempo`, `grafana`; `budget` — `litellm`, `litellm-db`.
+Порты только на `127.0.0.1`. Дашборды и datasources Grafana — файлами из `ops/grafana/**`; файлы
+конфигурации четырёх сервисов наблюдаемости остаются в `ops/otel/` — после переезда это только
+конфигурация: compose-файла там не будет (его удаляет задача 7 этой же волны, `git rm`; до её слияния в
+`ops/otel/` лежит и конфигурация, и прежний compose).
+Процедура установки, профили, runbook переезда и запасной путь без Docker — `docs/harness-compose.md`;
+`ops/otel/install.ps1` — прежняя процедура старого проекта, она осталась в дереве известным остатком и на
+новый стек не указывает.
+Порты 9090/3200/3300 не изменились, поэтому `harness/config.py` и дашборд правок не требуют; устаревший
+комментарий `harness/config.py:47` всё ещё называет прежний compose-файл — известный остаток, эта спека его
+не правит.
+Старый проект `otel` выводится из эксплуатации по runbook `docs/harness-compose.md`; до его выполнения оба
+набора контейнеров сосуществуют.
 
 ## Версии
 
@@ -24,7 +35,7 @@
 ### Проверка пинов
 
 ```
-PS> docker compose -f ops/otel/compose.yaml config --images | ForEach-Object { "{0} -> {1}" -f $_, ($_ -match ':v?\d+\.\d+(\.\d+)?[\w.-]*$|@sha256:[0-9a-f]{64}$') }
+PS> docker compose -f ops/harness/compose.yaml --profile observability config --images | ForEach-Object { "{0} -> {1}" -f $_, ($_ -match ':v?\d+\.\d+(\.\d+)?[\w.-]*$|@sha256:[0-9a-f]{64}$') }
 otel/opentelemetry-collector-contrib:0.165.0 -> True
 prom/prometheus:v3.16.0 -> True
 grafana/tempo:2.10.10 -> True
@@ -32,9 +43,13 @@ grafana/grafana:13.2.6 -> True
 ```
 
 ```
-PS> docker compose -f ops/otel/compose.yaml config --services | Measure-Object
+PS> docker compose -f ops/harness/compose.yaml --profile observability config --services | Measure-Object
 Count : 4        # otelcol, prometheus, tempo, grafana
 ```
+
+Обе команды читают `ops/harness/.env` (его пишет `scripts/harness-env.ps1`): файл интерполирует
+`${LITELLM_CONFIG_DIR:?…}`, и без `.env` разбор падает кодом 1, а не молча поднимает бюджетный профиль
+без секретов — замер и причина в `docs/harness-compose.md`.
 
 ### Валидация конфигурации коллектора
 
@@ -162,9 +177,11 @@ GET /api/datasources/proxy/uid/tempo/api/search?q={ name = "smoke.span" }
 {"traces":[{"traceID":"205c0049...","rootServiceName":"otel-smoke","rootTraceName":"smoke.span", ... }]}
 ```
 
-Лог коллектора: **`permission denied` отсутствует** (разовый `chown 10001:10001` тома
-`otel_otel-collector` в `install.ps1` — иначе `file_storage` падает).
-Проверка: `docker compose -f ops/otel/compose.yaml logs otelcol | Select-String 'permission denied'` — пусто.
+Лог коллектора: **`permission denied` отсутствует**. `otel_otel-collector` — том прежнего проекта `otel`,
+его и чинит разовый `chown 10001:10001` в `install.ps1`; том коллектора в проекте `harness` называется
+`harness-collector` и создаётся пустым, поэтому при первом `up` та же проверка нужна заново: если
+`file_storage` падает с `permission denied`, владелец делает тот же разовый `chown` на `harness-collector`.
+Проверка: `docker compose -f ops/harness/compose.yaml --profile observability logs otelcol | Select-String 'permission denied'` — пусто.
 
 ## Сценарий очереди
 
@@ -173,17 +190,21 @@ GET /api/datasources/proxy/uid/tempo/api/search?q={ name = "smoke.span" }
 120 с найти все 20+20. У каждой метрики свой ярлык `idx` (см. «Путь метрик»: иначе 20 точек одной серии
 схлопываются в одну и «20 из 20» нечестно).
 
+Все команды сценария выполнял владелец — это запись замера от 2026-11-23, а не процедура для исполнителя.
+Замер шёл на прежнем проекте `otel`: имена контейнеров в выводе (`otel-*`) и сам вывод оставлены как были,
+команды переписаны на действующий файл `ops/harness/compose.yaml`.
+
 ```
-PS> docker compose -f ops/otel/compose.yaml stop prometheus
+PS> docker compose -f ops/harness/compose.yaml --profile observability stop prometheus
  Container otel-prometheus-1  Stopped
 # POST 20 спанов на :4318/v1/traces  и 20 метрик на :4318/v1/metrics  (все POST -> 2xx)
-PS> docker compose -f ops/otel/compose.yaml restart otelcol
+PS> docker compose -f ops/harness/compose.yaml --profile observability restart otelcol
  Container otel-otelcol-1  Started
 # очередь метрик на диске, до старта Prometheus:
 otelcol-1 | queue/persistent_queue.go:186 Loaded queue metadata
   {"otelcol.component.id":"otlphttp/prometheus","otelcol.signal":"metrics",
    "readIndex":14,"writeIndex":15,"itemsSize":20,"bytesSize":4690,"dispatchedItems":0}
-PS> docker compose -f ops/otel/compose.yaml start prometheus
+PS> docker compose -f ops/harness/compose.yaml --profile observability start prometheus
  Container otel-prometheus-1  Started
 ```
 
@@ -215,6 +236,8 @@ RESULT runId=a4f536bd07eb40a48b29c3d32cc42124 spans=20/20 metrics=20/20
 больше не используется.
 
 ### Прогон 2026-11-23 11:26 (после перевода метрик на OTLP-приёмник)
+
+Запись замера: все команды выполнял владелец, это не процедура для исполнителя.
 
 - `docker compose stop prometheus`; отправлено 20 спанов и 20 метрик (уникальные значения, `service.name=queue-probe`);
 - коллектор принял **20/20 и 20/20** при остановленном Prometheus (код 200 на каждый POST);
@@ -260,16 +283,35 @@ PS> docker run --rm -v otel_otel-collector:/v alpine du -sm /v
 1	/v
 ```
 
+Примечание к четырём строкам `docker run ... -v otel_otel-*`: имена томов проекта `otel`; судьба —
+решение владельца после переезда, см. `docs/harness-compose.md`. После переезда те же данные лежат в томах
+`harness-*` нового проекта.
+
 Сроки: Prometheus `--storage.tsdb.retention.time=180d` (потолок `--storage.tsdb.retention.size=12GB`);
 Tempo `compactor.compaction.block_retention: 4320h` (180 дней).
+
+## Остановка
+
+Останавливает стек владелец — контейнеры его:
+
+```
+docker compose -f ops/harness/compose.yaml stop
+```
+
+`down` не используется: он снимает контейнеры и сеть проекта, а для остановки на время этого не требуется.
+Старый проект `otel` снимает владелец — шаг 11 runbook `docs/harness-compose.md`; исполнитель его не трогает.
 
 ## Автозапуск после перезагрузки Windows (R6.3)
 
 - Docker Desktop: Settings → General → **«Start Docker Desktop when you sign in»** включено (и engine WSL2).
   Точное место: `Docker Desktop → Settings → General → Start Docker Desktop when you sign in` (галочка).
   `%APPDATA%\Docker\settings-store.json` содержит `"AutoStart": true` (прочитано, не изменено).
-- Все четыре сервиса: `restart: unless-stopped`.
-- Проверка после перезагрузки: `docker compose -f ops/otel/compose.yaml ps` → 4 сервиса `running`;
+- Сервисы наблюдаемости в `ops/harness/compose.yaml` объявлены с `restart: "no"`, поэтому контейнеры после
+  перезагрузки поднимает владелец: `docker compose -f ops/harness/compose.yaml --profile observability up -d`.
+  Docker Desktop их сам не возвращает; прежний файл обещал `unless-stopped`, но после перезагрузки
+  23.11.2026 стек не поднялся.
+- Проверка после перезагрузки: `docker compose -f ops/harness/compose.yaml --profile observability ps` →
+  четыре сервиса `harness-*` в состоянии `running`;
   `Test-NetConnection 127.0.0.1 -Port 4318` → `TcpTestSucceeded : True`.
   (Healthcheck'ов в compose нет — «healthy» недостижимо и не требуется.)
 
@@ -939,7 +981,8 @@ EXIT=1
 подменённых «обычных» именах переменных.
 
 **(ii)/(iii) приёмник и Tempo** — обе ячейки `—`, потому что слушать нечем: стек остановлен.
-`docker compose -f ops/otel/compose.yaml ps` → `env file …ops/otel/.env not found` (стек не поднимался
+`docker compose -f ops/harness/compose.yaml --profile observability ps` → `env file …ops/otel/.env not found`
+(запись замера 23.11.2026, до переезда; стек не поднимался
 после перезагрузки); `POST http://127.0.0.1:4318/v1/traces -> URLError: <urlopen error [WinError 10061]
 Подключение не установлено, т.к. конечный компьютер отверг запрос на подключение>`; порты 9090 и 3200
 не отвечают. Строки `telemetry.export.failed … ECONNREFUSED 127.0.0.1:4318` выше — это уже
@@ -1076,7 +1119,7 @@ cancelled: 361, error: 87}`. Токенов нет ни в одном ключе
 но по этому адресу уходят диагностические строки оболочки, а не спаны/метрики сессии, а вендорский адрес
 выключаемым не является), поэтому kiro-cli идёт слоем 3 — `filelog/kiro_cli`.** В отличие от opencode, у Kiro нет ни
 `link_kinds` для `nested`/`attribute` (R4.4 не доказан), поэтому `ops/otel/link-kinds.json` и
-`ops/otel/compose.yaml` в этой задаче **не меняются**: привязка сессии к диспатчу делается по
+compose-файл стека (`ops/harness/compose.yaml`) в этой задаче **не меняются**: привязка сессии к диспатчу делается по
 `dir-window` (`workspacePaths` сессии против worktree задачи и окна диспатча — как в
 `harness-ledger.ps1`), а не по трейсу.
 
@@ -1102,7 +1145,7 @@ cancelled: 361, error: 87}`. Токенов нет ни в одном ключе
 Запрет на Langfuse — это запрет на **зависимость**: образ, endpoint, экспортёр. В `otelcol.yaml` слово
 `langfuse` встречается только внутри regex редактирования D9
 (`langfuse\.observation\.(input|output)`), который эти ключи **вырезает**. Поэтому приёмочная проверка —
-`rg -n -i -e langfuse -e clickstack ops/otel/compose.yaml ops/grafana` — `otelcol.yaml` исключён намеренно,
+`rg -n -i -e langfuse -e clickstack ops/harness/compose.yaml ops/grafana` — `otelcol.yaml` исключён намеренно,
 а не случайно: удаление альтернативы из списка ревдакции ничего не дало бы, кроме ложной тишины.
 
 ## Матрица: фактическая
@@ -1400,7 +1443,7 @@ Orca его в resource не пишет); **ручной ремонт спула
 
 **Langfuse — отложен, не зависимость.** Причина в одну строку: он принимает только трейсы и отбрасывает OTLP-метрики
 (документированное ограничение), поэтому в одиночку контракт не покрывает. Ни одна задача этой спеки от Langfuse
-не зависит (`rg -n -i -e langfuse -e clickstack ops/otel/compose.yaml ops/grafana` → нет совпадений; в `otelcol.yaml`
+не зависит (`rg -n -i -e langfuse -e clickstack ops/harness/compose.yaml ops/grafana` → нет совпадений; в `otelcol.yaml`
 слово живёт только внутри regex ревдакции D9 — раздел «Почему `ops/otel/otelcol.yaml` не попадает под grep `langfuse`»).
 Если понадобится когда-нибудь: в pipeline `traces` добавляется второй экспортёр `otlphttp/langfuse` и один блок
 `transform` для атрибутов `langfuse.*`; агенты и остальные хранилища не меняются (D3b). Пересмотр — на P4
