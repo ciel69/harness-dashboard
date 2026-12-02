@@ -31,19 +31,25 @@ The nine steps, in this order:
    answers 200 and carries that lane's models.
 6. refusal - `GET :4000/v1/models` without `Authorization` answers 401.
 7. board - `GET :8787/api/otel/config` says `grafanaBase` is the stack's Grafana, `GET
-   :8787/api/otel/query?query=up` answers 200 and `GET :8787/` answers 200. A 502/504 from
-   the query route is the board's own "the upstream is down", so step 7 is then unavailable
-   rather than failed - the board answered correctly about a dead stack.
+   :8787/api/otel/query?query=up` answers 200 and `GET :8787/` answers 200. A 5xx from the
+   query route while Prometheus itself is healthy is a failure, not a warning: it is exactly
+   the breakage the migration can cause (a board whose upstream path still points at the old
+   place, while the stack's own Prometheus answers). Step 7 is unavailable only when
+   Prometheus does not answer at all - there the board has no upstream to reach.
 8. selftest - `py -3 serve.py --selftest` exits 0.
-9. spend - the three lanes' `spend` read from `/key/list`. With `--snapshot <file>`: the file
-   does not exist yet, so this run captures the spends and writes it; the file exists, so this
-   run compares and fails when a lane's spend went **backwards** - a restore that lost rows
-   reads as a smaller spend, which is what requirement 8.4's "spend не обнулился" rules out.
+9. spend - the three lanes' `spend` read from `/key/list`. `--capture <file>` writes those
+   spends as the baseline; `--snapshot <file>` compares against an existing baseline and fails
+   when a lane's spend went **backwards** - a restore that lost rows reads as a smaller spend,
+   which is what requirement R4.4's "spend не обнулился" rules out. A comparison run never
+   creates its own reference: a missing `--snapshot` file is unavailable, with the message to
+   capture the baseline first.
 
 Read-only in the strict sense the spec gives it: `docker compose ps`, HTTP GET and the
-selftest. No lifecycle command of any kind, and nothing here writes to the stack.
+selftest. No lifecycle command of any kind, and nothing here writes to the stack; the one
+file this script writes is the baseline `--capture` names.
 
     py -3 scripts/harness-compose-verify.py
+    py -3 scripts/harness-compose-verify.py --capture %TEMP%\\harness-spend.json
     py -3 scripts/harness-compose-verify.py --snapshot %TEMP%\\harness-spend.json
     py -3 scripts/harness-compose-verify.py --lane-key bots=broken.key   # step 5 -> FAIL
 """
@@ -448,6 +454,14 @@ def step_refusal(args):
     return "/v1/models without Authorization - 401"
 
 
+def _prometheus_health(args):
+    """The status Prometheus answers `/-/healthy` with, or `None` when it does not answer."""
+    try:
+        return _health_status(args.prometheus_url + "/-/healthy", args.timeout)
+    except Unavailable:
+        return None
+
+
 def step_board(args):
     """Step 7: the board's own otel routes and its root page."""
     config_url = args.board_url + "/api/otel/config"
@@ -462,9 +476,21 @@ def step_board(args):
 
     query_url = args.board_url + "/api/otel/query?" + urllib.parse.urlencode({"query": "up"})
     status, _body = http_get(query_url, timeout=args.timeout)
-    if status in (502, 504):
-        raise Unavailable("the board's Prometheus upstream is down: /api/otel/query answered %d"
-                          % status)
+    if 500 <= status < 600:
+        # R9.2: a 5xx from the board while Prometheus is alive is the failure the migration
+        # can cause - the board's upstream path still points at the old place, so the stack's
+        # Prometheus answers but the board cannot reach it. Only a Prometheus that does not
+        # answer at all leaves step 7 unjudgeable. Step 2's outcome is a three-service
+        # aggregate, so the one service the board depends on is asked directly here.
+        prometheus = _prometheus_health(args)
+        if prometheus == 200:
+            raise Failed("the board's /api/otel/query answered %d while Prometheus %s/-/healthy "
+                         "is 200: the board's upstream path is wrong"
+                         % (status, args.prometheus_url))
+        raise Unavailable("the board's Prometheus upstream is down: /api/otel/query answered %d, "
+                          "Prometheus %s/-/healthy answered %s"
+                          % (status, args.prometheus_url,
+                             "nothing" if prometheus is None else prometheus))
     if status != 200:
         raise Failed("%s answered %d, expected 200" % (query_url, status))
 
@@ -531,19 +557,26 @@ def _snapshot_drops(path, spends):
 
 
 def step_snapshot(args):
-    """Step 9: the three lanes' spend, captured to or compared against `--snapshot`."""
+    """Step 9: the three lanes' spend: `--capture` writes the baseline, `--snapshot` compares."""
     spends = _lane_spends(args)
-    if not args.snapshot:
-        return "spend read, no --snapshot given: %s" % _fmt_spends(spends)
-
-    path = Path(args.snapshot)
-    if not path.exists():
+    if args.capture:
+        path = Path(args.capture)
         _write_snapshot(path, {
             "baseUrl": args.proxy_url,
             "createdAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "lanes": spends,
         })
         return "captured %s: %s" % (path, _fmt_spends(spends))
+
+    if not args.snapshot:
+        return "spend read, no --capture or --snapshot given: %s" % _fmt_spends(spends)
+
+    path = Path(args.snapshot)
+    if not path.exists():
+        # R4.4's only guard is this comparison, so a comparison run must never invent the
+        # baseline it then "confirms": a missing file sends the operator to `--capture`.
+        raise Unavailable("the snapshot %s does not exist: capture the baseline first with "
+                          "--capture %s" % (path, path))
 
     drops = _snapshot_drops(path, spends)
     if drops:
@@ -560,7 +593,7 @@ STEPS = (
     ("refusal: /v1/models without Authorization", step_refusal),
     ("board: /api/otel/config, /api/otel/query, /", step_board),
     ("selftest: py -3 serve.py --selftest", step_selftest),
-    ("spend: three lanes, captured to or compared against --snapshot", step_snapshot),
+    ("spend: three lanes, captured with --capture or compared against --snapshot", step_snapshot),
 )
 
 
@@ -586,9 +619,12 @@ def parse_args(argv=None):
     parser.add_argument("--lane-key", action="append", default=[], metavar="LANE=PATH",
                         help="key file for one lane instead of its `secrets/` file "
                              "(lanes: %s)" % ", ".join(sorted(LANES)))
-    parser.add_argument("--snapshot", default=None, metavar="FILE",
-                        help="capture the three lanes' spend when FILE does not exist, "
-                             "compare against it when it does")
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument("--capture", default=None, metavar="FILE",
+                          help="write the three lanes' spend to FILE as the baseline")
+    baseline.add_argument("--snapshot", default=None, metavar="FILE",
+                          help="compare the three lanes' spend against the baseline in FILE; "
+                               "a missing FILE is unavailable, so capture it with --capture")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, metavar="SECONDS",
                         help="per HTTP call (default %(default)s)")
     args = parser.parse_args(argv)
