@@ -7,7 +7,8 @@ the same content as this live file (git may normalise its line endings on checko
 
   litellm-run.ps1 start    litellm --config <litellm.config.yaml> --port 4000,
                            stdout+stderr appended to ~/.config/opencode/state/litellm.log,
-                           the process pid written to ~/.config/opencode/state/litellm.pid
+                           the process pid written to ~/.config/opencode/state/litellm.pid;
+                           requires LITELLM_DATABASE_URL (see Environment)
   litellm-run.ps1 stop     kills the process recorded in state/litellm.pid (with its process tree)
   litellm-run.ps1 status   {"port":4000,"pid":<pid>,"healthy":true|false,"config":"<path>"};
                            exit code 1 when healthy is false
@@ -30,9 +31,17 @@ because litellm.config.yaml sends those variables UPSTREAM as the provider crede
 keys (secrets/litellm-<lane>.key) belong to the CLIENT (opencode.jsonc, {file:...}) and never enter this
 process's environment: sending one upstream is exactly what refused every paid call on 2026-12-01
 (litellm.AuthenticationError while the proxy answered healthy:true). LITELLM_MASTER_KEY is loaded the same way
-because the config reads os.environ/LITELLM_MASTER_KEY (litellm.config.yaml:154) and the proxy refuses to start
+because the config reads os.environ/LITELLM_MASTER_KEY (litellm.config.yaml:161) and the proxy refuses to start
 without it. The config directory goes on the child's PYTHONPATH because litellm_settings.callbacks names a
 module that sits next to the config (litellm.config.yaml:135-139).
+
+LITELLM_DATABASE_URL is NOT loaded here and has no default: `start` refuses with exit 1 when it is unset
+(harness-compose task 3; PowerShell 5.1 deletes a variable on an empty assignment, so "empty" and "unset" are
+one state). The config reads general_settings.database_url as os.environ/LITELLM_DATABASE_URL because the same
+file serves two paths that need different DSNs - the container `litellm-db:5432` behind compose, and this host
+process, which can only reach the loopback port published by that container. On this path set it to
+postgresql://litellm:litellm@127.0.0.1:15440/litellm; substituting a default here would silently open a
+different budget store instead of refusing.
 #>
 
 [CmdletBinding()]
@@ -181,6 +190,19 @@ function Find-ChildProcessId {
 }
 
 function Invoke-Start {
+  # Required precondition of this host path (harness-compose task 3): the config reads
+  # general_settings.database_url as os.environ/LITELLM_DATABASE_URL, because the container path needs
+  # litellm-db:5432 and this path needs the loopback 127.0.0.1:15440. No default is substituted - a
+  # silently wrong DSN would open a different budget store. An empty assignment deletes the variable in
+  # PowerShell 5.1, so an empty and an unset variable are one state here.
+  if ([string]::IsNullOrWhiteSpace($env:LITELLM_DATABASE_URL)) {
+    Write-Log -Level error ("start: LITELLM_DATABASE_URL is not set - the config reads database_url: os.environ/LITELLM_DATABASE_URL; set it to the host DSN postgresql://litellm:litellm@127.0.0.1:15440/litellm and re-run; no proxy process launched")
+    # The refusal is about launching, so the health field still reports a proxy somebody started earlier.
+    Write-Output (New-StatusJson -Healthy (Test-Health))
+    $script:ExitCode = 1
+    return
+  }
+
   $exe = Resolve-LiteLLM
   if (-not $exe) {
     Write-Log -Level error "start: litellm is not on PATH and uv is not available either; install it with: uv tool install 'litellm[proxy,extra_proxy]'"
