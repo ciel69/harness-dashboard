@@ -5,6 +5,15 @@ __pycache__/
 node_modules/
 dist/
 ops/otel/.env
+# Generated compose environment (scripts/harness-env.ps1) and its dumps: secrets never
+# reach git, and a dump of the LiteLLM database carries the lane budget rows.
+# The wildcard covers the `.tmp` sibling the script writes before moving it into place -
+# for that moment nine provider keys sit in a file that `ops/harness/.env` alone misses -
+# and any other `.env.*` variant; the template stays trackable.
+ops/harness/.env*
+!ops/harness/.env.example
+ops/harness/*.dump
+ops/harness/*.sql
 
 # OpenCode worktree configs are local (orca-orch writes .opencode/opencode.jsonc per
 # worktree); the specs under .opencode/specs/ belong to the repository.
