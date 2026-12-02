@@ -14,6 +14,10 @@ pins them:
 * a missing or empty secret file refuses with exit 1 and leaves a previous `.env`
   byte-identical, because a half-written env file would start the proxy with a wrong key.
 
+The script writes the file through the `.tmp` sibling (`New content -> .env.tmp -> .env`), so
+both names have to be gitignored; the test asks `git check-ignore` rather than reading the rule
+text, because the pattern can be rewritten without the coverage changing and vice versa.
+
 The script derives the repository root from its own location, so the test drives the real
 file copied into a temp tree and never touches the working copy's `ops/harness/.env`.
 No test opens the real secrets directory.
@@ -144,6 +148,23 @@ class HarnessEnvTest(unittest.TestCase):
         result = self.run_script()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertFalse(self.env_path.exists(), "no partial .env may be created")
+
+    def test_gitignore_covers_the_env_and_its_temp_sibling(self):
+        # The script builds the content in `ops/harness/.env.tmp` and moves it into place,
+        # so for a moment nine provider keys live under a name the ignore rules must cover
+        # too: a commit in that window would ship them. `git check-ignore` is the authority.
+        if shutil.which("git") is None:
+            self.skipTest("git is not on PATH")
+        for name in (".env", ".env.tmp"):
+            result = subprocess.run(
+                ["git", "check-ignore", "-v", f"ops/harness/{name}"],
+                cwd=ROOT, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=60,
+            )
+            self.assertEqual(result.returncode, 0,
+                             f"ops/harness/{name} is not ignored: {result.stdout}{result.stderr}")
+            self.assertIn(".gitignore", result.stdout,
+                          f"ops/harness/{name} must be ignored by .gitignore: {result.stdout}")
 
 
 if __name__ == "__main__":
