@@ -7,12 +7,27 @@ the same content as this live file (git may normalise its line endings on checko
 
   litellm-run.ps1 start    litellm --config <litellm.config.yaml> --port 4000,
                            stdout+stderr appended to ~/.config/opencode/state/litellm.log,
-                           the process pid written to ~/.config/opencode/state/litellm.pid
+                           the process pid written to ~/.config/opencode/state/litellm.pid;
+                           requires LITELLM_DATABASE_URL (see Environment); after the process answers
+                           liveliness, the budget store is probed through GET /key/list and a failure
+                           stops the process it just started and exits 1
   litellm-run.ps1 stop     kills the process recorded in state/litellm.pid (with its process tree)
   litellm-run.ps1 status   {"port":4000,"pid":<pid>,"healthy":true|false,"config":"<path>"};
                            exit code 1 when healthy is false
+                           (a failure of `start` adds "error":"<reason>" to the same JSON)
 
-Health is GET http://127.0.0.1:4000/health/liveliness and must answer 200; no model is called.
+Health has two halves, and both must hold before `start` reports healthy:true.
+
+Liveliness: GET http://127.0.0.1:4000/health/liveliness answers 200; no model is called, and it never
+touches the database. Measured 2026-12-02: a proxy with an unreachable budget store answered liveliness
+200 forever while every budget call would have died, so liveliness alone is not a readiness signal.
+
+Readiness: GET http://127.0.0.1:4000/key/list with the master key in the Authorization header hits the
+budget store itself. A non-200 there (or a connection failure) means the DSN in LITELLM_DATABASE_URL is
+wrong or the store is down: `start` stops the process it just started, writes the reason to
+state/litellm.log and exits 1, and `status` reports healthy:false instead of a green process. The 2026-12-02
+defect this closes: `start` with LITELLM_DATABASE_URL removed printed a green JSON built from a proxy
+somebody else had started, which read as success.
 
 Why cmd.exe: Windows PowerShell's Start-Process refuses to point standard output and standard error at the
 same file, and reading the two redirected pipes from this script would stop the moment the script exits -
@@ -30,9 +45,18 @@ because litellm.config.yaml sends those variables UPSTREAM as the provider crede
 keys (secrets/litellm-<lane>.key) belong to the CLIENT (opencode.jsonc, {file:...}) and never enter this
 process's environment: sending one upstream is exactly what refused every paid call on 2026-12-01
 (litellm.AuthenticationError while the proxy answered healthy:true). LITELLM_MASTER_KEY is loaded the same way
-because the config reads os.environ/LITELLM_MASTER_KEY (litellm.config.yaml:154) and the proxy refuses to start
+because the config reads os.environ/LITELLM_MASTER_KEY (litellm.config.yaml:161) and the proxy refuses to start
 without it. The config directory goes on the child's PYTHONPATH because litellm_settings.callbacks names a
 module that sits next to the config (litellm.config.yaml:135-139).
+
+LITELLM_DATABASE_URL is NOT loaded here and has no default: `start` refuses with exit 1 when it is unset
+(harness-compose task 3; PowerShell 5.1 deletes a variable on an empty assignment, so "empty" and "unset" are
+one state). The config reads general_settings.database_url as os.environ/LITELLM_DATABASE_URL because the same
+file serves two paths that need different DSNs - the container `litellm-db:5432` behind compose, and this host
+process, which can only reach the loopback port published by that container. On this path set it to
+postgresql://litellm:litellm@127.0.0.1:15440/litellm; substituting a default here would silently open a
+different budget store instead of refusing. The refusal prints healthy:false (never the health of a proxy
+somebody started earlier) and carries "error":"<reason>", so a green line cannot be mistaken for success.
 #>
 
 [CmdletBinding()]
@@ -60,6 +84,8 @@ $LogPath       = Join-Path $StateDir 'litellm.log'
 $PidPath       = Join-Path $StateDir 'litellm.pid'
 $Port          = 4000
 $HealthUrl     = "http://127.0.0.1:$Port/health/liveliness"
+$ReadyUrl      = "http://127.0.0.1:$Port/key/list"
+$MasterKeyFile = Join-Path $SecretsDir 'litellm-master.key'
 
 # Variable name in the child environment -> file the value is read from.
 # These are PROVIDER credentials, sent upstream by litellm.config.yaml `api_key: os.environ/<name>`.
@@ -73,6 +99,43 @@ $KeyFiles = [ordered]@{
 
 $script:ExitCode = 0
 $script:LogFallback = Join-Path $StateDir 'litellm-run.log'
+# Lines the launcher owed state/litellm.log while the running proxy held it exclusively (measured
+# 2026-12-02: neither Add-Content, nor a shared FileStream, nor a second cmd append can write to it).
+# They are queued here and moved into the journal by Sync-PendingLog as soon as the journal is free, so
+# "the variable name is in state/litellm.log" holds even when the refusal happens beside a live proxy.
+$script:PendingPath = Join-Path $StateDir 'litellm-run.pending'
+
+function Add-LogLine {
+  param(
+    [Parameter(Mandatory = $true)][string]$Path,
+    [Parameter(Mandatory = $true)][string]$Line
+  )
+  # Plain append first: it is the normal case (nothing holds the file).
+  try {
+    Add-Content -LiteralPath $Path -Value $Line -Encoding UTF8 -ErrorAction Stop
+    return $true
+  } catch { }
+
+  # While the proxy runs, the wrapper that owns its redirection holds state/litellm.log and a plain append
+  # is denied ("the file is being used by another process"). A shared append handle gets the launcher's own
+  # line into the same file the operator reads, which is what a refusal must do: the variable name has to be
+  # in state/litellm.log even when a proxy from an earlier run is still writing there.
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes($Line + [Environment]::NewLine)
+  for ($attempt = 0; $attempt -lt 6; $attempt++) {
+    $stream = $null
+    try {
+      $stream = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+      $stream.Write($bytes, 0, $bytes.Length)
+      $stream.Flush()
+      return $true
+    } catch {
+      Start-Sleep -Milliseconds 150
+    } finally {
+      if ($null -ne $stream) { $stream.Dispose() }
+    }
+  }
+  return $false
+}
 
 function Write-Log {
   param(
@@ -83,17 +146,28 @@ function Write-Log {
   if (-not (Test-Path -LiteralPath $StateDir)) {
     New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
   }
-  try {
-    Add-Content -LiteralPath $LogPath -Value $line
+  if (Add-LogLine -Path $LogPath -Line $line) { return }
+  # The journal is held by a running proxy: keep the line for the journal (Sync-PendingLog) and write the
+  # sidecar copy so the operator sees it immediately.
+  try { Add-Content -LiteralPath $script:PendingPath -Value $line -Encoding UTF8 -ErrorAction Stop } catch { }
+  [void](Add-LogLine -Path $script:LogFallback -Line $line)
+}
+
+function Sync-PendingLog {
+  # Move queued launcher lines into state/litellm.log once the running proxy releases it. Skipped while the
+  # proxy answers, because its wrapper holds the file and every attempt would just wait out the retry loop.
+  if (-not (Test-Path -LiteralPath $script:PendingPath)) { return }
+  if (Test-Health) { return }
+  $lines = @()
+  try { $lines = @(Get-Content -LiteralPath $script:PendingPath -ErrorAction Stop) } catch { return }
+  if ($lines.Count -eq 0) {
+    Remove-Item -LiteralPath $script:PendingPath -Force -ErrorAction SilentlyContinue
     return
-  } catch {
-    # While the proxy runs, the wrapper that owns its redirection holds state/litellm.log and denies writers
-    # (measured 2026-12-01: "the file is being used by another process"). The proxy's own output is already in
-    # that file; the launcher's own trace goes to this sidecar instead of the script dying on a write error.
-    # Everything written before a launch and after a stop - including a missing-config reason - lands in
-    # litellm.log itself.
   }
-  try { Add-Content -LiteralPath $script:LogFallback -Value $line -Encoding UTF8 } catch { }
+  foreach ($queued in $lines) {
+    if (-not (Add-LogLine -Path $LogPath -Line $queued)) { return }
+  }
+  Remove-Item -LiteralPath $script:PendingPath -Force -ErrorAction SilentlyContinue
 }
 
 function Resolve-ConfigPath {
@@ -144,8 +218,48 @@ function Test-Health {
   }
 }
 
+function Get-MasterKey {
+  # Read from the file, never from $env:PROCESS, so `status` can probe the store without having been the
+  # process that loaded the keys (a master key left in a caller's environment would also be a leak).
+  if (-not (Test-Path -LiteralPath $MasterKeyFile)) { return $null }
+  try {
+    $value = (Get-Content -Raw -LiteralPath $MasterKeyFile).Trim()
+  } catch {
+    return $null
+  }
+  if ([string]::IsNullOrWhiteSpace($value)) { return $null }
+  return $value
+}
+
+function Test-DatabaseReady {
+  # Liveliness never touches the budget store; /key/list does. A proxy with a dead DSN answers liveliness
+  # 200 and dies on every budget call, which is the exact silent-green this spec exists to remove (measured
+  # 2026-12-02). Returns @{ Ok = <bool>; Detail = <why not> }, never throws.
+  $key = Get-MasterKey
+  if (-not $key) {
+    return @{ Ok = $false; Detail = ('master key file {0} is missing or empty, so {1} cannot be probed' -f $MasterKeyFile, $ReadyUrl) }
+  }
+  try {
+    $response = Invoke-WebRequest -Uri $ReadyUrl -Headers @{ Authorization = ('Bearer {0}' -f $key) } `
+      -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
+    if ([int]$response.StatusCode -eq 200) { return @{ Ok = $true; Detail = '' } }
+    return @{ Ok = $false; Detail = ('{0} answered HTTP {1}' -f $ReadyUrl, [int]$response.StatusCode) }
+  } catch {
+    $detail = $_.Exception.Message
+    if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) {
+      $code = 0
+      try { $code = [int]$_.Exception.Response.StatusCode } catch { }
+      if ($code -gt 0) { $detail = ('{0} answered HTTP {1}' -f $ReadyUrl, $code) }
+    }
+    return @{ Ok = $false; Detail = ('{0} failed: {1}' -f $ReadyUrl, $detail) }
+  }
+}
+
 function New-StatusJson {
-  param([bool]$Healthy)
+  param(
+    [bool]$Healthy,
+    [string]$Reason
+  )
   $tracked = Get-TrackedProcessId
   $pidValue = $null
   if ($null -ne $tracked) { $pidValue = $tracked }
@@ -155,6 +269,7 @@ function New-StatusJson {
     healthy = $Healthy
     config  = $script:ConfigPath
   }
+  if (-not [string]::IsNullOrWhiteSpace($Reason)) { $record['error'] = $Reason }
   return ($record | ConvertTo-Json -Compress)
 }
 
@@ -181,17 +296,34 @@ function Find-ChildProcessId {
 }
 
 function Invoke-Start {
+  # Required precondition of this host path (harness-compose task 3): the config reads
+  # general_settings.database_url as os.environ/LITELLM_DATABASE_URL, because the container path needs
+  # litellm-db:5432 and this path needs the loopback 127.0.0.1:15440. No default is substituted - a
+  # silently wrong DSN would open a different budget store. An empty assignment deletes the variable in
+  # PowerShell 5.1, so an empty and an unset variable are one state here.
+  if ([string]::IsNullOrWhiteSpace($env:LITELLM_DATABASE_URL)) {
+    $reason = 'LITELLM_DATABASE_URL is not set - the config reads database_url: os.environ/LITELLM_DATABASE_URL; set it to the host DSN postgresql://litellm:litellm@127.0.0.1:15440/litellm and re-run; no proxy process launched'
+    Write-Log -Level error ('start: {0}' -f $reason)
+    # healthy is false whatever else is listening on the port: this call did not produce a service, and a
+    # green JSON here is exactly how the 2026-12-02 run was read as success while nothing had been launched.
+    Write-Output (New-StatusJson -Healthy $false -Reason $reason)
+    $script:ExitCode = 1
+    return
+  }
+
   $exe = Resolve-LiteLLM
   if (-not $exe) {
-    Write-Log -Level error "start: litellm is not on PATH and uv is not available either; install it with: uv tool install 'litellm[proxy,extra_proxy]'"
-    Write-Output (New-StatusJson -Healthy $false)
+    $reason = "litellm is not on PATH and uv is not available either; install it with: uv tool install 'litellm[proxy,extra_proxy]'"
+    Write-Log -Level error ('start: {0}' -f $reason)
+    Write-Output (New-StatusJson -Healthy $false -Reason $reason)
     $script:ExitCode = 1
     return
   }
 
   if (-not (Test-Path -LiteralPath $script:ConfigPath)) {
-    Write-Log -Level error ("start: config not found: {0} - no proxy process launched" -f $script:ConfigPath)
-    Write-Output (New-StatusJson -Healthy $false)
+    $reason = ('config not found: {0} - no proxy process launched' -f $script:ConfigPath)
+    Write-Log -Level error ('start: {0}' -f $reason)
+    Write-Output (New-StatusJson -Healthy $false -Reason $reason)
     $script:ExitCode = 1
     return
   }
@@ -199,9 +331,17 @@ function Invoke-Start {
   $tracked = Get-TrackedProcessId
   if ($null -ne $tracked) {
     if (Test-Health) {
-      Write-Log ("start: already running (pid {0}), nothing launched" -f $tracked)
-      Write-Output (New-StatusJson -Healthy $true)
-      $script:ExitCode = 0
+      $ready = Test-DatabaseReady
+      if ($ready.Ok) {
+        Write-Log ("start: already running (pid {0}), nothing launched" -f $tracked)
+        Write-Output (New-StatusJson -Healthy $true)
+        $script:ExitCode = 0
+        return
+      }
+      $reason = ('pid {0} answers {1} but the budget store is unusable: {2}' -f $tracked, $HealthUrl, $ready.Detail)
+      Write-Log -Level error ('start: {0} - not launching a second instance' -f $reason)
+      Write-Output (New-StatusJson -Healthy $false -Reason $reason)
+      $script:ExitCode = 1
       return
     }
     Write-Log -Level error ("start: pid {0} is alive but {1} does not answer 200; not launching a second instance (run 'stop' first)" -f $tracked, $HealthUrl)
@@ -211,9 +351,17 @@ function Invoke-Start {
   }
 
   if (Test-Health) {
-    Write-Log -Level warn ("start: port {0} already answers {1} without a pid file; a foreign process owns the port, nothing launched" -f $Port, $HealthUrl)
-    Write-Output (New-StatusJson -Healthy $true)
-    $script:ExitCode = 0
+    $ready = Test-DatabaseReady
+    if ($ready.Ok) {
+      Write-Log -Level warn ("start: port {0} already answers {1} without a pid file; a foreign process owns the port, nothing launched" -f $Port, $HealthUrl)
+      Write-Output (New-StatusJson -Healthy $true)
+      $script:ExitCode = 0
+      return
+    }
+    $reason = ('port {0} answers {1} without a pid file but the budget store is unusable: {2}' -f $Port, $HealthUrl, $ready.Detail)
+    Write-Log -Level error ('start: {0} - nothing launched' -f $reason)
+    Write-Output (New-StatusJson -Healthy $false -Reason $reason)
+    $script:ExitCode = 1
     return
   }
 
@@ -267,12 +415,41 @@ function Invoke-Start {
   }
 
   if ($healthy) {
+    # Liveliness is green before the budget store is proven usable: probe the store itself before this call
+    # may report success. A cold proxy needs a moment after liveliness for the Prisma client to connect, so
+    # the probe is retried briefly; a permanent failure stops the process this call started.
+    $ready = @{ Ok = $false; Detail = 'not probed' }
+    $readyDeadline = (Get-Date).AddSeconds(20)
+    while ($true) {
+      $ready = Test-DatabaseReady
+      if ($ready.Ok) { break }
+      if ((Get-Date) -ge $readyDeadline) { break }
+      Start-Sleep -Milliseconds 1000
+    }
+
+    if (-not $ready.Ok) {
+      # Kill first: while the wrapper runs it holds state/litellm.log, and the reason belongs in that file.
+      if (-not $wrapper.HasExited) {
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & taskkill.exe /T /F /PID $wrapper.Id *> $null
+        $ErrorActionPreference = $previous
+        Start-Sleep -Milliseconds 500
+      }
+      Clear-TrackedProcessId
+      $reason = ('start: {0} answered 200 but the budget store is unusable ({1}); the process was stopped and no proxy is left running' -f $HealthUrl, $ready.Detail)
+      Write-Log -Level error $reason
+      Write-Output (New-StatusJson -Healthy $false -Reason $reason)
+      $script:ExitCode = 1
+      return
+    }
+
     if ($null -eq $childPid) {
       $childPid = [int]$wrapper.Id
       Write-Log -Level warn ("start: the wrapper pid {0} is tracked because no child process could be identified; stop kills the tree" -f $childPid)
     }
     Set-TrackedProcessId -ProcessId $childPid
-    Write-Log ("start: healthy on {0} (pid {1})" -f $HealthUrl, $childPid)
+    Write-Log ("start: healthy on {0} and the budget store answers {1} (pid {2})" -f $HealthUrl, $ReadyUrl, $childPid)
     Write-Output (New-StatusJson -Healthy $true)
     $script:ExitCode = 0
     return
@@ -280,6 +457,10 @@ function Invoke-Start {
 
   $wrapperState = 'still running'
   if ($wrapper.HasExited) { $wrapperState = 'exit={0}' -f $wrapper.ExitCode }
+  $lastLines = ''
+  if (Test-Path -LiteralPath $LogPath) {
+    try { $lastLines = (Get-Content -LiteralPath $LogPath -Tail 5 -ErrorAction Stop) -join ' | ' } catch { $lastLines = '' }
+  }
   # Stop the half-started proxy before writing the verdict: its wrapper holds the journal exclusively.
   if (-not $wrapper.HasExited) {
     $previous = $ErrorActionPreference
@@ -288,13 +469,10 @@ function Invoke-Start {
     $ErrorActionPreference = $previous
     Start-Sleep -Milliseconds 500
   }
-  Write-Log -Level error ("start: {0} did not answer 200 within {1}s (wrapper {2})" -f $HealthUrl, $TimeoutSec, $wrapperState)
-  if (Test-Path -LiteralPath $LogPath) {
-    $tail = (Get-Content -LiteralPath $LogPath -Tail 5) -join ' | '
-    if ($tail) { Write-Log -Level error ('start: last log lines: {0}' -f $tail) }
-  }
+  $reason = ('start: {0} did not answer 200 within {1}s (wrapper {2}){3}' -f $HealthUrl, $TimeoutSec, $wrapperState, $(if ($lastLines) { '; last log lines: ' + $lastLines } else { '' }))
+  Write-Log -Level error $reason
   Clear-TrackedProcessId
-  Write-Output (New-StatusJson -Healthy $false)
+  Write-Output (New-StatusJson -Healthy $false -Reason $reason)
   $script:ExitCode = 1
 }
 
@@ -331,6 +509,9 @@ function Invoke-Stop {
     Start-Sleep -Milliseconds 500
   }
 
+  # The journal is free now: anything a refusal could not write while the proxy held it lands here.
+  Sync-PendingLog
+
   Clear-TrackedProcessId
   $healthy = Test-Health
   if ($healthy) {
@@ -344,11 +525,28 @@ function Invoke-Stop {
 
 function Invoke-Status {
   $healthy = Test-Health
-  Write-Output (New-StatusJson -Healthy $healthy)
-  if ($healthy) { $script:ExitCode = 0 } else { $script:ExitCode = 1 }
+  if (-not $healthy) {
+    Write-Output (New-StatusJson -Healthy $false)
+    $script:ExitCode = 1
+    return
+  }
+  # "Process up" is not the same as "budget store usable": report a proxy whose DSN is dead as unhealthy
+  # instead of a bare healthy:true that would send a caller into a 500 on every priced request.
+  $ready = Test-DatabaseReady
+  if (-not $ready.Ok) {
+    Write-Log -Level warn ('status: {0} answers 200 but the budget store is unusable: {1}' -f $HealthUrl, $ready.Detail)
+    Write-Output (New-StatusJson -Healthy $false)
+    $script:ExitCode = 1
+    return
+  }
+  Write-Output (New-StatusJson -Healthy $true)
+  $script:ExitCode = 0
 }
 
 $script:ConfigPath = Resolve-ConfigPath
+
+# A refusal written while a proxy held the journal reaches it here, before anything else is logged.
+Sync-PendingLog
 
 switch ($Command) {
   'start'  { Invoke-Start }

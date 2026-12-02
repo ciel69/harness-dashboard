@@ -36,7 +36,7 @@
 # Left at LiteLLM's default of 0 for a custom-priced model, cache reads — the dominant cost item
 # in this harness, ~10 M per task — would be billed at nothing and the lane would never trip.
 #
-# Keys. `api_key` of a model entry is the PROVIDER key, not the lane key (design.md, "Ключи"):
+# Keys. `api_key` of a model entry is the PROVIDER key, sent upstream - never a lane key:
 #   pv-deep / pv-flash -> PlusVibe  (secrets/plusvibe.key)      os.environ/LITELLM_DEEP_KEY / LITELLM_FLASH_KEY
 #   bots               -> DeepSeek  (secrets/deepseek.key)      os.environ/LITELLM_BOTS_KEY
 # litellm-run.ps1 loads exactly those files into exactly those variables and nothing else.
@@ -52,8 +52,8 @@ model_list:
       model: openai/claude-sonnet-5.5
       api_base: https://plusvibeapi.ru/v1
       api_key: os.environ/LITELLM_DEEP_KEY
-      input_cost_per_token: 0.000000182379
-      output_cost_per_token: 0.000000182379
+      input_cost_per_token: 1.9015381484637968e-07
+      output_cost_per_token: 1.9015381484637968e-07
       cache_read_input_token_cost: 0.000000182379
     model_info:
       lane: pv-deep
@@ -64,8 +64,8 @@ model_list:
       model: openai/claude-opus-5.5
       api_base: https://plusvibeapi.ru/v1
       api_key: os.environ/LITELLM_DEEP_KEY
-      input_cost_per_token: 0.000000182379
-      output_cost_per_token: 0.000000182379
+      input_cost_per_token: 1.809027796865987e-07
+      output_cost_per_token: 1.809027796865987e-07
       cache_read_input_token_cost: 0.000000182379
     model_info:
       lane: pv-deep
@@ -76,8 +76,8 @@ model_list:
       model: openai/deepseek-v4.1-flash-1017
       api_base: https://plusvibeapi.ru/v1
       api_key: os.environ/LITELLM_FLASH_KEY
-      input_cost_per_token: 0.000000001537
-      output_cost_per_token: 0.000000001537
+      input_cost_per_token: 1.5077881674855032e-09
+      output_cost_per_token: 1.5077881674855032e-09
       cache_read_input_token_cost: 0.000000001537
     model_info:
       lane: pv-flash
@@ -120,15 +120,15 @@ model_list:
 # `--install-callback` writes it from scripts/litellm_budget_refusal.py.
 budget:
   - budget_id: pv-deep
-    max_budget: 1.456855
+    max_budget: 1.445060602229006
     budget_duration: "1d"
 
   - budget_id: pv-flash
-    max_budget: 2.185283
+    max_budget: 2.167590903343509
     budget_duration: "1d"
 
   - budget_id: bots
-    max_budget: 0.242809
+    max_budget: 0.24084343370483433
     budget_duration: "1d"
 
 litellm_settings:
@@ -145,10 +145,17 @@ litellm_settings:
 
 general_settings:
   # Virtual keys and budgets live in PostgreSQL: LiteLLM 1.111.1 refuses sqlite:// at startup with
-  # "DATABASE_URL uses unsupported scheme 'sqlite' ... require PostgreSQL". The container is
-  # `litellm-db` (pgvector/pgvector:pg18, bound to loopback only, restart unless-stopped) and this
-  # is its DSN. The body of design.md names sqlite:///<state>/litellm.db; that is the one point
-  # where the config follows the installed version instead of the sketch (task 1 requires the key
-  # schema to be checked against the installed version's documentation).
-  database_url: postgresql://litellm:litellm@127.0.0.1:15440/litellm
+  # "DATABASE_URL uses unsupported scheme 'sqlite' ... require PostgreSQL". The body of design.md
+  # names sqlite:///<state>/litellm.db; that is the one point where the config follows the installed
+  # version instead of the sketch (proxy-budgets task 1 requires the key schema to be checked against
+  # the installed version's documentation).
+  #
+  # One DSN, two paths - so the value comes from the environment and is never written literally
+  # (harness-compose task 3). A literal can only be correct on one of the two:
+  #   container  litellm-db:5432     <- ops/harness/.env, LITELLM_DATABASE_URL (compose `budget` profile)
+  #   host       127.0.0.1:15440     <- litellm-run.ps1, which requires the variable (fallback path)
+  # The container reaches the database by service name on the compose network; a host process can only
+  # reach it through the loopback port published by `litellm-db`. Installed version 1.111.1 resolves
+  # `os.environ/` here (proxy_cli.py: database_url -> get_secret_str), verified 2026-12-02.
+  database_url: os.environ/LITELLM_DATABASE_URL
   master_key: os.environ/LITELLM_MASTER_KEY
