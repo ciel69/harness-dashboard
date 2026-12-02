@@ -4,7 +4,7 @@ Mode: stabilize
 
 _Tests: mvp
 
-Status: superseded by `coverage-panel-surface` / `board-number-rule` (owner order 2026-11-30) - the text held two independent units (one panel's surface, and a display-layer rule for every page), the first gate round named that as the blocker, and the owner's rule is to cut rather than edit a third time. This file is history: no gate, no dispatch, no new tasks here.
+Status: superseded by `coverage-panel-surface` / `board-number-rule` (owner order 2026-11-30) - the text held two independent units (one panel's surface, and a display-layer rule for every page), the first gate round named that as the blocker, and the owner's rule is to cut rather than edit a third time. This file is history: no gate, no dispatch, no new tasks here. All three items were closed 02.12.2026 - each names where its subject went, and `[x]*` means "handed to the successor", not "work happened here".
 
 ## Overview
 
@@ -16,7 +16,8 @@ Status: superseded by `coverage-panel-surface` / `board-number-rule` (owner orde
 
 ## Tasks
 
-- [ ] 1. Панель «Покрытие»: одна поверхность, матрица открыта, клетка форматирует число
+- [x]* 1. (снято 02.12.2026) Панель «Покрытие»: одна поверхность, матрица открыта, клетка форматирует число — сделано в `coverage-panel-surface`, задача 1
+  - **Куда ушло.** `coverage-panel-surface`, задача 1 (`[x]`, влита `d50a6ec`): разрез удалён вместе с опорой, матрица выведена из `<details>` в открытую `<section data-coverage-matrix>` (`web/src/widgets/otel-coverage/OtelCoverage.vue:106`), число клетки печатается через `int` (`model/grid.ts`). Одно расхождение с текстом ниже: поверхностей осталось две — блок ответа и матрица, — потому что третьей и был разрез. `[x]` здесь значит «сделано преемником», а не «работа велась здесь».
   - Файлы: `web/src/widgets/otel-coverage/OtelCoverage.vue`, `web/src/widgets/otel-coverage/OtelCoverage.test.ts`, `web/src/widgets/otel-coverage/model/grid.ts`, `web/src/widgets/otel-coverage/model/answer.ts`, `web/src/widgets/otel-coverage/i18n/ru.json`, `web/src/widgets/otel-coverage/i18n/en.json`, `web/src/entities/otel/model/coverage.ts`, `web/src/entities/otel/model/coverage.test.ts`, `web/src/entities/otel/index.ts`, `web/src/pages/observability/ObservabilityPage.test.ts`.
   - Шаг 1. Удалить разрез целиком: разметку `[data-coverage-cut]` и её computed'ы из `OtelCoverage.vue`, `cutRows` и `type CoverageCutRow` из `coverage.ts`, их реэкспорт из `entities/otel/index.ts`, ключи `obs.coverage.cut*`/`cutEmpty` из обоих i18n, тесты разреза из `coverage.test.ts` и `OtelCoverage.test.ts` (R1.2).
   - Шаг 2. Матрицу вывести из `<details>` в открытую секцию с прежними маркерами (`[data-coverage-matrix]`, `summary` → заголовок секции), сохранив все маркеры клеток, на которые опираются тесты (R1.3).
@@ -31,7 +32,8 @@ Status: superseded by `coverage-panel-surface` / `board-number-rule` (owner orde
   - _Type: ui_
   - _Tests: mvp_
 
-- [ ] 2. Числа на остальных страницах и виджетах: зачистка по таблице точек
+- [x]* 2. (снято 02.12.2026) Числа на остальных страницах и виджетах: зачистка по таблице точек — сделано в `board-number-rule`, задачи 1–4
+  - **Куда ушло.** `board-number-rule`, задача 1 (`[x]`, мерж `edc637d`) — таблица точек, форматтер по роду величины и утверждение строки форматтера на каждой затронутой странице; остаток волны дозакрыт там же задачами 2–4 (последний мерж `a461d67`), которые завёл `converge` той спеки. Перечень точек в преемнике шире этого текста (добавлены страницы `evals`, `review`, `rules`, `session`) — он и принят за приёмку. `[x]` здесь значит «сделано преемником», работа велась не в этой спеке.
   - Файлы: `web/src/pages/overview/OverviewPage.vue`, `web/src/pages/overview/OverviewPage.test.ts`, `web/src/pages/money/MoneyPage.vue`, `web/src/pages/money/MoneyPage.test.ts`, `web/src/pages/projects/ProjectsPage.vue`, `web/src/pages/projects/ProjectsPage.test.ts`, `web/src/pages/tasks/TasksPage.vue`, `web/src/pages/tasks/TasksPage.test.ts`, `web/src/widgets/overview-charts/**`, `web/src/widgets/money-*/**`, `web/src/widgets/otel-sessions/**`, `web/src/widgets/otel-tokens/**`, `web/src/widgets/otel-tool-latency/**`, `web/src/widgets/otel-ttft/**`, `web/src/widgets/task-panel/**`.
   - Шаг 1. Построить таблицу точек: обход `web/src/**` (страницы, виджеты, модели подсказок), строка на каждую точку отображения числа — файл, место, через что форматируется. Таблица прикладывается к отчёту и переносится в `design.md` (R5.2а, D-6).
   - Шаг 2. Заменить сырые подстановки на `exactNum`/`compactNum` из `web/src/shared/lib/format.ts`: значения, оси, подписи серий, подсказки `echarts` (собираются в модели, не в разметке) (R2.1, R2.2).
@@ -45,7 +47,8 @@ Status: superseded by `coverage-panel-surface` / `board-number-rule` (owner orde
   - _Type: ui_
   - _Tests: mvp_
 
-- [ ] 3. Правило чисел в документации
+- [x]* 3. (снято 02.12.2026) Правило чисел в документации — сделано в `board-number-rule`, задача 1, шаг 7
+  - **Куда ушло.** `board-number-rule`, задача 1, шаг 7: правило одной фразой, таблица восьми функций с родами величин и три запрета (сырая подстановка, повторное форматирование собранной строки, чужая функция для рода) легли в раздел 4 `docs/frontend.md`. Тот же файл правит `coverage-panel-surface`, шаг 9, — но только там, где он описывает панель, поэтому правила чисел она не касается и второй правки одного текста не было. `[x]` здесь значит «сделано преемником».
   - Файлы: `docs/frontend.md`.
   - Шаг 1. В раздел, который читает автор новой панели, добавить правило: числовое значение форматируется при отображении общим форматтером, строка из блока уже отформатирована строителем и повторно не форматируется; прочерк принадлежит форматтеру (R3.1, R3.2, D-5).
   - Шаг 2. Сослаться на `web/src/shared/lib/format.ts` и на страницу «Покрытие» как на образец применения.
