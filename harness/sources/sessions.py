@@ -56,9 +56,9 @@ WINDOW_DAYS = 30
 # a real cost instead of a fixture's handful.
 SCAN_ROWS = 20000
 
-# Requirement 2.1: the project of a session directory. Both markers name the
-# directory right after them; anything else is unattributed, never guessed.
-PROJECT_MARKERS = ("/my-projects/", "/orca/workspaces/")
+# A marker names the directory after it; HARNESS_PROJECT_MARKERS or the defaults (R10.3).
+PROJECT_MARKERS = tuple(m.strip() for m in os.environ.get("HARNESS_PROJECT_MARKERS",
+    "").split(",") if m.strip()) or ("/my-projects/", "/orca/workspaces/")
 UNATTRIBUTED = "(unattributed)"
 
 _SPACES = re.compile(" +")
