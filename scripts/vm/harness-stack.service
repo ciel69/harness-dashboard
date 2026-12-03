@@ -13,6 +13,9 @@ Wants=network-online.target
 Type=oneshot
 RemainAfterExit=yes
 User=ops
+# systemd reads this with root privileges before dropping to User=, so `ops`
+# needs no read access to the 0640 root:orca file.
+EnvironmentFile=/etc/harness/ingest.env
 WorkingDirectory=@REPO_ROOT@/ops/harness
 ExecStart=docker compose --profile observability up -d
 ExecStop=docker compose stop
