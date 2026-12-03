@@ -84,21 +84,24 @@ RECONCILE_MARKER_SQL = (
 # `WHERE EXISTS` keeps a session with no turn spans out of the rewrite entirely.
 # One statement and no temporary table: the sum is a correlated subquery per
 # column, and `spans_session` indexes the join that the `EXISTS` and each sum use.
+# `+s.kind` is deliberate: the unary plus keeps the `kind` term off an index, so
+# with no `sqlite_stat1` the planner picks `spans_session` instead of `spans_kind`
+# (which would scan every turn span six times per session row).
 ROLLUP_SQL = (
     "UPDATE sessions SET "
     "tokens_in = (SELECT SUM(s.tokens_in) FROM spans s"
-    " WHERE s.session_id = sessions.id AND s.kind = 'turn'), "
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn'), "
     "tokens_out = (SELECT SUM(s.tokens_out) FROM spans s"
-    " WHERE s.session_id = sessions.id AND s.kind = 'turn'), "
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn'), "
     "cache_read = (SELECT SUM(s.cache_read) FROM spans s"
-    " WHERE s.session_id = sessions.id AND s.kind = 'turn'), "
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn'), "
     "cache_write = (SELECT SUM(s.cache_write) FROM spans s"
-    " WHERE s.session_id = sessions.id AND s.kind = 'turn'), "
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn'), "
     "reasoning_tokens = (SELECT SUM(s.reasoning_tokens) FROM spans s"
-    " WHERE s.session_id = sessions.id AND s.kind = 'turn'), "
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn'), "
     "updated_at = ? "
     "WHERE EXISTS (SELECT 1 FROM spans s"
-    " WHERE s.session_id = sessions.id AND s.kind = 'turn')"
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn')"
 )
 
 # The directory under the state dir that holds one folder per `<repo>-<task>`.
