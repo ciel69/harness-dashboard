@@ -27,8 +27,8 @@ services:
       - --web.enable-remote-write-receiver
       - --web.enable-otlp-receiver
       - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=180d
-      - --storage.tsdb.retention.size=12GB
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-180d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-12GB}
     ports: ["127.0.0.1:9090:9090"]
     volumes:
       - ../otel/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -54,7 +54,7 @@ services:
     cpus: "0.5"
     env_file: [../otel/.env]          # пароль администратора, пишется ops/otel/install.ps1
     environment:
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
     ports: ["127.0.0.1:3300:3000"]
     volumes:
@@ -91,9 +91,64 @@ services:
       - litellm-pgdata:/var/lib/postgresql/18/docker
     restart: unless-stopped
 
+  harness:
+    # No profile: the page itself is the one service the stack exists for, so
+    # `docker compose -f ops/harness/compose.yaml config --services` is `harness`.
+    build:
+      context: ../..
+      dockerfile: ops/harness/Dockerfile
+      args:
+        HARNESS_UID: "${HARNESS_UID:-1000}"
+        HARNESS_GID: "${HARNESS_GID:-1000}"
+    user: "${HARNESS_UID:-1000}:${HARNESS_GID:-1000}"
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      HOME: /home/orca
+      HARNESS_PROMETHEUS_BASE: http://prometheus:9090
+      HARNESS_TEMPO_BASE: http://tempo:3200
+      HARNESS_COLLECTOR_BASE: http://otelcol:4318
+      HARNESS_GRAFANA_BASE: "${HARNESS_GRAFANA_BASE-}"
+      HARNESS_SQLITE_MODE: "${HARNESS_SQLITE_MODE:-snapshot}"
+      HARNESS_SNAPSHOT_DIR: /var/cache/harness
+      HARNESS_STATE_DIR: /home/orca/.config/opencode/state
+      HARNESS_PROJECT_MARKERS: "${HARNESS_PROJECT_MARKERS:-/my-projects/,/orca/workspaces/,/src/}"
+      HARNESS_PRESENCE_TTL_SECONDS: "${HARNESS_PRESENCE_TTL_SECONDS:-900}"
+      HARNESS_INGEST_MAX_BODY_BYTES: "${HARNESS_INGEST_MAX_BODY_BYTES:-262144}"
+      # `:?` is the contract: an unset token refuses to start the stack instead
+      # of serving ingest with an empty secret (R12.2, stack-accept check).
+      HARNESS_INGEST_TOKEN: "${HARNESS_INGEST_TOKEN:?HARNESS_INGEST_TOKEN must be set (see /etc/harness/ingest.env)}"
+    ports: ["127.0.0.1:8787:8787"]
+    volumes:
+      # Only the `ops/harness/mounts.json` registry rows, bind and read-only, with
+      # `target` equal to its source; the two writable entries are named volumes.
+      - ${STATE_SRC:-/home/orca/.config/opencode/state}:/home/orca/.config/opencode/state:ro
+      - ${OPENCODE_DATA_SRC:-/home/orca/.local/share/opencode}:/home/orca/.local/share/opencode:ro
+      - ${KIRO_SESSIONS_SRC:-/home/orca/.kiro/sessions}:/home/orca/.kiro/sessions:ro
+      - ${KIRO_LOGS_SRC:-/home/orca/.kiro/logs}:/home/orca/.kiro/logs:ro
+      - ${CLAUDE_PROJECTS_SRC:-/home/orca/.claude/projects}:/home/orca/.claude/projects:ro
+      - ${CODEX_SESSIONS_SRC:-./empty}:/home/orca/.codex/sessions:ro
+      - ${HERMES_STATE_SRC:-./empty}:/home/orca/.local/share/hermes:ro
+      - ${VM_SRC_ROOT:-/home/orca/src}:/home/orca/src:ro
+      - ${ORCA_WORKSPACES_SRC:-./empty}:/home/orca/orca/workspaces:ro
+      - harness-snapshots:/var/cache/harness
+      - harness-store:/var/lib/harness
+    depends_on:
+      # `prometheus` lives in `observability` while `harness` has no profile (the
+      # page is always up). A hard edge would make the profile-less file invalid
+      # ("depends on undefined service"), so the ordering holds only when the
+      # profile is on - `required: false` (Compose >= 2.20) is the one form that
+      # keeps both the edge and `config --services` == `harness`.
+      prometheus:
+        condition: service_started
+        required: false
+    restart: "no"
+
 volumes:
   harness-collector: {}
   harness-prometheus: {}
   harness-tempo: {}
   harness-grafana: {}
+  harness-snapshots: {}
+  harness-store: {}
   litellm-pgdata: {}
