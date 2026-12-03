@@ -185,10 +185,11 @@ def main(argv=None):
         description="Read-only dashboard for the harness feedback loop (stdlib only).")
     parser.add_argument("--port", type=int, default=8787, help="port (default 8787)")
     parser.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
-    parser.add_argument("--state-dir", default=DEFAULT_STATE_DIR,
+    parser.add_argument("--state-dir",
+                        default=os.environ.get("HARNESS_STATE_DIR") or DEFAULT_STATE_DIR,
                         help="directory holding harness-ledger.jsonl, harness-rules.jsonl "
                              "and harness-reviews/ (default %s)" % DEFAULT_STATE_DIR)
-    parser.add_argument("--evals", default=DEFAULT_EVALS,
+    parser.add_argument("--evals", default=os.environ.get("HARNESS_EVALS") or DEFAULT_EVALS,
                         help="eval runs JSONL (default %s)" % DEFAULT_EVALS)
     parser.add_argument("--credits-pricing", metavar="PATH",
                         help="Kiro price file to value credits with "
