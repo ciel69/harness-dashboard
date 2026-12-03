@@ -157,12 +157,18 @@ Mode: stabilize
     Сервис `harness` уже несёт том `harness-store`. `state/harness-ingest-spool-*.jsonl` и их курсоры в выгрузку не входят (очередь, не история, R12.5) — в скрипте это строка-комментарий с причиной. `docker stop|down|rm` скрипт не выполняет: остановку VM делает владелец.
   - Приёмка: `pwsh -NoProfile -File scripts/vm/export.ps1 -List` — код 0 и в перечислении есть `harness.db` и `harness-ledger.jsonl`; **отрицательные**: `rg -n "Copy-Item.*harness\.db|cp .*harness\.db" scripts/vm/export.ps1` — код 1 (постраничной копии нет); `rg -n "docker (stop|down|rm|restart)" scripts/vm/export.ps1` — код 1; `rg -n "harness-ingest-spool" scripts/vm/export.ps1` — только строка-комментарий «не выгружается»; `rg -n "harness-store|/var/lib/harness" scripts/vm/export.ps1` — код 0 (том назван); `rg -n "backup\(" scripts/vm/export.ps1` — код 0.
 
-- [ ] 18. ��������� ��⥫� ������⢨� � ����� `agents.presence` � ��⪥ `presence`
+- [~] 18. ��������� ��⥫� ������⢨� � ����� `agents.presence` � ��⪥ `presence`
   - `harness/app/blocks/collectors/presence.py` �������� `summary.presence` ����� `terminals` �� `journal_writer.terminals.rows(ctx.now)`: ��ப� `handle, title, status, lastOutputAt, dispatchId, receivedAt, ageSeconds, source, dispatchKnown, confirmed`; `terminals: null`, ����� ⠡��� ���⠥��, � `[]`, ����� ᭨��� ���⠭ � �� ������ ������. � `harness/app/blocks/reads.py` ������ ���� `presence` � `LABELS` � � `fingerprint` (���� `MAX(presence.received_at)`, �⠥��� �१ `journal.open_db` � ०��� `direct`), �⮡� �ਭ��� push ������ `revision` �� 2 �. `tests/test_blocks_complete.py` � `tests/test_views_presence.py` ������� ����� ���� � ����� ����.
   - ��񬪠: `py -3 tests/test_views_presence.py`, `py -3 tests/test_blocks_complete.py` ? ��� 0; `py -3 tests/test_ingest.py` ? ��� 0; ����⥫��: ᭨��� ���� TTL ���� ��ப� � `confirmed: false` � `ageSeconds > TTL`, ᭨��� ��� ? `terminals: null` (�� `[]`); `py -3 scripts/stack-accept.py --probe-ingest` ? ��� 0.
   - _Requirements: 4.3, 4.9, 6.5, 8.5_
   - _Type: backend_
   - _Tests: mvp_
+  - Отклонение (W18): 101 строка тестов на 106 строк продакшена — 0,95 против потолка 0,8
+    правила `stabilize`. Тесты здесь — владельцы поведения, а не объём ради объёма: различение
+    «нет снимка» (`null`) и «снимок пуст» (`[]`), переход TTL в `confirmed: false` с
+    `ageSeconds > TTL`, маска `ageSeconds` в `volatile.py` против немаскированного `confirmed`,
+    обновлённый golden-фикстур и дескриптор блока с меткой `presence` в `fingerprint`. Каждая
+    группа соответствует отдельному утверждению спеки (R4.3, R4.9, R6.5); сокращать нечего.
 - [ ] 19. ��ॢ��� ������ ���� �⥭�� `opencode.db` �� `open_readonly`
   - `harness/sources/session_rows.py:273` ���뢠�� ��� ᢮�� `sqlite3.connect("mode=ro (that is, the read-only URI form)")`; �������� �� `sources/sqlite_snapshot.open_readonly(path, mode="snapshot")`, ��࠭�� ᥣ����譥� ��������� ?��� 䠩�� / �� ������ ? `{}`? (R9.8). ��������� `tests/test_sqlite_snapshot.py` ��砥� ?��� ���� � ���⥩��� ������� ���� ��� `HARNESS_SNAPSHOT_DIR` � �� ���뢠�� ���筨� �������?.
   - ��񬪠: `py -3 tests/test_sqlite_snapshot.py`, `py -3 tests/test_readonly.py`, `py -3 tests/test_layering.py`, `py -3 tests/test_state_parity.py` ? ��� 0; `rg -n "sqlite3\.connect" harness/sources/session_rows.py` ? ��� 1.
