@@ -1,0 +1,13 @@
+# harness-in-vm task 11 (R11.3): the repeated idempotent `up -d` is the recovery
+# path for a container that died under `restart: "no"`. A running stack is left
+# alone by `up -d`; a stopped one is brought back.
+[Unit]
+Description=Repeat the idempotent harness stack up -d every ten minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=10min
+Unit=harness-stack.service
+
+[Install]
+WantedBy=timers.target

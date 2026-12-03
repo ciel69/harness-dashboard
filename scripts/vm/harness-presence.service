@@ -1,0 +1,13 @@
+# harness-in-vm task 11 (R11.7): one presence, spool and budget tick as the
+# `orca` user, with the ingest token supplied by the environment file.
+# Runs as a oneshot so every activation is a fresh, finite tick.
+[Unit]
+Description=Harness presence, spool and budget tick (harness-watchdog.ps1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=orca
+EnvironmentFile=/etc/harness/ingest.env
+ExecStart=/usr/bin/pwsh -NoProfile -File @WATCHDOG_SCRIPT@
