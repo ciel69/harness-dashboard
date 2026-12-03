@@ -75,12 +75,11 @@ def ingest(db_path, store=None, state_dir=None, now=None, since=None, journal=No
     """One pass: read what is new since the cursor, write it, advance the cursor.
 
     Returns `{"sessions", "spans", "cursor", "reconciled", "reconcileReasons",
-    "reconcileUnverifiable", "problems"}` and never raises. `since` overrides the
-    stored cursor; production passes nothing and the cursor decides the window.
-    `now` is the pass's clock: only written records advance the cursor, and `now`
-    is what the reconcile's age rule reads. `spans` is 0 while the table is
-    frozen; the three reconcile keys count what the pass settled, per rule, and
-    the aged rows left `running` because no live-terminal list was readable.
+    "reconcileUnverifiable", "rolledUp", "problems"}` and never raises. `since`
+    overrides the stored cursor. `now` is the pass's clock for the age rule;
+    `spans` is 0 while the table is frozen, and the reconcile keys count what the
+    pass settled. `rolledUp` is the session rows the token rollup changed (`0`
+    on an idle tick, `None` when it could not be known).
 
     `journal` is the writer half, `reader` the store half, `registry` the
     adapters. All three are injected: `test_layering.py` keeps this layer off
@@ -117,6 +116,11 @@ def _pass(db_path, store, state_dir, now, since, journal, reader, registry, prob
         fresh = [fact for fact in facts if _is_newer(fact.get("last_event_at"), bound)]
         counts = journal.write_facts(conn, fresh, problems)
         failed = _spans(conn, fresh, registry, journal, problems, counts)
+        # The rollup reads the turn spans just written; the reconcile, the pass's
+        # last act, settles the `running` dispatches nobody owns. Both go through
+        # the journal half, so this layer reaches neither `backfill` nor
+        # `terminals`, and the reconcile reads the pass's `now` like a replay.
+        rolled = journal.rollup(conn, [fact.get("id") for fact in fresh], problems)
         # A session whose spans did not all land holds the cursor back: an event
         # the cursor stepped over is never read again. While the table is frozen
         # the writer accepted every span (counted 0), so nothing is held.
@@ -124,12 +128,8 @@ def _pass(db_path, store, state_dir, now, since, journal, reader, registry, prob
         advanced = _newest([fact.get("last_event_at") for fact in safe], cursor)
         if advanced and advanced != cursor:
             journal.write_cursor(conn, CURSOR_KEY, advanced, problems)
-        # The reconcile is the pass's last act: it reads the dispatches and tasks
-        # the facts just wrote and settles the `running` rows nobody owns. It goes
-        # through the journal half the pass was given, so this layer never reaches
-        # `backfill` or `terminals`, and reads the pass's `now` like a replay would.
         reconciled = journal.reconcile(conn, now, problems)
-        return _summary(advanced, problems, counts, reconciled)
+        return _summary(advanced, problems, counts, reconciled, rolled)
     finally:
         journal.close(conn)
 
@@ -308,7 +308,7 @@ def _enrich(fact, registry):
     return upgraded
 
 
-def _summary(cursor, problems, counts=None, reconciled=None):
+def _summary(cursor, problems, counts=None, reconciled=None, rolled=None):
     """The one dict a pass returns; `problems` is always a list, never `None`.
 
     A pass that never reached the reconcile (a missing db, an unwired half)
@@ -328,6 +328,7 @@ def _summary(cursor, problems, counts=None, reconciled=None):
             "reconciled": reconciled.get("settled", 0),
             "reconcileReasons": dict(reconciled.get("byReason") or {}),
             "reconcileUnverifiable": unverifiable,
+            "rolledUp": rolled,
             "problems": published}
 
 
