@@ -10,6 +10,8 @@ the module stopped running `orca terminal list --json` and now reads the
 * no snapshot at all -> `None` (and no journal at all -> `None`);
 * a `dispatch_known: false` row is in `rows()` and does not disappear;
 * `ageSeconds` grows with `now`;
+* an explicit `db_path` decides which journal is read, so a caller that owns the
+  store (the acceptance probes) never reads the container's mounted one;
 * the negative: an empty `presence` table returns `None` and the reconcile still
   runs - the aged row stays `running` and is counted `unverifiable`.
 
@@ -221,6 +223,25 @@ class RowsTests(PresenceCase):
         conn = self.connect()
         conn.close()
         self.assertEqual(terminals.rows(now=NOW), [])
+
+    def test_an_explicit_db_path_wins_over_the_state_directory(self):
+        """A caller that owns the store names it, so a mounted volume never decides for it."""
+        self.snapshot(FRESH_AGE, [_terminal("state-1", "from the state directory")])
+        other = tempfile.mkdtemp(prefix="presence-other-")
+        self.addCleanup(shutil.rmtree, other, ignore_errors=True)
+        path = os.path.join(other, "harness.db")
+        conn = sqlite3.connect(path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            schema.ensure_schema(conn)
+            ingest_rows.write_presence(conn, "watchdog", _stamp(FRESH_AGE),
+                                       [_terminal("store-2", "from the named store")])
+        finally:
+            conn.close()
+
+        self.assertEqual([row["handle"] for row in terminals.rows(now=NOW)], ["state-1"])
+        self.assertEqual([row["handle"] for row in terminals.rows(now=NOW, db_path=path)],
+                         ["store-2"])
 
 
 class EmptyPresenceReconcileTests(PresenceCase):

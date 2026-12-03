@@ -85,14 +85,15 @@ def _age_seconds(stamp, moment):
     return int((moment - then).total_seconds())
 
 
-def _presence_rows():
+def _presence_rows(db_path=None):
     """Every row of `presence` as a dict, or None when there is no readable snapshot.
 
     A missing journal, a locked file and a journal without the table (a version 1
     file) are all `None`: the caller must not read "unreadable" as "nobody alive".
-    Rows are ordered by `handle`, so two reads of one snapshot agree.
+    Rows are ordered by `handle`, so two reads of one snapshot agree. `db_path`
+    names the journal explicitly; `None` keeps the module's own resolution.
     """
-    conn = open_db(_journal_path())
+    conn = open_db(db_path or _journal_path())
     if conn is None:
         return None
     try:
@@ -129,7 +130,7 @@ def live_terminal_titles(now=None):
     return titles or None
 
 
-def rows(now=None):
+def rows(now=None, db_path=None):
     """The block's presence rows: the snapshot columns plus `confirmed`/`ageSeconds`.
 
     One dict per row, in `handle` order, with the table's own column names and the
@@ -137,13 +138,18 @@ def rows(now=None):
     None for an unparsable stamp) and `confirmed` (`ageSeconds <= TTL`). A stale
     row stays in the list with `confirmed: false` - it is evidence, not noise.
 
+    `db_path` names the journal file explicitly. A caller that owns the store - the
+    acceptance probes, each over its own throwaway journal - must pass it, because
+    `_journal_path()` prefers the mounted `/var/lib/harness` over the environment
+    inside the container and would otherwise read the container's own store.
+
     `None` when the presence table cannot be read at all; `[]` when it was read
     and holds no snapshot yet. The two are different answers to the page: "not
     configured" and "no terminal named".
     """
     moment = _moment(now)
     ttl = _ttl_seconds()
-    found = _presence_rows()
+    found = _presence_rows(db_path)
     if found is None:
         return None
     return [_row(row, moment, ttl) for row in found]

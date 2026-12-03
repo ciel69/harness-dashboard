@@ -12,6 +12,9 @@ acceptance run itself):
   passes;
 * a block row that says `confirmed: true` on a snapshot older than the TTL fails the stale check -
   the age decides, the flag does not;
+* step 4 is judged on the payload `collectors/presence.py` really emits: the collector's own
+  `summary.presence` (sessions only, no `confirmed`/`ageSeconds`) FAILs with the wiring gap named
+  and the read half's row count, and the read half's real `terminals.rows()` rows make it pass;
 * the private probes and the revision step run **real** bare `serve.py` processes on free ports,
   each with its own `tempfile` state directory: no container is started, stopped or touched, and
   no live stack is needed.
@@ -25,12 +28,16 @@ the real v2 handshake. Stdlib only, no network beyond loopback, no writes outsid
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import hashlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
+import shutil
 import socket
+import sqlite3
 import struct
 import sys
 import tempfile
@@ -43,7 +50,55 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from harness.journal_writer import ingest_rows, schema, terminals  # noqa: E402
+from harness.views import presence as presence_view  # noqa: E402
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+# The fixed clock the presence payloads are built at: a real snapshot's age is
+# measured against it, so an assertion never depends on the wall clock.
+NOW = dt.datetime(2026, 12, 3, 12, 0, 0, tzinfo=dt.timezone.utc)
+FRESH_AGE = 60
+STALE_AGE = terminals.DEFAULT_TTL_SECONDS + 300
+
+# One `sessions` row as the collector's input: `summary.presence` is built from the
+# journal's own table (`collectors/presence.py`), so the payload under test is built
+# by the view itself, never hand-written.
+SESSIONS = [{"id": "ses-1", "agent": "backend", "role": "backend", "runtime": "opencode",
+             "repo": "demo", "spec": "harness-in-vm", "task_key": "15",
+             "last_event_at": "2026-12-03T11:59:00Z", "liveness": "active"}]
+
+
+def terminal_row(handle="stack-accept-row", title="backend · stack-accept/row"):
+    """One terminal of a snapshot, in the shape the sender pushes (R4.1)."""
+    return {"handle": handle, "title": title, "status": "running",
+            "last_output_at": None, "dispatch_id": None, "dispatch_known": False}
+
+
+def journal_with_snapshot(state, rows, age_seconds=FRESH_AGE, now=NOW):
+    """A journal built by the writer's schema and filled by the ingest's own writer."""
+    path = os.path.join(state, "harness.db")
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        schema.ensure_schema(conn)
+        stamp = (now - dt.timedelta(seconds=age_seconds)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        ingest_rows.write_presence(conn, "stack-accept", stamp, list(rows))
+    finally:
+        conn.close()
+    return path
+
+
+def collector_payload(sessions, terminal_rows=None, now=NOW):
+    """`agents.presence` as the collector builds it (plus its terminal rows once wired).
+
+    The block half is `presence_view.build_block`'s own output; `terminal_rows` is the
+    read half's `terminals.rows()` output, the shape design.md mandates for the block.
+    """
+    block = presence_view.build_block(sessions, now)
+    if terminal_rows is not None:
+        block["terminals"] = terminal_rows
+    return {"summary": {"presence": block}}
 
 
 def load_accept():
@@ -284,36 +339,51 @@ class ConfigTests(unittest.TestCase):
 
 
 class PresenceTests(unittest.TestCase):
-    """Step 4: an accepted push is confirmed by the block within the five-second contract."""
+    """Step 4: an accepted push is judged on what `agents.presence` really publishes.
 
-    def block(self, rows):
-        return {"summary": {"presence": {"rows": rows}}}
+    The payloads are built by the collector's own view and by the read half's own
+    `terminals.rows()`: the step's verdict therefore follows the block, not a row
+    this test invented.
+    """
 
-    def test_a_confirmed_row_passes(self):
+    def setUp(self):
+        self.state = tempfile.mkdtemp(prefix="stack-accept-presence-")
+        self.addCleanup(shutil.rmtree, self.state, True)
+
+    def test_a_block_publishing_the_read_halfs_rows_passes(self):
+        path = journal_with_snapshot(self.state, [terminal_row()])
+        real = terminals.rows(now=NOW, db_path=path)
         with Stub() as stub:
             stub.route("POST", "/api/ingest/presence", 202, {"accepted": 1})
-            stub.frames = [("agents.presence", 7, self.block([
-                {"handle": "h1", "title": "t", "confirmed": True, "ageSeconds": 1}]))]
-            stub.server.frames = stub.frames
+            stub.frames.append(("agents.presence", 7,
+                                collector_payload(SESSIONS, terminal_rows=real)))
             detail = ACCEPT.step_presence(stub.base, token="tok", ttl=900, timeout=3)
         self.assertIn("confirmed", detail)
+        self.assertIn("block payload", detail)
 
-    def test_an_unconfirmed_row_fails(self):
+    def test_the_collectors_own_payload_fails_naming_the_gap(self):
+        """`summary.presence` carries sessions only: the step names the gap, never passes."""
+        path = journal_with_snapshot(self.state, [terminal_row()])
         with Stub() as stub:
             stub.route("POST", "/api/ingest/presence", 202, {})
-            stub.frames = [("agents.presence", 7, self.block([
-                {"handle": "h1", "title": "t", "confirmed": False, "ageSeconds": 1200}]))]
-            stub.server.frames = stub.frames
-            with self.assertRaises(ACCEPT.Failed):
-                ACCEPT.step_presence(stub.base, token="tok", ttl=900, timeout=0.6)
+            stub.frames.append(("agents.presence", 7, collector_payload(SESSIONS)))
+            with self.assertRaises(ACCEPT.Failed) as caught:
+                ACCEPT.step_presence(stub.base, token="tok", ttl=900, timeout=0.6,
+                                     store_path=path)
+        message = str(caught.exception)
+        self.assertIn("does not publish confirmed/ageSeconds", message)
+        self.assertIn("read half still reports 1 row(s)", message)
 
-    def test_a_block_without_terminal_rows_is_unavailable_not_confirmed(self):
+    def test_a_block_with_rows_that_are_not_confirmed_fails(self):
+        path = journal_with_snapshot(self.state, [terminal_row()], age_seconds=STALE_AGE)
+        stale = terminals.rows(now=NOW, db_path=path)
         with Stub() as stub:
             stub.route("POST", "/api/ingest/presence", 202, {})
-            stub.frames = [("agents.presence", 7, {"summary": {"presence": {"rows": []}}})]
-            stub.server.frames = stub.frames
-            with self.assertRaises(ACCEPT.Unavailable):
+            stub.frames.append(("agents.presence", 7,
+                                collector_payload(SESSIONS, terminal_rows=stale)))
+            with self.assertRaises(ACCEPT.Failed) as caught:
                 ACCEPT.step_presence(stub.base, token="tok", ttl=900, timeout=0.6)
+        self.assertIn("no confirmed terminal", str(caught.exception))
 
     def test_a_store_that_cannot_be_written_is_unavailable(self):
         with Stub() as stub:
@@ -374,17 +444,22 @@ class StalePresenceTests(unittest.TestCase):
 
 
 class ConfirmRowTests(unittest.TestCase):
-    """The row contract the block may send two ways: beside `rows` or merged into it."""
+    """The row contract: the read half's real rows are found wherever the block puts them."""
 
-    def test_terminals_beside_rows_are_found(self):
-        rows = ACCEPT.terminal_rows({"terminals": [{"handle": "a", "confirmed": True,
-                                                    "ageSeconds": 1}],
-                                     "rows": [{"agent": "backend"}]})
+    def setUp(self):
+        self.state = tempfile.mkdtemp(prefix="stack-accept-rows-")
+        self.addCleanup(shutil.rmtree, self.state, True)
+        path = journal_with_snapshot(self.state, [terminal_row()])
+        self.real = terminals.rows(now=NOW, db_path=path)
+
+    def test_rows_beside_the_session_rows_are_found(self):
+        rows = ACCEPT.terminal_rows({"summary": {"presence": {
+            "rows": [{"agent": "backend"}], "terminals": self.real}}})
         self.assertEqual(len(rows), 1)
+        self.assertIs(rows[0]["confirmed"], True)
 
-    def test_rows_carrying_confirmed_are_found(self):
-        rows = ACCEPT.terminal_rows({"summary": {"presence": {"rows": [
-            {"handle": "a", "confirmed": False, "ageSeconds": 1200}]}}})
+    def test_a_row_merged_into_rows_is_found(self):
+        rows = ACCEPT.terminal_rows({"summary": {"presence": {"rows": self.real}}})
         self.assertEqual(len(rows), 1)
 
     def test_a_boolean_that_is_not_a_flag_is_not_a_row(self):

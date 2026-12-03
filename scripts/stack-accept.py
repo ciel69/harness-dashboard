@@ -17,8 +17,13 @@ The seven steps of the default run (R14.1):
 3. **config** - `GET /api/otel/config` carries `grafanaBase`, and it is `null` when the Grafana
    profile is off (R2.5): a string there is a dead link the page would draw.
 4. **presence** - a `POST /api/ingest/presence` with the valid token answers `202` and the
-   `agents.presence` block on `/api/live` carries a row with `confirmed: true` within 5 s (R4.1,
-   R4.3). `confirmed` is checked against `ageSeconds <= TTL`, never trusted as a flag.
+   `agents.presence` block on `/api/live` publishes a row with `confirmed: true` within 5 s (R4.1,
+   R4.3). `confirmed` is checked against `ageSeconds <= TTL`, never trusted as a flag; the report
+   names the surface it judged (`block payload`). A block that answers without a terminal row is a
+   `FAIL` naming the wiring gap and the read half's row count, never a pass and never a skip:
+   `collectors/presence.py` builds `summary.presence` from the journal's `sessions` table and does
+   not publish `confirmed`/`ageSeconds` yet, so the step must say so instead of agreeing with a
+   payload the collector never emits.
 5. **revision** - a bare `serve.py` this script starts on a free port, over a directory it creates
    in `tempfile`, frames a new `overview.kpi` revision within 5 s after a ledger write is delivered
    by `os.replace` (R8.1, R8.4). The revision is a hash of the data, so it is the new row that moves
@@ -39,7 +44,9 @@ port with its own `tempfile` state directory and token - no live stack is needed
     --probe-dead-prometheus   `/api/otel/query` -> 502 while `/health` stays 200
     --probe-stale-presence    a snapshot older than the TTL reads `confirmed: false` and
                               `ageSeconds > TTL` (a row that still says `confirmed: true` fails:
-                              the age decides, the flag does not)
+                              the age decides, the flag does not; the row is taken from the block
+                              or, when the block publishes none, from `terminals.rows()` over the
+                              probe's own journal, whose path is passed explicitly)
 
 **Containers belong to the owner.** This script performs no lifecycle action on any container: it
 reads `docker compose ps` to decide whether parity can run at all, and `docker compose run --rm` as
@@ -510,8 +517,17 @@ def step_config(harness=None, grafana_off=None):
     return "grafanaBase=%s" % value
 
 
-def step_presence(harness=None, token=None, ttl=None, timeout=None):
-    """R14.1 step 4: a push is accepted and the block confirms a row within five seconds."""
+def step_presence(harness=None, token=None, ttl=None, timeout=None, store_path=None):
+    """R14.1 step 4: a push is accepted and `agents.presence` publishes a confirmed row.
+
+    The page reads the block, not the journal (`design.md`, «TTL и "не подтверждено"»),
+    so the block's own payload is what this step judges, and its report says so. A block
+    that answers without a terminal row - `collectors/presence.py` builds `summary.presence`
+    from the journal's `sessions` table and publishes neither `confirmed` nor `ageSeconds` -
+    FAILs with the gap named and the read half's row count (`journal_writer/terminals.py:rows`,
+    `store_path` when the caller owns the journal): the step never passes on rows the
+    collector does not emit, and it never calls that a missing store.
+    """
     harness = (harness or HARNESS).rstrip("/")
     token = ingest_token() if token is None else token
     ttl = presence_ttl() if ttl is None else int(ttl)
@@ -547,24 +563,57 @@ def step_presence(harness=None, token=None, ttl=None, timeout=None):
 
         started = time.monotonic()
         deadline = started + timeout
-        rows_seen = False
+        answered = saw_rows = False
+        row_count = 0
         while True:
             frame = socket_client.block_frame("agents.presence", deadline)
             if frame is None:
-                elapsed = time.monotonic() - started
-                if not rows_seen:
-                    raise Unavailable("the agents.presence block carries no terminal row with "
-                                      "confirmed/ageSeconds, so presence cannot be judged here "
-                                      "(a block-wiring gap, not an unreachable store)")
-                raise Failed("no confirmed terminal within %.1fs after the accepted push" % elapsed)
+                break
+            answered = True
             rows = terminal_rows(frame.get("data") or {})
-            rows_seen = rows_seen or bool(rows)
+            if not rows:
+                continue
+            saw_rows = True
+            row_count = len(rows)
             fresh = confirmed_rows(rows, ttl)
             if fresh:
-                return "%d confirmed row(s) within %.1fs (ageSeconds=%s, TTL=%ds)" % (
-                    len(fresh), time.monotonic() - started, fresh[0]["ageSeconds"], ttl)
+                return "%d confirmed row(s) within %.1fs (ageSeconds=%s, TTL=%ds, block payload)" \
+                    % (len(fresh), time.monotonic() - started, fresh[0]["ageSeconds"], ttl)
+        elapsed = time.monotonic() - started
+        if saw_rows:
+            raise Failed("no confirmed terminal within %.1fs after the accepted push: the block "
+                         "payload carries %d row(s), none with confirmed: true and "
+                         "ageSeconds <= %ds" % (elapsed, row_count, ttl))
+        if answered:
+            raise Failed(presence_gap_detail(read_half_rows(store_path)))
+        raise Unavailable("the agents.presence block did not answer within %.1fs, so presence "
+                          "cannot be judged here" % elapsed)
     finally:
         socket_client.close()
+
+
+def read_half_rows(store_path=None):
+    """`journal_writer/terminals.py:rows()` over the journal this process can read.
+
+    `None` when the journal cannot be read at all. `store_path` names the file
+    explicitly, which is what a caller that owns the store must do: inside the
+    container the read half prefers the mounted `/var/lib/harness` over the
+    environment and would otherwise miss a probe's own snapshot.
+    """
+    try:
+        from harness.journal_writer import terminals
+        return terminals.rows(db_path=store_path)
+    except Exception:  # noqa: BLE001 - an unreadable read half is a named outcome here
+        return None
+
+
+def presence_gap_detail(read_rows):
+    """The sentence a block without `confirmed`/`ageSeconds` fails with: the wiring gap."""
+    if read_rows is None:
+        return ("the block does not publish confirmed/ageSeconds, and the read half cannot read "
+                "the journal, so presence cannot be judged here")
+    return ("the block does not publish confirmed/ageSeconds; the read half still reports %d "
+            "row(s) (journal_writer/terminals.py:rows)" % len(read_rows))
 
 
 def step_revision(timeout=None):
@@ -841,7 +890,8 @@ def probe_stale_presence():
         if not rows:
             # The block's own read half (`journal_writer/terminals.py:rows`) computes the same
             # two fields the block would carry; using it here keeps the probe honest about what
-            # it verified instead of inventing a confirmed flag.
+            # it verified instead of inventing a confirmed flag. The probe's journal is named
+            # explicitly: inside the container the module would prefer `/var/lib/harness`.
             rows = presence_rows_of(state, PROBE_TTL_SECONDS)
             source = "read half (the block carries no terminal row)"
         if not rows:
@@ -894,19 +944,24 @@ def presence_row(db_path, handle):
 
 
 def presence_rows_of(state, ttl):
-    """`terminals.rows()` over the probe's own store - the read half the block is built from."""
-    saved = {name: os.environ.get(name) for name in ("HARNESS_DB_STATE_DIR", TTL_ENV)}
-    os.environ["HARNESS_DB_STATE_DIR"] = state
+    """`terminals.rows()` over the probe's own store, the path given explicitly.
+
+    The path is named rather than put into `HARNESS_DB_STATE_DIR`: inside the container
+    `terminals._journal_path()` prefers the mounted `/var/lib/harness` over the
+    environment, so an override would read the container's journal while the probe's
+    snapshot lives in `state`. The TTL still comes from the variable, as the writer and
+    the reader share it.
+    """
+    saved = os.environ.get(TTL_ENV)
     os.environ[TTL_ENV] = str(ttl)
     try:
         from harness.journal_writer import terminals
-        return terminals.rows() or []
+        return terminals.rows(db_path=os.path.join(state, "harness.db")) or []
     finally:
-        for name, value in saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
+        if saved is None:
+            os.environ.pop(TTL_ENV, None)
+        else:
+            os.environ[TTL_ENV] = saved
 
 
 # ------------------------------------------------------------------------------ the bare process
