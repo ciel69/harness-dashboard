@@ -18,19 +18,19 @@ confirmed only while a snapshot keeps naming it: `confirmed` is
 `ageSeconds <= TTL` and the database has no "alive" column to invent one from.
 Rows are never deleted once stale: their age is data, and `rows()` reports it.
 
-The journal is read through `sources/journal.open_db` - the same `mode=ro`,
-direct read the dashboard already uses for its own database - so this module
-writes nothing and `tests/test_readonly.py` needs no exception for it.
+The journal is read through `sources/journal` - `open_db` for the same `mode=ro`,
+direct read the dashboard already uses for its own database, and its `db_rows`
+helper for the rows - so this module never imports `sqlite3` (R6.4), writes
+nothing, and `tests/test_readonly.py` needs no exception for it.
 """
 from __future__ import annotations
 
 import datetime as dt
 import os
-import sqlite3
 
 from harness.journal_writer.paths import DB_NAME, db_path_of
 from harness.journal_writer.schema import PRESENCE_COLUMNS
-from harness.sources.journal import open_db
+from harness.sources.journal import db_rows, open_db
 from harness.util.timeutil import parse_ts
 
 # The snapshot's lifetime. The ingest's `IngestConfig.presence_ttl_seconds` reads
@@ -96,11 +96,10 @@ def _presence_rows():
     if conn is None:
         return None
     try:
-        cursor = conn.execute(
+        return db_rows(
+            conn,
             "SELECT %s FROM presence ORDER BY handle" % ", ".join(PRESENCE_COLUMNS))
-        names = [column[0] for column in cursor.description]
-        return [dict(zip(names, row)) for row in cursor.fetchall()]
-    except sqlite3.Error:
+    except Exception:  # noqa: BLE001 - a locked, v1 or half-written file is unreadable
         return None
     finally:
         conn.close()
