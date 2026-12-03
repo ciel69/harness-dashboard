@@ -1,0 +1,4 @@
+# Keeps `ops/harness/empty/` in git: it is the directory the optional mounts
+# (`codex-sessions`, `hermes-state`, `orca-workspaces`) point at by default.
+# Docker would silently create a root-owned directory for a bind to a missing path,
+# so the slot must exist in the repository as a real, empty, mountable directory.

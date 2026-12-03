@@ -1,0 +1,136 @@
+{
+  "mounts": [
+    {
+      "id": "state",
+      "sourceEnv": "STATE_SRC",
+      "sourceDefault": "/home/orca/.config/opencode/state",
+      "target": "/home/orca/.config/opencode/state",
+      "mode": "ro",
+      "kind": "dir",
+      "writers": ["Orca", "harness-ledger.ps1", "the opencode plugin"],
+      "consumers": ["all `sources/*`", "app/blocks/reads.py", "telemetry/live.py"],
+      "optional": false,
+      "secrets": null
+    },
+    {
+      "id": "opencode-data",
+      "sourceEnv": "OPENCODE_DATA_SRC",
+      "sourceDefault": "/home/orca/.local/share/opencode",
+      "target": "/home/orca/.local/share/opencode",
+      "mode": "ro",
+      "kind": "dir",
+      "writers": ["opencode"],
+      "consumers": ["sources/sessions.py", "sources/transcript.py", "runtimes/opencode.py", "sources/logs.py"],
+      "optional": false,
+      "secrets": "auth.json"
+    },
+    {
+      "id": "kiro-sessions",
+      "sourceEnv": "KIRO_SESSIONS_SRC",
+      "sourceDefault": "/home/orca/.kiro/sessions",
+      "target": "/home/orca/.kiro/sessions",
+      "mode": "ro",
+      "kind": "dir",
+      "writers": ["kiro-cli"],
+      "consumers": ["runtimes/kiro.py"],
+      "optional": false,
+      "secrets": null
+    },
+    {
+      "id": "kiro-logs",
+      "sourceEnv": "KIRO_LOGS_SRC",
+      "sourceDefault": "/home/orca/.kiro/logs",
+      "target": "/home/orca/.kiro/logs",
+      "mode": "ro",
+      "kind": "dir",
+      "writers": ["kiro-cli"],
+      "consumers": ["sources/logs.py"],
+      "optional": false,
+      "secrets": null
+    },
+    {
+      "id": "claude-projects",
+      "sourceEnv": "CLAUDE_PROJECTS_SRC",
+      "sourceDefault": "/home/orca/.claude/projects",
+      "target": "/home/orca/.claude/projects",
+      "mode": "ro",
+      "kind": "dir",
+      "writers": ["claude"],
+      "consumers": ["ccusage session --json"],
+      "optional": false,
+      "secrets": null
+    },
+    {
+      "id": "codex-sessions",
+      "sourceEnv": "CODEX_SESSIONS_SRC",
+      "sourceDefault": "ops/harness/empty",
+      "target": "/home/orca/.codex/sessions",
+      "mode": "ro",
+      "kind": "dir",
+      "writers": ["codex"],
+      "consumers": ["the adapter - a stub"],
+      "optional": true,
+      "secrets": null
+    },
+    {
+      "id": "hermes-state",
+      "sourceEnv": "HERMES_STATE_SRC",
+      "sourceDefault": "ops/harness/empty",
+      "target": "/home/orca/.local/share/hermes",
+      "mode": "ro",
+      "kind": "dir",
+      "writers": ["Hermes"],
+      "consumers": ["no adapter yet (ladder D8, otel-metrics task 21)"],
+      "optional": true,
+      "secrets": null
+    },
+    {
+      "id": "repos",
+      "sourceEnv": "VM_SRC_ROOT",
+      "sourceDefault": "/home/orca/src",
+      "target": "/home/orca/src",
+      "mode": "ro",
+      "kind": "dir",
+      "writers": ["agents", "git"],
+      "consumers": ["sources/specs_on_disk.py", "views/status.py", "service.py (`EVALS_PATH`)"],
+      "optional": false,
+      "secrets": null
+    },
+    {
+      "id": "orca-workspaces",
+      "sourceEnv": "ORCA_WORKSPACES_SRC",
+      "sourceDefault": "ops/harness/empty",
+      "target": "/home/orca/orca/workspaces",
+      "mode": "ro",
+      "kind": "dir",
+      "writers": ["Orca"],
+      "consumers": ["sources/specs_on_disk.py"],
+      "optional": true,
+      "secrets": null
+    },
+    {
+      "id": "harness-snapshots",
+      "sourceEnv": null,
+      "sourceDefault": "harness-snapshots",
+      "target": "/var/cache/harness",
+      "mode": "rw",
+      "kind": "dir",
+      "writers": ["harness"],
+      "consumers": ["harness"],
+      "optional": false,
+      "secrets": null
+    },
+    {
+      "id": "harness-store",
+      "sourceEnv": null,
+      "sourceDefault": "harness-store",
+      "target": "/var/lib/harness",
+      "mode": "rw",
+      "kind": "dir",
+      "writers": ["harness"],
+      "consumers": ["harness"],
+      "optional": false,
+      "secrets": null
+    }
+  ]
+}
