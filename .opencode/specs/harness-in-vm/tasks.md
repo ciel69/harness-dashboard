@@ -60,7 +60,7 @@ Status: deferred (owner decision 2026-11-27) — do not gate or dispatch until h
   - Что: `otel-accept.py` и `otel_gates.py` берут `PROM`, `TEMPO`, `GRAFANA`, `COLLECTOR` из `harness.config` (`PROMETHEUS_BASE`, `TEMPO_BASE`, `GRAFANA_BASE`, `COLLECTOR_BASE`); `GRAFANA_BASE is None` — `--panel` завершается **кодом 2**, не 1. `install.ps1` и `export.ps1` порты читают через `scripts/harness-env.ps1`, при его отсутствии — из строк `<ИМЯ>=<число>` файла `ops/harness/env.example` (единственное документированное место умолчаний вне `config.py`; равенство трёх копий держит задача 14). Литералов «127.0.0.1:число» не остаётся; коды выхода `otel-accept.py` (0/1/2) не меняются.
   - Приёмка: `rg -n "127\.0\.0\.1:[0-9]{4}" harness scripts/otel-accept.py scripts/otel_gates.py ops/otel/install.ps1 ops/grafana/export.ps1` — код 1 (область — именно этот список, а не весь `scripts`: R2.3 и Non-Goals называют два чужих файла); `py -3 scripts/otel-accept.py --print-matrix` — код 0 (режим без сети); `py -3 tests/test_otel_accept.py` и `py -3 tests/test_otel_gates.py` — код 0; **отрицательный**: `$env:HARNESS_GRAFANA_BASE=''; py -3 scripts/otel-accept.py --panel otel-tokens` — код 2, а не 1.
 
-- [ ] 6. Образ `harness`: многоступенчатая сборка без лишнего
+- [x] 6. Образ `harness`: многоступенчатая сборка без лишнего
   - _Type: backend_
   - _Requirements: 1.4, 1.5, 7.2_
   - _Tests: no_
