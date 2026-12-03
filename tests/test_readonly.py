@@ -55,6 +55,10 @@ EXCEPTIONS: dict[str, str] = {
     # so it needs the ingest's write path on a throwaway journal (temp dir,
     # created and removed by the check); the live journal is only ever read.
     "selftest/reconcile.py": "metrics-reconcile 3: the reconcile check writes its throwaway journal",
+    # harness-in-vm 9.5: a foreign WAL store is read from a copy, and the copy is
+    # a write of the reader's own: it lands under `HARNESS_SNAPSHOT_DIR` and
+    # nowhere else (`_inside`), and the store itself is only ever opened `mode=ro`.
+    "sources/sqlite_snapshot.py": "читательская копия: пишет только под HARNESS_SNAPSHOT_DIR",
 }
 
 WRITE_MODES = ("w", "a", "x", "+")

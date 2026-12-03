@@ -41,6 +41,10 @@ PACKAGE_NAME = PACKAGE.name
 ALLOWED_EDGES: dict[str, frozenset[str]] = {
     "util": frozenset({"util"}),
     "domain": frozenset({"util", "domain"}),
+    # harness-in-vm 9.5: `sources/sqlite_snapshot.py` is the one module that opens
+    # a SQLite file, so every reader of this layer reaches it as an edge inside
+    # `sources` - the row stays open for the snapshot module, and no reader needs
+    # a second connection of its own.
     "sources": frozenset({"util", "domain.models", "sources"}),
     "views": frozenset({"util", "domain", "sources", "views"}),
     "telemetry": frozenset({"util", "domain", "sources.base", "telemetry"}),
