@@ -298,12 +298,11 @@ def shutdown(conn):
         pass
 
 
-# -- the ingest's write path (`harness-in-vm` 8) ---------------------------- #
+# -- the ingest's write connection (`harness-in-vm` 8) ---------------------- #
 #
-# The HTTP handler owns the routes and the codes; every statement it needs is
-# here, in the module that already owns the one writable connection to the
-# journal (`tests/test_readonly.py` names this path, and only this one). The
-# handler never spells a table's columns and never opens a file.
+# The row statements live beside this module (`journal_writer/ingest_rows.py`);
+# the connection and the schema are this module's, so the one writable path
+# `tests/test_readonly.py` names stays exactly one module.
 
 def connect_path(path, create=True):
     """A writable connection at `path`, or `Unavailable` - never a raw error."""
@@ -333,98 +332,4 @@ def open_writer(path):
         shutdown(conn)
         raise Unavailable("%s: %s" % (path, exc))
     return conn
-
-
-def last_presence_at(conn):
-    """`MAX(presence.received_at)`: the pushedAt of the last accepted snapshot."""
-    row = conn.execute("SELECT MAX(received_at) FROM presence").fetchone()
-    return row[0] if row is not None else None
-
-
-def dispatch_ids(conn):
-    """Every dispatch id in the journal, for the `dispatchId in title` rule."""
-    return [row[0] for row in conn.execute("SELECT id FROM dispatches")]
-
-
-def resolve_dispatch(title, dispatch_id, ids):
-    """`(dispatch_id, known)`: the id the title proves and the journal confirms.
-
-    The launcher signs a terminal with the full dispatch id inside its `title`
-    (`journal_writer/terminals.py:5-7`), and the sender's `dispatchId` is not
-    trusted as a link on its own (R4.6): an id is known only when it appears in
-    the title *and* the journal has a row for it. A title with no journal id is
-    accepted with `known=False`, and the sent id is kept so the page can say
-    which one the sender claimed.
-    """
-    sent = dispatch_id or ""
-    if sent and sent in title and sent in ids:
-        return sent, True
-    for one in ids:
-        if one and one in title:
-            return one, True
-    return sent, False
-
-
-def _transaction(conn, statements):
-    """Run `statements` (a callable) inside one write transaction, then commit."""
-    conn.execute("BEGIN")
-    try:
-        result = statements()
-        conn.execute("COMMIT")
-        return result
-    except sqlite3.Error:
-        try:
-            conn.execute("ROLLBACK")
-        except sqlite3.Error:
-            pass
-        raise
-
-
-def write_presence(conn, source, received_at, rows):
-    """Replace this snapshot's rows by `handle`; returns how many were written.
-
-    One transaction, so a failure halfway leaves the previous snapshot intact.
-    A handle this snapshot does not name keeps its row (and its older
-    `received_at`): the read side reports age, it never deletes evidence.
-    """
-    def statements():
-        for row in rows:
-            conn.execute(
-                "INSERT INTO presence (%s) VALUES (%s)"
-                " ON CONFLICT(handle) DO UPDATE SET title = excluded.title,"
-                " status = excluded.status, last_output_at = excluded.last_output_at,"
-                " dispatch_id = excluded.dispatch_id, received_at = excluded.received_at,"
-                " source = excluded.source, dispatch_known = excluded.dispatch_known"
-                % (", ".join(PRESENCE_COLUMNS),
-                   ", ".join("?" for _ in PRESENCE_COLUMNS)),
-                (row["handle"], row["title"], row.get("status"),
-                 row.get("last_output_at"), row.get("dispatch_id"), received_at,
-                 source, 1 if row.get("dispatch_known") else 0))
-        return len(rows)
-
-    return _transaction(conn, statements)
-
-
-def insert_events(conn, events):
-    """Insert events whose `external_id` is new; `(accepted, duplicate)`.
-
-    `events.id` stays the journal's own `INTEGER AUTOINCREMENT`; the sender's id
-    lives in `external_id` and its unique index is the idempotency key, so a
-    whole batch re-sent after a timeout lands once (R4.2).
-    """
-    def statements():
-        accepted = duplicate = 0
-        for event in events:
-            cursor = conn.execute(
-                "INSERT INTO events (at, kind, task_key, payload, external_id)"
-                " VALUES (?, ?, ?, ?, ?) ON CONFLICT(external_id) DO NOTHING",
-                (event["at"], event["kind"], event.get("task_key"),
-                 event.get("payload"), event["id"]))
-            if cursor.rowcount:
-                accepted += 1
-            else:
-                duplicate += 1
-        return accepted, duplicate
-
-    return _transaction(conn, statements)
 

@@ -53,19 +53,10 @@ from harness.sources.cache import DataError, SourceCache
 # that a process changes is a global again.
 SERVER_NAME = "HarnessDashboard"
 
-# The journal's file name, and the volume the container owns (`harness-store` ->
-# `/var/lib/harness`, R6.1). When that directory exists this process is inside
-# the harness image, and the journal it writes is the volume's, never the one in
-# the read-only state mount; anywhere else (a bare host process, a test) the
-# path map's own `db` is the fallback.
+# The journal's file name and the volume the container owns, resolved by the
+# CLI (`app/cli.py:ingest_config`) and never by a handler.
 DB_FILE = "harness.db"
 STORE_DIR = "/var/lib/harness"
-
-# The defaults the container's environment overrides (R4.7). The limit is judged
-# on `Content-Length` before a byte is read; the TTL is the reader's, carried
-# here because it belongs to the same configuration.
-DEFAULT_MAX_BODY_BYTES = 262144
-DEFAULT_PRESENCE_TTL_SECONDS = 900
 
 # The routes a 404 lists: the ones this server has always answered. `/api/live`
 # is the block socket (live-dashboard 1) and is named, because a plain GET to it
@@ -79,52 +70,11 @@ ROUTES = ["/", "/api/live", "/health", "/app.js", "/app.js.map",
           "/api/otel/grafana/*", "/api/ingest/presence", "/api/ingest/events",
           "/api/ingest/queries/sessions"]
 
+# The configuration type the ingest routes read (`ServerContext.ingest`). An
+# alias, not a second definition: the class and its defaults belong to the
+# handler, and a caller that builds a context by hand names it as `web.IngestConfig`.
+IngestConfig = ingest_handler.IngestConfig
 
-@dataclass(frozen=True)
-class IngestConfig:
-    """What the ingest routes need, resolved once by whoever built the context.
-
-    An empty `token` is "ingest is off": all three routes answer 404 (R4.4).
-    `db_path` is the journal this process owns; the handler never learns where
-    the state directory is, so a second server in the same process cannot be
-    pointed at the first's file or secret by accident.
-    """
-
-    token: str = ""
-    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
-    presence_ttl_seconds: int = DEFAULT_PRESENCE_TTL_SECONDS
-    db_path: str = ""
-
-
-def _env_int(environ, name, default):
-    """An integer override, or the default for an absent or unparsable value."""
-    try:
-        return int(str(environ.get(name, "")).strip() or default)
-    except (TypeError, ValueError):
-        return default
-
-
-def ingest_config(paths=None, environ=None):
-    """`IngestConfig` from the environment and the resolved path map.
-
-    `HARNESS_INGEST_TOKEN` is the switch (R4.4/4.5); the limit and the TTL are
-    the container's two numbers (R4.7), and the path is the journal of this
-    process - the `harness-store` volume when it is mounted, else the path map's
-    own `db` (mode A and every test).
-    """
-    environ = os.environ if environ is None else environ
-    paths = dict(paths or {})
-    state_dir = paths.get("state_dir") or ""
-    fallback = paths.get("db") or os.path.join(state_dir, DB_FILE)
-    db_path = os.path.join(STORE_DIR, DB_FILE) if os.path.isdir(STORE_DIR) else fallback
-    return IngestConfig(
-        token=environ.get("HARNESS_INGEST_TOKEN") or "",
-        max_body_bytes=_env_int(environ, "HARNESS_INGEST_MAX_BODY_BYTES",
-                                DEFAULT_MAX_BODY_BYTES),
-        presence_ttl_seconds=_env_int(environ, "HARNESS_PRESENCE_TTL_SECONDS",
-                                      DEFAULT_PRESENCE_TTL_SECONDS),
-        db_path=db_path,
-    )
 
 
 @dataclass
@@ -179,9 +129,9 @@ class ServerContext:
     # The ingest channel's own configuration (`handlers/ingest.py`): the token,
     # the body limit, the presence TTL and the journal this process owns. Empty
     # by default - a context built by hand answers 404 on all three routes
-    # rather than trusting an ambient secret; `context_for` fills it from the
-    # environment, and a test replaces it whole.
-    ingest: IngestConfig = field(default_factory=IngestConfig)
+    # rather than trusting an ambient secret; `app/cli.py` fills it from the
+    # environment for a serving process, and a test replaces it whole.
+    ingest: object = field(default_factory=ingest_handler.IngestConfig)
 
     def started(self):
         """The moment the process started, or now when nobody recorded one."""
@@ -410,7 +360,7 @@ def context_for(paths, *, allow_run=False, host="127.0.0.1",
         grafana_base=grafana_base or bases.get("grafana") or config.GRAFANA_BASE,
         otel_timeout=(otel_handler.DEFAULT_OTEL_TIMEOUT if otel_timeout is None
                       else float(otel_timeout)),
-        ingest=ingest if ingest is not None else ingest_config(paths),
+        ingest=ingest if ingest is not None else IngestConfig(),
     )
 
 

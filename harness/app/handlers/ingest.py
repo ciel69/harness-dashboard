@@ -37,8 +37,10 @@ import datetime as dt
 import hmac
 import json
 import sqlite3
+from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
+from harness.journal_writer import ingest_rows as journal_rows
 from harness.journal_writer import schema as journal_schema
 from harness.journal_writer.paths import Unavailable
 from harness.sources import journal as journal_source
@@ -60,6 +62,29 @@ SOURCE_CHARS = frozenset(
 
 # The one shape of "the store cannot be read or written" (R4.8).
 STORE_UNAVAILABLE = "store unavailable"
+
+# The ingest's defaults; `app/cli.py:ingest_config` reads the container's
+# overrides and builds one `IngestConfig`. The token's environment name is read
+# there, not here: a handler that looked at `os.environ` would share the first
+# server's secret with a second one in the same process.
+DEFAULT_MAX_BODY_BYTES = 262144
+DEFAULT_PRESENCE_TTL_SECONDS = 900
+
+
+@dataclass(frozen=True)
+class IngestConfig:
+    """What the ingest routes need, resolved once by whoever built the context.
+
+    An empty `token` is "ingest is off": all three routes answer 404 (R4.4).
+    `db_path` is the journal this process owns; the handler never learns where
+    the state directory is, so a second server in the same process cannot be
+    pointed at the first's file or secret by accident.
+    """
+
+    token: str = ""
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
+    presence_ttl_seconds: int = DEFAULT_PRESENCE_TTL_SECONDS
+    db_path: str = ""
 
 
 def handles(route):
@@ -284,27 +309,27 @@ def _events_shape(body):
 
 def _write_presence(request, conn, payload):
     """(7) `pushedAt` strictly newer than the accepted one, else `409`; (8) write."""
-    last = journal_schema.last_presence_at(conn)
+    last = journal_rows.last_presence_at(conn)
     if last is not None and _stamp(payload["pushed_at"]) <= last:
         request.send_json(409, {"stale": True})
         return
-    ids = journal_schema.dispatch_ids(conn)
+    ids = journal_rows.dispatch_ids(conn)
     rows = []
     for terminal in payload["terminals"]:
-        dispatch_id, known = journal_schema.resolve_dispatch(
+        dispatch_id, known = journal_rows.resolve_dispatch(
             terminal["title"], terminal.get("dispatch_id"), ids)
         rows.append({"handle": terminal["handle"], "title": terminal["title"],
                      "status": terminal.get("status"),
                      "last_output_at": terminal.get("last_output_at"),
                      "dispatch_id": dispatch_id, "dispatch_known": known})
-    accepted = journal_schema.write_presence(
+    accepted = journal_rows.write_presence(
         conn, payload["source"], _stamp(payload["pushed_at"]), rows)
     request.send_json(202, {"accepted": accepted, "pushedAt": payload["pushed_raw"]})
 
 
 def _write_events(request, conn, payload):
     """(8) the idempotent insert; the cursor echoes the batch's last id (R4.2)."""
-    accepted, duplicate = journal_schema.insert_events(conn, payload["events"])
+    accepted, duplicate = journal_rows.insert_events(conn, payload["events"])
     sent = payload["events"]
     request.send_json(202, {"accepted": accepted, "duplicate": duplicate,
                             "cursor": sent[-1]["id"] if sent else ""})
