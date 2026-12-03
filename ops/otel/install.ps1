@@ -20,6 +20,28 @@ $envFile = Join-Path $here '.env'
 $keyFile = Join-Path $env:USERPROFILE '.config\opencode\secrets\grafana.key'
 $collectorVolume = 'harness_harness-collector'
 
+# Ports and the loopback host are configuration, never literals: `ops/harness/env.example`
+# is the documented copy of the defaults outside `harness/config.py` (task 14 keeps the
+# three copies equal). `scripts/harness-env.ps1` renders `ops/harness/.env` from the
+# secrets and does not answer for ports, so this reader takes that documented copy - and a
+# missing key throws rather than compiling a fourth number in here.
+$envExample = Join-Path $repoRoot 'ops\harness\env.example'
+
+function Get-StackSetting([string]$name) {
+    if (Test-Path -LiteralPath $envExample) {
+        $pattern = '^\s*' + [regex]::Escape($name) + '\s*=\s*(.*?)\s*$'
+        foreach ($line in Get-Content -LiteralPath $envExample) {
+            if ($line -match $pattern) { return $Matches[1] }
+        }
+    }
+    throw "ops/harness/env.example has no ${name}: the stack address is configuration, not a literal"
+}
+
+$stackHost = Get-StackSetting 'STACK_HOST'
+$collectorUrl = 'http://{0}:{1}' -f $stackHost, (Get-StackSetting 'OTLP_HTTP_PORT')
+$tempoUrl = 'http://{0}:{1}' -f $stackHost, (Get-StackSetting 'TEMPO_PORT')
+$prometheusUrl = 'http://{0}:{1}' -f $stackHost, (Get-StackSetting 'PROMETHEUS_PORT')
+
 function Write-Step([string]$text) { Write-Host "==> $text" -ForegroundColor Cyan }
 
 # 1. .env from the Grafana secret key (R: no secret in a committed file).
@@ -120,16 +142,16 @@ $metricBody = @{
 } | ConvertTo-Json -Depth 20
 
 Write-Step "POST trace traceId=$traceId"
-Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:4318/v1/traces' -ContentType 'application/json' -Body $body | Out-Null
+Invoke-RestMethod -Method Post -Uri ($collectorUrl + '/v1/traces') -ContentType 'application/json' -Body $body | Out-Null
 Write-Step "POST metric $metricName value=$metricValue"
-Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:4318/v1/metrics' -ContentType 'application/json' -Body $metricBody | Out-Null
+Invoke-RestMethod -Method Post -Uri ($collectorUrl + '/v1/metrics') -ContentType 'application/json' -Body $metricBody | Out-Null
 
 function Wait-Span([string]$id, [int]$timeoutSec) {
     $deadline = (Get-Date).AddSeconds($timeoutSec)
     $traceql = '{ span.harness.smoke.id = "' + $runId + '" }'
     while ((Get-Date) -lt $deadline) {
         try {
-            $r = Invoke-RestMethod -Uri ('http://127.0.0.1:3200/api/search?q=' + [uri]::EscapeDataString($traceql))
+            $r = Invoke-RestMethod -Uri ($tempoUrl + '/api/search?q=' + [uri]::EscapeDataString($traceql))
             if ($r.traces -and $r.traces.Count -gt 0) { return $r }
         } catch { }
         Start-Sleep -Seconds 3
@@ -145,7 +167,7 @@ function Wait-Metric([string]$name, [int]$timeoutSec) {
     $seriesName = ($name -replace '[^a-zA-Z0-9_]', '_') + '_total'
     while ((Get-Date) -lt $deadline) {
         try {
-            $r = Invoke-RestMethod -Uri ('http://127.0.0.1:9090/api/v1/query?query=' + [uri]::EscapeDataString($seriesName))
+            $r = Invoke-RestMethod -Uri ($prometheusUrl + '/api/v1/query?query=' + [uri]::EscapeDataString($seriesName))
             if ($r.data.result -and $r.data.result.Count -gt 0) { return $r }
         } catch { }
         Start-Sleep -Seconds 3
