@@ -100,7 +100,7 @@ Status: deferred (owner decision 2026-11-27) — do not gate or dispatch until h
   - Что: модуль перестаёт быть единственным местом, запускающим внешнюю команду: `subprocess`, `TERMINAL_COMMAND`, `TERMINAL_TIMEOUT_SECONDS`, `titles_of` удаляются, `live_terminal_titles(now=None)` читает таблицу `presence` и возвращает **список `title`** только для строк с `received_at` не старше TTL, иначе `None`. Правило сохраняется дословно: `None` — «ответ нечитаем», пустой список — «живых нет»; ни одна ветка не возвращает `[]` на основании отсутствия снимка. Добавляется чтение строк присутствия для блока (`rows(now=None)` → `handle, title, status, last_output_at, dispatch_id, received_at, source, dispatch_known`, `confirmed`, `ageSeconds`); поля «жив» в базе нет. `tests/test_layering.py`: `journal_writer/terminals.py` убирается из списка разрешённого `subprocess` (остаются `app/jobs.py`, `sources/external/`).
   - Приёмка: `py -3 tests/test_terminals_presence.py` — код 0 (случаи: свежий снимок → список `title`; снимок старше TTL → `None`, **не** `[]`; снимка нет → `None`; строка с `dispatch_known: false` присутствует в `rows` и не исчезает; `ageSeconds` растёт с `now`); `rg -n "subprocess|orca terminal" harness` — код 1; `py -3 tests/test_layering.py`, `py -3 tests/test_readonly.py`, `py -3 tests/test_reconcile.py` — код 0; **отрицательный**: вызов `live_terminal_titles()` при пустой таблице `presence` возвращает `None` и не роняет reconcile.
 
-- [ ] 11. Скрипты VM: подготовка, юниты стека и присутствия, замер H1
+- [x] 11. Скрипты VM: подготовка, юниты стека и присутствия, замер H1
   - _Type: backend_
   - _Requirements: 11.2, 11.3, 11.4, 11.6, 11.7_
   - _Tests: no_
