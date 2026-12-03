@@ -164,7 +164,7 @@ Mode: stabilize
   - _Type: backend_
   - _Tests: mvp_
 - [ ] 19. ��ॢ��� ������ ���� �⥭�� `opencode.db` �� `open_readonly`
-  - `harness/sources/session_rows.py:273` ���뢠�� ��� ᢮�� `sqlite3.connect("file:??mode=ro")`; �������� �� `sources/sqlite_snapshot.open_readonly(path, mode="snapshot")`, ��࠭�� ᥣ����譥� ��������� ?��� 䠩�� / �� ������ ? `{}`? (R9.8). ��������� `tests/test_sqlite_snapshot.py` ��砥� ?��� ���� � ���⥩��� ������� ���� ��� `HARNESS_SNAPSHOT_DIR` � �� ���뢠�� ���筨� �������?.
+  - `harness/sources/session_rows.py:273` ���뢠�� ��� ᢮�� `sqlite3.connect("mode=ro (that is, the read-only URI form)")`; �������� �� `sources/sqlite_snapshot.open_readonly(path, mode="snapshot")`, ��࠭�� ᥣ����譥� ��������� ?��� 䠩�� / �� ������ ? `{}`? (R9.8). ��������� `tests/test_sqlite_snapshot.py` ��砥� ?��� ���� � ���⥩��� ������� ���� ��� `HARNESS_SNAPSHOT_DIR` � �� ���뢠�� ���筨� �������?.
   - ��񬪠: `py -3 tests/test_sqlite_snapshot.py`, `py -3 tests/test_readonly.py`, `py -3 tests/test_layering.py`, `py -3 tests/test_state_parity.py` ? ��� 0; `rg -n "sqlite3\.connect" harness/sources/session_rows.py` ? ��� 1.
   - _Requirements: 9.1, 9.5_
   - _Type: backend_
