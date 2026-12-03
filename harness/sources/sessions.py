@@ -21,11 +21,12 @@ A row names its `provider` and nothing else: which currency that provider bills
 in is `domain.currency`'s answer, and a source does not import `domain` (not even
 the single map) - the view that builds the block reads the map once, in one place.
 
-The connection is opened `mode=ro` through a URI and never copied: the store is
-the live one OpenCode is writing to, and a reader that opened it for writing would
-lock the owner's editor. A store that is missing, has no such table or fails to
-read gives `{"rows": [], "warnings": ["sessions-unavailable"]}` and never raises -
-a foreign store is allowed to vanish under this module.
+The connection is opened `mode=ro` through `sources/sqlite_snapshot`: today's
+direct URI on a bare process, a copy of the store and its `-wal` under
+`HARNESS_SNAPSHOT_DIR` in the container (harness-in-vm R9.1). The store itself
+is never opened for writing, because it is the live one OpenCode writes to.
+A store that is missing, has no such table or fails to read gives
+`{"rows": [], "warnings": ["sessions-unavailable"]}` and never raises.
 """
 from __future__ import annotations
 
@@ -34,6 +35,8 @@ import json
 import os
 import re
 import sqlite3
+
+from harness.sources.sqlite_snapshot import open_readonly
 
 # Where the store lives when nothing names it: the OpenCode data directory.
 STORE_HOME = os.path.join(".local", "share", "opencode", "opencode.db")
@@ -141,8 +144,7 @@ def read_sessions(store=None, state_dir=None):
     if not path or not os.path.isfile(path):
         return {"rows": [], "warnings": [UNAVAILABLE]}
     try:
-        connection = sqlite3.connect(
-            "file:%s?mode=ro" % path.replace("\\", "/").replace("?", "%3f"), uri=True)
+        connection = open_readonly(path)
     except sqlite3.Error:
         return {"rows": [], "warnings": [UNAVAILABLE]}
     try:
@@ -308,8 +310,7 @@ def read_session_facts(store=None, state_dir=None, now=None, costs=None,
     if not path or not os.path.isfile(path):
         return {"sessions": [], "warnings": [UNAVAILABLE]}
     try:
-        connection = sqlite3.connect(
-            "file:%s?mode=ro" % path.replace("\\", "/").replace("?", "%3f"), uri=True)
+        connection = open_readonly(path)
     except sqlite3.Error:
         return {"sessions": [], "warnings": [UNAVAILABLE]}
     try:

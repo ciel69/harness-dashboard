@@ -27,16 +27,17 @@ What the number means, straight from `hermes_state_usage.py`:
 
 A missing column or a NULL is an **absent** field, not `0` (requirement 5): the
 readers below put `None` where SQL would put a zero, and a `0` that the store
-really holds stays `0`. Nothing here writes: one `file:...?mode=ro` connection,
-named columns only, closed in `finally`.
+really holds stays `0`. Nothing here writes: one read-only connection through
+`sources/sqlite_snapshot.open_readonly` (a direct `mode=ro` open, or the
+container's snapshot copy), named columns only, closed in `finally`.
 """
 from __future__ import annotations
 
 import os
 import sqlite3
-from urllib.parse import quote
 
 from harness.sources.base import Problem, SourceResult, file_fingerprint
+from harness.sources.sqlite_snapshot import open_readonly
 
 USAGE_TABLE = "session_model_usage"
 
@@ -70,26 +71,12 @@ MODE_COLUMN = "HERMES_MODE"
 COST_ESTIMATED = "estimated"
 COST_CONFIRMED = "confirmed"
 
-# `mode=ro` and only `mode=ro`: the same spelling `sources/journal.py` uses, so
-# `tests/test_readonly.py` sees a reader and not a writer.
-READ_ONLY = "file:%s?mode=ro"
+# `mode=ro` and only `mode=ro`, through the one reader that owns every read-only
+# open in the container (`sources/sqlite_snapshot`): in the container that also
+# means a copy under `HARNESS_SNAPSHOT_DIR` instead of a WAL database read across
+# the machine boundary (harness-in-vm R9.1). `state.db` is a foreign store, so it
+# takes the environment's default exactly as `sessions.py` does.
 DB_TIMEOUT_SEC = 5.0
-
-
-def db_uri(path):
-    """`file:/...` for one database path, or None when there is no file.
-
-    Every part is percent-encoded, because a `?` or `#` in a Windows profile
-    folder would otherwise become a query string and open the wrong file.
-    """
-    if not path:
-        return None
-    if not os.path.isfile(path):
-        return None
-    full = os.path.abspath(path).replace(os.sep, "/")
-    if len(full) > 1 and full[1] == ":":
-        full = "/" + full
-    return quote(full, safe="/:")
 
 
 def open_db(path):
@@ -98,11 +85,10 @@ def open_db(path):
     A missing file is a state, a locked or half-written one is a warning: a
     `state.db` held by a running Hermes must not raise into a request.
     """
-    uri = db_uri(path)
-    if uri is None:
+    if not path or not os.path.isfile(path):
         return None
     try:
-        conn = sqlite3.connect(READ_ONLY % uri, uri=True, timeout=DB_TIMEOUT_SEC)
+        conn = open_readonly(path, timeout=DB_TIMEOUT_SEC)
         conn.row_factory = sqlite3.Row
         return conn
     except (sqlite3.Error, OSError):

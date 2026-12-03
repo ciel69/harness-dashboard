@@ -1,18 +1,17 @@
 """`sources/journal.py` - the read-only journal source, written in full.
 
 The body is the carrier's, verbatim, with two edits the wave allows: the return
-value is a `SourceResult` and each problem is a `Problem`. `sqlite3` appears only
-here, only with a URI that carries the read-only mode, and only through the one
-connection `db_uri` and `open_db` build together.
+value is a `SourceResult` and each problem is a `Problem`. `sqlite3` is opened
+only here, and only through `sources/sqlite_snapshot.open_readonly` in the
+`direct` mode: the journal belongs to this process, so there is nothing to
+snapshot (R6.2).
 
 `build_db_rows`, `build_claims`, `db_outcome` and `empty_claim` live in
 `sources/journal_rows.py` (the 400-line budget, requirement 5.1) and are
 re-exported at the top so a caller still imports them from here.
 """
 import os
-import re
 import sqlite3
-from urllib.parse import quote
 
 from harness.sources.base import Problem, SourceResult, file_fingerprint
 from harness.sources.journal_rows import (  # noqa: F401  (re-exported)
@@ -22,6 +21,7 @@ from harness.sources.journal_rows import (  # noqa: F401  (re-exported)
     empty_claim,
 )
 from harness.sources.specs_on_disk import _spec_item_key, spec_stamp
+from harness.sources.sqlite_snapshot import db_uri, open_readonly  # noqa: F401  (db_uri re-exported)
 from harness.util.timeutil import parse_ts
 
 DB_FILE = "harness.db"
@@ -114,37 +114,20 @@ def fingerprint(path):
     return value
 
 
-def db_uri(path):
-    """The percent-encoded path half of the one URI this module opens.
-
-    Every path part is percent-encoded, because a `?` or `#` in a folder name
-    would otherwise become a query string and open the wrong file.
-    """
-    if not path or not os.path.isfile(path):
-        return None
-    full = os.path.abspath(path).replace(os.sep, "/")
-    if re.match(r"^[A-Za-z]:/", full):
-        full = "/" + full
-    return quote(full, safe="/:")
-
-
-# The one connection string this module opens, and the only one in the package.
-# `db_uri` returns the encoded path and `open_db` formats it into this, so the
-# read-only mode is written once and no caller can choose it.
-READ_ONLY = "file:%s?mode=ro"
-
-
 def open_db(path):
     """Read-only connection to the journal, or None when there is nothing to read.
 
     A missing file is a state (`source = "files"`), a locked or half-written one
     is a warning: neither may ever raise into a request.
+
+    The journal is read **directly** and never snapshotted (R6.2): this process
+    is its only writer, so there is no second machine to copy away from and a
+    copy would only add a way to read an older journal silently.
     """
-    uri = db_uri(path)
-    if uri is None:
+    if not path or not os.path.isfile(path):
         return None
     try:
-        conn = sqlite3.connect(READ_ONLY % uri, uri=True, timeout=DB_TIMEOUT_SEC)
+        conn = open_readonly(path, timeout=DB_TIMEOUT_SEC, mode="direct")
         conn.row_factory = sqlite3.Row
         return conn
     except (sqlite3.Error, OSError):

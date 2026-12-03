@@ -26,13 +26,17 @@ Three decisions are made here rather than left to a caller:
   `sessions-unavailable`, never a raise.** A foreign store is allowed to vanish
   under this module, exactly as it is under the money and fact readers.
 
-Read-only by construction: `sqlite3.connect("file:...?mode=ro", uri=True)`.
+Read-only by construction: `sources/sqlite_snapshot.open_readonly`, opened
+`mode=ro` on the store itself or on a copy of it when `HARNESS_SQLITE_MODE`
+names `snapshot` (harness-in-vm R9.1).
 """
 from __future__ import annotations
 
 import json
 import os
 import sqlite3
+
+from harness.sources.sqlite_snapshot import open_readonly
 
 # The warning an unreadable store produces. `sessions.UNAVAILABLE` owns the
 # string; the literal is repeated here because importing it back would be a cycle
@@ -85,8 +89,9 @@ def read_transcript(store=None, state_dir=None, since_ms=None, session_id=None):
     if not resolved or not os.path.isfile(resolved):
         return {"sessions": {}, "warnings": [UNAVAILABLE]}
     try:
-        connection = sqlite3.connect(
-            "file:%s?mode=ro" % resolved.replace("\\", "/").replace("?", "%3f"), uri=True)
+        # A foreign store: the container's `HARNESS_SQLITE_MODE=snapshot`
+        # decides, and a bare process keeps today's direct read (R9.1/R9.2).
+        connection = open_readonly(resolved)
     except sqlite3.Error:
         return {"sessions": {}, "warnings": [UNAVAILABLE]}
     empty = {"sessions": {}, "warnings": [UNAVAILABLE]}
