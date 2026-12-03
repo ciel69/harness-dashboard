@@ -42,6 +42,7 @@ from urllib.parse import urlparse
 from harness import config
 from harness.app.handlers import eval_runs as eval_runs_handler
 from harness.app.handlers import health as health_handler
+from harness.app.handlers import ingest as ingest_handler
 from harness.app.handlers import live as live_handler
 from harness.app.handlers import otel as otel_handler
 from harness.app.handlers import static as static_handler
@@ -52,15 +53,78 @@ from harness.sources.cache import DataError, SourceCache
 # that a process changes is a global again.
 SERVER_NAME = "HarnessDashboard"
 
+# The journal's file name, and the volume the container owns (`harness-store` ->
+# `/var/lib/harness`, R6.1). When that directory exists this process is inside
+# the harness image, and the journal it writes is the volume's, never the one in
+# the read-only state mount; anywhere else (a bare host process, a test) the
+# path map's own `db` is the fallback.
+DB_FILE = "harness.db"
+STORE_DIR = "/var/lib/harness"
+
+# The defaults the container's environment overrides (R4.7). The limit is judged
+# on `Content-Length` before a byte is read; the TTL is the reader's, carried
+# here because it belongs to the same configuration.
+DEFAULT_MAX_BODY_BYTES = 262144
+DEFAULT_PRESENCE_TTL_SECONDS = 900
+
 # The routes a 404 lists: the ones this server has always answered. `/api/live`
 # is the block socket (live-dashboard 1) and is named, because a plain GET to it
 # is a 426 and a typo in its spelling deserves a list to check against. The SSE
 # stream (`/api/events`) is absent (live-dashboard 19): it was deleted with its
-# handler and answers the router's 404 now.
+# handler and answers the router's 404 now. The three ingest routes are named
+# for the same reason: a 404 has to be able to say what exists.
 ROUTES = ["/", "/api/live", "/health", "/app.js", "/app.js.map",
           "/README.md", "/api/otel/query", "/api/otel/query_range",
           "/api/otel/config", "/api/otel/prometheus/*", "/api/otel/tempo/*",
-          "/api/otel/grafana/*"]
+          "/api/otel/grafana/*", "/api/ingest/presence", "/api/ingest/events",
+          "/api/ingest/queries/sessions"]
+
+
+@dataclass(frozen=True)
+class IngestConfig:
+    """What the ingest routes need, resolved once by whoever built the context.
+
+    An empty `token` is "ingest is off": all three routes answer 404 (R4.4).
+    `db_path` is the journal this process owns; the handler never learns where
+    the state directory is, so a second server in the same process cannot be
+    pointed at the first's file or secret by accident.
+    """
+
+    token: str = ""
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
+    presence_ttl_seconds: int = DEFAULT_PRESENCE_TTL_SECONDS
+    db_path: str = ""
+
+
+def _env_int(environ, name, default):
+    """An integer override, or the default for an absent or unparsable value."""
+    try:
+        return int(str(environ.get(name, "")).strip() or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def ingest_config(paths=None, environ=None):
+    """`IngestConfig` from the environment and the resolved path map.
+
+    `HARNESS_INGEST_TOKEN` is the switch (R4.4/4.5); the limit and the TTL are
+    the container's two numbers (R4.7), and the path is the journal of this
+    process - the `harness-store` volume when it is mounted, else the path map's
+    own `db` (mode A and every test).
+    """
+    environ = os.environ if environ is None else environ
+    paths = dict(paths or {})
+    state_dir = paths.get("state_dir") or ""
+    fallback = paths.get("db") or os.path.join(state_dir, DB_FILE)
+    db_path = os.path.join(STORE_DIR, DB_FILE) if os.path.isdir(STORE_DIR) else fallback
+    return IngestConfig(
+        token=environ.get("HARNESS_INGEST_TOKEN") or "",
+        max_body_bytes=_env_int(environ, "HARNESS_INGEST_MAX_BODY_BYTES",
+                                DEFAULT_MAX_BODY_BYTES),
+        presence_ttl_seconds=_env_int(environ, "HARNESS_PRESENCE_TTL_SECONDS",
+                                      DEFAULT_PRESENCE_TTL_SECONDS),
+        db_path=db_path,
+    )
 
 
 @dataclass
@@ -112,6 +176,12 @@ class ServerContext:
     # The whole-exchange budget of one `/api/otel/query*` call, in seconds:
     # connect plus body read, measured by a `time.monotonic()` deadline.
     otel_timeout: float = otel_handler.DEFAULT_OTEL_TIMEOUT
+    # The ingest channel's own configuration (`handlers/ingest.py`): the token,
+    # the body limit, the presence TTL and the journal this process owns. Empty
+    # by default - a context built by hand answers 404 on all three routes
+    # rather than trusting an ambient secret; `context_for` fills it from the
+    # environment, and a test replaces it whole.
+    ingest: IngestConfig = field(default_factory=IngestConfig)
 
     def started(self):
         """The moment the process started, or now when nobody recorded one."""
@@ -286,7 +356,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # The OTEL prefix is checked first and for every method: a POST there
         # is the proxy's 405 ("only GET is proxied"), not the eval runner's 404,
         # and that is what keeps an upstream's write API shut.
-        if otel_handler.handles(route):
+        # The ingest routes come before it (design, «Команда ingest»): they own
+        # their methods and their codes, and a POST to one must never fall
+        # through to the eval runner's 404.
+        if ingest_handler.handles(route):
+            ingest_handler.handle(self, ctx, route, method=method)
+        elif otel_handler.handles(route):
             otel_handler.handle(self, ctx, self.path, method=method)
         elif method == "POST":
             eval_runs_handler.handle_post(self, ctx, route)
@@ -303,7 +378,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 def context_for(paths, *, allow_run=False, host="127.0.0.1",
                 static=None, build_root="", evals=None, started_at=None, now=None,
                 cache=None, blocks=None, otel_bases=None,
-                prometheus_base=None, grafana_base=None, otel_timeout=None):
+                prometheus_base=None, grafana_base=None, otel_timeout=None,
+                ingest=None):
     """The `ServerContext` for one process, out of what the CLI decided.
 
     `static` defaults to an empty table, so a caller that only exercises the API
@@ -334,6 +410,7 @@ def context_for(paths, *, allow_run=False, host="127.0.0.1",
         grafana_base=grafana_base or bases.get("grafana") or config.GRAFANA_BASE,
         otel_timeout=(otel_handler.DEFAULT_OTEL_TIMEOUT if otel_timeout is None
                       else float(otel_timeout)),
+        ingest=ingest if ingest is not None else ingest_config(paths),
     )
 
 

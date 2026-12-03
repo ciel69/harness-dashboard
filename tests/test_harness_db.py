@@ -91,7 +91,8 @@ class SchemaTests(DbTestCase):
                                                      "AND name NOT LIKE 'sqlite_%'")}
         self.assertEqual(names, {"schema_meta", "tasks", "dispatches", "gates",
                                  "spec_items", "costs", "events",
-                                 "sessions", "spans", "judgements", "telemetry_meta"})
+                                 "sessions", "spans", "judgements", "telemetry_meta",
+                                 "presence"})
         indexes = {row["name"] for row in sql(self.db, "SELECT name FROM sqlite_master "
                                                        "WHERE type = 'index'")}
         self.assertTrue({"tasks_status", "dispatches_task", "gates_task", "events_at"}
@@ -576,7 +577,7 @@ class DryRunTests(DbTestCase):
 # schema had not moved.
 # ---------------------------------------------------------------------------
 
-V2_TABLES = {"sessions", "spans", "judgements", "telemetry_meta"}
+V2_TABLES = {"sessions", "spans", "judgements", "telemetry_meta", "presence"}
 V1_TABLES = {"schema_meta", "tasks", "dispatches", "gates", "spec_items", "costs", "events"}
 
 # The v1 file the migration test starts from, with rows in every table. A real v1

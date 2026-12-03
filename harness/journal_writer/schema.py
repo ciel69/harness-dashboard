@@ -116,6 +116,18 @@ CREATE TABLE IF NOT EXISTS judgements (
 
 CREATE TABLE IF NOT EXISTS telemetry_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL,
                                            updated_at TEXT NOT NULL);
+
+-- harness-in-vm 8: the presence snapshot the ingest writes (design, «Схема
+-- журнала»). One row per terminal handle; `received_at` is the snapshot's own
+-- `pushedAt`, so "is this terminal confirmed" is "now minus received_at <= TTL".
+-- A row the next snapshot no longer names is kept: its age is data, not noise.
+-- The column list is `PRESENCE_COLUMNS`, in this order.
+CREATE TABLE IF NOT EXISTS presence (
+  handle TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT,
+  last_output_at TEXT, dispatch_id TEXT, received_at TEXT NOT NULL,
+  source TEXT, dispatch_known INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS presence_received ON presence(received_at);
 """
 
 SCHEMA_SQL = SCHEMA_SQL_V1 + SCHEMA_SQL_V2
@@ -128,6 +140,19 @@ DISPATCH_COLUMNS_V2 = {
     "join_kind": "TEXT",
     "capability": "TEXT",
 }
+
+# harness-in-vm 8: the sender's own event id, kept beside the journal's
+# `INTEGER AUTOINCREMENT` key so no existing reader of `events` changes (R4.2).
+# `events.id` keeps its type; the idempotency key is this column's unique index,
+# created after the column exists (a v1 file has neither).
+EVENT_COLUMNS_V2 = {"external_id": "TEXT"}
+EVENTS_EXTERNAL_INDEX = "events_external"
+
+# The presence snapshot's columns, in table order. `handle` is the identity: a
+# later snapshot replaces a row, and a row its snapshot no longer names is left
+# alone so its age keeps growing (`agents.presence`, R4.3).
+PRESENCE_COLUMNS = ("handle", "title", "status", "last_output_at", "dispatch_id",
+                    "received_at", "source", "dispatch_known")
 
 # Columns each table owns, in schema order. `updated_at` is added automatically.
 COLUMNS = {
@@ -216,6 +241,22 @@ def _add_missing_dispatch_columns(conn):
             conn.execute("ALTER TABLE dispatches ADD COLUMN %s %s" % (name, sql_type))
 
 
+def _add_missing_event_columns(conn):
+    """`events.external_id` for a file that predates it, then its unique index.
+
+    Both steps are idempotent: the ALTER runs only when `PRAGMA table_info` does
+    not name the column, and the index is created with `IF NOT EXISTS` after the
+    column exists - it cannot be folded into `SCHEMA_SQL_V2`, because on a v1
+    file the script runs before this ALTER and would name a missing column.
+    """
+    present = {row["name"] for row in conn.execute("PRAGMA table_info(events)")}
+    for name, sql_type in EVENT_COLUMNS_V2.items():
+        if name not in present:
+            conn.execute("ALTER TABLE events ADD COLUMN %s %s" % (name, sql_type))
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS %s ON events(external_id)"
+                 % EVENTS_EXTERNAL_INDEX)
+
+
 def _write_version(conn):
     """`schema_meta` holds exactly one row: insert it, or move it to SCHEMA_VERSION."""
     row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
@@ -234,6 +275,7 @@ def ensure_schema(conn):
     """
     conn.executescript(SCHEMA_SQL)
     _add_missing_dispatch_columns(conn)
+    _add_missing_event_columns(conn)
     _write_version(conn)
     row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
     return row["version"]
@@ -254,3 +296,135 @@ def shutdown(conn):
         conn.close()
     except BaseException:  # noqa: BLE001 - a teardown never fails a completed write
         pass
+
+
+# -- the ingest's write path (`harness-in-vm` 8) ---------------------------- #
+#
+# The HTTP handler owns the routes and the codes; every statement it needs is
+# here, in the module that already owns the one writable connection to the
+# journal (`tests/test_readonly.py` names this path, and only this one). The
+# handler never spells a table's columns and never opens a file.
+
+def connect_path(path, create=True):
+    """A writable connection at `path`, or `Unavailable` - never a raw error."""
+    try:
+        conn = sqlite3.connect(path, timeout=5.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        if create:
+            conn.execute("PRAGMA journal_mode=WAL")
+        return conn
+    except (sqlite3.Error, OSError) as exc:
+        raise Unavailable("%s: %s" % (path, exc))
+
+
+def open_writer(path):
+    """The ingest's connection to the journal, schema ensured.
+
+    A database that cannot be opened *or* upgraded is `Unavailable`, which the
+    handler turns into `503` ("try later") instead of `500` (R4.8). The first
+    push on a fresh `harness-store` volume creates the file and every table -
+    `CREATE TABLE IF NOT EXISTS` plus the two additive migrations, nothing else.
+    """
+    conn = connect_path(path)
+    try:
+        ensure_schema(conn)
+    except (sqlite3.Error, OSError) as exc:
+        shutdown(conn)
+        raise Unavailable("%s: %s" % (path, exc))
+    return conn
+
+
+def last_presence_at(conn):
+    """`MAX(presence.received_at)`: the pushedAt of the last accepted snapshot."""
+    row = conn.execute("SELECT MAX(received_at) FROM presence").fetchone()
+    return row[0] if row is not None else None
+
+
+def dispatch_ids(conn):
+    """Every dispatch id in the journal, for the `dispatchId in title` rule."""
+    return [row[0] for row in conn.execute("SELECT id FROM dispatches")]
+
+
+def resolve_dispatch(title, dispatch_id, ids):
+    """`(dispatch_id, known)`: the id the title proves and the journal confirms.
+
+    The launcher signs a terminal with the full dispatch id inside its `title`
+    (`journal_writer/terminals.py:5-7`), and the sender's `dispatchId` is not
+    trusted as a link on its own (R4.6): an id is known only when it appears in
+    the title *and* the journal has a row for it. A title with no journal id is
+    accepted with `known=False`, and the sent id is kept so the page can say
+    which one the sender claimed.
+    """
+    sent = dispatch_id or ""
+    if sent and sent in title and sent in ids:
+        return sent, True
+    for one in ids:
+        if one and one in title:
+            return one, True
+    return sent, False
+
+
+def _transaction(conn, statements):
+    """Run `statements` (a callable) inside one write transaction, then commit."""
+    conn.execute("BEGIN")
+    try:
+        result = statements()
+        conn.execute("COMMIT")
+        return result
+    except sqlite3.Error:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+
+
+def write_presence(conn, source, received_at, rows):
+    """Replace this snapshot's rows by `handle`; returns how many were written.
+
+    One transaction, so a failure halfway leaves the previous snapshot intact.
+    A handle this snapshot does not name keeps its row (and its older
+    `received_at`): the read side reports age, it never deletes evidence.
+    """
+    def statements():
+        for row in rows:
+            conn.execute(
+                "INSERT INTO presence (%s) VALUES (%s)"
+                " ON CONFLICT(handle) DO UPDATE SET title = excluded.title,"
+                " status = excluded.status, last_output_at = excluded.last_output_at,"
+                " dispatch_id = excluded.dispatch_id, received_at = excluded.received_at,"
+                " source = excluded.source, dispatch_known = excluded.dispatch_known"
+                % (", ".join(PRESENCE_COLUMNS),
+                   ", ".join("?" for _ in PRESENCE_COLUMNS)),
+                (row["handle"], row["title"], row.get("status"),
+                 row.get("last_output_at"), row.get("dispatch_id"), received_at,
+                 source, 1 if row.get("dispatch_known") else 0))
+        return len(rows)
+
+    return _transaction(conn, statements)
+
+
+def insert_events(conn, events):
+    """Insert events whose `external_id` is new; `(accepted, duplicate)`.
+
+    `events.id` stays the journal's own `INTEGER AUTOINCREMENT`; the sender's id
+    lives in `external_id` and its unique index is the idempotency key, so a
+    whole batch re-sent after a timeout lands once (R4.2).
+    """
+    def statements():
+        accepted = duplicate = 0
+        for event in events:
+            cursor = conn.execute(
+                "INSERT INTO events (at, kind, task_key, payload, external_id)"
+                " VALUES (?, ?, ?, ?, ?) ON CONFLICT(external_id) DO NOTHING",
+                (event["at"], event["kind"], event.get("task_key"),
+                 event.get("payload"), event["id"]))
+            if cursor.rowcount:
+                accepted += 1
+            else:
+                duplicate += 1
+        return accepted, duplicate
+
+    return _transaction(conn, statements)
+
