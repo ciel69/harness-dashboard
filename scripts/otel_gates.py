@@ -62,6 +62,11 @@ ROOT = _repo_root_of(Path(__file__).resolve())
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# The collector this script posts scenario spans to and the Tempo it reads traces from are
+# `harness/config.py`'s addresses, built from its one port table - the same bases
+# `otel-accept.py` reads, so a moved port never becomes a second literal here.
+from harness.config import COLLECTOR_BASE, TEMPO_BASE  # noqa: E402
+
 
 def own_file() -> Path:
     """This script's path; the call also seeds `__file__` for the harness load below.
@@ -85,8 +90,8 @@ GOLDEN_FILE = "tests/fixtures/golden/state.json"
 BASE_TAG = "pre-otel-delete"
 GOLDEN_ALLOWED = ("efficiency", "agents")
 
-COLLECTOR = "http://127.0.0.1:4318"
-TEMPO = "http://127.0.0.1:3200"
+COLLECTOR = COLLECTOR_BASE
+TEMPO = TEMPO_BASE
 
 # The one synthetic service the redaction scenario's spans carry, and the lookback a
 # scenario span is searched in. The collector stamps a point on arrival, so five minutes

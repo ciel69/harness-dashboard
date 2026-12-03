@@ -9,14 +9,37 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Uid,
-    [string]$BaseUrl = 'http://127.0.0.1:3300'
+    # Built from `ops/harness/env.example` when empty: `STACK_HOST` + `GRAFANA_PORT`.
+    [string]$BaseUrl = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
 $here = $PSScriptRoot
+$repoRoot = (Resolve-Path (Join-Path $here '..\..')).Path
 $envFile = Join-Path $here '..\otel\.env'
 $outDir = Join-Path $here 'dashboards'
+
+# The Grafana address is configuration, never a literal: `ops/harness/env.example` is the
+# documented copy of the defaults outside `harness/config.py` (task 14 keeps the three copies
+# equal). `scripts/harness-env.ps1` renders `ops/harness/.env` from the secrets and does not
+# answer for ports, so this reader takes that documented copy - and a missing key throws
+# rather than compiling a fourth number in here. An explicit `-BaseUrl` still wins.
+$envExample = Join-Path $repoRoot 'ops\harness\env.example'
+
+function Get-StackSetting([string]$name) {
+    if (Test-Path -LiteralPath $envExample) {
+        $pattern = '^\s*' + [regex]::Escape($name) + '\s*=\s*(.*?)\s*$'
+        foreach ($line in Get-Content -LiteralPath $envExample) {
+            if ($line -match $pattern) { return $Matches[1] }
+        }
+    }
+    throw "ops/harness/env.example has no ${name}: the stack address is configuration, not a literal"
+}
+
+if (-not $BaseUrl) {
+    $BaseUrl = 'http://{0}:{1}' -f (Get-StackSetting 'STACK_HOST'), (Get-StackSetting 'GRAFANA_PORT')
+}
 
 if (-not (Test-Path $envFile)) { throw "Missing ${envFile} - run ops/otel/install.ps1 first." }
 $password = $null

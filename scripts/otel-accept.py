@@ -2,7 +2,10 @@
 """otel-accept.py - the acceptance harness for the OTel stack (`otel-metrics` task 5).
 
 The stack is four containers (`ops/harness/compose.yaml`): the collector on :4318, Prometheus
-on :9090, Tempo on :3200, Grafana on :3300 (3000 belongs to another project on this host). Every claim this harness checks is read from
+on :9090, Tempo on :3200, Grafana on :3300 (3000 belongs to another project on this host).
+Those are the *published* ports; the addresses this harness dials are `harness/config.py`'s
+(`PROMETHEUS_BASE`, `TEMPO_BASE`, `GRAFANA_BASE`, `COLLECTOR_BASE`), built from one port table,
+so nothing here spells `127.0.0.1:<port>`. Every claim this harness checks is read from
 those three stores or from the committed data files - nothing is restated in code:
 
 * `ops/otel/predicates.json` says what an "LLM span" and a "tool span" are and which
@@ -59,10 +62,22 @@ LINK_KINDS = OTEL_DIR / "link-kinds.json"
 MATRIX_DOC = ROOT / "docs" / "telemetry-plane.md"
 COLLECTOR_CONFIG = OTEL_DIR / "otelcol.yaml"
 
-PROM = "http://127.0.0.1:9090"
-TEMPO = "http://127.0.0.1:3200"
-GRAFANA = "http://127.0.0.1:3300"
-COLLECTOR = "http://127.0.0.1:4318"
+# The four addresses are configuration, not literals: `harness/config.py` owns the one port
+# table (`STACK_PORTS`, `STACK_PORT_ENV`, `STACK_HOST`) and builds each `*_BASE` from it, so a
+# moved port is one variable and no caller restates 9090/3200/3300/4318. `ROOT` is put on
+# `sys.path` here because a script run as `py -3 scripts/otel-accept.py` has `scripts/` as
+# `sys.path[0]`, not the repository root the `harness` package lives under.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from harness.config import (COLLECTOR_BASE, GRAFANA_BASE,  # noqa: E402
+                            PROMETHEUS_BASE, TEMPO_BASE)
+
+PROM = PROMETHEUS_BASE
+TEMPO = TEMPO_BASE
+# `None` when `HARNESS_GRAFANA_BASE=""`: Grafana is not shipped here, which `--panel` reports
+# as "unavailable" (2) - "there is no panel to ask" is not "the panel's queries failed" (1).
+GRAFANA = GRAFANA_BASE
+COLLECTOR = COLLECTOR_BASE
 
 # The producer's metric names are part of its contract, not of the predicates: Prometheus
 # joins `claude_code.` + `token.usage` + the `tokens` unit + `_total` on a monotonic sum
@@ -1271,6 +1286,9 @@ def dashboard_of(uid: str) -> dict:
 
 def check_panel(uid: str, values: dict[str, str]) -> list[str]:
     """The dashboard's queries, run through Grafana's own `/api/ds/query`."""
+    if GRAFANA is None:
+        raise Unavailable("Grafana is not shipped here (HARNESS_GRAFANA_BASE is empty): "
+                          "there is no panel to ask, so --panel answers unavailable (2)")
     auth = grafana_auth()
     dash = dashboard_of(uid)
     queries = [dict(panel=panel.get("title", ""), target=target)
