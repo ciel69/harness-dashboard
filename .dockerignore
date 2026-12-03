@@ -1,0 +1,36 @@
+# Context for `docker build -f ops/harness/Dockerfile .`.
+#
+# The runtime image copies `harness/`, `serve.py`, `index.html`, `README.md`,
+# the built `dist/` and `web/public/`; the builder reads `web/`, `scripts/`,
+# `ops/otel/*.json` and `harness/config.py`. Everything below is either
+# forbidden in the image by acceptance (tests, `.git`, `.orca`, secrets,
+# caches) or unread by the build.
+.git
+.gitattributes
+.gitignore
+.github
+.orca
+.opencode
+.harness
+.serena
+.codegraph
+docs
+
+# Never in the image, and never needed to build it.
+node_modules
+dist
+tests
+web/tests
+__pycache__
+**/__pycache__
+*.pyc
+
+# Secrets and generated compose state live beside the Dockerfile.
+ops/harness/.env
+ops/harness/.env.*
+!ops/harness/.env.example
+ops/harness/*.dump
+ops/harness/*.sql
+ops/otel/.env
+
+harness-credits-pricing.example.json
