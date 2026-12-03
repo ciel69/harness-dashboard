@@ -20,7 +20,7 @@ Status: deferred (owner decision 2026-11-27) — do not gate or dispatch until h
 
 ## Tasks
 
-- [~] 1. Таблица портов и путей в `harness/config.py`, умолчания `--state-dir` и `--evals`
+- [x] 1. Таблица портов и путей в `harness/config.py`, умолчания `--state-dir` и `--evals`
   - _Type: backend_
   - _Requirements: 2.1, 2.4, 2.5, 10.2, 10.5_
   - _Tests: mvp_
