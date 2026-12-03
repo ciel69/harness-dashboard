@@ -119,6 +119,18 @@ export interface PresenceView {
    * nobody, which is a fact of its own.
    */
   snapshotPresent: boolean;
+  /**
+   * Whether the block answered as a journal list at all: it carried `rows`
+   * (even an empty array), a `matrix`, or the `thresholdMinutes` its rows are
+   * judged by.
+   *
+   * This is the fact that separates «журнал пуст» from «присутствие не
+   * настроено». An empty `rows` array is the journal answering "no session" - a
+   * measurement the block made. A block carrying none of the three answered
+   * nothing at all, so nothing was observed and the page must not claim a result
+   * (R4.3).
+   */
+  journalAnswered: boolean;
   /** The block dropped the tail of the journal's list, so `rows` is a window. */
   truncated: boolean;
   /** How many sessions the journal held, when the block states it. */
@@ -181,6 +193,7 @@ export function presenceViewOf(raw: unknown): PresenceView {
     terminals,
     ttlSeconds: asNumber(block?.["ttlSeconds"]),
     snapshotPresent: snapshotPresentOf(block, terminals),
+    journalAnswered: journalAnsweredOf(block),
     truncated: block?.["truncated"] === true || block?.["capped"] === true,
     totalSessions: totalSessionsOf(block),
   };
@@ -244,6 +257,25 @@ function snapshotPresentOf(
   if (terminals.length > 0) return true;
   if (asNumber(block["ttlSeconds"]) !== null) return true;
   return typeof block["snapshotAt"] === "string" || typeof block["receivedAt"] === "string";
+}
+
+/**
+ * Whether the block answered as a journal list at all.
+ *
+ * The host mode's block is built from the journal and always names what it was
+ * judged by: `rows` (possibly empty), a `matrix`, or `thresholdMinutes`. An
+ * empty `rows` array is therefore an answer - "the journal held no session" -
+ * and must not be read as "nobody configured presence". A block carrying none
+ * of the three answered nothing, and the page says so instead of inventing an
+ * observation (R4.3).
+ */
+function journalAnsweredOf(block: Record<string, unknown> | null): boolean {
+  if (block === null) return false;
+  return (
+    Array.isArray(block["rows"]) ||
+    Array.isArray(block["matrix"]) ||
+    asNumber(block["thresholdMinutes"]) !== null
+  );
 }
 
 /**

@@ -21,7 +21,8 @@
   here pulses. An empty block **with no snapshot at all** is «присутствие не
   настроено», not «агентов нет»: nobody has pushed anything, so nothing was
   observed. An empty snapshot that *was* read is «снимок пуст» - a different
-  sentence for a different fact.
+  sentence for a different fact - and a journal list that answered with no row
+  is «журнал пуст», because that list was read and the answer was "no session".
 
   **A dispatch is a link only when the journal confirmed it (R4.6).** The
   terminal's detail line names the dispatch the snapshot pushed; the id becomes
@@ -72,6 +73,7 @@
     class="panel agents-presence"
     data-widget="agents-presence"
     :data-presence-state="state"
+    :data-presence-mode="mode"
   >
     <div
       ref="scroller"
@@ -148,10 +150,17 @@
                 >
                 <template v-else>{{ stateWordOf(row) }}</template>
               </span>
-              <span class="agents-presence__agent" data-presence-agent>{{ titleOf(row) }}</span>
-              <span class="agents-presence__repo" data-presence-repo>{{ sourceOf(row) }}</span>
+              <span
+                class="agents-presence__agent"
+                data-presence-agent
+                :title="titleOf(row) !== DASH ? titleOf(row) : undefined"
+                >{{ titleOf(row) }}</span
+              >
+              <span class="agents-presence__repo" data-presence-repo :title="sourceOf(row) !== DASH ? sourceOf(row) : undefined">
+                {{ sourceOf(row) }}</span
+              >
               <span class="agents-presence__age" data-presence-age>{{ ageTextOf(row) }}</span>
-              <p class="agents-presence__meta">
+              <p class="agents-presence__meta" :title="metaTitleOf(row)">
                 <template v-for="(segment, at) in metaOf(row)" :key="segment.key">
                   <span v-if="at > 0" class="agents-presence__sep" aria-hidden="true">·</span>
                   <a
@@ -204,7 +213,7 @@
       table, and it is the same sentence the productivity table uses.
     -->
     <p
-      v-if="state === 'loaded' && rows.length > 0"
+      v-if="state === 'loaded' && list.length > 0"
       class="caption agents-presence__hint"
       data-presence-hint
     >
@@ -331,17 +340,19 @@ const columns = computed<string[]>(() =>
 /**
  * The empty sentence, and the whole third state of R4.3.
  *
- * A snapshot that was read and named nobody is «снимок пуст» - a fact. A block
- * with no rows **and** no snapshot at all is not "no agents": nobody has pushed
- * anything yet, so the page says presence is not configured. Reading the second
- * as the first would claim the harness observed an empty room it never looked
- * into.
+ * Three different silences, three different sentences. A snapshot that was read
+ * and named nobody is «снимок пуст». A journal list that answered with no row is
+ * «журнал пуст» - it was read, and the answer was "no session". A block that
+ * carries neither a snapshot nor a journal answer is «присутствие не
+ * настроено»: nobody has pushed anything, so nothing was observed. Reading the
+ * third as either of the first two would claim the harness looked into an empty
+ * room it never looked into.
  */
-const emptyText = computed<string>(() =>
-  view.value.snapshotPresent
-    ? t("agents.presence.snapshotEmpty")
-    : t("agents.presence.notConfigured"),
-);
+const emptyText = computed<string>(() => {
+  if (view.value.snapshotPresent) return t("agents.presence.snapshotEmpty");
+  if (view.value.journalAnswered) return t("agents.presence.empty");
+  return t("agents.presence.notConfigured");
+});
 
 /* ---------- the virtual window ---------- */
 
@@ -612,6 +623,13 @@ function metaOf(row: PresenceListRow): DetailSegment[] {
   }
   return segments;
 }
+
+/** The detail line's whole sentence, for the hover a one-line row ellipsizes. */
+function metaTitleOf(row: PresenceListRow): string {
+  return metaOf(row)
+    .map((segment) => segment.text)
+    .join(" · ");
+}
 </script>
 
 <style scoped>
@@ -695,6 +713,17 @@ function metaOf(row: PresenceListRow): DetailSegment[] {
   letter-spacing: 0.03em;
   text-transform: uppercase;
   white-space: nowrap;
+}
+
+/* A snapshot row carries a badge and a labelled age («не подтверждено», «нет
+ * данных 1 440 мин»), which the sessions grid would clip: 7 rem holds the state
+ * word but not the pill, and 5 rem cuts the age in the middle of its number.
+ * The terminal grid gives both their width and lets the title take the rest;
+ * the inner box keeps the same 33 rem floor, so a phone scrolls the table
+ * sideways exactly as it already did. */
+.agents-presence[data-presence-mode="terminals"] .agents-presence__columns,
+.agents-presence[data-presence-mode="terminals"] .agents-presence__row {
+  grid-template-columns: 9rem minmax(0, 1fr) minmax(4rem, 7rem) 9.5rem;
 }
 
 .agents-presence__columns-age {
@@ -867,6 +896,60 @@ function metaOf(row: PresenceListRow): DetailSegment[] {
   .agents-presence__title {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+/* ---------- the narrow terminal table ---------- */
+
+/* A phone has no room for four terminal columns: the state pill needs ~8 rem and
+ * the labelled age another ~8, and what is left of a 390 px table for a title is
+ * five characters. So the row folds into two lines - the title leads and keeps
+ * its agent name, the age sits at the far right, the state and the detail line
+ * share the second line - and the source column is dropped with its header: it
+ * is the same sender on every row of a normal snapshot, unlike the sessions
+ * table's project name, which keeps its four columns and its sideways scroll.
+ * The row is still 52 px, so the virtual window's arithmetic is untouched. */
+@container (max-width: 35rem) {
+  .agents-presence[data-presence-mode="terminals"] .agents-presence__inner {
+    min-width: 0;
+  }
+
+  .agents-presence[data-presence-mode="terminals"] .agents-presence__columns {
+    display: none;
+  }
+
+  .agents-presence[data-presence-mode="terminals"] .agents-presence__row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "agent agent age"
+      "state meta meta";
+    column-gap: var(--space-2);
+  }
+
+  .agents-presence[data-presence-mode="terminals"] .agents-presence__agent {
+    grid-area: agent;
+  }
+
+  .agents-presence[data-presence-mode="terminals"] .agents-presence__age {
+    grid-area: age;
+    font-size: var(--type-micro-size);
+  }
+
+  .agents-presence[data-presence-mode="terminals"] .agents-presence__state {
+    grid-area: state;
+  }
+
+  .agents-presence[data-presence-mode="terminals"] .agents-presence__meta {
+    grid-area: meta;
+  }
+
+  .agents-presence[data-presence-mode="terminals"] .agents-presence__row .agents-presence__repo {
+    display: none;
+  }
+
+  /* The table now fits, so the sideways-scroll hint would be a lie. */
+  .agents-presence[data-presence-mode="terminals"] .agents-presence__hint {
+    display: none;
   }
 }
 
