@@ -26,9 +26,8 @@ settled row survives a second ingest that writes it again, and the reconcile aft
 that ingest finds nothing.
 
 The journal is a throwaway SQLite file in a temp directory, built by the
-writer's own `schema`; the live-terminal list is injected (a bare list), and the
-`orca` call itself is exercised only through `live_terminal_titles` against a
-broken PATH - never against the owner's Orca.
+writer's own `schema`; the live-terminal list is injected (a bare list), so no
+test here reaches the owner's Orca or starts a process.
 """
 
 from __future__ import annotations
@@ -47,7 +46,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from harness.journal_writer import backfill, schema, tables, terminals  # noqa: E402
+from harness.journal_writer import backfill, schema, tables  # noqa: E402
 from harness.journal_writer.backfill import DISPATCH_AGE_SECONDS  # noqa: E402
 from harness.util import dispatch_age, timeutil  # noqa: E402
 from harness.views import sync  # noqa: E402
@@ -557,29 +556,6 @@ class BoundaryTests(ReconcileCase):
                                    tables.insert_missing_task)
 
 
-def _payload(terminals, truncated=False):
-    """What `orca terminal list --json` prints, as the module parses it."""
-    return {"result": {"terminals": terminals, "truncated": truncated}}
-
-
-class TerminalPayloadTests(unittest.TestCase):
-    """`terminals.titles_of`: the documented shape, and every way it can fail."""
-
-    def test_titles_are_read_from_result_terminals(self):
-        found = terminals.titles_of(_payload([{"title": "mr-1 :: backend"},
-                                               {"title": "Terminal 1"}]))
-        self.assertEqual(found, ["mr-1 :: backend", "Terminal 1"])
-
-    def test_any_other_shape_is_unverifiable(self):
-        """`None`, not `[]`: a failed read must never close a live worker."""
-        for payload in (None, {}, {"result": None}, {"result": {"terminals": None}},
-                        {"result": {"terminals": "two"}}, {"result": {"terminals": [{}]}},
-                        {"result": {"terminals": [{"title": 7}]}},
-                        _payload([{"title": "ok"}], truncated=True)):
-            with self.subTest(payload=payload):
-                self.assertIsNone(terminals.titles_of(payload))
-
-
 class TerminalTests(ReconcileCase):
     """Requirement 1.8 / 3.4: an unverifiable list keeps every row `running`."""
 
@@ -657,15 +633,6 @@ class TerminalTests(ReconcileCase):
 
         self.assertEqual(counts["settled"], 0)
         self.assertEqual(self.row("d-20261127091916274-11b5ae")["status"], "running")
-
-    def test_live_terminal_titles_is_unverifiable_without_orca(self):
-        """`orca` off PATH is `None`, never an empty list: nothing is guessed."""
-        saved = os.environ.get("PATH")
-        os.environ["PATH"] = os.path.join(self.tmp, "no-bin-here")
-        try:
-            self.assertIsNone(terminals.live_terminal_titles())
-        finally:
-            os.environ["PATH"] = saved
 
 
 if __name__ == "__main__":

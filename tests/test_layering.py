@@ -81,7 +81,9 @@ DOMAIN_FORBIDDEN = frozenset({"os", "json", "sqlite3"})
 # Requirement 2.4 - only the process runner and the external probes may spawn.
 # A file is matched by its exact path; a directory only by a trailing-slash
 # prefix, so `app/jobs.py` never admits `app/jobs.pyextra.py`.
-SUBPROCESS_FILES = ("app/jobs.py", "journal_writer/terminals.py")
+# harness-in-vm 10: `journal_writer/terminals.py` stopped being a caller of
+# `orca` - it reads the `presence` snapshot - so its exception is gone.
+SUBPROCESS_FILES = ("app/jobs.py",)
 SUBPROCESS_DIRS = ("sources/external/",)
 
 # Requirement 2.6 - the transitional carrier is reachable from the shim only.
@@ -481,6 +483,13 @@ class LayeringTests(unittest.TestCase):
         self.assertEqual(len(found), 2, found)
         self.assertIn("app/jobs.pyextra.py:1", found[0])
         self.assertIn("sources/external_probe.py:1", found[1])
+
+    def test_terminals_reader_may_not_spawn(self):
+        """harness-in-vm 10: `journal_writer/terminals.py` reads presence, never `orca`."""
+        found = self.scan_files(
+            **{"journal_writer/terminals.py": "import subprocess\n"}
+        )
+        self.assert_one(found, "journal_writer/terminals.py:1", "subprocess")
 
     def test_carrier_is_app_only(self):
         """Requirement 2.6."""
