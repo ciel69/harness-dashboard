@@ -11,8 +11,11 @@
 # Numbers, as of 2026-12-01 (CBR USD/RUB = 82.3692, XML_daily.asp, Valute ID R01235):
 #   price  usd_per_token = rub_per_1m / rate / 1e6 * 1.03   ("+3 % slippage lives in the price only")
 #   budget usd           = rub_per_day / rate               (no slippage, no /1e6)
-#   pv-deep  120 RUB -> 1.456855 USD   pv-flash 180 RUB -> 2.185283 USD   (sum 300 RUB)
-#   bots      20 RUB -> 0.242809 USD
+#   pv-deep  220 RUB -> 2.649243 USD   pv-flash 180 RUB -> 2.185283 USD   (sum 400 RUB)
+#   03.12.2026 (owner decision): pv-deep raised 120 -> 220 RUB (+100 RUB/day) because the T3 spec gate
+#   and the conductor's deep gates both hit the daily ceiling; USD keeps the rate already in use (83.0426).
+#   bots     100 RUB -> 1.214046 USD   (raised by the owner 02.12.2026: the lane spent its
+#                                       20 RUB cap by mid-day, 143 requests, 0.2423 USD)
 #
 # Prices per 1M tokens are the median of the provider's own /v1/usage feed over the last 30 days
 # (priceRub / (promptTokens + completionTokens + cacheReadTokens) * 1e6):
@@ -52,8 +55,8 @@ model_list:
       model: openai/claude-sonnet-5.5
       api_base: https://plusvibeapi.ru/v1
       api_key: os.environ/LITELLM_DEEP_KEY
-      input_cost_per_token: 1.9015381484637968e-07
-      output_cost_per_token: 1.9015381484637968e-07
+      input_cost_per_token: 6.65387844959019e-08
+      output_cost_per_token: 6.65387844959019e-08
       cache_read_input_token_cost: 0.000000182379
     model_info:
       lane: pv-deep
@@ -64,8 +67,8 @@ model_list:
       model: openai/claude-opus-5.5
       api_base: https://plusvibeapi.ru/v1
       api_key: os.environ/LITELLM_DEEP_KEY
-      input_cost_per_token: 1.809027796865987e-07
-      output_cost_per_token: 1.809027796865987e-07
+      input_cost_per_token: 1.6669262657238512e-07
+      output_cost_per_token: 1.6669262657238512e-07
       cache_read_input_token_cost: 0.000000182379
     model_info:
       lane: pv-deep
@@ -76,8 +79,8 @@ model_list:
       model: openai/deepseek-v4.1-flash-1017
       api_base: https://plusvibeapi.ru/v1
       api_key: os.environ/LITELLM_FLASH_KEY
-      input_cost_per_token: 1.5077881674855032e-09
-      output_cost_per_token: 1.5077881674855032e-09
+      input_cost_per_token: 1.445475136751269e-09
+      output_cost_per_token: 1.445475136751269e-09
       cache_read_input_token_cost: 0.000000001537
     model_info:
       lane: pv-flash
@@ -98,7 +101,7 @@ model_list:
 # The three lane budgets. The installed LiteLLM (1.111.1) keeps budgets in its database and does not
 # ingest this block from the config file: it enforces the store row, so a number changed here alone
 # changes nothing. budget_duration "1d" is mandatory - without a period the budget never resets and the
-# lane closes for good after the first 120/180/20 RUB.
+# lane closes for good after the first 220/180/100 RUB.
 #
 # scripts/litellm-budget-sync.py is the only writer of these rows. For every lane it creates an absent
 # row (POST /budget/new), updates only the fields that differ (POST /budget/update, and it never resends
@@ -120,15 +123,15 @@ model_list:
 # `--install-callback` writes it from scripts/litellm_budget_refusal.py.
 budget:
   - budget_id: pv-deep
-    max_budget: 1.445060602229006
+    max_budget: 2.6492426778544993
     budget_duration: "1d"
 
   - budget_id: pv-flash
-    max_budget: 2.167590903343509
+    max_budget: 2.167562190971863
     budget_duration: "1d"
 
   - budget_id: bots
-    max_budget: 0.24084343370483433
+    max_budget: 1.2140460269129723
     budget_duration: "1d"
 
 litellm_settings:
