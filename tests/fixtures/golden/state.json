@@ -9922,6 +9922,7 @@
     "presence": {
       "matrix": [],
       "rows": [],
+      "terminals": null,
       "thresholdMinutes": 10
     },
     "projects": [

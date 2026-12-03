@@ -33,7 +33,12 @@ One test per behaviour the spec names for this block:
     truncation in its payload; a journal under the cap sends the same payload it
     always did, with no truncation fields, and `matrix[]` still counts every
     session the journal holds (owner's follow-up: the payload must not grow with
-    the journal's whole history).
+    the journal's whole history);
+12. **the pushed snapshot is published** - `summary.presence.terminals` carries
+    one row per terminal the ingest's `presence` table holds, under the design's
+    camelCase names; a snapshot past the TTL is `confirmed: false` with
+    `ageSeconds > TTL`, an unreadable journal is `terminals: null` and never
+    `[]`, and a read-but-empty table is `[]` (`harness-in-vm` R4.3, R4.9, R6.5).
 
 Stdlib only, no network, no writes.
 """
@@ -56,13 +61,24 @@ from harness.app.blocks.descriptor import BlockContext  # noqa: E402
 from harness.app.blocks.guarded import GuardedReads  # noqa: E402
 from harness.app.blocks.reads import Reads  # noqa: E402
 from harness.config import resolve_paths  # noqa: E402
-from harness.journal_writer import schema  # noqa: E402
+from harness.journal_writer import ingest_rows, schema, terminals  # noqa: E402
 from harness.views import presence  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 20, 12, 0, 0, tzinfo=dt.timezone.utc)
 BLOCK_ID = "agents.presence"
 STATE_DIR = ROOT / "tests" / "fixtures" / "state-dir"
 EVALS = STATE_DIR / "harness-evals.jsonl"
+
+# A snapshot a minute old, and one past the 900 s default TTL. `NOW` is the
+# block's clock, so an age is exact rather than "the wall clock minus a stamp".
+FRESH_AGE = 60
+STALE_AGE = terminals.DEFAULT_TTL_SECONDS + 1
+
+# The keys the block publishes for one terminal - the design's camelCase row
+# (`harness-in-vm` design, «TTL и "не подтверждено"»), not the table's columns.
+TERMINAL_KEYS = {"handle", "title", "status", "lastOutputAt", "dispatchId",
+                 "receivedAt", "ageSeconds", "source", "dispatchKnown",
+                 "confirmed"}
 
 
 def session(session_id, minutes_ago=None, **fields):
@@ -81,6 +97,18 @@ def session(session_id, minutes_ago=None, **fields):
 
 def build(rows):
     return presence.build_block(rows, NOW)
+
+
+def journal_stamp(age_seconds):
+    """The journal's own stamp shape, `age_seconds` before `NOW`."""
+    return (NOW - dt.timedelta(seconds=age_seconds)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def terminal(handle, dispatch_id=None, dispatch_known=False):
+    """One terminal of a snapshot, in the shape `ingest_rows.write_presence` takes."""
+    return {"handle": handle, "title": "Terminal " + handle, "status": "active",
+            "last_output_at": None, "dispatch_id": dispatch_id,
+            "dispatch_known": dispatch_known}
 
 
 class BoundaryTests(unittest.TestCase):
@@ -287,6 +315,79 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(row["active"])
         self.assertEqual(row["repo"], "harness-dashboard")
         self.assertEqual(row["liveness"], "live")
+
+
+class TerminalsPayloadTests(unittest.TestCase):
+    """12. `summary.presence.terminals` is the snapshot the ingest wrote (R4.3)."""
+
+    def setUp(self):
+        self.holder = tempfile.TemporaryDirectory(prefix="presence-terminals-")
+        self.addCleanup(self.holder.cleanup)
+        self.db = os.path.join(self.holder.name, "harness.db")
+
+    def connect(self):
+        """The block's journal, schema ensured, autocommit like the ingest's own."""
+        conn = sqlite3.connect(self.db, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        schema.ensure_schema(conn)
+        return conn
+
+    def snapshot(self, age_seconds, rows):
+        """One presence snapshot through the ingest's writer, then closed."""
+        conn = self.connect()
+        try:
+            ingest_rows.write_presence(conn, "watchdog", journal_stamp(age_seconds), rows)
+        finally:
+            conn.close()
+
+    def collect(self):
+        """The block's section, built the way a live build builds it."""
+        paths = resolve_paths(self.holder.name,
+                              os.path.join(self.holder.name, "harness-evals.jsonl"),
+                              None)
+        reads = Reads(paths, clock=lambda: NOW)
+        block = registry.get(BLOCK_ID)
+        context = BlockContext(reads=GuardedReads(reads, block.needs),
+                               now=reads.now(), paths=paths, allow_run=False)
+        return block.collector(context).data["summary"]["presence"]
+
+    def test_a_fresh_snapshot_is_published_under_the_design_names(self):
+        self.snapshot(FRESH_AGE, [terminal("a-1", "d-20261202120000000-aaaa", True)])
+        section = self.collect()
+        self.assertEqual(len(section["terminals"]), 1)
+        row = section["terminals"][0]
+        self.assertEqual(set(row), TERMINAL_KEYS)
+        self.assertEqual(row["handle"], "a-1")
+        self.assertEqual(row["title"], "Terminal a-1")
+        self.assertEqual(row["dispatchId"], "d-20261202120000000-aaaa")
+        self.assertIs(row["dispatchKnown"], True)
+        self.assertEqual(row["receivedAt"], journal_stamp(FRESH_AGE))
+        self.assertEqual(row["ageSeconds"], FRESH_AGE)
+        self.assertIs(row["confirmed"], True)
+        # The journal half is still there: one section, two subjects.
+        self.assertEqual(section["rows"], [])
+        self.assertEqual(section["matrix"], [])
+        self.assertEqual(section["thresholdMinutes"], 10)
+
+    def test_a_snapshot_past_the_ttl_is_unconfirmed_and_older_than_the_ttl(self):
+        self.snapshot(STALE_AGE, [terminal("a-1")])
+        row = self.collect()["terminals"][0]
+        self.assertIs(row["confirmed"], False, "a stale row was published as confirmed")
+        self.assertGreater(row["ageSeconds"], terminals.DEFAULT_TTL_SECONDS,
+                           "a stale row's age is not past the TTL")
+
+    def test_an_unreadable_snapshot_publishes_null_and_never_an_empty_list(self):
+        """No journal is "not configured"; `[]` would claim nobody works right now."""
+        self.assertFalse(os.path.exists(self.db))
+        section = self.collect()
+        self.assertIsNone(section["terminals"])
+        self.assertNotEqual(section["terminals"], [])
+
+    def test_a_read_but_empty_table_publishes_an_empty_list(self):
+        """`[]` is a snapshot that was read and named nobody - the other fact."""
+        conn = self.connect()          # a journal with the table and no rows
+        conn.close()
+        self.assertEqual(self.collect()["terminals"], [])
 
 
 class CapTests(unittest.TestCase):

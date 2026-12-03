@@ -123,6 +123,13 @@ HASH_MASKS = (
     "summary.presence.rows[].ageMinutes",
     "summary.presence.rows[].active",
     "summary.presence.matrix[].live",
+    # The same clock reading on the pushed snapshot (`harness-in-vm` R4.3): the
+    # block now publishes `summary.presence.terminals[]` from the ingest's
+    # `presence` table, and its `ageSeconds` is "now minus `received_at`" - one
+    # second older on every build with no push behind it. `confirmed` is *not*
+    # masked: it flips once, at the TTL, and that flip is the page's "не
+    # подтверждено", a state a dead pusher must be able to move the revision with.
+    "summary.presence.terminals[].ageSeconds",
     # `specs.in-flight`'s values over `dispatches.started_at`: the journal keeps
     # the start, so a dump at a frozen `--now` reproduces them - which is why they
     # are hash-only rather than `VOLATILE`. The idle group above is the other
