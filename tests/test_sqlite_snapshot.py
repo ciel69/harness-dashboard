@@ -11,7 +11,16 @@ things about it can break silently and are therefore proven here side by side
   through `?immutable=1` - which is why `immutable` is refused;
 * a copy is accepted only while the main file's stamp and the WAL header hold
   still, so a torn copy ends in `OperationalError("snapshot-torn")`, a missing
-  source in the same `OperationalError` the direct read always raised.
+  source in the same `OperationalError` the direct read always raised;
+* the stamp carries the inode and the ctime, so a change a coarse filesystem
+  hides from `(mtime_ns, size)` still forces a re-copy;
+* every copy gets its own `mkstemp` name in the target directory and is renamed
+  into place, so two processes sharing the snapshot directory never clobber one
+  another - and a link that points out of that directory is refused, not
+  followed;
+* a typo in `HARNESS_SQLITE_MODE` is a deployment problem, not a crash: a reader
+  degrades to `sessions-unavailable` instead of raising `ValueError` into the
+  board.
 
 The rest is the mode rule (R9.2): the mode is a parameter of the call, the
 environment is only its default, and `direct` never writes under
@@ -169,6 +178,126 @@ class SnapshotTests(unittest.TestCase):
         path = self.wal_store()
         with self.assertRaises(ValueError):
             snapshot.open_readonly(path, mode="snapshot-ish")
+
+    def test_a_bogus_mode_in_the_environment_degrades_a_reader(self):
+        """R9.1/9.2: a bad `HARNESS_SQLITE_MODE` is a problem, not a `ValueError`.
+
+        An explicit bad mode is a caller's bug (`ValueError`); the same typo in
+        the environment is a deployment problem, so it takes the reader's own
+        unavailable path and the board keeps answering.
+        """
+        from harness.sources import sessions
+
+        path = str(self.tmp / "store.db")
+        connection = sqlite3.connect(path)
+        connection.execute("CREATE TABLE session_v2 (id TEXT, directory TEXT, time_created INTEGER)")
+        connection.execute("CREATE TABLE session_message (session_id TEXT, data TEXT)")
+        connection.execute("INSERT INTO session_v2 VALUES ('s1', '/my-projects/board', 1)")
+        connection.commit()
+        connection.close()
+
+        with mock.patch.dict(os.environ, {snapshot.MODE_ENV: snapshot.DIRECT}):
+            self.assertEqual(sessions.read_sessions(store=path)["warnings"], [],
+                             "the fixture store must be readable first")
+        with mock.patch.dict(os.environ, {snapshot.MODE_ENV: "bogus"}):
+            result = sessions.read_sessions(store=path)
+        self.assertEqual(result["rows"], [])
+        self.assertEqual(result["warnings"], [sessions.UNAVAILABLE],
+                         "a bad mode must record the source as unavailable")
+
+    def test_two_copies_do_not_share_a_partial_name(self):
+        """R9.3: each copy gets its own `mkstemp` name; the fixed `.partial` is gone."""
+        source_a = self.tmp / "a.bin"
+        source_b = self.tmp / "b.bin"
+        source_a.write_bytes(b"A" * 4096)
+        source_b.write_bytes(b"B" * 4096)
+        directory = os.path.join(self.snap, "shared")
+        os.makedirs(directory)
+        destination = os.path.join(directory, "copy.db")
+        legacy = destination + ".partial"
+        with open(legacy, "wb") as stream:
+            stream.write(b"stale")
+
+        seen = []
+        real_mkstemp = tempfile.mkstemp
+
+        def recording(*args, **kwargs):
+            descriptor, name = real_mkstemp(*args, **kwargs)
+            seen.append(name)
+            return descriptor, name
+
+        with mock.patch.object(tempfile, "mkstemp", side_effect=recording):
+            snapshot._copy(str(source_a), destination)
+            snapshot._copy(str(source_b), destination)
+
+        self.assertEqual(len(seen), 2)
+        self.assertNotEqual(seen[0], seen[1], "two copies shared one temporary name")
+        self.assertNotIn(legacy, seen, "the fixed `.partial` name is still used")
+        with open(legacy, "rb") as stream:
+            self.assertEqual(stream.read(), b"stale", "the fixed `.partial` was written")
+        with open(destination, "rb") as stream:
+            self.assertEqual(stream.read(), b"B" * 4096, "the copy is not whole")
+        self.assertEqual(sorted(os.listdir(directory)), ["copy.db", "copy.db.partial"],
+                         "a temporary file was left behind")
+
+    def test_a_link_out_of_the_snapshot_dir_is_refused(self):
+        """R9.3: a symlink or junction pointing out is refused, not followed."""
+        os.makedirs(self.snap)
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        link = os.path.join(self.snap, "escape")
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(outside), link)
+        else:
+            os.symlink(str(outside), link, target_is_directory=True)
+
+        source = self.tmp / "source.bin"
+        source.write_bytes(b"payload")
+        with self.assertRaises(sqlite3.OperationalError):
+            snapshot._copy(str(source), os.path.join(link, "copy.db"))
+        self.assertFalse((outside / "copy.db").exists(),
+                         "the copy escaped through the link")
+        with self.assertRaises(sqlite3.OperationalError):
+            snapshot._copy(str(source), os.path.join(self.snap, "..", "escape.db"))
+
+    def test_a_change_invisible_to_mtime_and_size_re_copies(self):
+        """R9.4: a same-size replacement with the old mtime still re-copies."""
+        fixed = 1_600_000_000_123_456_700
+        path = self.plain_store("coarse.db", "aaaa")
+        os.utime(path, ns=(fixed, fixed))
+        before = snapshot._stamp(path)
+        self.assertEqual(self.plain_values(path), ["aaaa"])
+        self.assertEqual(snapshot.copies(path), 1)
+
+        replacement = self.plain_store("coarse-new.db", "bbbb")
+        os.utime(replacement, ns=(fixed, fixed))
+        os.replace(replacement, path)
+        after = snapshot._stamp(path)
+        self.assertEqual((after[0], after[1]), (before[0], before[1]),
+                         "the replacement must be invisible to (mtime_ns, size)")
+        self.assertNotEqual(after, before, "the inode and ctime missed the change")
+
+        self.assertEqual(self.plain_values(path), ["bbbb"])
+        self.assertEqual(snapshot.copies(path), 2,
+                         "a stale copy was reused for a changed database")
+
+    def plain_store(self, name, value):
+        """A plain (rollback-journal) database with one four-byte value in `t`."""
+        path = str(self.tmp / name)
+        connection = sqlite3.connect(path)
+        connection.execute("CREATE TABLE t (v TEXT)")
+        connection.execute("INSERT INTO t VALUES (?)", (value,))
+        connection.commit()
+        connection.close()
+        return path
+
+    def plain_values(self, path):
+        connection = snapshot.open_readonly(path, mode=snapshot.SNAPSHOT)
+        try:
+            return [row[0] for row in connection.execute("SELECT v FROM t")]
+        finally:
+            connection.close()
 
     def snapshot_names_for(self, path, mode):
         connection = snapshot.open_readonly(path, mode=mode)
