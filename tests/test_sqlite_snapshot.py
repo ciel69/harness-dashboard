@@ -22,6 +22,10 @@ things about it can break silently and are therefore proven here side by side
   degrades to `sessions-unavailable` instead of raising `ValueError` into the
   board.
 
+`session_rows` is the fourth read path and takes the same copy: the `session_v2`
+header it reads off `opencode.db` goes through `open_readonly(..., mode=
+"snapshot")`, so no reader of a foreign store opens it directly (R9.1, R9.5).
+
 The rest is the mode rule (R9.2): the mode is a parameter of the call, the
 environment is only its default, and `direct` never writes under
 `HARNESS_SNAPSHOT_DIR` (R6.2). Every case is hermetic: a store this file builds
@@ -172,6 +176,43 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.copies(path), 1, "the environment was not read")
         self.assertEqual(self.snapshot_names_for(path, snapshot.DIRECT), ["wal-only"])
         self.assertEqual(snapshot.copies(path), 1, "an explicit mode did not win")
+
+    def test_the_session_headers_read_through_the_snapshot(self):
+        """harness-in-vm task 19 (R9.1, R9.5): `session_rows` snapshots the store.
+
+        The fourth read path: `sources/session_rows.py` reads `opencode.db`'s
+        `session_v2` header, and it goes through `open_readonly(..., mode=
+        "snapshot")` - so the copy appears under `HARNESS_SNAPSHOT_DIR`, the rows
+        are a direct read's own, and a `direct` default in the environment does
+        not turn this call back into the cross-boundary WAL read.
+        """
+        from harness.sources import session_rows
+
+        path = str(self.tmp / "opencode.db")
+        writer = sqlite3.connect(path)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute(
+            "CREATE TABLE session_v2 (id TEXT, time_updated INTEGER, "
+            "time_archived INTEGER, idle_outcome TEXT)")
+        writer.execute("INSERT INTO session_v2 VALUES ('s1', 1764500000000, 0, NULL)")
+        writer.commit()
+        self.writer = writer
+
+        with mock.patch.dict(os.environ, {snapshot.MODE_ENV: snapshot.DIRECT}):
+            headers = session_rows._headers(path)
+
+        self.assertEqual(snapshot.copies(path), 1,
+                         "the header read did not go through the snapshot copy")
+        self.assertTrue(os.path.isdir(self.snap), "no copy directory was created")
+        direct = sqlite3.connect("file:%s?mode=ro" % snapshot.db_uri(path), uri=True)
+        try:
+            wanted = ("id",) + session_rows.HEADER_COLUMNS
+            rows = {row[0]: dict(zip(wanted, row)) for row in direct.execute(
+                "select %s from session_v2" % ", ".join(wanted))}
+        finally:
+            direct.close()
+        self.assertEqual(headers, rows)
 
     def test_a_mode_that_is_not_a_mode_is_refused(self):
         """R9.2: a typo in the variable fails loudly instead of reading direct."""

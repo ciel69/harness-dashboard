@@ -69,6 +69,7 @@ from typing import NamedTuple
 from harness.sources.journal import DB_FILE, db_rows, open_db
 from harness.sources.session_facts import (
     _columns, _json, _now_utc, _selected_sql, liveness_of, priced_only)
+from harness.sources.sqlite_snapshot import open_readonly
 from harness.util.timeutil import parse_ts
 
 # The table the writer upserts one row per `runtime:session_id` into.
@@ -262,16 +263,18 @@ def _headers(store):
 
     The cheap half of the store, and the reason the materialised read can answer
     the same `liveness` as the derivation: `session_v2` is a few thousand rows
-    while the 4-5 s of the store path is `session_message`'s 785 MB. A store that
-    is absent, unreadable or shaped differently answers `{}` - the row's own event
-    is then the only stamp, which is what this read answered before the header was
-    read, never a crash.
+    while the 4-5 s of the store path is `session_message`'s 785 MB. The store is
+    a foreign WAL database, so it is read through `sqlite_snapshot`'s copy
+    (`mode="snapshot"`, spelled at the call) - the fourth read path that used to
+    open it directly and, in the container, would have read it across the mount
+    (R9.1, R9.5). A store that is absent, unreadable or shaped differently
+    answers `{}` - the row's own event is then the only stamp, which is what this
+    read answered before the header was read, never a crash (R9.8).
     """
     if not store or not os.path.isfile(store):
         return {}
     try:
-        connection = sqlite3.connect(
-            "file:%s?mode=ro" % store.replace("\\", "/").replace("?", "%3f"), uri=True)
+        connection = open_readonly(store, mode="snapshot")
     except sqlite3.Error:
         return {}
     try:
