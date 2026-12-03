@@ -76,6 +76,34 @@ RECONCILE_MARKER_SQL = (
     "WHERE id = ? AND status = 'unknown' AND exit_code IS NULL"
 )
 
+# The one statement that makes a session row carry its turns' numbers
+# (`.opencode/specs/token-rollup`): five columns, each replaced by the `SUM` of
+# the same column over the session's `kind='turn'` spans. A replacement, never an
+# increment, so a second pass writes the same numbers; `SUM` over all-NULL yields
+# NULL, so a column no turn filled stays NULL and `0` is never invented; the
+# `WHERE EXISTS` keeps a session with no turn spans out of the rewrite entirely.
+# One statement and no temporary table: the sum is a correlated subquery per
+# column, and `spans_session` indexes the join that the `EXISTS` and each sum use.
+# `+s.kind` is deliberate: the unary plus keeps the `kind` term off an index, so
+# with no `sqlite_stat1` the planner picks `spans_session` instead of `spans_kind`
+# (which would scan every turn span six times per session row).
+ROLLUP_SQL = (
+    "UPDATE sessions SET "
+    "tokens_in = (SELECT SUM(s.tokens_in) FROM spans s"
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn'), "
+    "tokens_out = (SELECT SUM(s.tokens_out) FROM spans s"
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn'), "
+    "cache_read = (SELECT SUM(s.cache_read) FROM spans s"
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn'), "
+    "cache_write = (SELECT SUM(s.cache_write) FROM spans s"
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn'), "
+    "reasoning_tokens = (SELECT SUM(s.reasoning_tokens) FROM spans s"
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn'), "
+    "updated_at = ? "
+    "WHERE EXISTS (SELECT 1 FROM spans s"
+    " WHERE s.session_id = sessions.id AND +s.kind = 'turn')"
+)
+
 # The directory under the state dir that holds one folder per `<repo>-<task>`.
 MARKER_DIR = "dispatch"
 
@@ -464,6 +492,11 @@ def apply_plan(conn, plan, insert_missing):
     Returns the keys it touched, per table (`Spool`), so the command can report the
     counts. A span is the one row written through `_replace_span`: keyed by the
     adapter's `span_id`, replaced rather than merged.
+
+    The batch ends with `rollup_tokens(conn)` - no list, so every session with
+    `turn` spans gets its numbers recomputed from spans already in the journal
+    (`.opencode/specs/token-rollup` R2.4, R6.1). It runs **inside** the savepoint,
+    so a failed batch rolls its repair back with everything else (R6.5).
     """
     written = Spool()
     conn.execute("SAVEPOINT bf")
@@ -484,6 +517,9 @@ def apply_plan(conn, plan, insert_missing):
             elif table == "spans":
                 _replace_span(conn, values)
                 written.spans.add(values["span_id"])
+        # Inside `SAVEPOINT bf`, before `RELEASE`: the repair is part of the batch
+        # and rolls back with it.
+        rollup_tokens(conn)
     except Exception:
         conn.execute("ROLLBACK TO bf")
         conn.execute("RELEASE bf")
@@ -557,6 +593,39 @@ def _judged(row, outcome, now):
     if outcome in RECONCILE_FINISHED_OUTCOMES:
         return False
     return (now - parse_ts(row["started_at"])).total_seconds() > DISPATCH_AGE_SECONDS
+
+
+def rollup_tokens(conn, session_ids=None):
+    """Replace the five token columns of `sessions` with the `SUM` of their turns.
+
+    `.opencode/specs/token-rollup` Requirement 2: one statement (`ROLLUP_SQL`), no
+    temporary table and no second pass over the spans. The value is recomputed,
+    never accumulated, so a repeated call writes the same numbers (R3, R5); the
+    `SUM` over a column whose turn spans are all NULL stays NULL, so `0` is never
+    written for "nothing recorded" (R4.2).
+
+    `session_ids=None` is the repair: every session that owns a `turn` span is
+    rewritten, which is how `apply_plan` fixes history without reading the store
+    (D5). A list is the live pass's narrowing - only the sessions it names are
+    touched. An **empty** list is neither: a session id list of nothing means the
+    pass wrote no facts, so no `UPDATE` runs, `0` comes back and no problem is
+    appended. Building `IN ()` there would be a `sqlite3` syntax error on every
+    idle fifteen-minute tick (R2.3).
+
+    Returns the number of rows the `UPDATE` changed, or `None` when the driver
+    answers `rowcount < 0`: "unknown" is never reported as "nothing was done".
+    """
+    sql = ROLLUP_SQL
+    params = [journal_tables.now_iso()]
+    if session_ids is not None:
+        ids = list(session_ids)
+        if not ids:
+            return 0
+        # The id list is bound, never interpolated (`tables.py:149` shape).
+        sql += " AND sessions.id IN (%s)" % ", ".join("?" for _ in ids)
+        params.extend(ids)
+    cursor = conn.execute(sql, params)
+    return cursor.rowcount if cursor.rowcount >= 0 else None
 
 
 def reconcile(conn, now=None, titles=None, ask_titles=None):

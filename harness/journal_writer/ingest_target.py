@@ -17,6 +17,10 @@ export: the ingest calls the journal half it was given, never `backfill`
 directly, and the live-terminal lookup stays `terminals.live_terminal_titles` -
 the module that owns the one `subprocess` call. A pass whose lookup cannot answer
 runs the task-based rules alone and reports the aged rows it could not verify.
+
+Before that, `rollup` is the same arrangement for the token columns: the pass
+names the sessions it wrote, and `backfill.rollup_tokens` recomputes their five
+columns from the `turn` spans (`.opencode/specs/token-rollup`).
 """
 from __future__ import annotations
 
@@ -102,6 +106,27 @@ def write_facts(conn, facts, problems):
     if sessions:
         finish(conn)
     return {"sessions": sessions, "spans": spans}
+
+
+def rollup(conn, session_ids, problems):
+    """Recompute the named sessions' token columns; inside the ingest pass.
+
+    The thin front of `backfill.rollup_tokens` (`.opencode/specs/token-rollup`
+    R2.3, D3): the pass names its own sessions and the journal half owns the SQL,
+    so `telemetry` never reaches `backfill` or `sqlite3`. A list is whatever the
+    pass wrote this tick; an empty one runs no `UPDATE` and returns `0` (an idle
+    tick is not a failure). `None` would mean every session with `turn` spans and
+    is the repair's own call, not this wrapper's business.
+
+    Never raises: a rollup that throws is a `rollup-failed` problem and `None`,
+    because the caller is a fifteen-minute timer and "unknown" must not read as
+    `0`.
+    """
+    try:
+        return backfill.rollup_tokens(conn, session_ids)
+    except Exception as exc:  # noqa: BLE001 - a rollup never crashes the pass
+        problems.append("rollup-failed: %s: %s" % (type(exc).__name__, exc))
+        return None
 
 
 def reconcile(conn, now, problems):
@@ -307,4 +332,4 @@ class _SpanArgs:
 
 
 __all__ = ["SPANS_WRITABLE", "close", "connect", "read_cursor", "reconcile",
-           "write_cursor", "write_facts", "write_spans"]
+           "rollup", "write_cursor", "write_facts", "write_spans"]
