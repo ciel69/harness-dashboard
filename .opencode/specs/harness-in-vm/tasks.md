@@ -4,7 +4,6 @@ _Tests: mvp_
 
 Mode: stabilize
 
-Status: deferred (owner decision 2026-11-27) — do not gate or dispatch until harness stabilization is closed; tracked as item 10. Dispatch additionally needs `ORCA_ORCH_SPEC_AUTHORS` to name the owner's git identity, because `requirements.md` was committed by the owner (`0c3e769`), not by `architect`: `orca-orch.ps1 start` answers `spec-author-not-architect` otherwise (`Get-SpecAuthorName`, `orca-orch.ps1:630-647`, `Assert-SpecAuthoredByArchitect`, `:668-694`).
 
 ## Overview
 
