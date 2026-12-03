@@ -6,8 +6,9 @@
 The manifest is the only place the stack's topology is spelled: project name, six services in
 two profiles, loopback ports, five named volumes and pinned image tags. `design.md` fixes that
 shape verbatim and tasks 5-8 quote it, so a silent edit here would make three later
-deliverables describe a stack that does not exist. `harness/config.py` stays the one spelling
-of the three upstream addresses, so its ports are pinned to the manifest's.
+deliverables describe a stack that does not exist. `harness/config.py` keeps the port numbers in
+`STACK_PORTS` and `ops/harness/env.example` repeats them, so the test reads the module table itself
+and pins both other copies to it.
 
 The three negative cases mutate a miniature valid manifest carried as a string in this file -
 not the working tree, not a second fixture file - and prove each check bites: a public bind,
@@ -29,6 +30,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -61,6 +63,12 @@ EXPECTED_VOLUMES = {
 }
 # `harness/config.py` keeps the three upstream addresses; the manifest must agree.
 EXPECTED_BASE_PORTS = {"PROMETHEUS_BASE": 9090, "TEMPO_BASE": 3200, "GRAFANA_BASE": 3300}
+# Each `*_BASE` is built from the table entry of the stack member named here.
+STACK_BASE_MEMBERS = {"PROMETHEUS_BASE": "prometheus",
+                      "TEMPO_BASE": "tempo",
+                      "GRAFANA_BASE": "grafana"}
+ENV_EXAMPLE = ROOT / "ops" / "harness" / "env.example"
+ENV_PORT_LINE = re.compile(r"^([A-Z][A-Z0-9_]*_PORT)=(\d+)", re.MULTILINE)
 
 LOOPBACK_PORT = re.compile(r"^127\.0\.0\.1:(\d+):(\d+)$")
 UNPINNED_TAGS = {"latest", "main"}
@@ -204,19 +212,64 @@ def manifest_problems(manifest: dict) -> list[str]:
     return problems
 
 
-def config_port_problems(path: Path) -> list[str]:
-    text = path.read_text(encoding="utf-8")
+def manifest_host_ports(manifest: dict) -> set[int]:
+    """Every host port the manifest publishes on loopback."""
+    ports: set[int] = set()
+    for service in (manifest.get("services") or {}).values():
+        for entry in (service or {}).get("ports") or []:
+            match = LOOPBACK_PORT.match(port_entry_text(entry))
+            if match is not None:
+                ports.add(int(match.group(1)))
+    return ports
+
+
+def config_port_problems(path: Path, manifest: dict) -> list[str]:
+    """`config.py`, the manifest and (once task 5 lands it) `env.example` on one table.
+
+    The old check matched the `*_BASE = os.environ.get(...)` assignment regexes; the port
+    numbers now live in `harness/config.py: STACK_PORTS` (`harness-in-vm` design.md, «Адреса
+    и порты»), so the check reads the module table itself and compares the two other copies
+    with it instead of with a literal in this file.
+    """
     problems: list[str] = []
-    for name, port in EXPECTED_BASE_PORTS.items():
-        match = re.search(
-            rf'^{name}\s*=\s*os\.environ\.get\("{name}",\s*"([^"]+)"\)', text, re.MULTILINE
-        )
-        if match is None:
-            problems.append(f"harness/config.py: {name} assignment not found")
-            continue
-        value = match.group(1)
-        if not value.endswith(f":{port}"):
-            problems.append(f"harness/config.py: {name} {value!r} does not carry port {port}")
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import harness.config as config
+
+    table = dict(config.STACK_PORTS)
+    for base_name, member in sorted(STACK_BASE_MEMBERS.items()):
+        expected = EXPECTED_BASE_PORTS[base_name]
+        actual = table.get(member)
+        if actual != expected:
+            problems.append(
+                f"harness/config.py: STACK_PORTS[{member!r}] {actual!r} != {expected}")
+
+    published = manifest_host_ports(manifest)
+    for member in sorted(STACK_BASE_MEMBERS.values()):
+        port = table.get(member)
+        if port is not None and port not in published:
+            problems.append(
+                f"ops/harness/compose.yaml: no 127.0.0.1:{port}:<container> for {member}")
+
+    text = path.read_text(encoding="utf-8")
+    assignments = re.findall(r"^GRAFANA_BASE\s*=\s*(.+)$", text, re.MULTILINE)
+    if len(assignments) != 1:
+        problems.append("harness/config.py: %d GRAFANA_BASE assignments, expected exactly one"
+                        % len(assignments))
+    elif "HARNESS_GRAFANA_BASE" not in assignments[0]:
+        problems.append("harness/config.py: GRAFANA_BASE is not built from HARNESS_GRAFANA_BASE")
+
+    if ENV_EXAMPLE.exists():
+        env_text = ENV_EXAMPLE.read_text(encoding="utf-8")
+        values = {match.group(1): int(match.group(2))
+                  for match in ENV_PORT_LINE.finditer(env_text)}
+        for member, env_name in sorted(config.STACK_PORT_ENV.items()):
+            if env_name not in values:
+                problems.append(f"ops/harness/env.example: {env_name}= missing")
+            elif values[env_name] != table.get(member):
+                problems.append(
+                    f"ops/harness/env.example: {env_name}={values[env_name]} "
+                    f"!= STACK_PORTS[{member!r}] {table.get(member)}")
     return problems
 
 
@@ -230,7 +283,8 @@ class ComposeManifestTest(unittest.TestCase):
 
     def test_manifest_matches_contract(self) -> None:
         path = compose_path()
-        problems = manifest_problems(load_manifest(path)) + config_port_problems(CONFIG_PY)
+        manifest = load_manifest(path)
+        problems = manifest_problems(manifest) + config_port_problems(CONFIG_PY, manifest)
         self.assertEqual([], problems, "\n".join(problems))
 
     def test_public_bind_fails(self) -> None:

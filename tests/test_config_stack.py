@@ -8,8 +8,9 @@ The table is the single source of every client address (`design.md`, «Адре�
 defaults; a `*_PORT` variable moving the address `stack_base` builds; a full
 `HARNESS_*_BASE` URL beating that port; `HARNESS_GRAFANA_BASE=""` answering
 `None` because Grafana is not shipped; the state/eval directories following
-`HARNESS_STATE_DIR`/`HARNESS_EVALS`; and the one negative - a port variable that
-is not a number raises `ValueError` instead of falling back to the table.
+`HARNESS_STATE_DIR`/`HARNESS_EVALS`; the eval script following `HARNESS_EVAL_SCRIPT`;
+and the one negative - a port variable that is not a number raises `ValueError`
+instead of falling back to the table.
 """
 import importlib
 import os
@@ -30,7 +31,7 @@ import harness.config as config  # noqa: E402
 READ_AT_IMPORT = ("STACK_HOST", "OTLP_HTTP_PORT", "OTLP_GRPC_PORT", "PROMETHEUS_PORT",
                   "TEMPO_PORT", "GRAFANA_PORT", "HARNESS_PORT", "HARNESS_PROMETHEUS_BASE",
                   "HARNESS_TEMPO_BASE", "HARNESS_COLLECTOR_BASE", "HARNESS_GRAFANA_BASE",
-                  "HARNESS_EVALS", "HARNESS_STATE_DIR")
+                  "HARNESS_EVALS", "HARNESS_EVAL_SCRIPT", "HARNESS_STATE_DIR")
 
 
 class ConfigCase(unittest.TestCase):
@@ -81,6 +82,13 @@ class StackTableTests(ConfigCase):
                       HARNESS_EVALS="/srv/evals.jsonl") as config:
             self.assertEqual((config.DEFAULT_STATE_DIR, config.DEFAULT_EVALS),
                              ("/srv/state", "/srv/evals.jsonl"))
+
+    def test_the_eval_script_reads_its_variable(self):
+        with self.env() as config:
+            self.assertEqual(Path(config.EVAL_SCRIPT).parts[-2:],
+                             ("harness-lab", "run_eval.ps1"))
+        with self.env(HARNESS_EVAL_SCRIPT="/srv/lab/run_eval.ps1") as config:
+            self.assertEqual(config.EVAL_SCRIPT, "/srv/lab/run_eval.ps1")
 
     def test_a_port_that_is_not_a_number_raises(self):
         with self.env(HARNESS_PROMETHEUS_BASE="http://prometheus:9090",

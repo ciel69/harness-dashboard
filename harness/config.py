@@ -39,7 +39,7 @@ DEFAULT_STATE_DIR = os.environ.get("HARNESS_STATE_DIR") or os.path.join(
 # the same absolute path it always was while keeping the drive-letter-plus-
 # backslash literal out of a file the VM image must not carry.
 DEFAULT_EVALS = os.environ.get("HARNESS_EVALS") or "E:/my-projects/harness-lab/evals.jsonl"
-EVAL_SCRIPT = "E:/my-projects/harness-lab/run_eval.ps1"
+EVAL_SCRIPT = os.environ.get("HARNESS_EVAL_SCRIPT") or "E:/my-projects/harness-lab/run_eval.ps1"
 
 # One table for every port the stack answers on. `harness-in-vm` design.md,
 # «Адреса и порты»: the container addresses are literals in `compose.yaml` and
