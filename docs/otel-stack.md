@@ -318,10 +318,11 @@ docker compose -f ops/harness/compose.yaml stop
 - Docker Desktop: Settings → General → **«Start Docker Desktop when you sign in»** включено (и engine WSL2).
   Точное место: `Docker Desktop → Settings → General → Start Docker Desktop when you sign in` (галочка).
   `%APPDATA%\Docker\settings-store.json` содержит `"AutoStart": true` (прочитано, не изменено).
-- Сервисы наблюдаемости в `ops/harness/compose.yaml` объявлены с `restart: "no"`, поэтому контейнеры после
-  перезагрузки поднимает владелец: `docker compose -f ops/harness/compose.yaml --profile observability up -d`.
-  Docker Desktop их сам не возвращает; прежний файл обещал `unless-stopped`, но после перезагрузки
-  23.11.2026 стек не поднялся.
+- Сервисы наблюдаемости в `ops/harness/compose.yaml` объявлены с `restart: "no"`, поэтому после
+  перезагрузки их поднимает владелец: `docker compose -f ops/harness/compose.yaml --profile observability up -d`
+  (23.11.2026 после перезагрузки стек сам не поднялся). Восстановление — юнит VM
+  (`harness-stack.timer`), политика контейнера — `no`; юниты и топология — в
+  [harness-in-vm.md](harness-in-vm.md), разделы 5 и 9.
 - Проверка после перезагрузки: `docker compose -f ops/harness/compose.yaml --profile observability ps` →
   четыре сервиса `harness-*` в состоянии `running`;
   `Test-NetConnection 127.0.0.1 -Port 4318` → `TcpTestSucceeded : True`.
