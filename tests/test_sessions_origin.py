@@ -14,18 +14,28 @@ temporary directory, so the owner's real 15 GB store is never opened. `NOW` is a
 frozen clock, so a `live`/`stale` split is a property of the stamps, not of when
 the suite ran.
 
-Stdlib only, no network, no writes outside temp dirs.
+The marker **configuration** (harness-in-vm 10.3/10.4) is the same subject one
+step up: `PROJECT_MARKERS` is built from `HARNESS_PROJECT_MARKERS`, and a source
+whose paths do not exist in this environment (the `E:\\...` worktrees a Windows
+`orca-orch.json` carries) reports a problem while `/health` and the block socket
+keep answering. The last three classes own that half.
+
+Stdlib only, no network beyond loopback, no writes outside temp dirs.
 """
 
 from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import importlib
 import io
 import json
+import os
+import socket
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -34,7 +44,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from harness.app import cli, server as web  # noqa: E402
+from harness.app.blocks import registry as blocks  # noqa: E402
+from harness.app.blocks.descriptor import BlockContext  # noqa: E402
+from harness.app.blocks.guarded import GuardedReads  # noqa: E402
+from harness.app.blocks.reads import Reads  # noqa: E402
+from harness.config import resolve_paths  # noqa: E402
 from harness.selftest import sessions as window_guard  # noqa: E402
+from harness.sources import sessions as sessions_source  # noqa: E402
 from harness.sources.sessions import (  # noqa: E402
     dispatch_of, liveness_of, origin_of, purpose_of, read_session_facts, WINDOW_DAYS)
 from harness.domain.money import currency_for_provider  # noqa: E402
@@ -636,6 +653,150 @@ class BlockTests(unittest.TestCase):
         block = build_sessions_block({"sessions": [], "warnings": ["sessions-unavailable"]})
         self.assertEqual(block["count"], 0)
         self.assertEqual(block["warnings"], ["sessions-unavailable"])
+
+
+MARKERS_ENV = "HARNESS_PROJECT_MARKERS"
+DEFAULT_MARKERS = ("/my-projects/", "/orca/workspaces/")
+
+# What a Windows `orca-orch.json` records and a VM cannot resolve: a worktree of
+# a project nobody created there. The path is never rewritten into one that does.
+FOREIGN_TASKS = {"tasks": {"t1": {"repo": "absent-project-77",
+                                  "path": "E:\\my-projects\\absent-project-77\\wt\\dd-2-1"}}}
+
+
+def foreign_state(root):
+    """A state dir whose `orca-orch.json` names a worktree that does not exist."""
+    with open(os.path.join(root, "orca-orch.json"), "w", encoding="utf-8") as handle:
+        json.dump(FOREIGN_TASKS, handle)
+    return resolve_paths(root, os.path.join(root, "harness-evals.jsonl"), None)
+
+
+@contextlib.contextmanager
+def markers(value=None):
+    """`sources/sessions` rebuilt with `HARNESS_PROJECT_MARKERS` set to `value`.
+
+    The markers are read once, at import, because a container's environment does
+    not change under its process; so a case that changes them reloads the module,
+    and the original environment is put back - and the module re-read - on exit.
+    `value=None` is the variable unset, which is what the default case is about.
+    """
+    saved = os.environ.pop(MARKERS_ENV, None)
+    if value is not None:
+        os.environ[MARKERS_ENV] = value
+    try:
+        yield importlib.reload(sessions_source)
+    finally:
+        os.environ.pop(MARKERS_ENV, None)
+        if saved is not None:
+            os.environ[MARKERS_ENV] = saved
+        importlib.reload(sessions_source)
+
+
+class MarkerConfigTests(unittest.TestCase):
+    """harness-in-vm 10.3: the markers are configuration, the rule is not."""
+
+    def test_without_the_variable_the_two_defaults_stay(self):
+        with markers() as module:
+            self.assertEqual(module.PROJECT_MARKERS, DEFAULT_MARKERS)
+            self.assertEqual(module.project_of("/home/orca/src/harness-dashboard"),
+                             "(unattributed)")
+
+    def test_an_empty_variable_means_unset(self):
+        with markers("") as module:
+            self.assertEqual(module.PROJECT_MARKERS, DEFAULT_MARKERS)
+            self.assertEqual(module.project_of("/home/orca/src/harness-dashboard"),
+                             "(unattributed)")
+
+    def test_the_variable_replaces_the_defaults_and_spaces_are_stripped(self):
+        with markers(" /my-projects/ , /orca/workspaces/ , /src/ ") as module:
+            self.assertEqual(module.PROJECT_MARKERS,
+                             ("/my-projects/", "/orca/workspaces/", "/src/"))
+            self.assertEqual(module.project_of("/home/orca/src/harness-dashboard"),
+                             "harness-dashboard")
+            self.assertEqual(module.project_of("/my-projects/x"), "x")
+
+    def test_a_marker_the_variable_omits_names_nothing(self):
+        with markers("/src/") as module:
+            self.assertEqual(module.project_of("/home/orca/src/harness-dashboard"),
+                             "harness-dashboard")
+            self.assertEqual(module.project_of("/my-projects/x"), "(unattributed)")
+
+    def test_a_windows_path_under_the_unset_default_reads_without_translation(self):
+        """The negative case: `E:\\my-projects\\x` is read as written, never rewritten."""
+        with markers() as module:
+            with tempfile.TemporaryDirectory() as tmp:
+                store = make_store(tmp, [{"id": "ses_a",
+                                          "directory": "E:\\my-projects\\x"}],
+                                   [("ses_a", "assistant", 0,
+                                     {"cost": 1.0, "tokens": {}})])
+                rows = module.read_sessions(store=store)["rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["directory"], "E:\\my-projects\\x")
+        self.assertEqual(rows[0]["project"], "x")
+
+
+class MissingSourceTests(unittest.TestCase):
+    """harness-in-vm 10.4: a path that does not exist is a problem, not a crash."""
+
+    def test_the_block_reports_the_missing_repository_and_still_answers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reads = Reads(foreign_state(tmp), clock=lambda: NOW)
+            descriptor = blocks.get("specs.in-flight")
+            result = descriptor.collector(BlockContext(
+                reads=GuardedReads(reads, descriptor.needs), now=NOW,
+                paths=reads.resolved_paths(), allow_run=False))
+        self.assertEqual(result.data["summary"]["specsInFlight"]["cards"], [])
+        self.assertIn("repo-missing:absent-project-77", result.warnings)
+
+
+class HealthOverForeignPathsTests(unittest.TestCase):
+    """`/health` and the block socket answer while the state names dead paths.
+
+    One server on an OS-picked port, as `tests/test_http.py` does: "a broken
+    source takes no route down" is a property of the process, so it is asserted
+    over a socket rather than by calling a handler.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        context = cli.server_context(foreign_state(cls.tmp.name), "127.0.0.1", False)
+        cls.server = web.make_server("127.0.0.1", 0, context)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=10)
+
+    def get(self, path):
+        raw = ("GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n"
+               % (path, self.port)).encode("latin-1")
+        with socket.create_connection(("127.0.0.1", self.port), timeout=30) as sock:
+            sock.sendall(raw)
+            chunks = []
+            while True:
+                piece = sock.recv(65536)
+                if not piece:
+                    break
+                chunks.append(piece)
+        head, _, body = b"".join(chunks).partition(b"\r\n\r\n")
+        return int(head.split()[1]), body
+
+    def test_health_answers(self):
+        status, body = self.get("/health")
+        self.assertEqual(status, 200)
+        self.assertIs(json.loads(body)["ok"], True)
+
+    def test_the_block_socket_answers(self):
+        """A plain GET is the socket's own 426, never a 500 from the broken source."""
+        status, body = self.get("/api/live")
+        self.assertEqual(status, 426)
+        self.assertIn(b"/api/live", body)
 
 
 if __name__ == "__main__":
