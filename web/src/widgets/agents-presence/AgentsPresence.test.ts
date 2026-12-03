@@ -20,11 +20,16 @@
 //   * a cap the block reports prints one note with its numbers through `int`;
 //   * a subagent is marked and names its parent, `(catalog)` is printed as it
 //     arrived, `liveness` is a separate note beside the label, and the empty,
-//     loading and failed states are three different sentences.
+//     loading and failed states are three different sentences;
+//   * the presence snapshot's own three states (`harness-in-vm` R4.3/R4.6):
+//     `confirmed: false` is the badge «не подтверждено» with nothing on the row
+//     painted alive, `dispatchKnown: false` is no dispatch link at all, a block
+//     with no snapshot and no journal answer is «присутствие не настроено», and
+//     `ageSeconds: 3600` is «60 мин» through the shared formatter.
 //
-// `active` comes from the block; the widget only prints it. The fixture
-// therefore sets it explicitly - a test that recomputed the ten-minute rule
-// here would be a second copy of it.
+// `active` and `confirmed` come from the block; the widget only prints them. The
+// fixture therefore sets them explicitly - a test that recomputed the TTL or the
+// ten-minute rule here would be a second copy of it.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nextTick } from "vue";
@@ -329,25 +334,151 @@ describe("AgentsPresence: the block's cap", () => {
 });
 
 describe("AgentsPresence: the states", () => {
-  it("says the journal is empty when the block has no rows", () => {
+  it("draws the empty element, and no table, when the block has no rows", () => {
     const empty = mountPresence({ presence: { thresholdMinutes: 10, rows: [], matrix: [] } });
-    expect(empty.find("[data-presence-empty]").text()).toBe("Журнал пуст: ни одной сессии.");
+    expect(empty.find("[data-presence-empty]").exists()).toBe(true);
     expect(empty.find("[data-presence-rows]").exists()).toBe(false);
   });
 
   it("says it is reading while the block has not arrived", () => {
     const loading = mountPresence({ presence: undefined, state: "loading" });
     expect(loading.attributes("data-presence-state")).toBe("loading");
-    expect(loading.text()).toContain("Читаю журнал…");
+    expect(loading.text()).toContain("Читаю присутствие…");
     expect(loading.find("[data-presence-rows]").exists()).toBe(false);
   });
 
-  it("says the journal is unavailable, with the code, when the block failed", () => {
+  it("says presence is unavailable, with the code, when the block failed", () => {
     const failed = mountPresence({ presence: undefined, state: "failed", errorCode: "collector_failed" });
     expect(failed.attributes("data-presence-state")).toBe("failed");
-    expect(failed.text()).toContain("Журнал недоступен.");
+    expect(failed.text()).toContain("Присутствие недоступно.");
     expect(failed.find("[data-block-error]").attributes("data-block-error")).toBe("collector_failed");
     // A failure is never spelled as "empty".
-    expect(failed.text()).not.toContain("Журнал пуст");
+    expect(failed.find("[data-presence-empty]").exists()).toBe(false);
+  });
+});
+
+/* ---------- the presence snapshot (`harness-in-vm` R4.3, R4.6) ---------- */
+
+/**
+ * One terminal of the presence snapshot, as `terminals.py` reads it.
+ *
+ * The default is a terminal the block can vouch for: named 120 s ago, inside a
+ * 900 s TTL, tied to a dispatch the journal confirms. Each test overrides the
+ * one field it is about.
+ */
+function terminal(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    handle: "orca-term-1",
+    title: "ui-polisher · harness-dashboard",
+    status: "running",
+    source: "watchdog",
+    ageSeconds: 120,
+    confirmed: true,
+    dispatchId: "d-20261203T0900-aa11",
+    dispatchKnown: true,
+    lastOutputAt: "2026-12-03T16:00:00Z",
+    ...over,
+  };
+}
+
+/** The block with one snapshot of the terminals given. */
+function snapshotOf(terminals: Array<Record<string, unknown>>): Record<string, unknown> {
+  return { ttlSeconds: 900, terminals };
+}
+
+describe("AgentsPresence: presence without confirmation is not presence", () => {
+  it("marks a terminal the block could not vouch for and paints nothing alive", () => {
+    const block = mountPresence({
+      presence: snapshotOf([terminal({ confirmed: false, ageSeconds: 840 })]),
+    });
+    const row = block.findAll("[data-presence-rows] li")[0]!;
+
+    // The block's verdict, on the row and on the one cell that can go green.
+    expect(row.attributes("data-confirmed")).toBe("false");
+    expect(row.attributes("data-active")).toBe("false");
+    const state = row.find("[data-presence-state-cell]");
+    expect(state.attributes("data-live")).toBe("false");
+    expect(state.find("[data-presence-badge]").text()).toBe("не подтверждено");
+    // Green is painted by `data-live` alone, so a snapshot older than the TTL
+    // leaves nothing on this row that could read as alive.
+    expect(block.findAll('[data-live="true"]')).toHaveLength(0);
+    // «подтверждён» is the word for a terminal the block does vouch for, and it
+    // is not on this row (`ё` is what keeps the two words distinct).
+    expect(row.text()).not.toContain("подтверждён");
+    // The age is still the fact; the label says it proves nothing.
+    expect(row.find("[data-presence-age]").text()).toBe("нет данных 14 мин");
+  });
+
+  it("never links a dispatch the journal did not confirm", () => {
+    const block = mountPresence({
+      presence: snapshotOf([
+        terminal({ dispatchId: "d-known", dispatchKnown: true }),
+        terminal({ handle: "orca-term-2", dispatchId: "d-unknown", dispatchKnown: false }),
+      ]),
+    });
+    const [known, unknown] = block.findAll("[data-presence-rows] li");
+
+    // A confirmed dispatch is named on the detail line...
+    expect(known!.text()).toContain("диспатч d-known");
+    // ...and an unconfirmed one is not a link, not a word, and not an id: the
+    // block's `dispatchKnown` is the only permission this code has.
+    expect(unknown!.text()).not.toContain("d-unknown");
+    expect(unknown!.find("[data-presence-dispatch]").exists()).toBe(false);
+    expect(unknown!.findAll("a")).toHaveLength(0);
+  });
+
+  it("calls a block with no snapshot and no journal answer «присутствие не настроено»", () => {
+    // `terminals: null` is the block saying "the snapshot table could not be
+    // read"; there is no `rows` and no threshold either, so nothing was observed.
+    const empty = mountPresence({ presence: { terminals: null } });
+    const sentence = empty.find("[data-presence-empty]").text();
+    expect(sentence).toBe("Присутствие не настроено: снимок терминалов ещё не приходил.");
+    expect(sentence).not.toContain("агентов нет");
+
+    // The other two silences are different facts and say so.
+    expect(
+      mountPresence({ presence: { thresholdMinutes: 10, rows: [], matrix: [] } })
+        .find("[data-presence-empty]")
+        .text(),
+    ).not.toBe(sentence);
+    expect(
+      mountPresence({ presence: snapshotOf([]) }).find("[data-presence-empty]").text(),
+    ).toBe("Снимок присутствия пуст: ни одного терминала.");
+  });
+
+  it("prints ageSeconds in whole minutes through the shared formatter", () => {
+    const block = mountPresence({
+      presence: {
+        ttlSeconds: 7_200,
+        terminals: [
+          terminal({ handle: "h-1", ageSeconds: 3_600 }),
+          terminal({ handle: "h-2", ageSeconds: 86_400 }),
+        ],
+      },
+    });
+    const ages = block.findAll("[data-presence-age]").map((node) => node.text());
+
+    // 3600 s is one hour: «60 мин», never `3600` and never a raw interpolation.
+    expect(ages[0]).toBe("60 мин");
+    expect(num(3_600 / 60, 0)).toBe("60");
+    // A day is 1 440 minutes, grouped with the catalogue's own no-break space.
+    expect(ages[1]).toBe("1\u00a0440 мин");
+  });
+
+  it("scrolls more than 25 terminals in the panel's one port, under a sticky head", () => {
+    const terminals = Array.from({ length: 30 }, (_, at) =>
+      terminal({ handle: `h-${at}`, title: `terminal ${at}` }),
+    );
+    const block = mountPresence({ presence: snapshotOf(terminals) });
+
+    // One port, and the head lives inside it - that is what makes it sticky
+    // over the rows instead of scrolling away with them.
+    expect(block.findAll("[data-presence-scroll]")).toHaveLength(1);
+    const box = block.find("[data-presence-scroll]");
+    expect(box.find("[data-presence-head]").classes()).toContain("agents-presence__head--sticky");
+    // 30 is under the window's threshold: every row is drawn, nothing hidden.
+    expect(block.findAll("[data-presence-rows] li")).toHaveLength(30);
+    expect(block.findAll(".agents-presence__spacer")).toHaveLength(0);
+    expect(block.find("[data-presence-rows] li").attributes("aria-setsize")).toBe("30");
   });
 });
