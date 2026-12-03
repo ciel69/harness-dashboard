@@ -92,7 +92,7 @@ Status: deferred (owner decision 2026-11-27) — do not gate or dispatch until h
   - Что: `harness-db.py` получает `--push` (умолчание в VM) и `--direct` (режим A и тесты): при `--push` подкоманды `event`, `dispatch`, `killed`-события **не открывают** файл базы, а дописывают строку события с назначенным `id` в **свой** файл `state/harness-ingest-spool-<source>.jsonl` (`source` = `harness-db` или `harness-ingest`), только дописыванием; `query` при `--push` идёт в `GET /api/ingest/queries/sessions`. `harness-ingest.py`: тот же режим, один файл на себя, одна строка отчёта на тик. Прямое открытие `harness.db` остаётся только за `--direct`. Ни один скрипт не пишет в том `harness-store` (он в контейнере), и ни один не перезаписывает чужой spool: файл принадлежит одному производителю (R5.4). Режимы A и B отличаются только значениями переменных — кода в скриптах это не касается (R6.6).
   - Приёмка: `py -3 tests/test_harness_db_push.py` — код 0 (случаи: `--push event` создаёт строку в **своём** spool-файле и не создаёт файла базы; повторный запуск с тем же `--id` не дублирует; `--direct event` пишет в базу как сегодня; два производителя пишут в разные файлы, ни один не трогает чужой; **отрицательные**: `--push` при недоступном маршруте не падает, spool растёт, код выхода 0; `--push` не оставляет файла `harness-ingest-spool.jsonl` без суффикса источника); `py -3 scripts/harness-db.py --help` — код 0 и в выводе `--push`; `rg -n "harness\.db" scripts/harness-db.py` — упоминание только под `--direct`.
 
-- [ ] 10. `terminals.py` — читатель присутствия, а не вызывающий `orca`
+- [x] 10. `terminals.py` — читатель присутствия, а не вызывающий `orca`
   - _Type: backend_
   - _Requirements: 4.3, 6.4, 6.5_
   - _Tests: mvp_
