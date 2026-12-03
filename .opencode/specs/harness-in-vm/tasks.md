@@ -52,7 +52,7 @@ Status: deferred (owner decision 2026-11-27) — do not gate or dispatch until h
   - Что: `PROJECT_MARKERS` строится из `HARNESS_PROJECT_MARKERS` (список через запятую, пробелы вокруг элементов отбрасываются, пустая строка и незаданная переменная = `("/my-projects/", "/orca/workspaces/")`). Контракт `project_of(directory)` не меняется: маркер называет каталог сразу после себя; всё остальное — `(unattributed)`. Источники, зависящие от несуществующих в окружении путей (`E:\...` из `orca-orch.json` в контейнере), сообщают проблему источника и не роняют ни `/health`, ни блок-сокет; транслировать пути нельзя.
   - Приёмка: `py -3 tests/test_sessions_origin.py` — код 0 (случаи: без переменной `/home/orca/src/harness-dashboard` → `(unattributed)`; с `/my-projects/,/orca/workspaces/,/src/` → проект `harness-dashboard`; `/my-projects/x` по-прежнему `x`; **отрицательный**: путь `E:\my-projects\x` при незаданной переменной не ломает чтение; блок/`/health` по `orca-orch.json` с несуществующими путями — рабочие и с проблемой источника); `py -3 tests/test_state_parity.py` — код 0.
 
-- [ ] 5. Адреса стека в скриптах — из конфигурации, не литералами
+- [x] 5. Адреса стека в скриптах — из конфигурации, не литералами
   - _Type: backend_
   - _Requirements: 1.4, 2.3, 3.4_
   - _Tests: no_
