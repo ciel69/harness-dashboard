@@ -138,6 +138,40 @@ def otel_bases(prometheus=None, tempo=None):
     return overrides
 
 
+def ingest_config(paths=None, environ=None):
+    """The ingest channel's configuration, read once for this process.
+
+    `HARNESS_INGEST_TOKEN` is the switch (R4.4/4.5): without it all three
+    routes answer 404. The limit and the presence TTL are the container's two
+    numbers (R4.7), and the database is this process's journal: the
+    `harness-store` volume when it is mounted (`/var/lib/harness`, R6.1), else
+    the path map's own `db` - a bare host process and every test take the
+    second branch. The class lives in `handlers/ingest.py`; the environment is
+    read here so no handler ever reads `os.environ` for it.
+    """
+    environ = os.environ if environ is None else environ
+    paths = dict(paths or {})
+    fallback = paths.get("db") or os.path.join(paths.get("state_dir") or "",
+                                                web.DB_FILE)
+    db_path = (os.path.join(web.STORE_DIR, web.DB_FILE)
+               if os.path.isdir(web.STORE_DIR) else fallback)
+
+    def _int(name, default):
+        try:
+            return int(str(environ.get(name, "")).strip() or default)
+        except (TypeError, ValueError):
+            return default
+
+    return web.IngestConfig(
+        token=environ.get("HARNESS_INGEST_TOKEN") or "",
+        max_body_bytes=_int("HARNESS_INGEST_MAX_BODY_BYTES",
+                            web.IngestConfig.max_body_bytes),
+        presence_ttl_seconds=_int("HARNESS_PRESENCE_TTL_SECONDS",
+                                  web.IngestConfig.presence_ttl_seconds),
+        db_path=db_path,
+    )
+
+
 def server_context(paths, host, allow_run, now=None, evals=None, otel=None):
     """The `ServerContext` one serving process runs on.
 
@@ -176,6 +210,7 @@ def server_context(paths, host, allow_run, now=None, evals=None, otel=None):
         now=now,
         blocks=blocks,
         otel_bases=otel,
+        ingest=ingest_config(paths),
     )
 
 

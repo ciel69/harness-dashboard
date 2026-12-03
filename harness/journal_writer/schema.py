@@ -116,6 +116,18 @@ CREATE TABLE IF NOT EXISTS judgements (
 
 CREATE TABLE IF NOT EXISTS telemetry_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL,
                                            updated_at TEXT NOT NULL);
+
+-- harness-in-vm 8: the presence snapshot the ingest writes (design, «Схема
+-- журнала»). One row per terminal handle; `received_at` is the snapshot's own
+-- `pushedAt`, so "is this terminal confirmed" is "now minus received_at <= TTL".
+-- A row the next snapshot no longer names is kept: its age is data, not noise.
+-- The column list is `PRESENCE_COLUMNS`, in this order.
+CREATE TABLE IF NOT EXISTS presence (
+  handle TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT,
+  last_output_at TEXT, dispatch_id TEXT, received_at TEXT NOT NULL,
+  source TEXT, dispatch_known INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS presence_received ON presence(received_at);
 """
 
 SCHEMA_SQL = SCHEMA_SQL_V1 + SCHEMA_SQL_V2
@@ -128,6 +140,19 @@ DISPATCH_COLUMNS_V2 = {
     "join_kind": "TEXT",
     "capability": "TEXT",
 }
+
+# harness-in-vm 8: the sender's own event id, kept beside the journal's
+# `INTEGER AUTOINCREMENT` key so no existing reader of `events` changes (R4.2).
+# `events.id` keeps its type; the idempotency key is this column's unique index,
+# created after the column exists (a v1 file has neither).
+EVENT_COLUMNS_V2 = {"external_id": "TEXT"}
+EVENTS_EXTERNAL_INDEX = "events_external"
+
+# The presence snapshot's columns, in table order. `handle` is the identity: a
+# later snapshot replaces a row, and a row its snapshot no longer names is left
+# alone so its age keeps growing (`agents.presence`, R4.3).
+PRESENCE_COLUMNS = ("handle", "title", "status", "last_output_at", "dispatch_id",
+                    "received_at", "source", "dispatch_known")
 
 # Columns each table owns, in schema order. `updated_at` is added automatically.
 COLUMNS = {
@@ -216,6 +241,22 @@ def _add_missing_dispatch_columns(conn):
             conn.execute("ALTER TABLE dispatches ADD COLUMN %s %s" % (name, sql_type))
 
 
+def _add_missing_event_columns(conn):
+    """`events.external_id` for a file that predates it, then its unique index.
+
+    Both steps are idempotent: the ALTER runs only when `PRAGMA table_info` does
+    not name the column, and the index is created with `IF NOT EXISTS` after the
+    column exists - it cannot be folded into `SCHEMA_SQL_V2`, because on a v1
+    file the script runs before this ALTER and would name a missing column.
+    """
+    present = {row["name"] for row in conn.execute("PRAGMA table_info(events)")}
+    for name, sql_type in EVENT_COLUMNS_V2.items():
+        if name not in present:
+            conn.execute("ALTER TABLE events ADD COLUMN %s %s" % (name, sql_type))
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS %s ON events(external_id)"
+                 % EVENTS_EXTERNAL_INDEX)
+
+
 def _write_version(conn):
     """`schema_meta` holds exactly one row: insert it, or move it to SCHEMA_VERSION."""
     row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
@@ -234,6 +275,7 @@ def ensure_schema(conn):
     """
     conn.executescript(SCHEMA_SQL)
     _add_missing_dispatch_columns(conn)
+    _add_missing_event_columns(conn)
     _write_version(conn)
     row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
     return row["version"]
@@ -254,3 +296,40 @@ def shutdown(conn):
         conn.close()
     except BaseException:  # noqa: BLE001 - a teardown never fails a completed write
         pass
+
+
+# -- the ingest's write connection (`harness-in-vm` 8) ---------------------- #
+#
+# The row statements live beside this module (`journal_writer/ingest_rows.py`);
+# the connection and the schema are this module's, so the one writable path
+# `tests/test_readonly.py` names stays exactly one module.
+
+def connect_path(path, create=True):
+    """A writable connection at `path`, or `Unavailable` - never a raw error."""
+    try:
+        conn = sqlite3.connect(path, timeout=5.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        if create:
+            conn.execute("PRAGMA journal_mode=WAL")
+        return conn
+    except (sqlite3.Error, OSError) as exc:
+        raise Unavailable("%s: %s" % (path, exc))
+
+
+def open_writer(path):
+    """The ingest's connection to the journal, schema ensured.
+
+    A database that cannot be opened *or* upgraded is `Unavailable`, which the
+    handler turns into `503` ("try later") instead of `500` (R4.8). The first
+    push on a fresh `harness-store` volume creates the file and every table -
+    `CREATE TABLE IF NOT EXISTS` plus the two additive migrations, nothing else.
+    """
+    conn = connect_path(path)
+    try:
+        ensure_schema(conn)
+    except (sqlite3.Error, OSError) as exc:
+        shutdown(conn)
+        raise Unavailable("%s: %s" % (path, exc))
+    return conn
+

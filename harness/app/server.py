@@ -42,6 +42,7 @@ from urllib.parse import urlparse
 from harness import config
 from harness.app.handlers import eval_runs as eval_runs_handler
 from harness.app.handlers import health as health_handler
+from harness.app.handlers import ingest as ingest_handler
 from harness.app.handlers import live as live_handler
 from harness.app.handlers import otel as otel_handler
 from harness.app.handlers import static as static_handler
@@ -52,15 +53,28 @@ from harness.sources.cache import DataError, SourceCache
 # that a process changes is a global again.
 SERVER_NAME = "HarnessDashboard"
 
+# The journal's file name and the volume the container owns, resolved by the
+# CLI (`app/cli.py:ingest_config`) and never by a handler.
+DB_FILE = "harness.db"
+STORE_DIR = "/var/lib/harness"
+
 # The routes a 404 lists: the ones this server has always answered. `/api/live`
 # is the block socket (live-dashboard 1) and is named, because a plain GET to it
 # is a 426 and a typo in its spelling deserves a list to check against. The SSE
 # stream (`/api/events`) is absent (live-dashboard 19): it was deleted with its
-# handler and answers the router's 404 now.
+# handler and answers the router's 404 now. The three ingest routes are named
+# for the same reason: a 404 has to be able to say what exists.
 ROUTES = ["/", "/api/live", "/health", "/app.js", "/app.js.map",
           "/README.md", "/api/otel/query", "/api/otel/query_range",
           "/api/otel/config", "/api/otel/prometheus/*", "/api/otel/tempo/*",
-          "/api/otel/grafana/*"]
+          "/api/otel/grafana/*", "/api/ingest/presence", "/api/ingest/events",
+          "/api/ingest/queries/sessions"]
+
+# The configuration type the ingest routes read (`ServerContext.ingest`). An
+# alias, not a second definition: the class and its defaults belong to the
+# handler, and a caller that builds a context by hand names it as `web.IngestConfig`.
+IngestConfig = ingest_handler.IngestConfig
+
 
 
 @dataclass
@@ -112,6 +126,12 @@ class ServerContext:
     # The whole-exchange budget of one `/api/otel/query*` call, in seconds:
     # connect plus body read, measured by a `time.monotonic()` deadline.
     otel_timeout: float = otel_handler.DEFAULT_OTEL_TIMEOUT
+    # The ingest channel's own configuration (`handlers/ingest.py`): the token,
+    # the body limit, the presence TTL and the journal this process owns. Empty
+    # by default - a context built by hand answers 404 on all three routes
+    # rather than trusting an ambient secret; `app/cli.py` fills it from the
+    # environment for a serving process, and a test replaces it whole.
+    ingest: object = field(default_factory=ingest_handler.IngestConfig)
 
     def started(self):
         """The moment the process started, or now when nobody recorded one."""
@@ -286,7 +306,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # The OTEL prefix is checked first and for every method: a POST there
         # is the proxy's 405 ("only GET is proxied"), not the eval runner's 404,
         # and that is what keeps an upstream's write API shut.
-        if otel_handler.handles(route):
+        # The ingest routes come before it (design, «Команда ingest»): they own
+        # their methods and their codes, and a POST to one must never fall
+        # through to the eval runner's 404.
+        if ingest_handler.handles(route):
+            ingest_handler.handle(self, ctx, route, method=method)
+        elif otel_handler.handles(route):
             otel_handler.handle(self, ctx, self.path, method=method)
         elif method == "POST":
             eval_runs_handler.handle_post(self, ctx, route)
@@ -303,7 +328,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 def context_for(paths, *, allow_run=False, host="127.0.0.1",
                 static=None, build_root="", evals=None, started_at=None, now=None,
                 cache=None, blocks=None, otel_bases=None,
-                prometheus_base=None, grafana_base=None, otel_timeout=None):
+                prometheus_base=None, grafana_base=None, otel_timeout=None,
+                ingest=None):
     """The `ServerContext` for one process, out of what the CLI decided.
 
     `static` defaults to an empty table, so a caller that only exercises the API
@@ -334,6 +360,7 @@ def context_for(paths, *, allow_run=False, host="127.0.0.1",
         grafana_base=grafana_base or bases.get("grafana") or config.GRAFANA_BASE,
         otel_timeout=(otel_handler.DEFAULT_OTEL_TIMEOUT if otel_timeout is None
                       else float(otel_timeout)),
+        ingest=ingest if ingest is not None else IngestConfig(),
     )
 
 

@@ -38,7 +38,8 @@ PACKAGE = ROOT / "harness"
 # of `state/harness.db`; the dashboard only ever reads it, so these are the only
 # modules of the package that may open a connection for writing.
 EXCEPTIONS: dict[str, str] = {
-    "journal_writer/schema.py": "W8: the writer's one write connection to harness.db",
+    "journal_writer/schema.py": ("harness-in-vm 8: the ingest's one write connection to the "
+                                 "journal in the `harness-store` volume, /var/lib/harness/harness.db"),
     "journal_writer/outbox.py": "W8: the writer queues a lost write in the outbox",
     # W5b: `selftest/` is the check suite, not the board. A check builds its
     # fixture in a temp directory (a ledger, an oracle state, a synthetic repo),

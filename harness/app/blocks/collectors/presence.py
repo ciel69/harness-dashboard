@@ -8,18 +8,15 @@ separate document paths for that reason (design, D-1):
 owns - a nested path is a registry conflict and `build()` would refuse the whole
 registry at import (`harness/app/blocks/registry.py:64-85`).
 
-`needs=("journalSessions",)` is the block's one read, and it is the label the
-published table names for this row (`live-dashboard/design.md:148`), which
-`tests/test_blocks_complete.py` compares with `list(descriptor.needs)` literally.
-That label reads the journal's `sessions` table once
-(`harness/sources/journal.py:read_journal_sessions`) and returns its rows under
-`sessions`; `SESSION_COLUMNS` (`journal.py:57-69`) selects the facts this block
-prints - `last_event_at` for the age, and `liveness`, `repo`, `spec`,
-`task_key` and `parent_session_id` for the row and the matrix. The wide
-`journal` read returns the same table as `SELECT *`, but it is the registry's
-dispatch, gate and task read: one table does not need a second, heavier reader
-for a block the design already places on `journalSessions`, and a label outside
-`needs` is `UndeclaredRead` (`guarded.py:73-75`).
+`needs=("journalSessions", "journal", "presence")`: `journalSessions` is the
+block's one read of the journal's `sessions` table, the label the published
+table names for this row (`live-dashboard/design.md:148`), which
+`tests/test_blocks_complete.py` compares with `list(descriptor.needs)`
+literally. The other two are marks, not reads this collector spells: `journal`
+is keyed by `MAX(events.id)` and `presence` by `MAX(presence.received_at)`
+(`harness-in-vm` R4.9), so a row the ingest writes over HTTP moves the block's
+fingerprint the same way a file write does - and `journal` is the wide read the
+registry already dispatches, so its key costs no second query.
 
 `clock="minute"`: the age of a session is "now minus `last_event_at`", so the
 threshold crosses a row with no write to any source. The three clock-derived
@@ -51,7 +48,7 @@ BLOCKS = (
     BlockDescriptor(
         id=ID,
         carries=("summary.presence",),
-        needs=("journalSessions",),
+        needs=("journalSessions", "journal", "presence"),
         collector=collect,
         clock="minute",
     ),

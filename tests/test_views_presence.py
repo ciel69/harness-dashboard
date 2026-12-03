@@ -23,7 +23,8 @@ One test per behaviour the spec names for this block:
 8. **`liveness` is the journal's fact** - printed as-is and never allowed to
    move `active` (2.6);
 9. **the descriptor** - `carries=("summary.presence",)`,
-   `needs=("journalSessions",)`, `clock="minute"`, not slow, not inline (7.1);
+   `needs=("journalSessions", "journal", "presence")`, `clock="minute"`, not
+   slow, not inline (7.1, and `harness-in-vm` R4.9 for the two marks);
 10. **the collector builds from the journal read its descriptor names** - the
     guarded read of `journalSessions` reaches `sessions`, and the age, the
     liveness and the project survive it (`7.1`);
@@ -231,7 +232,7 @@ class DescriptorTests(unittest.TestCase):
         block = registry.get(BLOCK_ID)
         self.assertIsNotNone(block, "agents.presence is not registered")
         self.assertEqual(block.carries, ("summary.presence",))
-        self.assertEqual(block.needs, ("journalSessions",))
+        self.assertEqual(block.needs, ("journalSessions", "journal", "presence"))
         self.assertEqual(block.clock, "minute")
         self.assertFalse(block.slow)
         self.assertFalse(block.inline)
@@ -276,7 +277,8 @@ class CollectorTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
-        reads = Reads({"db": db}, clock=lambda: NOW)
+        reads = Reads(resolve_paths(holder.name, os.path.join(holder.name, "evals.jsonl")),
+                      clock=lambda: NOW)
         block = registry.get(BLOCK_ID)
         context = BlockContext(reads=GuardedReads(reads, block.needs), now=reads.now(),
                                paths=reads.resolved_paths(), allow_run=False)

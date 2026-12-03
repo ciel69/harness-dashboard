@@ -42,9 +42,11 @@ import builtins
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -52,11 +54,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from harness.app import server as web  # noqa: E402
 from harness.journal_writer import backfill, ingest_target, schema, tables  # noqa: E402
 from harness.sources import runtimes  # noqa: E402
 from harness.sources import sessions as sessions_module  # noqa: E402
 from harness.telemetry.ingest import CURSOR_KEY, ingest  # noqa: E402
-
 # The three halves the layer table keeps off the ingest module: passed
 # explicitly, exactly as the app-level entry point does it.
 HALVES = {"journal": ingest_target, "reader": sessions_module,
@@ -1393,5 +1395,312 @@ class KiroBackfillWiringTests(unittest.TestCase):
         self.assertEqual(_session_count(self.journal), 0, "nothing was written")
 
 
+class IngestRouteTests(unittest.TestCase):
+    """`/api/ingest/*` over a real socket: the eight checks and their codes.
+
+    `harness-in-vm` task 8. The server is the real `DashboardServer` in a thread
+    on the OS-picked port; the journal is a throwaway file in the test's temp
+    dir, so "the database changed / did not change" is a real row count rather
+    than a mock's bookkeeping.
+    """
+
+    TOKEN = "s3cr3t-token-that-must-not-leak"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="harness-ingest-route-")
+        self.db = os.path.join(self.dir, "harness.db")
+        self.servers = []
+        self.port = self.serve(web.IngestConfig(
+            token=self.TOKEN, max_body_bytes=1024,
+            presence_ttl_seconds=900, db_path=self.db))
+
+    def tearDown(self):
+        for server, thread in self.servers:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=10)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def serve(self, ingest):
+        """One server over `ingest`, on a fresh port; returns the port."""
+        context = web.context_for({}, ingest=ingest)
+        server = web.make_server("127.0.0.1", 0, context)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.servers.append((server, thread))
+        return server.server_address[1]
+
+    # -- helpers ------------------------------------------------------------ #
+
+    def request(self, method, path, headers=None, body=b"", length="auto",
+                port=None):
+        """(status, headers, body) for one request over a fresh loopback socket."""
+        port = self.port if port is None else port
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        head = ["%s %s HTTP/1.1" % (method, path),
+                "Host: 127.0.0.1:%d" % port, "Connection: close"]
+        for name, value in (headers or {}).items():
+            head.append("%s: %s" % (name, value))
+        if length == "auto":
+            if body:
+                head.append("Content-Length: %d" % len(body))
+        elif length is not None:
+            head.append("Content-Length: %d" % length)
+        raw = ("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + body
+        with socket.create_connection(("127.0.0.1", port), timeout=30) as sock:
+            sock.sendall(raw)
+            chunks = []
+            while True:
+                piece = sock.recv(65536)
+                if not piece:
+                    break
+                chunks.append(piece)
+        head_bytes, _, payload = b"".join(chunks).partition(b"\r\n\r\n")
+        lines = head_bytes.decode("latin-1").split("\r\n")
+        status = int(lines[0].split()[1])
+        found = {}
+        for line in lines[1:]:
+            if ":" in line:
+                name, _, value = line.partition(":")
+                found[name.strip().lower()] = value.strip()
+        return status, found, payload
+
+    def authorized(self, extra=None):
+        """The two headers every accepted request carries."""
+        headers = {"X-Harness-Token": self.TOKEN, "Content-Type": "application/json"}
+        headers.update(extra or {})
+        return headers
+
+    def post(self, path, body, headers=None, **kwargs):
+        headers = self.authorized(headers)
+        if not isinstance(body, str):
+            body = json.dumps(body)
+        return self.request("POST", path, headers, body, **kwargs)
+
+    def sql(self, query, params=()):
+        conn = sqlite3.connect(self.db)
+        conn.row_factory = sqlite3.Row
+        try:
+            return [dict(row) for row in conn.execute(query, params).fetchall()]
+        finally:
+            conn.close()
+
+    def count(self, table):
+        return self.sql("SELECT COUNT(*) AS n FROM %s" % table)[0]["n"]
+
+    def snapshot(self, pushed_at="2026-12-02T09:15:00Z", dispatch_id=None,
+                 handle="t-17"):
+        terminal = {"handle": handle, "title": "backend · harness-dashboard/dd-2-1",
+                    "status": "running", "lastOutputAt": "2026-12-02T09:14:31Z"}
+        if dispatch_id is not None:
+            terminal["dispatchId"] = dispatch_id
+        return {"pushedAt": pushed_at, "source": "harness-watchdog",
+                "terminals": [terminal]}
+
+    @staticmethod
+    def batch(ids=("evt-1", "evt-2")):
+        return {"source": "harness-watchdog",
+                "events": [{"id": event_id, "kind": "killed",
+                            "at": "2026-12-02T09:15:00Z",
+                            "payload": {"kind": event_id}} for event_id in ids]}
+
+    # -- the write that works ----------------------------------------------- #
+
+    def test_a_valid_snapshot_is_accepted_and_stored(self):
+        """202 with the echo, and the row in the journal the first push created."""
+        self.assertFalse(os.path.exists(self.db), "the store starts absent")
+        status, _headers, payload = self.post("/api/ingest/presence", self.snapshot())
+        self.assertEqual(status, 202, payload)
+        self.assertEqual(json.loads(payload), {"accepted": 1,
+                                               "pushedAt": "2026-12-02T09:15:00Z"})
+        self.assertTrue(os.path.exists(self.db), "the first push creates the store")
+        rows = self.sql("SELECT * FROM presence")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["handle"], rows[0]["title"], rows[0]["source"]),
+                         ("t-17", "backend · harness-dashboard/dd-2-1",
+                          "harness-watchdog"))
+        self.assertEqual(rows[0]["dispatch_known"], 0)
+        self.assertEqual(rows[0]["received_at"], "2026-12-02T09:15:00.000000Z")
+
+    def test_the_same_snapshot_again_is_stale_and_writes_nothing(self):
+        """409 `{"stale": true}`, and not one column of the stored row moves."""
+        self.assertEqual(self.post("/api/ingest/presence", self.snapshot())[0], 202)
+        before = self.sql("SELECT * FROM presence")
+        status, _headers, payload = self.post("/api/ingest/presence", self.snapshot())
+        self.assertEqual(status, 409, payload)
+        self.assertEqual(json.loads(payload), {"stale": True})
+        self.assertEqual(self.sql("SELECT * FROM presence"), before)
+
+    def test_a_batch_sent_twice_is_one_row_per_event(self):
+        """`accepted`/`duplicate` count the batch, and the journal holds one row each."""
+        first = self.post("/api/ingest/events", self.batch())
+        self.assertEqual(first[0], 202, first[2])
+        self.assertEqual(json.loads(first[2]),
+                         {"accepted": 2, "duplicate": 0, "cursor": "evt-2"})
+        second = self.post("/api/ingest/events", self.batch())
+        self.assertEqual(second[0], 202, second[2])
+        self.assertEqual(json.loads(second[2]),
+                         {"accepted": 0, "duplicate": 2, "cursor": "evt-2"})
+        self.assertEqual(self.count("events"), 2)
+        self.assertEqual([row["external_id"] for row in
+                          self.sql("SELECT external_id FROM events ORDER BY id")],
+                         ["evt-1", "evt-2"])
+
+    def test_the_event_key_keeps_its_type_and_the_sender_id_is_unique(self):
+        """`events.id` stays the journal's integer; `external_id` carries the index."""
+        self.assertEqual(self.post("/api/ingest/events", self.batch())[0], 202)
+        types = {row["name"]: row["type"] for row in
+                 self.sql("PRAGMA table_info(events)")}
+        self.assertEqual(types["id"], "INTEGER")
+        self.assertEqual(types["external_id"], "TEXT")
+        index = self.sql("PRAGMA index_list(events)")
+        unique = {row["name"] for row in index if row["unique"]}
+        self.assertIn("events_external", unique)
+
+    def test_a_dispatch_outside_the_journal_is_accepted_as_unknown(self):
+        """202 and `dispatchKnown: false`: the sender's id is not trusted as a link."""
+        self.assertEqual(self.post("/api/ingest/presence", self.snapshot())[0], 202)
+        status, _headers, payload = self.post("/api/ingest/presence", self.snapshot(
+            pushed_at="2026-12-02T09:16:00Z", dispatch_id="d-outside-the-journal"))
+        self.assertEqual(status, 202, payload)
+        row = self.sql("SELECT * FROM presence")[0]
+        self.assertEqual(row["dispatch_known"], 0)
+        self.assertEqual(row["dispatch_id"], "d-outside-the-journal")
+        self.assertEqual(self.count("dispatches"), 0, "no dispatch row was invented")
+
+    def test_a_dispatch_inside_the_journal_and_the_title_is_known(self):
+        """The only rule: the id is in the title and the journal has the row."""
+        self.assertEqual(self.post("/api/ingest/presence", self.snapshot())[0], 202)
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("INSERT INTO dispatches (id, task_key, updated_at)"
+                         " VALUES ('dd-2-1', 'demo/dd-2-1', '2026-12-02T00:00:00Z')")
+            conn.commit()
+        finally:
+            conn.close()
+        status, _headers, payload = self.post("/api/ingest/presence", self.snapshot(
+            pushed_at="2026-12-02T09:16:00Z", dispatch_id="dd-2-1"))
+        self.assertEqual(status, 202, payload)
+        self.assertEqual(self.sql("SELECT dispatch_known FROM presence")[0]
+                         ["dispatch_known"], 1)
+
+    # -- the negative cases -------------------------------------------------- #
+
+    def test_missing_token_is_401_and_writes_nothing(self):
+        headers = {"Content-Type": "application/json"}
+        status, _headers, payload = self.request(
+            "POST", "/api/ingest/presence", headers, json.dumps(self.snapshot()))
+        self.assertEqual(status, 401, payload)
+        self.assertEqual(json.loads(payload), {"error": "unauthorized"})
+        self.assertFalse(os.path.exists(self.db), "an unauthorized push wrote a file")
+
+    def test_a_foreign_token_is_401(self):
+        status, _headers, payload = self.post(
+            "/api/ingest/presence", self.snapshot(),
+            headers={"X-Harness-Token": self.TOKEN + "-other"})
+        self.assertEqual(status, 401, payload)
+        self.assertFalse(os.path.exists(self.db))
+
+    def test_a_body_over_the_limit_is_413_and_writes_nothing(self):
+        """The limit is judged on the header: no body is read, no row lands."""
+        headers = self.authorized()
+        status, _headers, payload = self.request(
+            "POST", "/api/ingest/presence", headers, body=b"", length=2000)
+        self.assertEqual(status, 413, payload)
+        self.assertEqual(json.loads(payload), {"error": "body too large"})
+        self.assertFalse(os.path.exists(self.db))
+
+    def test_a_post_without_content_length_is_411(self):
+        status, _headers, payload = self.request(
+            "POST", "/api/ingest/events", self.authorized(), body=b"", length=None)
+        self.assertEqual(status, 411, payload)
+        self.assertFalse(os.path.exists(self.db))
+
+    def test_get_on_presence_is_405_with_allow(self):
+        status, headers, payload = self.request(
+            "GET", "/api/ingest/presence", {"X-Harness-Token": self.TOKEN})
+        self.assertEqual(status, 405, payload)
+        self.assertEqual(headers.get("allow"), "POST")
+
+    def test_ingest_off_is_404_on_all_three_routes(self):
+        port = self.serve(web.IngestConfig(db_path=self.db))
+        for method, path in (("POST", "/api/ingest/presence"),
+                             ("POST", "/api/ingest/events"),
+                             ("GET", "/api/ingest/queries/sessions")):
+            with self.subTest(path=path):
+                status, _headers, payload = self.request(
+                    method, path, {"X-Harness-Token": self.TOKEN}, port=port)
+                self.assertEqual(status, 404, payload)
+        self.assertFalse(os.path.exists(self.db))
+
+    def test_non_json_is_400(self):
+        status, _headers, payload = self.request(
+            "POST", "/api/ingest/presence", self.authorized(), "not json")
+        self.assertEqual(status, 400, payload)
+        self.assertIn("JSON", json.loads(payload)["error"])
+        self.assertFalse(os.path.exists(self.db))
+
+    def test_an_unavailable_store_is_503_not_500(self):
+        """A directory where the file should be: "retry later", never "my fault"."""
+        port = self.serve(web.IngestConfig(token=self.TOKEN, db_path=self.dir))
+        status, _headers, payload = self.request(
+            "POST", "/api/ingest/presence", self.authorized(),
+            json.dumps(self.snapshot()), port=port)
+        self.assertEqual(status, 503, payload)
+        self.assertEqual(json.loads(payload), {"error": "store unavailable"})
+        read, _headers, read_payload = self.request(
+            "GET", "/api/ingest/queries/sessions", {"X-Harness-Token": self.TOKEN},
+            port=port)
+        self.assertEqual(read, 503, read_payload)
+
+    def test_the_token_never_appears_in_a_response_body(self):
+        """Every answer this channel can give is free of the secret (R4.5)."""
+        bodies = [self.post("/api/ingest/presence", self.snapshot())[2],
+                  self.post("/api/ingest/presence", self.snapshot())[2],
+                  self.request("POST", "/api/ingest/presence",
+                               {"Content-Type": "application/json"},
+                               json.dumps(self.snapshot()))[2],
+                  self.request("POST", "/api/ingest/presence", self.authorized(),
+                               "not json")[2],
+                  self.request("GET", "/api/ingest/presence",
+                               {"X-Harness-Token": self.TOKEN})[2]]
+        for body in bodies:
+            self.assertNotIn(self.TOKEN.encode("utf-8"), body, body)
+
+    # -- the one read -------------------------------------------------------- #
+
+    def test_sessions_reads_the_journal_by_dispatch(self):
+        """200 with `{dispatchId, turns, tokens}`, filtered by the query string."""
+        self.assertEqual(self.post("/api/ingest/presence", self.snapshot())[0], 202)
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("INSERT INTO sessions (id, runtime, session_id, origin,"
+                         " capability, dispatch_id, turns, tokens_in, tokens_out,"
+                         " updated_at) VALUES ('opencode:ses_1', 'opencode',"
+                         " 'ses_1', 'dispatch', 'direct', 'dd-2-1', 41, 800000,"
+                         " 12034, '2026-12-02T00:00:00Z')")
+            conn.execute("INSERT INTO sessions (id, runtime, session_id, origin,"
+                         " capability, dispatch_id, turns, tokens_in, tokens_out,"
+                         " updated_at) VALUES ('opencode:ses_2', 'opencode',"
+                         " 'ses_2', 'dispatch', 'direct', 'dd-9-9', 3, NULL,"
+                         " NULL, '2026-12-02T00:00:00Z')")
+            conn.commit()
+        finally:
+            conn.close()
+        status, _headers, payload = self.request(
+            "GET", "/api/ingest/queries/sessions?dispatchId=dd-2-1",
+            {"X-Harness-Token": self.TOKEN})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(json.loads(payload),
+                         {"sessions": [{"dispatchId": "dd-2-1", "turns": 41,
+                                        "tokens": 812034}]})
+        _status, _headers, everything = self.request(
+            "GET", "/api/ingest/queries/sessions", {"X-Harness-Token": self.TOKEN})
+        self.assertEqual(len(json.loads(everything)["sessions"]), 2)
+        self.assertIsNone(json.loads(everything)["sessions"][1]["tokens"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
