@@ -1,0 +1,21 @@
+# harness-in-vm task 11 (R11.2, R11.3): bring the observability stack up at boot.
+#
+# A oneshot unit takes no restart policy: systemd rejects that combination
+# outright. Recovery after a container exits under `restart: "no"` is therefore
+# the job of `harness-stack.timer`, which repeats the same idempotent `up -d`.
+[Unit]
+Description=Harness observability stack (docker compose up -d)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=ops
+WorkingDirectory=@REPO_ROOT@/ops/harness
+ExecStart=docker compose --profile observability up -d
+ExecStop=docker compose stop
+
+[Install]
+WantedBy=multi-user.target

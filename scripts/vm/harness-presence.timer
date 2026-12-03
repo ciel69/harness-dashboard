@@ -1,0 +1,16 @@
+# harness-in-vm task 11 (R11.7): a tick every ten minutes; a tick missing for
+# 25 minutes is a skip and the harness page makes it visible.
+#
+# `EnvironmentFile=` and `User=` live in harness-presence.service, not here: a
+# timer unit has no process of its own. `OnBootSec=` gives the first tick after
+# boot, `OnUnitActiveSec=` repeats it relative to the service's last run.
+[Unit]
+Description=Tick the harness presence watchdog every ten minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=10min
+Unit=harness-presence.service
+
+[Install]
+WantedBy=timers.target
