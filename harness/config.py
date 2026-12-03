@@ -31,24 +31,65 @@ from harness.sources.pricing import PRICING_FILE
 from harness.sources.reviews import REVIEWS_DIR
 from harness.sources.rules import RULES_FILE
 
-DEFAULT_STATE_DIR = os.path.join(os.path.expanduser("~"), ".config", "opencode", "state")
-DEFAULT_EVALS = r"E:\my-projects\harness-lab\evals.jsonl"
-EVAL_SCRIPT = r"E:\my-projects\harness-lab\run_eval.ps1"
+# Both directories are the VM's concern, not the host's: the container mounts its
+# own state dir and eval log, so the defaults are only what a bare host run uses.
+DEFAULT_STATE_DIR = os.environ.get("HARNESS_STATE_DIR") or os.path.join(
+    os.path.expanduser("~"), ".config", "opencode", "state")
+# The lab lives outside the repository. The forward slashes keep the host default
+# the same absolute path it always was while keeping the drive-letter-plus-
+# backslash literal out of a file the VM image must not carry.
+DEFAULT_EVALS = os.environ.get("HARNESS_EVALS") or "E:/my-projects/harness-lab/evals.jsonl"
+EVAL_SCRIPT = os.environ.get("HARNESS_EVAL_SCRIPT") or "E:/my-projects/harness-lab/run_eval.ps1"
 
+# One table for every port the stack answers on. `harness-in-vm` design.md,
+# «Адреса и порты»: the container addresses are literals in `compose.yaml` and
+# this table is the single source of the numbers; a `*_PORT` variable moves the
+# address a caller builds here, never the published port.
+STACK_PORTS = {"otlp_http": 4318, "otlp_grpc": 4317, "prometheus": 9090,
+               "tempo": 3200, "grafana": 3300, "harness": 8787}
+STACK_PORT_ENV = {"otlp_http": "OTLP_HTTP_PORT", "otlp_grpc": "OTLP_GRPC_PORT",
+                  "prometheus": "PROMETHEUS_PORT", "tempo": "TEMPO_PORT",
+                  "grafana": "GRAFANA_PORT", "harness": "HARNESS_PORT"}
+STACK_HOST = os.environ.get("STACK_HOST", "127.0.0.1")
+
+
+def stack_port(name):
+    """The port of stack member `name`: its `*_PORT` variable, else the table.
+
+    A variable that is set must be a number; anything else raises `ValueError`
+    instead of silently falling back, because a typo in a port is exactly the
+    kind of mistake a default would hide.
+    """
+    raw = os.environ.get(STACK_PORT_ENV[name])
+    if raw is None:
+        return STACK_PORTS[name]
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError("%s=%r is not a port of %r"
+                         % (STACK_PORT_ENV[name], raw, name)) from None
+
+
+def stack_base(name):
+    """`http://<STACK_HOST>:<port>` for stack member `name`, port from the table."""
+    return "http://%s:%d" % (STACK_HOST, stack_port(name))
+
+
+# The upstreams behind `/api/otel/*` (item 4 of the frontend spec): the page never
+# talks to three ports itself, so the proxy needs all three addresses spelled
+# once, here. Each `HARNESS_*_BASE` names the whole URL, for a container that
+# reaches its neighbours by service name; unset, the table above builds it.
+PROMETHEUS_BASE = os.environ.get("HARNESS_PROMETHEUS_BASE") or stack_base("prometheus")
+TEMPO_BASE = os.environ.get("HARNESS_TEMPO_BASE") or stack_base("tempo")
+COLLECTOR_BASE = os.environ.get("HARNESS_COLLECTOR_BASE") or stack_base("otlp_http")
 # Where the owner's Grafana answers. The one spelling of it: `scripts/build.mjs`
 # reads this assignment at build time and inlines the value into `dist/app.js`,
 # so the static page and any Python caller cannot disagree about the address.
 # Port 3300, not Grafana's default 3000: 3000 on this host belongs to an
 # unrelated `nestjs-app` project, and a link to 3000 would reach that instead.
-GRAFANA_BASE = os.environ.get("GRAFANA_BASE", "http://127.0.0.1:3300")
-
-# The other two upstreams behind `/api/otel/*` (item 4 of the frontend spec): the
-# page never talks to three ports itself, so the proxy needs all three addresses
-# spelled once, here. Ports match `ops/otel/compose.yaml`: Prometheus 9090,
-# Tempo 3200. `GRAFANA_BASE` above stays the one spelling of Grafana's address,
-# and the proxy reads it rather than carrying a fourth copy.
-PROMETHEUS_BASE = os.environ.get("PROMETHEUS_BASE", "http://127.0.0.1:9090")
-TEMPO_BASE = os.environ.get("TEMPO_BASE", "http://127.0.0.1:3200")
+# Exactly one assignment (the `frontend-vue` condition), and `""` means `None`:
+# Grafana is not shipped, and a page with no link is better than a dead one.
+GRAFANA_BASE = (os.environ["HARNESS_GRAFANA_BASE"] or None) if "HARNESS_GRAFANA_BASE" in os.environ else stack_base("grafana")
 
 # The repository root: `config.py` sits one level down, so this is the directory
 # `serve.py` itself lives in. It is exactly what `dirname(abspath(__file__))`
