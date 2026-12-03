@@ -3,12 +3,12 @@
 
     py -3 -m pytest tests/test_compose_manifest.py -q
 
-The manifest is the only place the stack's topology is spelled: project name, six services in
-two profiles, loopback ports, five named volumes and pinned image tags. `design.md` fixes that
-shape verbatim and tasks 5-8 quote it, so a silent edit here would make three later
-deliverables describe a stack that does not exist. `harness/config.py` keeps the port numbers in
-`STACK_PORTS` and `ops/harness/env.example` repeats them, so the test reads the module table itself
-and pins both other copies to it.
+The manifest is the only place the stack's topology is spelled: project name, seven services
+(six in two profiles, `harness` with none), loopback ports, seven named volumes and pinned image
+tags. `design.md` fixes that shape verbatim and tasks 5-8 quote it, so a silent edit here would
+make three later deliverables describe a stack that does not exist. `harness/config.py` keeps the
+port numbers in `STACK_PORTS` and `ops/harness/env.example` repeats them, so the test reads the
+module table itself and pins both other copies to it.
 
 The three negative cases mutate a miniature valid manifest carried as a string in this file -
 not the working tree, not a second fixture file - and prove each check bites: a public bind,
@@ -16,7 +16,8 @@ an unpinned `:latest`, a declared volume that disappeared. The miniature is asse
 first, so a stale one fails loudly instead of proving nothing.
 
 Uniqueness of the compose file and the absence of `ops/otel/compose.yaml` are deliberately
-*not* checked here: until task 7 both exist, and a red wave-wide test would block siblings.
+*not* checked here: this test owns the manifest's shape, and the deletion is `harness-compose`'s
+own scope.
 
 PyYAML reads the manifest; without it the test falls back to `docker compose ... config
 --format json` (read-only, and it needs the same `.env` files Compose does) and the negative
@@ -44,7 +45,7 @@ DEFAULT_COMPOSE = ROOT / "ops" / "harness" / "compose.yaml"
 CONFIG_PY = ROOT / "harness" / "config.py"
 
 EXPECTED_NAME = "harness"
-EXPECTED_SERVICES = {"otelcol", "prometheus", "tempo", "grafana", "litellm", "litellm-db"}
+EXPECTED_SERVICES = {"otelcol", "prometheus", "tempo", "grafana", "litellm", "litellm-db", "harness"}
 EXPECTED_PROFILES = {
     "otelcol": {"observability"},
     "prometheus": {"observability"},
@@ -52,13 +53,18 @@ EXPECTED_PROFILES = {
     "grafana": {"observability"},
     "litellm": {"budget"},
     "litellm-db": {"budget"},
+    "harness": set(),
 }
-EXPECTED_HOST_PORTS = {4317, 4318, 9090, 3200, 3300, 4000, 15440}
+# The page itself is the one service that is always up; every other one needs a profile.
+UNPROFILED_SERVICES = {"harness"}
+EXPECTED_HOST_PORTS = {4317, 4318, 9090, 3200, 3300, 4000, 15440, 8787}
 EXPECTED_VOLUMES = {
     "harness-collector",
     "harness-prometheus",
     "harness-tempo",
     "harness-grafana",
+    "harness-snapshots",
+    "harness-store",
     "litellm-pgdata",
 }
 # `harness/config.py` keeps the three upstream addresses; the manifest must agree.
@@ -84,11 +90,14 @@ services:
   grafana: {profiles: ["observability"], image: "grafana/grafana:13.2.6", ports: ["127.0.0.1:3300:3000"]}
   litellm: {profiles: ["budget"], image: "ghcr.io/berriai/litellm:1.111.1", ports: ["127.0.0.1:4000:4000"]}
   litellm-db: {profiles: ["budget"], image: "pgvector/pgvector:pg18", ports: ["127.0.0.1:15440:5432"]}
+  harness: {build: {context: ../..}, ports: ["127.0.0.1:8787:8787"]}
 volumes:
   harness-collector: {}
   harness-prometheus: {}
   harness-tempo: {}
   harness-grafana: {}
+  harness-snapshots: {}
+  harness-store: {}
   litellm-pgdata: {}
 """
 
@@ -171,7 +180,7 @@ def manifest_problems(manifest: dict) -> list[str]:
     for name in sorted(names):
         service = services[name] or {}
         profiles = service.get("profiles") or []
-        if not profiles:
+        if not profiles and name not in UNPROFILED_SERVICES:
             problems.append(f"service {name}: no profile")
         expected = EXPECTED_PROFILES.get(name)
         if expected is not None and set(profiles) != expected:
@@ -203,6 +212,9 @@ def manifest_problems(manifest: dict) -> list[str]:
 
     for name in sorted(names):
         image = str((services[name] or {}).get("image") or "")
+        if not image:
+            # `harness` is built from `build:` in this repository, not pulled.
+            continue
         tag = image_tag(image)
         if not tag:
             problems.append(f"service {name}: image {image!r} carries no tag")
