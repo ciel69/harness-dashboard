@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import sqlite3
 import threading
 from typing import Any, NamedTuple
 
@@ -33,6 +34,7 @@ from harness.domain.account import _account_currency, _account_deepseek, _accoun
 from harness.domain.credits import pricing_day
 from harness.domain.money import currency_for_provider
 from harness.domain.violations import outcome_of, row_violations
+from harness.journal_writer import terminals as terminals_source
 from harness.sources import account as account_source, evals as evals_source, \
     journal as journal_source, ledger as ledger_source, orca as orca_source, \
     overhead as overhead_source, pricing as pricing_source, profiles as profiles_source, \
@@ -47,11 +49,14 @@ from harness.views.state import Snapshot, _flatten
 
 # The labels a collector may declare, in the one order a snapshot fills them:
 # the retired builder's read order, so two problem lists never disagree about
-# what came first. The two `metrics-sections` reads land last (not lifecycle reads).
+# what came first. The two `metrics-sections` reads land last (not lifecycle reads);
+# `presence` sits beside `journalSessions`, its sibling read on `agents.presence`
+# (`harness-in-vm` R4.9).
 LABELS = ("paths", "ledger", "rules", "reviews", "evals", "overhead",
           "dispatches", "repos", "specs", "pricing", "account", "orcaKeys",
           "journal", "sessions", "sessionFacts", "ccusage", "eval-tasks",
-          "build-root", "profiles", "journalSessions", "specRuns", "roleCalls")
+          "build-root", "profiles", "journalSessions", "presence",
+          "specRuns", "roleCalls")
 
 # A label's fingerprint includes the fingerprints of the labels it is computed
 # from, so a block that needs `journal` also sees a ledger edit (`journal` is
@@ -62,6 +67,55 @@ DEPENDS = {"journal": ("ledger", "orcaKeys"), "specs": ("repos",)}
 # in; `ccusage` runs a subprocess, so it is keyed by its own five-minute bucket.
 MINUTE_LABELS = ("journal", "account", "sessionFacts")
 CCUSAGE_BUCKET_SECONDS = 300
+
+# `presence` is not a clock read: its key is `MAX(presence.received_at)` - the
+# `pushedAt` of the last snapshot the ingest accepted (`journal_writer/ingest_rows.py`,
+# `last_presence_at`) - so a snapshot pushed over HTTP moves the block's revision
+# the way an event moves `journal`'s key, without a file being polled for its
+# contents (R4.9). The lookup is gated by the journal's own stamp for the reason
+# `journal.fingerprint` is: the scheduler asks for a block's fingerprints twenty
+# times a second, and a presence write always lands in the database or its `-wal`,
+# so an unchanged stamp means an unchanged watermark and costs two stats, not an
+# open. Path -> ((db stamp, wal stamp), watermark).
+_PRESENCE_WATERMARK = {}
+
+
+def presence_db(db):
+    """The journal the `presence` table lives in: the mounted store, else `db`.
+
+    In the container the journal belongs to the `harness-store` volume
+    (`/var/lib/harness`, R6.1) - the same rule `journal_writer/terminals.py`
+    applies - while a bare host and every test read the path map's own `db`.
+    A block must use its path map here rather than that module's state-directory
+    fallback, so a test's fixture journal is the one it reads.
+    """
+    store = terminals_source.STORE_DIR
+    if os.path.isdir(store):
+        return os.path.join(store, DB_FILE)
+    return db
+
+
+def _presence_key(db):
+    """`MAX(presence.received_at)`, or `None` for no journal or no snapshot table."""
+    if not db:
+        return None
+    stamp = journal_source._stamp(db)
+    cached = _PRESENCE_WATERMARK.get(db)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    conn = journal_source.open_db(db)
+    if conn is None:
+        return None
+    try:
+        rows = journal_source.db_rows_if_present(
+            conn, "presence", "SELECT MAX(received_at) AS last FROM presence")
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    value = rows[0]["last"] if rows else None
+    _PRESENCE_WATERMARK[db] = (stamp, value)
+    return value
 
 # The files whose presence is what `paths` is about: a source appearing or
 # disappearing changes what every block can say, without any content moving.
@@ -219,6 +273,8 @@ class Reads:
         if label == "journalSessions":
             # The journal's `MAX(events.id)` plus file fingerprint, as `journal` keys.
             return (journal_source.fingerprint(paths["db"]), file_fingerprint(paths["db"]))
+        if label == "presence":
+            return _presence_key(presence_db(paths["db"]))
         source = _FILE_SOURCES.get(label)
         if source is None:
             raise KeyError("unknown read label: %s" % label)
@@ -314,6 +370,12 @@ class Reads:
                 self.repo_root, self.kiro_dir, cache=self.cache).data, ())
         if label == "journalSessions":
             return ReadResult(journal_source.read_journal_sessions(self.resolved_paths()["db"]), ())
+        if label == "presence":
+            # The snapshot's rows, read exactly as `journal_writer/terminals.rows`
+            # answers them: `None` is "no readable snapshot" and `[]` is "read, no
+            # terminal named" - two different answers the block must not merge.
+            db = presence_db(self.resolved_paths()["db"])
+            return ReadResult(terminals_source.rows(self.now(), db_path=db), ())
         return _rendered(_FILE_SOURCES[label][1](self))
 
     def _read_journal(self):
